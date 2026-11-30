@@ -1,0 +1,8 @@
+[package]
+name = "amiga-core"
+version = "0.1.0"
+edition = "2024"
+description = "no_std RAII wrappers over amiga-sys"
+
+[dependencies]
+amiga-sys = { path = "../amiga-sys" }

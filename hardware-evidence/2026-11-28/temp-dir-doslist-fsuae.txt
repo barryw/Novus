@@ -1,0 +1,42 @@
+checking args
+checking collections/sync
+checking env
+env: set
+env: read
+env: enumerate
+env: remove
+env: enumerate removed
+env: paths
+env: long value
+env: cross-thread set
+env: cross-thread remove
+env T assign=false volume=false
+env: temp dir
+env temp dir: RAM:
+env: temp dir metadata
+env: temp dir metadata done
+env: temp dir write
+env: temp dir read
+env: temp dir remove
+env: done
+checking process
+checking fs
+fs: terminal
+fs: create
+fs: write
+fs: append
+fs: metadata and sync
+fs: locks
+fs: directory
+fs: paths
+fs: copy and rename
+fs: hard link
+fs: hard link unsupported
+fs: soft link
+fs: soft link unsupported
+fs: cleanup
+checking time
+checking memory
+checking core helpers
+CORE 4294967295
+PASS 8 runtime checks

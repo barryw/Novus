@@ -1,0 +1,17 @@
+checking args
+checking collections/sync
+checking env
+env: set
+env: read
+env: enumerate
+env: remove
+env: enumerate removed
+env: paths
+env: long value
+env: cross-thread set
+env: cross-thread remove
+env: temp dir
+env temp dir: T:
+env: RAM metadata
+env: RAM metadata done
+env: temp dir metadata

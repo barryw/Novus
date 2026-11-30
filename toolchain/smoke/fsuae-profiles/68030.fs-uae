@@ -1,0 +1,5 @@
+[fs-uae]
+amiga_model = A1200/020
+cpu = 68030
+chip_memory = 2048
+fast_memory = 8192

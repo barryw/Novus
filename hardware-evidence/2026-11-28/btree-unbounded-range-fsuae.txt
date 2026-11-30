@@ -1,0 +1,4 @@
+checking btree-range
+
+thread 'main' (2191816) panicked at /Users/barry/RiderProjects/Novus/toolchain/dist/aarch64-apple-darwin/rust/lib/rustlib/src/rust/library/alloc/src/collections/btree/navigate.rs:610:51:
+called `Option::unwrap()` on a `None` value

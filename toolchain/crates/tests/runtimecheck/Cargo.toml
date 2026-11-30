@@ -1,0 +1,9 @@
+[package]
+name = "runtimecheck"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+amiga-core = { path = "../../amiga-core" }
+amiga-runtime = { path = "../../amiga-runtime" }
+amiga-sys = { path = "../../amiga-sys" }

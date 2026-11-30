@@ -1,0 +1,156 @@
+use super::Dos;
+use amiga_sys::{self as sys, types as t};
+use alloc::{vec, vec::Vec};
+use core::ffi::CStr;
+use core::fmt;
+
+/// Failure from a high-level AmigaDOS file operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileError {
+    /// Open or path lookup failed.
+    Open,
+    /// File seek failed.
+    Seek,
+    /// File exceeds the caller's size limit or DOS count range.
+    Size,
+    /// File read failed or ended early.
+    Read,
+    /// File write or close failed.
+    Write,
+    /// New file would overwrite an existing path.
+    Exists,
+    /// Rename failed.
+    Rename,
+    /// Delete failed.
+    Delete,
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Open => "cannot open file",
+            Self::Seek => "cannot seek file",
+            Self::Size => "file exceeds size limit",
+            Self::Read => "cannot read file",
+            Self::Write => "cannot write file",
+            Self::Exists => "file already exists",
+            Self::Rename => "cannot rename file",
+            Self::Delete => "cannot delete file",
+        })
+    }
+}
+
+impl Dos {
+    /// Checks whether an AmigaDOS path exists, preserving lookup errors.
+    pub fn path_exists(&self, name: &CStr) -> Result<bool, FileError> {
+        // SAFETY: lock is released before returning.
+        unsafe {
+            let lock = sys::Lock(self.raw(), name.as_ptr().cast(), t::ACCESS_READ);
+            if lock != 0 {
+                sys::UnLock(self.raw(), lock);
+                Ok(true)
+            } else if sys::IoErr(self.raw()) == t::ERROR_OBJECT_NOT_FOUND as i32 {
+                Ok(false)
+            } else {
+                Err(FileError::Open)
+            }
+        }
+    }
+
+    /// Reads a file if present, distinguishing a missing file from an I/O failure.
+    pub fn read_optional_file(&self, name: &CStr, max_bytes: usize) -> Result<Option<Vec<u8>>, FileError> {
+        match self.read_file(name, max_bytes) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(FileError::Open) if unsafe { sys::IoErr(self.raw()) } == t::ERROR_OBJECT_NOT_FOUND as i32 => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads a regular AmigaDOS file into memory, with a hard size limit.
+    pub fn read_file(&self, name: &CStr, max_bytes: usize) -> Result<Vec<u8>, FileError> {
+        let base = self.raw();
+        // SAFETY: NUL-terminated path and DOS-owned handle; every exit closes it.
+        unsafe {
+            let handle = sys::Open(base, name.as_ptr().cast(), t::MODE_OLDFILE as i32);
+            if handle == 0 { return Err(FileError::Open); }
+            let result = (|| {
+                if sys::Seek(base, handle, 0, t::OFFSET_END as i32) < 0 { return Err(FileError::Seek); }
+                let length = sys::Seek(base, handle, 0, t::OFFSET_BEGINNING);
+                if length < 0 { return Err(FileError::Seek); }
+                if length as usize > max_bytes { return Err(FileError::Size); }
+                let mut bytes = vec![0; length as usize];
+                let mut offset = 0;
+                while offset < bytes.len() {
+                    let count = sys::Read(base, handle, bytes.as_mut_ptr().add(offset).cast(),
+                        (bytes.len() - offset) as i32);
+                    if count <= 0 { return Err(FileError::Read); }
+                    offset += count as usize;
+                }
+                Ok(bytes)
+            })();
+            sys::Close(base, handle);
+            result
+        }
+    }
+
+    /// Writes a new AmigaDOS file, refusing a name already present.
+    pub fn write_new_file(&self, name: &CStr, bytes: &[u8]) -> Result<(), FileError> {
+        if self.path_exists(name)? { return Err(FileError::Exists); }
+        self.write_file(name, bytes)
+    }
+
+    /// Writes a file, replacing its old contents. Use a staged name before
+    /// replacing settings that must survive a failed write.
+    pub fn write_file(&self, name: &CStr, bytes: &[u8]) -> Result<(), FileError> {
+        if bytes.len() > i32::MAX as usize { return Err(FileError::Size); }
+        let base = self.raw();
+        // SAFETY: DOS owns handles; every exit closes the opened file.
+        unsafe {
+            let handle = sys::Open(base, name.as_ptr().cast(), t::MODE_NEWFILE as i32);
+            if handle == 0 { return Err(FileError::Open); }
+            let mut offset = 0;
+            while offset < bytes.len() {
+                let count = sys::Write(base, handle, bytes.as_ptr().add(offset).cast(),
+                    (bytes.len() - offset) as i32);
+                if count <= 0 { sys::Close(base, handle); return Err(FileError::Write); }
+                offset += count as usize;
+            }
+            if sys::Close(base, handle) == 0 { return Err(FileError::Write); }
+            Ok(())
+        }
+    }
+
+    /// Renames `old` to `new` using AmigaDOS `Rename`.
+    pub fn rename_file(&self, old: &CStr, new: &CStr) -> Result<(), FileError> {
+        // SAFETY: both paths are NUL-terminated.
+        (unsafe { sys::Rename(self.raw(), old.as_ptr().cast(), new.as_ptr().cast()) } != 0)
+            .then_some(()).ok_or(FileError::Rename)
+    }
+
+    /// Checks whether two paths resolve to the same AmigaDOS lock.
+    ///
+    /// Both locks are released before return; lookup failures are errors.
+    pub fn same_lock(&self, a: &CStr, b: &CStr) -> Result<bool, FileError> {
+        // SAFETY: both locks are released on every path.
+        unsafe {
+            let first = sys::Lock(self.raw(), a.as_ptr().cast(), t::ACCESS_READ);
+            if first == 0 { return Err(FileError::Open); }
+            let second = sys::Lock(self.raw(), b.as_ptr().cast(), t::ACCESS_READ);
+            let same = second != 0 && sys::SameLock(self.raw(), first, second) == t::LOCK_SAME as i32;
+            if second != 0 { sys::UnLock(self.raw(), second); }
+            sys::UnLock(self.raw(), first);
+            if second == 0 { Err(FileError::Open) } else { Ok(same) }
+        }
+    }
+
+    /// Deletes a file, returning [`FileError::Delete`] on failure.
+    pub fn remove_file(&self, name: &CStr) -> Result<(), FileError> {
+        self.delete_file(name).then_some(()).ok_or(FileError::Delete)
+    }
+
+    /// Deletes a file, returning `false` if AmigaDOS rejects the operation.
+    pub fn delete_file(&self, name: &CStr) -> bool {
+        // SAFETY: path is NUL-terminated and DOS owns the file.
+        unsafe { sys::DeleteFile(self.raw(), name.as_ptr().cast()) != 0 }
+    }
+}

@@ -1,0 +1,551 @@
+//! `std::thread` on AmigaDOS processes.
+//!
+//! Each thread is a DOS process because bare exec tasks cannot call dos.library.
+//! Threads run from the program's code segment, so every thread must be gone
+//! before the startup code returns to AmigaDOS and the segment is unloaded.
+
+use crate::ffi::CStr;
+use crate::io::{self, Write};
+use crate::mem::{ManuallyDrop, offset_of};
+use crate::num::NonZero;
+use crate::ptr::{null_mut, with_exposed_provenance, with_exposed_provenance_mut};
+use crate::sync::atomic::{Atomic, AtomicI32, AtomicU32, Ordering};
+use crate::sys::pal::syscall::{self as sys, addr};
+use crate::sys::pal::{RETURN_FAIL, check_stack, prepare_thread};
+use crate::sys::stdio::Stderr;
+use crate::sys::sync::{futex_wait, futex_wake_all};
+use crate::thread::ThreadInit;
+use crate::time::Duration;
+
+pub const DEFAULT_MIN_STACK_SIZE: usize = 32 * 1024;
+pub(crate) const MAX_TLS_KEYS: usize = 32;
+
+const MIN_STACK_SIZE: usize = 8 * 1024;
+const NANOS_PER_TICK: u128 = 20_000_000;
+const SLEEP_SLICE_TICKS: u128 = 10;
+const EXIT_POLL_TICKS: u32 = 2;
+const EXIT_REPORT_TICKS: u32 = 100;
+const MAX_REPORTED_THREADS: usize = 8;
+const REPORTED_NAME_SIZE: usize = 32;
+const SIGBREAKF_CTRL_C: u32 = 1 << 12;
+const LN_PRI: usize = 9;
+const LN_NAME: usize = 10;
+const TC_USER_DATA: usize = 88;
+const PR_MSG_PORT: usize = 92;
+const PR_CES: usize = 224;
+const TAG_DONE: u32 = 0;
+const NP_ENTRY: u32 = 0x8000_03EB;
+const NP_INPUT: u32 = 0x8000_03EC;
+const NP_OUTPUT: u32 = 0x8000_03ED;
+const NP_CLOSE_INPUT: u32 = 0x8000_03EE;
+const NP_CLOSE_OUTPUT: u32 = 0x8000_03EF;
+const NP_ERROR: u32 = 0x8000_03F0;
+const NP_CLOSE_ERROR: u32 = 0x8000_03F1;
+const NP_STACK_SIZE: u32 = 0x8000_03F3;
+const NP_NAME: u32 = 0x8000_03F4;
+const NP_CLI: u32 = 0x8000_03FA;
+
+/// One thread's state, reachable through `tc_UserData`.
+#[repr(C)]
+struct Control {
+    // First, so the start message's address is also this block's address.
+    message: [u16; 10],
+    task: u32,
+    // The startup object's trap handler reads this at a fixed offset.
+    stack_pointer: u32,
+    signal: i32,
+    finished: Atomic<u32>,
+    references: Atomic<u32>,
+    next: *mut Control,
+    previous: *mut Control,
+    init: Option<Box<ThreadInit>>,
+    keys: [*mut u8; MAX_TLS_KEYS],
+}
+
+const _: () = assert!(offset_of!(Control, stack_pointer) == 24);
+
+impl Control {
+    const fn new() -> Control {
+        Control {
+            message: [0; 10],
+            task: 0,
+            stack_pointer: 0,
+            signal: -1,
+            finished: AtomicU32::new(0),
+            references: AtomicU32::new(2),
+            next: null_mut(),
+            previous: null_mut(),
+            init: None,
+            keys: [null_mut(); MAX_TLS_KEYS],
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn __amiga_exit(code: i32) -> !;
+    fn __amiga_thread_entry();
+    fn __amiga_thread_leave(stack_pointer: u32) -> !;
+    static mut __amiga_thread_main: Option<unsafe extern "C" fn(u32)>;
+    static mut __amiga_abort_hook: Option<unsafe extern "C" fn()>;
+}
+
+// MAIN is written once during startup. LIVE is protected by Forbid.
+static mut MAIN: Control = Control::new();
+static mut MAIN_USER_DATA: u32 = 0;
+static mut LIVE: *mut Control = null_mut();
+static EXIT_REQUESTED: Atomic<u32> = AtomicU32::new(0);
+static EXIT_CODE: Atomic<i32> = AtomicI32::new(0);
+static MAIN_EXITING: Atomic<u32> = AtomicU32::new(0);
+static MAIN_SENT_BREAK: Atomic<u32> = AtomicU32::new(0);
+
+unsafe fn read_long(address: usize) -> u32 {
+    // SAFETY: the caller passes the address of a live OS structure field.
+    unsafe { with_exposed_provenance::<u32>(address).read() }
+}
+
+fn signal_mask(signal: i32) -> u32 {
+    if signal >= 0 { 1 << signal } else { 0 }
+}
+
+fn allocate_signal() -> i32 {
+    // SAFETY: -1 asks exec for any free signal. The result is a signed byte.
+    i32::from(unsafe { sys::alloc_signal(u32::MAX) } as u8 as i8)
+}
+
+pub(crate) fn main_task() -> u32 {
+    // SAFETY: MAIN.task is written once, before any other thread exists.
+    unsafe { (*(&raw const MAIN)).task }
+}
+
+pub(crate) fn is_worker() -> bool {
+    let main = main_task();
+    // SAFETY: FindTask(NULL) has no preconditions.
+    main != 0 && unsafe { sys::find_task(0) } != main
+}
+
+fn current_control() -> *mut Control {
+    // SAFETY: tc_UserData is checked against this task before it is trusted. Until
+    // the main thread is set up, it is the only thread.
+    unsafe {
+        // The runtime stores the main thread's ID before it calls `sys::init`.
+        if main_task() == 0 {
+            init_main();
+        }
+        let task = sys::find_task(0);
+        let control = read_long(task as usize + TC_USER_DATA) as usize;
+        let control = with_exposed_provenance_mut::<Control>(control);
+        if !control.is_null() && (*control).task == task { control } else { null_mut() }
+    }
+}
+
+pub(crate) fn current_keys() -> Option<*mut [*mut u8; MAX_TLS_KEYS]> {
+    let control = current_control();
+    // SAFETY: a non-null result is this thread's live control block.
+    (!control.is_null()).then(|| unsafe { &raw mut (*control).keys })
+}
+
+/// The current thread's name for diagnostics.
+pub(crate) fn current_name() -> &'static [u8] {
+    if !is_worker() {
+        return b"main";
+    }
+    // SAFETY: a running task's node name stays valid until the task ends.
+    unsafe {
+        let task = sys::find_task(0) as usize;
+        match read_long(task + LN_NAME) as usize {
+            0 => b"unnamed",
+            name => CStr::from_ptr(with_exposed_provenance(name)).to_bytes(),
+        }
+    }
+}
+
+/// The signal a task waits on. Exec tasks not started by `std` borrow one for each wait.
+pub(crate) struct WaitSignal {
+    mask: u32,
+    temporary: Option<u32>,
+}
+
+impl WaitSignal {
+    pub(crate) fn acquire() -> WaitSignal {
+        let control = current_control();
+        // SAFETY: a non-null result is this thread's live control block.
+        if !control.is_null() && unsafe { (*control).signal } >= 0 {
+            return WaitSignal { mask: signal_mask(unsafe { (*control).signal }), temporary: None };
+        }
+        match allocate_signal() {
+            number if number < 0 => WaitSignal { mask: 0, temporary: None },
+            number => WaitSignal { mask: signal_mask(number), temporary: Some(number as u32) },
+        }
+    }
+
+    pub(crate) fn mask(&self) -> u32 {
+        self.mask
+    }
+
+    /// Bare exec tasks cannot call dos.library's `Delay`.
+    pub(crate) fn can_delay(&self) -> bool {
+        self.temporary.is_none()
+    }
+}
+
+impl Drop for WaitSignal {
+    fn drop(&mut self) {
+        if let Some(number) = self.temporary {
+            // SAFETY: this signal was allocated by `acquire` and no waker can still use it.
+            unsafe {
+                sys::set_signal(0, self.mask);
+                sys::free_signal(number);
+            }
+        }
+    }
+}
+
+/// Sets up the main thread. Shell commands share the Shell's process, so its
+/// `tc_UserData` is saved and restored by [`shutdown_main`].
+pub(crate) unsafe fn init_main() {
+    // SAFETY: first called on the main thread, before any other thread exists.
+    unsafe {
+        let main = &raw mut MAIN;
+        if (*main).task != 0 {
+            return;
+        }
+        __amiga_thread_main = Some(thread_main);
+        __amiga_abort_hook = Some(abort_hook);
+        crate::sys::pal::register_exit_handler();
+        let task = sys::find_task(0);
+        (*main).task = task;
+        (*main).signal = allocate_signal();
+        MAIN_USER_DATA = read_long(task as usize + TC_USER_DATA);
+        with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA)
+            .write(main.expose_provenance() as u32);
+    }
+}
+
+/// Returns the main thread's process to the state the Shell gave it.
+pub(crate) fn shutdown_main() {
+    // SAFETY: called once at exit, after every other thread has ended.
+    unsafe {
+        let main = &raw mut MAIN;
+        let task = (*main).task;
+        if task == 0 {
+            return;
+        }
+        if MAIN_SENT_BREAK.load(Ordering::Relaxed) != 0 {
+            sys::set_signal(0, SIGBREAKF_CTRL_C);
+        }
+        with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA).write(MAIN_USER_DATA);
+        if (*main).signal >= 0 {
+            sys::set_signal(0, signal_mask((*main).signal));
+            sys::free_signal((*main).signal as u32);
+            (*main).signal = -1;
+        }
+    }
+}
+
+/// Sends Ctrl-C to every other thread and wakes any blocked in `std`.
+fn wake_threads() {
+    // SAFETY: Forbid keeps the list and its tasks alive while they are signaled.
+    unsafe {
+        sys::forbid();
+        let current = sys::find_task(0);
+        let mut control = LIVE;
+        while !control.is_null() {
+            if (*control).task != current {
+                sys::signal((*control).task, SIGBREAKF_CTRL_C | signal_mask((*control).signal));
+            }
+            control = (*control).next;
+        }
+        let main = &raw const MAIN;
+        if (*main).task != 0 && (*main).task != current {
+            MAIN_SENT_BREAK.store(1, Ordering::Relaxed);
+            sys::signal((*main).task, SIGBREAKF_CTRL_C | signal_mask((*main).signal));
+        }
+        sys::permit();
+    }
+}
+
+fn request_exit(code: i32) {
+    // SAFETY: Forbid makes the first request's code and flag visible together.
+    unsafe {
+        sys::forbid();
+        if EXIT_REQUESTED.load(Ordering::Relaxed) == 0 {
+            EXIT_CODE.store(code, Ordering::Relaxed);
+            EXIT_REQUESTED.store(1, Ordering::Release);
+        }
+        sys::permit();
+    }
+    wake_threads();
+}
+
+/// Whether this thread must stop. The main thread ignores this once it is exiting.
+#[inline]
+pub(crate) fn exit_pending() -> bool {
+    EXIT_REQUESTED.load(Ordering::Acquire) != 0
+        && (MAIN_EXITING.load(Ordering::Acquire) == 0 || is_worker())
+}
+
+/// Ends this thread, or the program on the main thread, if an exit is pending.
+#[inline]
+pub(crate) fn check_exit() {
+    if exit_pending() {
+        leave_for_exit();
+    }
+}
+
+#[cold]
+fn leave_for_exit() -> ! {
+    if is_worker() {
+        // SAFETY: this is a worker, and it holds no reference needed after it ends.
+        unsafe { leave_worker() }
+    }
+    // SAFETY: only the main thread reaches the startup object's exit path.
+    unsafe { __amiga_exit(EXIT_CODE.load(Ordering::Acquire)) }
+}
+
+/// Ends the program. A worker cannot run the exit path on its own stack, so it
+/// asks the main thread to do so and then stops.
+pub(crate) fn exit_program(code: i32) -> ! {
+    if is_worker() {
+        request_exit(code);
+        // SAFETY: this is a worker, and destructors are skipped as in any process exit.
+        unsafe { leave_worker() }
+    }
+    // SAFETY: only the main thread reaches the startup object's exit path.
+    unsafe { __amiga_exit(code) }
+}
+
+/// Called after a crash report. Returning lets the main thread run the normal exit.
+pub(crate) fn after_crash() {
+    if is_worker() {
+        exit_program(RETURN_FAIL);
+    }
+}
+
+unsafe extern "C" fn abort_hook() {
+    after_crash();
+}
+
+unsafe fn leave_worker() -> ! {
+    // SAFETY: the saved stack pointer belongs to this thread's entry frame.
+    unsafe {
+        let control = current_control();
+        if control.is_null() {
+            // An exec task not started by `std` has no frame to return to.
+            loop {
+                sys::wait(0);
+            }
+        }
+        let stack_pointer = (*control).stack_pointer;
+        finish_thread(control);
+        __amiga_thread_leave(stack_pointer)
+    }
+}
+
+unsafe fn release(control: *mut Control) {
+    // SAFETY: the caller owns one of the block's two references.
+    unsafe {
+        if (*control).references.fetch_sub(1, Ordering::AcqRel) == 1 {
+            drop(Box::from_raw(control));
+        }
+    }
+}
+
+/// Marks this thread finished. Forbid stays set so nothing can unload the program's
+/// code until AmigaDOS has removed this process.
+unsafe fn finish_thread(control: *mut Control) {
+    // SAFETY: `control` is the current thread's live block and is in the list.
+    unsafe {
+        sys::forbid();
+        let (next, previous) = ((*control).next, (*control).previous);
+        if previous.is_null() {
+            LIVE = next;
+        } else {
+            (*previous).next = next;
+        }
+        if !next.is_null() {
+            (*next).previous = previous;
+        }
+        (*control).finished.store(1, Ordering::Release);
+        futex_wake_all(&(*control).finished);
+        release(control);
+    }
+}
+
+unsafe extern "C" fn thread_main(stack_pointer: u32) {
+    // SAFETY: the parent sends this process its control block as the first message.
+    unsafe {
+        let task = sys::find_task(0);
+        let port = task + PR_MSG_PORT as u32;
+        sys::wait_port(port);
+        let control = with_exposed_provenance_mut::<Control>(sys::get_msg(port) as usize);
+        (*control).stack_pointer = stack_pointer;
+        (*control).signal = allocate_signal();
+        with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA)
+            .write(control.expose_provenance() as u32);
+        prepare_thread(task, main_task());
+
+        if let Some(init) = (*control).init.take() {
+            let start = init.init();
+            start();
+        }
+        crate::sys::thread_local::key::run_dtors(&raw mut (*control).keys);
+        check_stack(false);
+        finish_thread(control);
+    }
+}
+
+pub struct Thread {
+    control: *mut Control,
+}
+
+// SAFETY: the control block's shared fields are atomics or protected by Forbid.
+unsafe impl Send for Thread {}
+// SAFETY: as above.
+unsafe impl Sync for Thread {}
+
+impl Thread {
+    // unsafe: see thread::Builder::spawn_unchecked for safety requirements
+    pub unsafe fn new(stack: usize, init: Box<ThreadInit>) -> io::Result<Thread> {
+        // AmigaDOS copies the name, so the pointer only needs to last for this call.
+        let name = init.handle.cname().map_or(addr(c"Rust thread".as_ptr()), |name| addr(name.as_ptr()));
+        let control = Box::into_raw(Box::new(Control::new()));
+        // SAFETY: `control` is unshared until the start message is sent. Stream
+        // handles stay owned by the main thread because the close tags are false.
+        unsafe {
+            (*control).init = Some(init);
+            let current = sys::find_task(0) as usize;
+            let tags: [[u32; 2]; 11] = [
+                [NP_ENTRY, __amiga_thread_entry as unsafe extern "C" fn() as usize as u32],
+                [NP_NAME, name],
+                [NP_STACK_SIZE, stack.max(MIN_STACK_SIZE) as u32],
+                [NP_CLI, 0],
+                [NP_INPUT, sys::input()],
+                [NP_CLOSE_INPUT, 0],
+                [NP_OUTPUT, sys::output()],
+                [NP_CLOSE_OUTPUT, 0],
+                [NP_ERROR, read_long(current + PR_CES)],
+                [NP_CLOSE_ERROR, 0],
+                [TAG_DONE, 0],
+            ];
+            let process = sys::create_new_proc(addr(tags.as_ptr()));
+            if process == 0 {
+                drop(Box::from_raw(control));
+                return Err(io::const_error!(
+                    io::ErrorKind::OutOfMemory,
+                    "cannot create a DOS process",
+                ));
+            }
+            (*control).task = process;
+            sys::forbid();
+            (*control).next = LIVE;
+            if !LIVE.is_null() {
+                (*LIVE).previous = control;
+            }
+            LIVE = control;
+            sys::permit();
+            sys::put_msg(process + PR_MSG_PORT as u32, control.expose_provenance() as u32);
+        }
+        Ok(Thread { control })
+    }
+
+    pub fn join(self) {
+        let this = ManuallyDrop::new(self);
+        // SAFETY: this handle owns a reference, so the block outlives the wait.
+        unsafe {
+            while (*this.control).finished.load(Ordering::Acquire) == 0 {
+                futex_wait(&(*this.control).finished, 0, None);
+            }
+            release(this.control);
+        }
+    }
+}
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        // SAFETY: this handle owns one reference and gives it up once.
+        unsafe { release(self.control) };
+    }
+}
+
+fn report_waiting_threads() {
+    let mut names = [[0u8; REPORTED_NAME_SIZE]; MAX_REPORTED_THREADS];
+    let mut count = 0;
+    // SAFETY: Forbid keeps the list and task names alive while they are copied.
+    unsafe {
+        sys::forbid();
+        let mut control = LIVE;
+        while !control.is_null() && count < MAX_REPORTED_THREADS {
+            let name = read_long((*control).task as usize + LN_NAME) as usize;
+            if name != 0 {
+                let name = CStr::from_ptr(with_exposed_provenance(name)).to_bytes();
+                let length = name.len().min(REPORTED_NAME_SIZE - 1);
+                names[count][..length].copy_from_slice(&name[..length]);
+            }
+            count += 1;
+            control = (*control).next;
+        }
+        sys::permit();
+    }
+    let mut output = Stderr::new();
+    for name in &names[..count] {
+        let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+        let _ = output.write_all(b"*** Waiting for thread \"");
+        let _ = output.write_all(&name[..end]);
+        let _ = output.write_all(b"\" to stop. The program cannot exit until it does.\n");
+    }
+}
+
+/// Stops every other thread before the program's code can be unloaded.
+/// AmigaOS has no safe way to kill a process, so this waits as long as it takes.
+pub(crate) fn stop_other_threads() {
+    MAIN_EXITING.store(1, Ordering::Release);
+    // SAFETY: LIVE is read volatile because finishing threads update it under Forbid.
+    unsafe {
+        if (&raw const LIVE).read_volatile().is_null() {
+            return;
+        }
+        EXIT_REQUESTED.store(1, Ordering::Release);
+        wake_threads();
+        let mut waited = 0;
+        while !(&raw const LIVE).read_volatile().is_null() {
+            sys::delay(EXIT_POLL_TICKS);
+            waited += EXIT_POLL_TICKS;
+            if waited == EXIT_REPORT_TICKS {
+                report_waiting_threads();
+            }
+        }
+    }
+}
+
+pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+    Ok(NonZero::<usize>::MIN)
+}
+
+pub fn current_os_id() -> Option<u64> {
+    // SAFETY: FindTask(NULL) has no preconditions.
+    Some(u64::from(unsafe { sys::find_task(0) }))
+}
+
+pub fn yield_now() {
+    // SAFETY: setting this task's current priority makes exec reschedule.
+    unsafe {
+        let task = sys::find_task(0);
+        let priority = with_exposed_provenance::<i8>(task as usize + LN_PRI).read();
+        sys::set_task_pri(task, i32::from(priority) as u32);
+    }
+}
+
+/// Thread names are given to AmigaDOS when the process is created.
+pub fn set_name(_name: &CStr) {}
+
+pub fn sleep(duration: Duration) {
+    // Round up because `sleep` must not return early.
+    let mut ticks = duration.as_nanos().div_ceil(NANOS_PER_TICK);
+    while ticks > 0 {
+        check_exit();
+        let step = ticks.min(SLEEP_SLICE_TICKS);
+        // SAFETY: Delay accepts any positive tick count.
+        unsafe { sys::delay(step as u32) };
+        ticks -= step;
+    }
+}

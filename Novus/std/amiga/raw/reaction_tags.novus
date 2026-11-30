@@ -1,3 +1,0 @@
-// Compatibility namespace for the old ReAction tag module.
-// The pinned NDK definitions have one canonical owner in amiga::raw::consts.
-pub use amiga::raw::consts::*

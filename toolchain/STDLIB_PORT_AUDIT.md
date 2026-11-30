@@ -1,0 +1,45 @@
+# Amiga Rust standard library port audit
+
+Working inventory for `m68020-unknown-amigaos`. Source of public modules:
+[`rust/library/std/src/lib.rs`](rust/library/std/src/lib.rs). Platform dispatch:
+[`rust/library/std/src/sys`](rust/library/std/src/sys). This inventory records
+what the current target builds and tests; it is not full API certification.
+Detailed native results and known limits live in
+[`PRD_COVERAGE.md`](PRD_COVERAGE.md).
+
+| Public `std` surface | Current Amiga evidence | Remaining verification |
+| --- | --- | --- |
+| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; common operations run through `stdcheck` and other project probes. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Upstream `core` target test suite, broader async behavior, and architecture-specific intrinsics are not qualified. |
+| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. | Full `alloc` target suite, allocation failure, and large/fragmented memory cases remain. |
+| `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
+| `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. | Remaining methods and edge cases; upstream collection test suite. |
+| `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
+| `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
+| `net` | IPv4 TCP, UDP, DNS, socket options, and errors pass FS-UAE bridge and Miggy1200 Wi-Fi stack. | IPv6 unavailable on current Miggy1200 stack; alternate adapters/stacks and stress tests remain. |
+| `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
+| `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. | Full upstream synchronization suite, executor scheduling, and long stress remain. |
+| `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
+| `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
+| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. All four modules compile in target `std`. | Remaining values/functions and hardware FPU modes; `f16`/`f128` runtime behavior is unqualified. |
+| `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
+| `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
+| `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
+
+Target-specific backends are selected for allocation, arguments, environment,
+filesystem, I/O errors and terminal detection, networking, pipes, paths,
+randomness, stdio, synchronization, threads/TLS, and time. `process` uses its
+shared `unsupported.rs` implementation with Amiga-specific spawn/output/status
+branches. Generic Rust modules compile as part of `std`, but compile success
+does not prove every public method works on Amiga hardware.
+
+Next qualification work: run broader upstream `core`/`alloc`/`std` tests on
+FS-UAE, add focused probes where OS behavior differs, then repeat changed
+executables on Miggy1200. Keep CPU tuning and native 68030/40/60/80 gates
+separate from functional compatibility.
+
+Upstream `coretests` now compiles and links for Amiga in both debug and release
+profiles with `compiler-builtins-mem`. One pointer test needed an M68k-safe
+layout fixture; two `f128` tests needed math capability gates. A release `coretests`
+Hunk (3.7 MiB) did not finish `--list` within 180 seconds in FS-UAE 68020;
+test execution and cause of the stall remain unverified. The disposable
+emulator was stopped. See [`smoke/test-upstream-fsuae.py`](smoke/test-upstream-fsuae.py).

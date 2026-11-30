@@ -1,0 +1,7 @@
+[build]
+target = "m68020-unknown-amigaos"
+rustc = "../../rust/build/host/stage1/bin/rustc"
+
+[unstable]
+build-std = ["core", "panic_abort"]
+build-std-features = ["compiler-builtins-mem"]

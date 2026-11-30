@@ -1,2 +1,0 @@
-// Portable error infrastructure. Platform errors live under amiga::*.
-pub use std::core::Error

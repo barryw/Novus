@@ -1,0 +1,15 @@
+==basetype struct Library *
+==libname sample.library
+==include exec/types.h
+==bias 30
+==version 36
+==public
+LONG First(ULONG value)(d0)
+==alias
+LONG FirstAlias(ULONG value)(d0)
+==varargs
+LONG FirstTags(ULONG value, ...)(d0)
+==private
+LONG Hidden(VOID)()
+==public
+LONG Second(ULONG value)(d1)

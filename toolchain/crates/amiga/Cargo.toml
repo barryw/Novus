@@ -1,0 +1,18 @@
+[package]
+name = "amiga"
+version = "0.1.0"
+edition = "2024"
+description = "Safe, Rust-native AmigaOS API"
+
+[features]
+default = ["std"]
+std = []
+compact = ["dep:amiga-runtime"]
+
+[dependencies]
+amiga-library-macros = { path = "../amiga-library-macros" }
+amiga-sys = { path = "../amiga-sys" }
+amiga-core = { path = "../amiga-core" }
+amiga-fileops = { path = "../amiga-fileops" }
+amiga-reaction = { path = "../amiga-reaction" }
+amiga-runtime = { path = "../amiga-runtime", optional = true }

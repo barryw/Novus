@@ -1,0 +1,10 @@
+[package]
+name = "amiga-commodities"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Owned AmigaOS Commodities broker and event loop"
+
+[dependencies]
+amiga-core = { path = "../amiga-core" }
+amiga-sys = { path = "../amiga-sys" }

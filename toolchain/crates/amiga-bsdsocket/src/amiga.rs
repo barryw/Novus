@@ -1,0 +1,377 @@
+use alloc::boxed::Box;
+use amiga_core::{Dos, Library};
+use amiga_sys::{dos, types as t};
+use core::{arch::asm, ffi::{CStr, c_char}, marker::PhantomData, net::Ipv4Addr, ptr::{null, null_mut}};
+
+const AF_INET: u32 = 2;
+const SOCK_STREAM: u32 = 1;
+const SOCK_DGRAM: u32 = 2;
+const FD_SETSIZE: i32 = 256;
+const FIONBIO: u32 = 0x8004_667e;
+// Roadshow NDK 3.2R4: _IOWR('i', 36, ifconf) and _IOWR('i', 17, ifreq).
+const SIOCGIFCONF: u32 = 0xc008_6924;
+const SIOCGIFFLAGS: u32 = 0xc020_6911;
+const IFF_UP: u16 = 1;
+const IFF_RUNNING: u16 = 0x40;
+const SOL_SOCKET: u32 = 0xffff;
+const SO_ERROR: u32 = 0x1007;
+const EINTR: i32 = 4;
+const EAGAIN: i32 = 35;
+const EINPROGRESS: i32 = 36;
+const EADDRINUSE: i32 = 48;
+
+#[repr(C)]
+struct SockAddrIn { len: u8, family: u8, port: u16, address: u32, zero: [u8; 8] }
+impl SockAddrIn {
+    fn new(port: u16, address: [u8; 4]) -> Self {
+        Self { len: 16, family: AF_INET as u8, port: port.to_be(),
+            address: u32::from_be_bytes(address), zero: [0; 8] }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct IfReq { name: [u8; 16], data: [u8; 16] }
+
+#[repr(C)]
+struct IfConf { len: i32, entries: *mut IfReq }
+
+const _: () = assert!(core::mem::size_of::<IfReq>() == 32);
+const _: () = assert!(core::mem::size_of::<IfConf>() == 8);
+
+#[repr(C)]
+struct HostEnt {
+    name: *const c_char,
+    aliases: *const *const c_char,
+    address_type: i32,
+    address_length: i32,
+    addresses: *const *const u8,
+}
+
+#[repr(C)]
+struct TimeVal { seconds: i32, microseconds: i32 }
+
+type FdSet = [u32; 8];
+fn fd_set(fd: i32) -> FdSet {
+    let mut bits = [0; 8];
+    bits[fd as usize / 32] = 1u32 << (fd as usize % 32);
+    bits
+}
+
+/// Failure to open, resolve, connect, or transfer through `bsdsocket.library`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketError {
+    /// No compatible `bsdsocket.library` is installed or networking is down.
+    Unavailable,
+    /// Hostname is not UTF-8 or cannot be resolved to IPv4.
+    Resolve,
+    /// Socket allocation failed.
+    Open,
+    /// Socket descriptor exceeds Roadshow's selectable range.
+    TooManySockets,
+    /// No reserved source port could be bound.
+    Bind,
+    /// Nonblocking mode could not be enabled.
+    Configure,
+    /// Connect failed or server refused connection.
+    Connect,
+    /// Deadline expired before operation finished.
+    Timeout,
+    /// Send, receive, or socket readiness failed.
+    Transfer,
+}
+
+/// IPv4 link state reported by `bsdsocket.library`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ipv4Status {
+    /// Nonloopback IPv4 interface reports both UP and RUNNING.
+    Online,
+    /// Interface query worked, but no active nonloopback IPv4 link was found.
+    NoActiveLink,
+    /// Interface query failed; `gethostid()` reports nonloopback IPv4.
+    Configured,
+    /// Interface query failed and `gethostid()` reports no usable IPv4 address.
+    NoAddress,
+}
+
+/// Open `bsdsocket.library` for one AmigaDOS worker process.
+pub struct SocketLibrary<'d> {
+    library: Library,
+    _errno: Box<i32>,
+    dos: &'d Dos,
+    _local: PhantomData<*mut ()>,
+}
+
+impl<'d> SocketLibrary<'d> {
+    /// Open `bsdsocket.library` version 3 or newer.
+    pub fn open(dos: &'d Dos) -> Result<Self, SocketError> {
+        let library = Library::open(c"bsdsocket.library", 3).ok_or(SocketError::Unavailable)?;
+        let mut errno = Box::new(0);
+        // SAFETY: Roadshow retains this pointer until the library closes; Box keeps it stable.
+        unsafe { raw_set_errno_ptr(library.raw() as u32, &mut errno); }
+        Ok(Self { library, _errno: errno, dos, _local: PhantomData })
+    }
+
+    fn base(&self) -> u32 { self.library.raw() as u32 }
+
+    /// Check Amiga IPv4 interfaces without contacting a remote host.
+    ///
+    /// `Configured` means the stack has an address but could not report link
+    /// flags. Treat it as usable only with that limitation. This opens one
+    /// temporary datagram socket and closes it before returning.
+    pub fn ipv4_status(&self) -> Ipv4Status {
+        let base = self.base();
+        let fd = unsafe { raw_socket(base, SOCK_DGRAM) };
+        if fd >= 0 {
+            let mut entries = [IfReq { name: [0; 16], data: [0; 16] }; 8];
+            let mut config = IfConf { len: core::mem::size_of_val(&entries) as i32,
+                entries: entries.as_mut_ptr() };
+            let queried = unsafe { raw_ioctl(base, fd, SIOCGIFCONF, &mut config) } == 0
+                && config.len >= 0 && config.len as usize <= core::mem::size_of_val(&entries);
+            let mut online = false;
+            if queried {
+                for entry in &entries[..config.len as usize / core::mem::size_of::<IfReq>()] {
+                    let address = &entry.data[4..8];
+                    if entry.data[1] != AF_INET as u8 || address.iter().all(|&byte| byte == 0)
+                        || address[0] == 127 { continue; }
+                    let mut flags = IfReq { name: [0; 16], data: [0; 16] };
+                    flags.name[..15].copy_from_slice(&entry.name[..15]);
+                    if unsafe { raw_ioctl(base, fd, SIOCGIFFLAGS, &mut flags) } == 0
+                        && u16::from_be_bytes([flags.data[0], flags.data[1]]) & (IFF_UP | IFF_RUNNING)
+                            == (IFF_UP | IFF_RUNNING) {
+                        online = true;
+                        break;
+                    }
+                }
+            }
+            unsafe { raw_close(base, fd); }
+            if queried { return if online { Ipv4Status::Online } else { Ipv4Status::NoActiveLink }; }
+        }
+        let address = unsafe { raw_gethostid(base) };
+        if address != 0 && address >> 24 != 127 { Ipv4Status::Configured } else { Ipv4Status::NoAddress }
+    }
+
+    /// Return current AmigaDOS clock in 50 Hz ticks, useful for RPC IDs.
+    pub fn ticks(&self) -> u32 {
+        let mut stamp = t::DateStamp { ds_Days: 0, ds_Minute: 0, ds_Tick: 0 };
+        // SAFETY: `stamp` is writable and `dos` remains open for this guard.
+        unsafe { dos::DateStamp(self.dos.raw(), &mut stamp); }
+        (stamp.ds_Days as u32).wrapping_mul(86_400 * 50)
+            .wrapping_add((stamp.ds_Minute as u32).wrapping_mul(60 * 50))
+            .wrapping_add(stamp.ds_Tick as u32)
+    }
+
+    fn resolve(&self, host: &CStr) -> Result<[u8; 4], SocketError> {
+        let text = host.to_str().map_err(|_| SocketError::Resolve)?;
+        if let Ok(ip) = text.parse::<Ipv4Addr>() { return Ok(ip.octets()); }
+        let ptr = unsafe { raw_gethostbyname(self.base(), host.as_ptr()) };
+        if ptr.is_null() { return Err(SocketError::Resolve); }
+        // SAFETY: Roadshow owns the hostent until its next resolver call. Copy address now.
+        let entry = unsafe { &*ptr };
+        if entry.address_type != AF_INET as i32 || entry.address_length != 4 || entry.addresses.is_null() {
+            return Err(SocketError::Resolve);
+        }
+        let first = unsafe { *entry.addresses };
+        if first.is_null() { return Err(SocketError::Resolve); }
+        Ok(unsafe { core::ptr::read_unaligned(first.cast::<[u8; 4]>()) })
+    }
+
+    /// Open TCP connection to `host:port` with one deadline for connect and I/O.
+    ///
+    /// `reserved` tries source ports 1023 down to 512. `timeout_ticks` must be
+    /// positive and less than 2³¹; 400 ticks gives C Configgy's 8 seconds.
+    pub fn connect(&self, host: &CStr, port: u16, reserved: bool,
+        timeout_ticks: u32) -> Result<TcpStream<'_>, SocketError> {
+        if port == 0 || timeout_ticks == 0 || timeout_ticks >= 0x8000_0000 {
+            return Err(SocketError::Connect);
+        }
+        let address = self.resolve(host)?;
+        let deadline = self.ticks().wrapping_add(timeout_ticks);
+        let fd = unsafe { raw_socket(self.base(), SOCK_STREAM) };
+        if fd < 0 { return Err(SocketError::Open); }
+        let stream = TcpStream { socket: self, fd, deadline };
+        if fd >= FD_SETSIZE { return Err(SocketError::TooManySockets); }
+        if reserved {
+            let mut bound = false;
+            for source_port in (512..=1023).rev() {
+                let local = SockAddrIn::new(source_port, [0; 4]);
+                if unsafe { raw_bind(self.base(), fd, &local) } == 0 { bound = true; break; }
+                if unsafe { raw_errno(self.base()) } != EADDRINUSE { break; }
+            }
+            if !bound { return Err(SocketError::Bind); }
+        }
+        let mut nonblocking = 1u32;
+        if unsafe { raw_ioctl(self.base(), fd, FIONBIO, &mut nonblocking) } < 0 {
+            return Err(SocketError::Configure);
+        }
+        let peer = SockAddrIn::new(port, address);
+        if unsafe { raw_connect(self.base(), fd, &peer) } < 0 {
+            let error = unsafe { raw_errno(self.base()) };
+            if error != EINPROGRESS && error != EAGAIN { return Err(SocketError::Connect); }
+            stream.wait(true)?;
+            let mut result = 0i32;
+            let mut length = 4u32;
+            if unsafe { raw_getsockopt(self.base(), fd, SOL_SOCKET, SO_ERROR, &mut result, &mut length) } < 0
+                || length != 4 || result != 0 { return Err(SocketError::Connect); }
+        }
+        Ok(stream)
+    }
+}
+
+/// Connected TCP socket. Closing occurs on drop, including failed exchanges.
+pub struct TcpStream<'a> { socket: &'a SocketLibrary<'a>, fd: i32, deadline: u32 }
+
+impl TcpStream<'_> {
+    fn wait(&self, writing: bool) -> Result<(), SocketError> {
+        loop {
+            let remaining = self.deadline.wrapping_sub(self.socket.ticks()) as i32;
+            if remaining <= 0 { return Err(SocketError::Timeout); }
+            let mut fds = fd_set(self.fd);
+            let mut timeout = TimeVal { seconds: remaining / 50, microseconds: (remaining % 50) * 20_000 };
+            let (read, write) = if writing { (null_mut(), &mut fds as *mut _) }
+                else { (&mut fds as *mut _, null_mut()) };
+            let ready = unsafe { raw_waitselect(self.socket.base(), self.fd + 1, read, write, &mut timeout) };
+            if ready > 0 { return Ok(()); }
+            if ready == 0 { return Err(SocketError::Timeout); }
+            if unsafe { raw_errno(self.socket.base()) } != EINTR { return Err(SocketError::Transfer); }
+        }
+    }
+
+    /// Send all bytes before connection deadline.
+    pub fn write_all(&self, mut bytes: &[u8]) -> Result<(), SocketError> {
+        while !bytes.is_empty() {
+            self.wait(true)?;
+            let amount = unsafe { raw_send(self.socket.base(), self.fd, bytes) };
+            if amount < 0 && matches!(unsafe { raw_errno(self.socket.base()) }, EINTR | EAGAIN) { continue; }
+            if amount <= 0 || amount as usize > bytes.len() { return Err(SocketError::Transfer); }
+            bytes = &bytes[amount as usize..];
+        }
+        Ok(())
+    }
+
+    /// Receive exactly `bytes.len()` bytes before connection deadline.
+    pub fn read_exact(&self, mut bytes: &mut [u8]) -> Result<(), SocketError> {
+        while !bytes.is_empty() {
+            self.wait(false)?;
+            let amount = unsafe { raw_recv(self.socket.base(), self.fd, bytes) };
+            if amount < 0 && matches!(unsafe { raw_errno(self.socket.base()) }, EINTR | EAGAIN) { continue; }
+            if amount <= 0 || amount as usize > bytes.len() { return Err(SocketError::Transfer); }
+            bytes = &mut bytes[amount as usize..];
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TcpStream<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `fd` was opened by this same library and is closed once.
+        unsafe { raw_close(self.socket.base(), self.fd); }
+    }
+}
+
+// Roadshow NDK 3.2R4 SFD `bsdsocket_lib.sfd` defines offsets and registers.
+// Each call preserves A6, as generated NDK wrappers do.
+unsafe fn raw_socket(base: u32, kind: u32) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-30, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") AF_INET => result,
+        inlateout("d1") kind => _, inlateout("d2") 0u32 => _,
+        lateout("a0") _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_bind(base: u32, fd: i32, address: &SockAddrIn) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-36, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("a0") address as *const _ as u32 => _, inlateout("d1") 16u32 => _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_connect(base: u32, fd: i32, address: &SockAddrIn) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-54, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("a0") address as *const _ as u32 => _, inlateout("d1") 16u32 => _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_send(base: u32, fd: i32, bytes: &[u8]) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-66, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("a0") bytes.as_ptr() as u32 => _, inlateout("d1") bytes.len() as u32 => _,
+        inlateout("d2") 0u32 => _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_recv(base: u32, fd: i32, bytes: &mut [u8]) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-78, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("a0") bytes.as_mut_ptr() as u32 => _, inlateout("d1") bytes.len() as u32 => _,
+        inlateout("d2") 0u32 => _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_getsockopt(base: u32, fd: i32, level: u32, option: u32,
+    value: &mut i32, length: &mut u32) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-96, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("d1") level => _, inlateout("d2") option => _,
+        inlateout("a0") value as *mut _ as u32 => _, inlateout("a1") length as *mut _ as u32 => _); }
+    result as i32
+}
+
+unsafe fn raw_ioctl<T>(base: u32, fd: i32, request: u32, argument: &mut T) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-114, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("d1") request => _, inlateout("a0") argument as *mut _ as u32 => _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_gethostid(base: u32) -> u32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-288, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, lateout("d0") result, lateout("d1") _, lateout("a0") _, lateout("a1") _); }
+    result
+}
+
+unsafe fn raw_set_errno_ptr(base: u32, errno: &mut i32) {
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-168, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("a0") errno as *mut _ as u32 => _,
+        inlateout("d0") 4u32 => _, lateout("d1") _, lateout("a1") _); }
+}
+
+unsafe fn raw_close(base: u32, fd: i32) {
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-120, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => _, lateout("d1") _, lateout("a0") _, lateout("a1") _); }
+}
+
+unsafe fn raw_waitselect(base: u32, nfds: i32, read: *mut FdSet, write: *mut FdSet,
+    timeout: &mut TimeVal) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-126, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") nfds as u32 => result,
+        inlateout("a0") read as u32 => _, inlateout("a1") write as u32 => _,
+        in("a2") null::<u8>() as u32, in("a3") timeout as *mut _ as u32,
+        inlateout("d1") null::<u8>() as u32 => _); }
+    result as i32
+}
+
+unsafe fn raw_errno(base: u32) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-162, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, lateout("d0") result, lateout("d1") _, lateout("a0") _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_gethostbyname(base: u32, host: *const c_char) -> *const HostEnt {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-210, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, lateout("d0") result, inlateout("a0") host as u32 => _,
+        lateout("d1") _, lateout("a1") _); }
+    result as *const HostEnt
+}

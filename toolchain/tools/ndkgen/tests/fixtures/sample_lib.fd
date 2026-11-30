@@ -1,0 +1,5 @@
+##base _SampleBase
+##bias 30
+First(value)(d0)
+##bias 42
+Second(value)(d1)

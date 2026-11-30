@@ -1,0 +1,10 @@
+[package]
+name = "amiga-link"
+version = "0.1.0"
+edition = "2024"
+description = "rustc linker driver for AmigaOS hunk executables"
+
+[dependencies]
+rustc-demangle = "0.1.28"
+
+[workspace]

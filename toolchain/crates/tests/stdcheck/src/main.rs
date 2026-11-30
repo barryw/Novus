@@ -1,0 +1,1896 @@
+//! Exercises the AmigaOS `std` port on a real Kickstart.
+//! Expects the arguments: `one "two words"`.
+
+#![feature(allocator_api, asm_experimental_arch, core_io_internals, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+
+use amiga::prelude::Memory;
+use amiga::sys::{dos, exec, locale, timer, types as t};
+use amiga::{parse_decimal_u32, Dos, FormatError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN};
+use amiga_core::Library;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::backtrace::{Backtrace, BacktraceStatus};
+use std::fmt::Write as _;
+use std::future::Future;
+use std::io::{BufRead, ErrorKind, IoSlice, IoSliceMut, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::Path;
+use std::process;
+use std::random::{Rng, SystemRng};
+use std::simd::{Select, Simd, cmp::SimdPartialOrd};
+use std::sync::{mpsc, Arc, Barrier, Mutex};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{env, fs, thread};
+
+const RESULT_FILE: &str = "SYS:std-result.txt";
+const SPAWN_MARKER: &str = "SYS:std-spawn-detached.txt";
+const AMIGA_EPOCH_SECONDS: u64 = 252_460_800;
+
+type Check = Result<(), String>;
+
+macro_rules! ensure {
+    ($condition:expr) => {
+        if !$condition {
+            return Err(format!("line {}: {}", line!(), stringify!($condition)));
+        }
+    };
+}
+
+fn text<E: std::fmt::Display>(error: E) -> String {
+    format!("{error}")
+}
+
+fn arguments() -> Check {
+    let values: Vec<String> = env::args().collect();
+    ensure!(values.len() == 3);
+    ensure!(values[0].ends_with("stdcheck"));
+    ensure!(values[1] == "one" && values[2] == "two words");
+    Ok(())
+}
+
+fn collections_and_sync() -> Check {
+    let mut map = HashMap::new();
+    for value in 0..200u32 {
+        map.insert(value, value * value);
+    }
+    ensure!(map[&199] == 39_601);
+    ensure!(map.remove(&199) == Some(39_601) && !map.contains_key(&199));
+    map.entry(199).or_insert(39_601);
+    ensure!(map.len() == 200);
+    let mut drained = map.clone();
+    ensure!(drained.drain().count() == 200);
+    ensure!(drained.is_empty());
+    let ordered: BTreeMap<_, _> = map.iter().map(|(&key, &value)| (key, value)).collect();
+    ensure!(ordered.range(198..200).map(|(&key, _)| key).collect::<Vec<_>>() == [198, 199]);
+    let keys: BTreeSet<_> = ordered.keys().copied().collect();
+    ensure!(keys.len() == 200 && keys.first() == Some(&0) && keys.last() == Some(&199));
+    let hashed: HashSet<_> = keys.iter().copied().collect();
+    ensure!(hashed.len() == 200 && hashed.contains(&199));
+    let upper_keys: HashSet<_> = (100..300).collect();
+    ensure!(hashed.intersection(&upper_keys).count() == 100);
+    let mut mutable = ordered.clone();
+    let mut upper = mutable.split_off(&100);
+    ensure!(mutable.len() == 100 && upper.len() == 100);
+    mutable.append(&mut upper);
+    ensure!(mutable.len() == 200 && upper.is_empty());
+    mutable.retain(|key, _| key % 2 == 0);
+    ensure!(mutable.len() == 100 && mutable.range(198..).map(|(&key, _)| key).collect::<Vec<_>>() == [198]);
+    let mut queue: VecDeque<_> = (0..8).collect();
+    ensure!(queue.pop_front() == Some(0));
+    queue.push_back(8);
+    ensure!(queue.iter().copied().collect::<Vec<_>>() == (1..=8).collect::<Vec<_>>());
+    ensure!(queue.make_contiguous() == [1, 2, 3, 4, 5, 6, 7, 8]);
+    queue.rotate_left(3);
+    ensure!(queue.front() == Some(&4) && queue.back() == Some(&3));
+    queue.rotate_right(3);
+    ensure!(queue.drain(2..6).collect::<Vec<_>>() == [3, 4, 5, 6]);
+    ensure!(queue.into_iter().collect::<Vec<_>>() == [1, 2, 7, 8]);
+    let mut heap: BinaryHeap<_> = [3, 1, 4, 2].into();
+    ensure!((0..4).map(|_| heap.pop().unwrap()).collect::<Vec<_>>() == [4, 3, 2, 1]);
+    let sorted = ordered.values().copied().collect::<BinaryHeap<_>>().into_sorted_vec();
+    ensure!(sorted.len() == 200 && sorted.first() == Some(&0) && sorted.last() == Some(&39_601));
+    ensure!(sorted.windows(2).all(|values| values[0] <= values[1]));
+    ensure!(format!("{:.3}", std::f64::consts::PI) == "3.142");
+    let half = env::args().count() as f64 / 6.0;
+    ensure!(half == 0.5);
+    ensure!((half.sin() - 0.479_425_538_604_203).abs() < 1e-10);
+    ensure!((half.cos() - 0.877_582_561_890_373).abs() < 1e-10);
+    ensure!(((half * 2.0).exp() - std::f64::consts::E).abs() < 1e-10);
+    ensure!(((half * 4.0).ln() - std::f64::consts::LN_2).abs() < 1e-10);
+    ensure!(((half * 6.0).hypot(4.0) - 5.0).abs() < 1e-10);
+    ensure!(((half * 18.0).powf(half) - 3.0).abs() < 1e-10);
+    ensure!((half.tan() - 0.546_302_489_843_790_5).abs() < 1e-10);
+    ensure!((half.asin() - std::f64::consts::PI / 6.0).abs() < 1e-10);
+    ensure!((half.acos() - std::f64::consts::PI / 3.0).abs() < 1e-10);
+    ensure!(((half * 2.0).atan() - std::f64::consts::PI / 4.0).abs() < 1e-10);
+    ensure!(((half * 2.0).atan2(half * 2.0) - std::f64::consts::PI / 4.0).abs() < 1e-10);
+    ensure!((half.sinh() - 0.521_095_305_493_747_4).abs() < 1e-10);
+    ensure!((half.cosh() - 1.127_625_965_206_380_7).abs() < 1e-10);
+    ensure!((half.tanh() - 0.462_117_157_260_009_8).abs() < 1e-10);
+    ensure!((half.asinh() - 0.481_211_825_059_603_47).abs() < 1e-10);
+    ensure!(((half * 3.0).acosh() - 0.962_423_650_119_206_9).abs() < 1e-10);
+    ensure!((half.atanh() - 0.549_306_144_334_054_8).abs() < 1e-10);
+    ensure!((half.ln_1p() - 0.405_465_108_108_164_4).abs() < 1e-10);
+    ensure!((half.exp_m1() - 0.648_721_270_700_128_2).abs() < 1e-10);
+    let (sin, cos) = half.sin_cos();
+    ensure!((sin - 0.479_425_538_604_203).abs() < 1e-10);
+    ensure!((cos - 0.877_582_561_890_373).abs() < 1e-10);
+    let negative = -(half * 7.0);
+    ensure!(negative.ceil() == -3.0 && negative.floor() == -4.0);
+    ensure!(negative.trunc() == -3.0 && negative.round() == -4.0);
+    ensure!(negative.fract() == -half);
+    ensure!(negative.div_euclid(2.0) == -2.0 && negative.rem_euclid(2.0) == half);
+    ensure!((-0.0f64).is_sign_negative());
+    ensure!(f64::NAN.is_nan() && f64::INFINITY.is_infinite());
+    ensure!(((half * 6.0).exp2() - 8.0).abs() < 1e-10);
+    ensure!(((half * 16.0).log2() - 3.0).abs() < 1e-10);
+    ensure!(((half * 200.0).log10() - 2.0).abs() < 1e-10);
+    ensure!(((half * 18.0).sqrt() - 3.0).abs() < 1e-10);
+    ensure!(((half * 54.0).cbrt() - 3.0).abs() < 1e-10);
+    ensure!(((half * 6.0).mul_add(4.0, 5.0) - 17.0).abs() < 1e-10);
+    ensure!((half * 6.0).powi(3) == 27.0 && half.powi(-1) == 2.0);
+    ensure!((half * 5.0).round() == 3.0 && (half * -5.0).round() == -3.0);
+    ensure!((-half).ceil().to_bits() == (-0.0f64).to_bits());
+    ensure!((-half).trunc().to_bits() == (-0.0f64).to_bits());
+    let zero = half - half;
+    let infinity = half / zero;
+    ensure!(infinity.sin().is_nan() && (-half).sqrt().is_nan());
+    ensure!(zero.ln() == f64::NEG_INFINITY && zero.exp() == 1.0);
+    let x = half as f32;
+    for (name, actual, expected) in [
+        ("sin", x.sin(), half.sin()),
+        ("cos", x.cos(), half.cos()),
+        ("tan", x.tan(), half.tan()),
+        ("asin", x.asin(), half.asin()),
+        ("acos", x.acos(), half.acos()),
+        ("atan", x.atan(), half.atan()),
+        ("atan2", x.atan2(x), half.atan2(half)),
+        ("sinh", x.sinh(), half.sinh()),
+        ("cosh", x.cosh(), half.cosh()),
+        ("tanh", x.tanh(), half.tanh()),
+        ("asinh", x.asinh(), half.asinh()),
+        ("acosh", (x * 3.0).acosh(), (half * 3.0).acosh()),
+        ("atanh", x.atanh(), half.atanh()),
+        ("exp", x.exp(), half.exp()),
+        ("exp2", x.exp2(), half.exp2()),
+        ("exp_m1", x.exp_m1(), half.exp_m1()),
+        ("ln", x.ln(), half.ln()),
+        ("ln_1p", x.ln_1p(), half.ln_1p()),
+        ("log2", (x * 16.0).log2(), (half * 16.0).log2()),
+        ("log10", (x * 200.0).log10(), (half * 200.0).log10()),
+        ("sqrt", (x * 18.0).sqrt(), (half * 18.0).sqrt()),
+        ("cbrt", (x * 54.0).cbrt(), (half * 54.0).cbrt()),
+        ("hypot", (x * 6.0).hypot(4.0), (half * 6.0).hypot(4.0)),
+        ("powf", (x * 18.0).powf(x), (half * 18.0).powf(half)),
+        ("powi", (x * 6.0).powi(3), (half * 6.0).powi(3)),
+        ("mul_add", (x * 6.0).mul_add(4.0, 5.0), (half * 6.0).mul_add(4.0, 5.0)),
+        ("ceil", (x * -7.0).ceil(), (half * -7.0).ceil()),
+        ("floor", (x * -7.0).floor(), (half * -7.0).floor()),
+        ("trunc", (x * -7.0).trunc(), (half * -7.0).trunc()),
+        ("round", (x * -7.0).round(), (half * -7.0).round()),
+        ("fract", (x * -7.0).fract(), (half * -7.0).fract()),
+        ("div_euclid", (x * -7.0).div_euclid(2.0), (half * -7.0).div_euclid(2.0)),
+        ("rem_euclid", (x * -7.0).rem_euclid(2.0), (half * -7.0).rem_euclid(2.0)),
+    ] {
+        if !((f64::from(actual) - expected).abs() < 2e-5) {
+            return Err(format!("f32::{name}: {actual} vs {expected}"));
+        }
+    }
+    let (sin32, cos32) = x.sin_cos();
+    ensure!((f64::from(sin32) - half.sin()).abs() < 2e-5);
+    ensure!((f64::from(cos32) - half.cos()).abs() < 2e-5);
+    ensure!((-0.0f32).is_sign_negative() && f32::NAN.is_nan() && f32::INFINITY.is_infinite());
+    ensure!(x.powi(-1) == 2.0 && (x * 5.0).round() == 3.0 && (x * -5.0).round() == -3.0);
+    ensure!((-x).ceil().to_bits() == (-0.0f32).to_bits());
+    ensure!((-x).trunc().to_bits() == (-0.0f32).to_bits());
+    let zero32 = x - x;
+    let infinity32 = x / zero32;
+    ensure!(infinity32.sin().is_nan() && (-x).sqrt().is_nan());
+    ensure!(zero32.ln() == f32::NEG_INFINITY && zero32.exp() == 1.0);
+
+    let shared = Arc::new(Mutex::new(40));
+    let other = Arc::clone(&shared);
+    *other.lock().map_err(text)? += 2;
+    ensure!(Arc::strong_count(&shared) == 2);
+    ensure!(*shared.lock().map_err(text)? == 42);
+    Ok(())
+}
+
+fn btree_range_regression() -> Check {
+    let ordered: BTreeMap<_, _> = (0..200u32).map(|key| (key, key)).collect();
+    ensure!(ordered.range(198..200).map(|(&key, _)| key).collect::<Vec<_>>() == [198, 199]);
+    let unbounded = ordered.range(198..).map(|(&key, _)| key).collect::<Vec<_>>();
+    ensure!(unbounded == [198, 199]);
+    Ok(())
+}
+
+fn portable_simd_check() -> Check {
+    let base = env::args().count() as u32;
+    let values = Simd::from_array([base, base + 1, base + 2, base + 3]);
+    let sum = values + Simd::splat(base);
+    ensure!(sum.to_array() == [base * 2, base * 2 + 1, base * 2 + 2, base * 2 + 3]);
+    let greater = values.simd_gt(Simd::splat(base + 1));
+    ensure!(greater.to_array() == [false, false, true, true]);
+    ensure!(greater.select(values, Simd::splat(0)).to_array() == [0, 0, base + 2, base + 3]);
+    let floats = Simd::from_array([base as f32, 2.0, 3.0, 4.0]);
+    ensure!((floats * Simd::splat(0.5)).to_array() == [base as f32 * 0.5, 1.0, 1.5, 2.0]);
+    Ok(())
+}
+
+#[inline(never)]
+fn backtrace_capture() -> Backtrace {
+    Backtrace::force_capture()
+}
+
+fn backtrace_check() -> Check {
+    let trace = backtrace_capture();
+    ensure!(trace.status() == BacktraceStatus::Captured);
+    let rendered = format!("{trace}");
+    ensure!(rendered.contains(" hunk 0+$"));
+    println!("{rendered}");
+    let worker = thread::spawn(backtrace_capture).join().map_err(|_| "backtrace worker panicked")?;
+    ensure!(worker.status() == BacktraceStatus::Captured);
+    ensure!(format!("{worker:?}").contains(" hunk 0+$"));
+    Ok(())
+}
+
+fn environment() -> Check {
+    fn mark(stage: &str) {
+        println!("env: {stage}");
+    }
+    mark("set");
+    // SAFETY: this program has only one task.
+    unsafe { env::set_var("RUST_STD_TEST", "héllo") };
+    mark("read");
+    ensure!(env::var("RUST_STD_TEST").map_err(text)? == "héllo");
+    mark("enumerate");
+    ensure!(env::vars_os().any(|(name, value)| name == "RUST_STD_TEST" && value == "héllo"));
+    mark("remove");
+    // SAFETY: this program has only one task.
+    unsafe { env::remove_var("RUST_STD_TEST") };
+    mark("enumerate removed");
+    ensure!(env::var("RUST_STD_TEST").is_err());
+    ensure!(!env::vars_os().any(|(name, _)| name == "RUST_STD_TEST"));
+    // The same name check guards GetVar and older SetVar releases.
+    ensure!(env::var_os("RUST//BAD").is_none());
+    mark("paths");
+    let paths = ["SYS:C", "RAM:Tools", "T:héllo"];
+    let joined = env::join_paths(paths).map_err(text)?;
+    ensure!(joined == "SYS:C;RAM:Tools;T:héllo");
+    ensure!(env::split_paths(&joined).collect::<Vec<_>>() == paths.map(std::path::PathBuf::from));
+    ensure!(env::join_paths(["SYS:C;RAM:Tools"]).is_err());
+    let old_home = env::var_os("HOME");
+    unsafe { env::set_var("HOME", "SYS:") };
+    ensure!(env::home_dir() == Some(std::path::PathBuf::from("SYS:")));
+    if let Some(home) = old_home {
+        unsafe { env::set_var("HOME", home) };
+    } else {
+        unsafe { env::remove_var("HOME") };
+    }
+    mark("long value");
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    for length in [300, 70_000] {
+        let long = "x".repeat(length);
+        // Direct DOS mutation bypasses std's change cache and exercises GetVar.
+        let created = unsafe { dos::SetVar(dos.raw(), c"RUST_STD_LONG_NATIVE".as_ptr().cast(),
+            long.as_ptr().cast(), length as i32, 0x200) };
+        ensure!(created != 0);
+        let result = (|| -> Check {
+            ensure!(env::var("RUST_STD_LONG_NATIVE").map_err(text)? == long);
+            ensure!(env::vars_os().any(|(name, value)| name == "RUST_STD_LONG_NATIVE" && value == long.as_str()));
+            Ok(())
+        })();
+        let deleted = unsafe { dos::DeleteVar(dos.raw(), c"RUST_STD_LONG_NATIVE".as_ptr().cast(), 0x200) };
+        ensure!(deleted != 0);
+        result?;
+    }
+    mark("cross-thread set");
+    let barrier = Arc::new(Barrier::new(2));
+    let worker_barrier = Arc::clone(&barrier);
+    let worker = thread::spawn(move || {
+        worker_barrier.wait();
+        (env::var("RUST_STD_CROSS"), env::vars_os().any(|(name, value)| {
+            name == "RUST_STD_CROSS" && value == "shared"
+        }))
+    });
+    // SAFETY: worker waits at barrier before reading the environment.
+    unsafe { env::set_var("RUST_STD_CROSS", "shared") };
+    barrier.wait();
+    let (value, enumerated) = worker.join().map_err(|_| "thread panicked")?;
+    ensure!(value.map_err(text)? == "shared" && enumerated);
+    mark("cross-thread remove");
+    let barrier = Arc::new(Barrier::new(2));
+    let worker_barrier = Arc::clone(&barrier);
+    let worker = thread::spawn(move || {
+        worker_barrier.wait();
+        (env::var("rust_std_cross"), env::vars_os().any(|(name, _)| name == "RUST_STD_CROSS"))
+    });
+    // SAFETY: worker waits at barrier before reading the environment.
+    unsafe { env::remove_var("RUST_STD_CROSS") };
+    barrier.wait();
+    let (value, enumerated) = worker.join().map_err(|_| "thread panicked")?;
+    ensure!(value.is_err() && !enumerated);
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    let flags = t::LDF_ASSIGNS | t::LDF_VOLUMES | t::LDF_READ;
+    let t_present = unsafe {
+        let list = dos::LockDosList(dos.raw(), flags);
+        ensure!(!list.is_null());
+        let assign = dos::FindDosEntry(dos.raw(), list, c"T".as_ptr().cast(), t::LDF_ASSIGNS);
+        let volume = dos::FindDosEntry(dos.raw(), list, c"T".as_ptr().cast(), t::LDF_VOLUMES);
+        println!("env T assign={} volume={}", !assign.is_null(), !volume.is_null());
+        dos::UnLockDosList(dos.raw(), flags);
+        !assign.is_null() || !volume.is_null()
+    };
+    mark("temp dir");
+    let temporary = env::temp_dir();
+    println!("env temp dir: {}", temporary.display());
+    if !t_present {
+        ensure!(temporary == Path::new("RAM:"));
+    }
+    mark("temp dir metadata");
+    ensure!(temporary.is_dir());
+    mark("temp dir metadata done");
+    let probe = temporary.join(format!("novus-stdcheck-{}", process::id()));
+    mark("temp dir write");
+    fs::write(&probe, b"temporary data").map_err(text)?;
+    mark("temp dir read");
+    ensure!(fs::read(&probe).map_err(text)? == b"temporary data");
+    mark("temp dir remove");
+    fs::remove_file(&probe).map_err(text)?;
+    mark("done");
+    Ok(())
+}
+
+fn env_global_shadow() -> Check {
+    const GLOBAL_ONLY: u32 = 0x100;
+    const LOCAL_ONLY: u32 = 0x200;
+    let name = format!(
+        "NOVUS_STD_SHADOW_{}_{}",
+        process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_micros()
+    );
+    let native = std::ffi::CString::new(name.as_str()).map_err(text)?;
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    let created = unsafe {
+        dos::SetVar(dos.raw(), native.as_ptr().cast(), c"global".as_ptr().cast(), 6, GLOBAL_ONLY as i32)
+    };
+    if created == 0 {
+        return Err(format!("cannot create global variable: DOS error {}", unsafe { dos::IoErr(dos.raw()) }));
+    }
+    let result = std::panic::catch_unwind(|| -> Check {
+        ensure!(env::var(&name).map_err(|error| format!("initial global: {error}"))? == "global");
+        // SAFETY: this isolated check has no worker tasks.
+        unsafe { env::set_var(&name, "local") };
+        ensure!(env::var(&name).map_err(text)? == "local");
+        ensure!(env::vars_os().any(|(key, value)| key == name.as_str() && value == "local"));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let worker_name = name.clone();
+        let worker = thread::spawn(move || {
+            let before = env::var(&worker_name).ok();
+            let _ = ready_tx.send(before);
+            let _ = resume_rx.recv();
+            let after = env::var(&worker_name).ok();
+            let enumerated = env::vars_os().any(|(key, value)| key == worker_name.as_str() && value == "global");
+            (after, enumerated)
+        });
+        let worker_before = ready_rx.recv().map_err(text)?;
+        // SAFETY: the worker has completed its read and waits for resume.
+        let removed = std::panic::catch_unwind(|| unsafe { env::remove_var(&name) });
+        resume_tx.send(()).map_err(text)?;
+        let (worker_after, worker_enumerated) = worker.join().map_err(|_| "environment worker panicked")?;
+        ensure!(removed.is_ok());
+        ensure!(worker_before.as_deref() == Some("local"));
+        ensure!(worker_after.as_deref() == Some("global") && worker_enumerated);
+        ensure!(env::var(&name).map_err(|error| format!("after remove: {error}"))? == "global");
+        ensure!(env::vars_os().any(|(key, value)| key == name.as_str() && value == "global"));
+        Ok(())
+    }).unwrap_or_else(|_| Err("environment mutation panicked".into()));
+    unsafe { dos::DeleteVar(dos.raw(), native.as_ptr().cast(), LOCAL_ONLY) };
+    if unsafe { dos::DeleteVar(dos.raw(), native.as_ptr().cast(), GLOBAL_ONLY) } == 0 {
+        return Err(format!("cannot remove global variable: DOS error {}", unsafe { dos::IoErr(dos.raw()) }));
+    }
+    result
+}
+
+fn process_identity() -> Check {
+    let id = std::panic::catch_unwind(process::id).map_err(|_| "process::id panicked")?;
+    ensure!(id != 0);
+    ensure!(process::id() == id);
+    ensure!(thread::spawn(process::id).join().map_err(|_| "thread panicked")? == id);
+    Ok(())
+}
+
+fn child_command() -> Check {
+    let program = env::args().next().ok_or("missing executable path")?;
+    let _ = fs::remove_file("SYS:std-child-args.txt");
+    let status = process::Command::new(&program)
+        .arg("--novus-child")
+        .arg("two words")
+        .arg("quote\"mark")
+        .arg("star*")
+        .arg("dollar$")
+        .arg("")
+        .arg("semi;colon")
+        .arg("two  spaces")
+        .arg("héllo")
+        .arg("star*n")
+        .status()
+        .map_err(text)?;
+    if status.code() != Some(5) {
+        let args = fs::read_to_string("SYS:std-child-args.txt").unwrap_or_default();
+        return Err(format!("child status {status}, args {args}"));
+    }
+    let status = process::Command::new(&program)
+        .arg("--novus-child")
+        .args(["two words", "quote\"mark", "star*", "dollar$", "", "semi;colon", "two  spaces", "héllo", "star*n"])
+        .stdin(process::Stdio::null())
+        .stdout(process::Stdio::null())
+        .status()
+        .map_err(text)?;
+    ensure!(status.code() == Some(5));
+    ensure!(process::Command::new(&program).arg("bad\nline").status()
+        .is_err_and(|error| error.kind() == ErrorKind::InvalidInput
+            && error.to_string().contains("command argument contains a control character")));
+    let cwd = Path::new("SYS:std-child-dir");
+    fs::create_dir_all(cwd).map_err(text)?;
+    let status = process::Command::new(&program)
+        .arg("--novus-child-cwd")
+        .current_dir(cwd)
+        .status();
+    fs::remove_dir(cwd).map_err(text)?;
+    ensure!(status.map_err(text)?.code() == Some(6));
+    let stdout = "SYS:std-child-out.txt";
+    let stderr = "SYS:std-child-err.txt";
+    let status = process::Command::new(&program)
+        .arg("--novus-child-stdio")
+        .stdout(fs::File::create(stdout).map_err(text)?)
+        .stderr(fs::File::create(stderr).map_err(text)?)
+        .status()
+        .map_err(text)?;
+    ensure!(status.code() == Some(7));
+    let actual_stdout = fs::read(stdout).map_err(text)?;
+    let actual_stderr = fs::read(stderr).map_err(text)?;
+    if actual_stdout != b"stdout" || actual_stderr != b"stderr" {
+        return Err(format!("stdout {actual_stdout:?}, stderr {actual_stderr:?}"));
+    }
+    fs::remove_file(stdout).map_err(text)?;
+    fs::remove_file(stderr).map_err(text)?;
+    let stdin = "SYS:std-child-in.txt";
+    fs::write(stdin, b"stdin").map_err(text)?;
+    let status = process::Command::new(&program)
+        .arg("--novus-child-stdin")
+        .stdin(fs::File::open(stdin).map_err(text)?)
+        .stdout(process::Stdio::null())
+        .status()
+        .map_err(text)?;
+    fs::remove_file(stdin).map_err(text)?;
+    ensure!(status.code() == Some(8));
+    let before_env = env::var_os("NOVUS_CHILD_TEST");
+    let env_status = process::Command::new(&program).arg("--novus-child-env").arg("value")
+        .env("NOVUS_CHILD_TEST", "value").status().map_err(text)?;
+    ensure!(env_status.code() == Some(14) && env::var_os("NOVUS_CHILD_TEST") == before_env);
+    let env_status = process::Command::new(&program).arg("--novus-child-env").arg("last")
+        .env("novus_child_test", "first")
+        .env("NOVUS_CHILD_TEST", "last")
+        .status().map_err(text)?;
+    ensure!(env_status.code() == Some(14) && env::var_os("NOVUS_CHILD_TEST") == before_env);
+    let mut first_env = process::Command::new(&program).arg("--novus-child-env").arg("first")
+        .env("NOVUS_CHILD_TEST", "first").spawn().map_err(text)?;
+    let mut second_env = process::Command::new(&program).arg("--novus-child-env").arg("second")
+        .env("NOVUS_CHILD_TEST", "second").spawn().map_err(text)?;
+    ensure!(first_env.wait().map_err(text)?.code() == Some(14));
+    ensure!(second_env.wait().map_err(text)?.code() == Some(14));
+    ensure!(env::var_os("NOVUS_CHILD_TEST") == before_env);
+    let large = "L".repeat(70_000);
+    let large_status = process::Command::new(&program).arg("--novus-child-env-large")
+        .env("NOVUS_CHILD_TEST", &large).status().map_err(text)?;
+    ensure!(large_status.code() == Some(14) && env::var_os("NOVUS_CHILD_TEST") == before_env);
+    let remove_error = process::Command::new(&program).env_remove("NOVUS_CHILD_TEST").status()
+        .err().ok_or("child env removal unexpectedly succeeded")?;
+    ensure!(remove_error.kind() == ErrorKind::Unsupported && remove_error.to_string().contains("global ENV:"));
+    let clear_error = process::Command::new(&program).env_clear().status().err().ok_or("child env clear unexpectedly succeeded")?;
+    ensure!(clear_error.kind() == ErrorKind::Unsupported && clear_error.to_string().contains("global ENV:"));
+    for name in ["", "A=B", "A//B"] {
+        let error = process::Command::new(&program).env(name, "value").status()
+            .err().ok_or("invalid child variable name unexpectedly succeeded")?;
+        ensure!(error.kind() == ErrorKind::InvalidInput
+            && error.to_string().contains("invalid AmigaDOS variable name"));
+    }
+    Ok(())
+}
+
+fn child_command_missing() -> Check {
+    let valid = process::Command::new(env::current_exe().map_err(text)?)
+        .arg("--novus-child-exit-10")
+        .status()
+        .map_err(text)?;
+    ensure!(valid.code() == Some(10));
+    let missing = process::Command::new("SYS:novus-command-that-does-not-exist").status();
+    let after = process::Command::new(env::current_exe().map_err(text)?)
+        .arg("--novus-child-exit-10")
+        .status()
+        .map_err(text)?;
+    ensure!(after.code() == Some(10));
+    ensure!(missing.is_err_and(|error| error.kind() == ErrorKind::NotFound));
+    Ok(())
+}
+
+fn child_spawn() -> Check {
+    let program = env::current_exe().map_err(text)?;
+    let mut child = process::Command::new(&program)
+        .arg("--novus-child-exit")
+        .spawn()
+        .map_err(text)?;
+    ensure!(child.id() != 0);
+    ensure!(child.try_wait().map_err(text)?.is_none_or(|status| status.code() == Some(9)));
+    ensure!(child.wait().map_err(text)?.code() == Some(9));
+    ensure!(child.wait().map_err(text)?.code() == Some(9));
+    child.kill().map_err(text)?;
+    let mut slow = process::Command::new(&program)
+        .arg("--novus-child-sleep")
+        .spawn()
+        .map_err(text)?;
+    ensure!(slow.try_wait().map_err(text)?.is_none());
+    ensure!(slow.kill().is_err_and(|error| error.kind() == ErrorKind::Unsupported));
+    ensure!(slow.wait().map_err(text)?.code() == Some(9));
+    let mut concurrent = Vec::new();
+    for _ in 0..4 {
+        concurrent.push(process::Command::new(&program)
+            .arg("--novus-child-exit")
+            .spawn()
+            .map_err(text)?);
+    }
+    for child in concurrent.iter_mut().rev() {
+        ensure!(child.wait().map_err(text)?.code() == Some(9));
+    }
+    let mut args = process::Command::new(&program)
+        .arg("--novus-child")
+        .args(["two words", "quote\"mark", "star*", "dollar$"])
+        .stdout(process::Stdio::null())
+        .spawn()
+        .map_err(text)?;
+    ensure!(args.wait().map_err(text)?.code() == Some(5));
+    let stdout = "SYS:std-spawn-out.txt";
+    let stderr = "SYS:std-spawn-err.txt";
+    let status = process::Command::new(&program)
+        .arg("--novus-child-stdio")
+        .stdout(fs::File::create(stdout).map_err(text)?)
+        .stderr(fs::File::create(stderr).map_err(text)?)
+        .spawn()
+        .map_err(text)?
+        .wait()
+        .map_err(text)?;
+    ensure!(status.code() == Some(7));
+    ensure!(fs::read(stdout).map_err(text)? == b"stdout");
+    ensure!(fs::read(stderr).map_err(text)? == b"stderr");
+    fs::remove_file(stdout).map_err(text)?;
+    fs::remove_file(stderr).map_err(text)?;
+    let stdin = "SYS:std-spawn-in.txt";
+    fs::write(stdin, b"stdin").map_err(text)?;
+    let status = process::Command::new(&program)
+        .arg("--novus-child-stdin")
+        .stdin(fs::File::open(stdin).map_err(text)?)
+        .stdout(process::Stdio::null())
+        .spawn()
+        .map_err(text)?
+        .wait()
+        .map_err(text)?;
+    fs::remove_file(stdin).map_err(text)?;
+    ensure!(status.code() == Some(8));
+    let cwd = Path::new("SYS:std-child-dir");
+    fs::create_dir_all(cwd).map_err(text)?;
+    let status = process::Command::new(&program)
+        .arg("--novus-child-cwd")
+        .current_dir(cwd)
+        .spawn()
+        .map_err(text)?
+        .wait()
+        .map_err(text)?;
+    fs::remove_dir(cwd).map_err(text)?;
+    ensure!(status.code() == Some(6));
+    let cwd_program_dir = Path::new("RAM:std-child-program-dir");
+    fs::create_dir_all(cwd_program_dir).map_err(text)?;
+    let cwd_program = cwd_program_dir.join("stdcheck");
+    fs::copy(&program, &cwd_program).map_err(text)?;
+    let status = process::Command::new("stdcheck")
+        .arg("--novus-child-exit")
+        .current_dir(cwd_program_dir)
+        .spawn()
+        .map_err(text)?
+        .wait()
+        .map_err(text)?;
+    fs::remove_file(cwd_program).map_err(text)?;
+    fs::remove_dir(cwd_program_dir).map_err(text)?;
+    ensure!(status.code() == Some(9));
+    let status = process::Command::new(&program)
+        .arg("--novus-child-exe")
+        .arg(&program)
+        .spawn()
+        .map_err(text)?
+        .wait()
+        .map_err(text)?;
+    ensure!(status.code() == Some(11));
+    let missing = process::Command::new("SYS:novus-command-that-does-not-exist").spawn();
+    ensure!(missing.is_err_and(|error| error.kind() == ErrorKind::NotFound));
+    ensure!(process::Command::new("NOVUS_NO_VOLUME:missing").spawn().is_err());
+    Ok(())
+}
+
+fn child_path_search() -> Check {
+    let status = process::Command::new("std-path-child")
+        .arg("--novus-child-path")
+        .status()
+        .map_err(text)?;
+    ensure!(status.code() == Some(9));
+    let missing = process::Command::new("novus-command-that-does-not-exist").status();
+    ensure!(missing.is_err_and(|error| error.kind() == ErrorKind::NotFound));
+    let worker = thread::spawn(|| {
+        process::Command::new("std-path-child")
+            .arg("--novus-child-path")
+            .status()
+            .map(|status| status.code())
+    });
+    ensure!(worker.join().is_ok_and(|result| result.is_ok_and(|code| code == Some(9))));
+    if fs::metadata("C:Version").is_ok() {
+        let status = process::Command::new("Version")
+            .stdout(process::Stdio::null())
+            .status()
+            .map_err(text)?;
+        ensure!(status.code() == Some(0));
+        let with_env = process::Command::new("Version")
+            .env("NOVUS_NATIVE_CHILD_TEST", "value")
+            .stdout(process::Stdio::null())
+            .status()
+            .map_err(text)?;
+        ensure!(with_env.code() == Some(0));
+        println!("path: C: fallback");
+    } else {
+        println!("path: C:Version unavailable");
+    }
+    Ok(())
+}
+
+fn child_resident() -> Check {
+    ensure!(!Path::new("novus-resident").exists());
+    let status = process::Command::new("novus-resident").status().map_err(text)?;
+    ensure!(status.code() == Some(9));
+    let with_env = process::Command::new("novus-resident")
+        .env("NOVUS_RESIDENT_CHILD_TEST", "value")
+        .status()
+        .map_err(text)?;
+    ensure!(with_env.code() == Some(9));
+    let internal = process::Command::new("Why")
+        .stdout(process::Stdio::null())
+        .status()
+        .map_err(text)?;
+    println!("resident: Why returned {internal}");
+    Ok(())
+}
+
+fn child_output() -> Check {
+    let temporary = env::temp_dir();
+    let prefix = format!("novus-output-{:08x}-", process::id());
+    let capture_dirs = || -> Result<usize, String> {
+        Ok(fs::read_dir(&temporary).map_err(text)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .count())
+    };
+    let before = capture_dirs()?;
+    let program = env::current_exe().map_err(text)?;
+    let mut command = process::Command::new(&program);
+    command.arg("--novus-child-stdio");
+    for _ in 0..2 {
+        let output = command.output().map_err(text)?;
+        ensure!(output.status.code() == Some(7));
+        ensure!(output.stdout == b"stdout" && output.stderr == b"stderr");
+    }
+    let output = process::Command::new(&program)
+        .arg("--novus-child-stdio")
+        .env("NOVUS_CHILD_TEST", "value")
+        .output()
+        .map_err(text)?;
+    ensure!(output.status.code() == Some(7) && output.stdout == b"stdout" && output.stderr == b"stderr");
+    let output = process::Command::new(&program)
+        .arg("--novus-child-stdio")
+        .stdout(process::Stdio::null())
+        .output()
+        .map_err(text)?;
+    ensure!(output.status.code() == Some(7));
+    ensure!(output.stdout.is_empty() && output.stderr == b"stderr");
+    let output = process::Command::new(&program)
+        .arg("--novus-child-stdin-eof")
+        .stdin(process::Stdio::piped())
+        .output()
+        .map_err(text)?;
+    ensure!(output.status.code() == Some(12));
+    ensure!(output.stdout.is_empty() && output.stderr.is_empty());
+    let output = process::Command::new(&program)
+        .arg("--novus-child-stdin-eof")
+        .env("NOVUS_CHILD_TEST", "value")
+        .stdin(process::Stdio::piped())
+        .output()
+        .map_err(text)?;
+    ensure!(output.status.code() == Some(12) && output.stdout.is_empty() && output.stderr.is_empty());
+    let output = process::Command::new(&program)
+        .arg("--novus-child-output-large")
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .output()
+        .map_err(text)?;
+    ensure!(output.status.code() == Some(13));
+    ensure!(output.stdout.len() == 70_000 && output.stdout.iter().all(|byte| *byte == b'O'));
+    ensure!(output.stderr.len() == 40_000 && output.stderr.iter().all(|byte| *byte == b'E'));
+    let missing = process::Command::new("SYS:novus-output-program-does-not-exist").output();
+    ensure!(missing.is_err_and(|error| error.kind() == ErrorKind::NotFound));
+    ensure!(capture_dirs()? == before);
+    Ok(())
+}
+
+fn pipe_handler_probe() -> Result<bool, String> {
+    let path = format!("PIPE:novus-{:08x}", process::id());
+    let (sender, receiver) = mpsc::channel();
+    let (opened_sender, opened_receiver) = mpsc::channel();
+    let reader = thread::spawn({
+        let path = path.clone();
+        move || -> Check {
+            let mut stream = fs::OpenOptions::new().read(true).open(&path).map_err(|e| format!("reader open: {e}"))?;
+            opened_sender.send(()).map_err(text)?;
+            let mut first = [0];
+            stream.read_exact(&mut first).map_err(|e| format!("reader first read: {e}"))?;
+            sender.send(vec![first[0]]).map_err(text)?;
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).map_err(|e| format!("reader read: {e}"))?;
+            sender.send(bytes).map_err(text)?;
+            Ok(())
+        }
+    });
+    let reader_opened_first = opened_receiver.recv_timeout(Duration::from_secs(1)).is_ok();
+    let mut writer = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&path).map_err(|e| format!("writer open: {e}"))?;
+    writer.write_all(b"o").map_err(|e| format!("writer write: {e}"))?;
+    writer.flush().map_err(|e| format!("writer flush: {e}"))?;
+    let first = receiver.recv_timeout(Duration::from_secs(5)).map_err(text)?;
+    ensure!(first == b"o");
+    drop(writer);
+    let bytes = receiver.recv_timeout(Duration::from_secs(5)).map_err(text)?;
+    ensure!(bytes.is_empty());
+    reader.join().map_err(|_| "pipe reader panicked")??;
+    Ok(reader_opened_first)
+}
+
+fn pipe_std_check() -> Check {
+    let (mut reader, mut writer) = std::io::pipe().map_err(text)?;
+    let reader_copy = reader.try_clone().map_err(text)?;
+    drop(reader_copy);
+    let mut writer_copy = writer.try_clone().map_err(text)?;
+    let (sender, receiver) = mpsc::channel();
+    let task = thread::spawn(move || -> Check {
+        let mut byte = [0];
+        reader.read_exact(&mut byte).map_err(text)?;
+        sender.send(vec![byte[0]]).map_err(text)?;
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).map_err(text)?;
+        sender.send(rest).map_err(text)?;
+        Ok(())
+    });
+    writer.write_all(b"a").map_err(text)?;
+    ensure!(receiver.recv_timeout(Duration::from_secs(5)).map_err(text)? == b"a");
+    drop(writer);
+    ensure!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
+    writer_copy.write_all(b"bc").map_err(text)?;
+    drop(writer_copy);
+    ensure!(receiver.recv_timeout(Duration::from_secs(5)).map_err(text)? == b"bc");
+    task.join().map_err(|_| "pipe reader panicked")??;
+
+    let (mut reader, mut writer) = std::io::pipe().map_err(text)?;
+    let task = thread::spawn(move || -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map_err(text)?;
+        Ok(bytes)
+    });
+    writer.write_all(&vec![b'P'; 70_000]).map_err(text)?;
+    drop(writer);
+    let bytes = task.join().map_err(|_| "large pipe reader panicked")??;
+    ensure!(bytes.len() == 70_000 && bytes.iter().all(|byte| *byte == b'P'));
+
+    let (mut child_reader, child_writer) = std::io::pipe().map_err(text)?;
+    let mut command = process::Command::new(env::current_exe().map_err(text)?);
+    command.arg("--novus-child-stdio").stdout(child_writer).stderr(process::Stdio::null());
+    let mut child = command.spawn().map_err(text)?;
+    drop(command);
+    ensure!(child.wait().map_err(text)?.code() == Some(7));
+    drop(child);
+    let mut output = Vec::new();
+    child_reader.read_to_end(&mut output).map_err(text)?;
+    ensure!(output == b"stdout");
+
+    let (child_input, mut parent_writer) = std::io::pipe().map_err(text)?;
+    let mut command = process::Command::new(env::current_exe().map_err(text)?);
+    command.arg("--novus-child-stdin").stdin(child_input).stdout(process::Stdio::null());
+    let mut child = command.spawn().map_err(text)?;
+    drop(command);
+    parent_writer.write_all(b"stdin").map_err(text)?;
+    drop(parent_writer);
+    ensure!(child.wait().map_err(text)?.code() == Some(8));
+
+    let output = process::Command::new(env::current_exe().map_err(text)?)
+        .arg("--novus-child-output-large")
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .map_err(text)?
+        .wait_with_output()
+        .map_err(text)?;
+    ensure!(output.status.code() == Some(13));
+    ensure!(output.stdout.len() == 70_000 && output.stdout.iter().all(|byte| *byte == b'O'));
+    ensure!(output.stderr.len() == 40_000 && output.stderr.iter().all(|byte| *byte == b'E'));
+
+    let mut child = process::Command::new(env::current_exe().map_err(text)?)
+        .arg("--novus-child-stdin")
+        .stdin(process::Stdio::piped())
+        .stdout(process::Stdio::null())
+        .spawn()
+        .map_err(text)?;
+    child.stdin.take().ok_or("missing piped child stdin")?.write_all(b"stdin").map_err(text)?;
+    ensure!(child.wait().map_err(text)?.code() == Some(8));
+
+    Ok(())
+}
+
+fn spawn_detached() -> Check {
+    let _ = fs::remove_file(SPAWN_MARKER);
+    let child = process::Command::new(env::current_exe().map_err(text)?)
+        .arg("--novus-child-detached")
+        .spawn()
+        .map_err(text)?;
+    drop(child);
+    Ok(())
+}
+
+// NP_ExitCode receives d0=return code and d1=NP_ExitData, unlike Rust's stack ABI.
+std::arch::global_asm!(
+    ".globl novus_np_exit_probe\nnovus_np_exit_probe:\nmove.l %d1,-(%sp)\nmove.l %d0,-(%sp)\njsr novus_np_exit_probe_done\nadda.l #8,%sp\nrts"
+);
+
+unsafe extern "C" {
+    fn novus_np_exit_probe();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn novus_np_exit_probe_done(code: i32, data: *const AtomicI32) -> i32 {
+    // Keep the parent from unloading this callback until DOS removes the child.
+    unsafe { exec::Forbid(amiga::sys::exec_base()) };
+    // SAFETY: the parent keeps this allocation alive until the child exits.
+    unsafe { (*data).store(code, Ordering::Release) };
+    code
+}
+
+extern "C" fn np_exit_probe_child() -> i32 {
+    9
+}
+
+fn np_exit_probe() -> Check {
+    let dos = Dos::startup().ok_or("dos.library unavailable")?;
+    let result = Box::new(AtomicI32::new(-1));
+    let tags = [
+        t::TagItem { ti_Tag: t::NP_Entry, ti_Data: np_exit_probe_child as *const () as u32 },
+        t::TagItem { ti_Tag: t::NP_ExitCode, ti_Data: novus_np_exit_probe as *const () as u32 },
+        t::TagItem { ti_Tag: t::NP_ExitData, ti_Data: (&*result as *const AtomicI32) as u32 },
+        t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+    ];
+    let child = unsafe { dos::CreateNewProcTagList(dos.raw(), tags.as_ptr()) };
+    if child.is_null() {
+        return Err(format!("CreateNewProc failed: {}", unsafe { dos::IoErr(dos.raw()) }));
+    }
+    // The callback runs as child exits; keep its code and data loaded until then.
+    while result.load(Ordering::Acquire) == -1 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    ensure!(result.load(Ordering::Acquire) == 9);
+    Ok(())
+}
+
+fn np_seg_probe() -> Check {
+    let dos = Dos::startup().ok_or("dos.library unavailable")?;
+    let program = env::current_exe().map_err(text)?;
+    let program = std::ffi::CString::new(program.to_string_lossy().as_bytes()).map_err(text)?;
+    let args = c"--novus-child-exit\n";
+    let segment = unsafe { dos::LoadSeg(dos.raw(), program.as_ptr().cast()) };
+    if segment == 0 {
+        return Err(format!("LoadSeg failed: {}", unsafe { dos::IoErr(dos.raw()) }));
+    }
+    let result = Box::new(AtomicI32::new(-1));
+    let tags = [
+        t::TagItem { ti_Tag: t::NP_Seglist, ti_Data: segment as u32 },
+        t::TagItem { ti_Tag: t::NP_FreeSeglist, ti_Data: 1 },
+        t::TagItem { ti_Tag: t::NP_Cli, ti_Data: 1 },
+        t::TagItem { ti_Tag: t::NP_StackSize, ti_Data: 65_536 },
+        t::TagItem { ti_Tag: t::NP_Arguments, ti_Data: args.as_ptr() as u32 },
+        t::TagItem { ti_Tag: t::NP_ExitCode, ti_Data: novus_np_exit_probe as *const () as u32 },
+        t::TagItem { ti_Tag: t::NP_ExitData, ti_Data: (&*result as *const AtomicI32) as u32 },
+        t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+    ];
+    let child = unsafe { dos::CreateNewProcTagList(dos.raw(), tags.as_ptr()) };
+    if child.is_null() {
+        unsafe { dos::UnLoadSeg(dos.raw(), segment) };
+        return Err(format!("CreateNewProc failed: {}", unsafe { dos::IoErr(dos.raw()) }));
+    }
+    while result.load(Ordering::Acquire) == -1 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    ensure!(result.load(Ordering::Acquire) == 9);
+    Ok(())
+}
+
+fn instant_clock_correction() -> Check {
+    let base = amiga::sys::exec_base();
+    let port = unsafe { exec::CreateMsgPort(base) };
+    if port.is_null() {
+        return Err("timer reply port unavailable".into());
+    }
+    let request = unsafe { exec::CreateIORequest(base, port, std::mem::size_of::<t::TimeRequest>() as u32) }
+        .cast::<t::TimeRequest>();
+    if request.is_null() {
+        unsafe { exec::DeleteMsgPort(base, port) };
+        return Err("timer request unavailable".into());
+    }
+    let opened = unsafe { exec::OpenDevice(base, timer::NAME.as_ptr().cast(), t::UNIT_MICROHZ, request.cast(), 0) };
+    if opened != 0 {
+        unsafe {
+            exec::DeleteIORequest(base, request.cast());
+            exec::DeleteMsgPort(base, port);
+        }
+        return Err(format!("timer.device open error {opened}"));
+    }
+
+    let result = (|| -> Check {
+        unsafe { (*request).tr_node.io_Command = t::TR_GETSYSTIME as u16 };
+        ensure!(unsafe { exec::DoIO(base, request.cast()) } == 0);
+        let saved = unsafe { (*request).tr_time };
+        let forward = saved.tv_secs.checked_add(3_600).ok_or("clock range exceeded")?;
+        let timer_base = unsafe { (*request).tr_node.io_Device };
+        let mut eclock_before = t::EClockVal { ev_hi: 0, ev_lo: 0 };
+        let frequency = unsafe { timer::ReadEClock(timer_base, &mut eclock_before) };
+        ensure!(frequency > 0);
+        let before = Instant::now();
+        unsafe {
+            (*request).tr_time.tv_secs = forward;
+            (*request).tr_node.io_Command = t::TR_SETSYSTIME as u16;
+        }
+        let set = unsafe { exec::DoIO(base, request.cast()) };
+        let test = (|| -> Check {
+            ensure!(set == 0);
+            unsafe { (*request).tr_node.io_Command = t::TR_GETSYSTIME as u16 };
+            ensure!(unsafe { exec::DoIO(base, request.cast()) } == 0);
+            ensure!(unsafe { (*request).tr_time.tv_secs } >= forward);
+            let mut eclock_after = t::EClockVal { ev_hi: 0, ev_lo: 0 };
+            ensure!(unsafe { timer::ReadEClock(timer_base, &mut eclock_after) } == frequency);
+            let start_ticks = (u64::from(eclock_before.ev_hi) << 32) | u64::from(eclock_before.ev_lo);
+            let end_ticks = (u64::from(eclock_after.ev_hi) << 32) | u64::from(eclock_after.ev_lo);
+            let elapsed_ticks = end_ticks.wrapping_sub(start_ticks);
+            println!("eclock frequency={frequency} elapsed_ticks={elapsed_ticks}");
+            ensure!(elapsed_ticks < u64::from(frequency) * 5);
+            ensure!(Instant::now().duration_since(before) < Duration::from_secs(5));
+            Ok(())
+        })();
+        unsafe {
+            (*request).tr_time = saved;
+            (*request).tr_node.io_Command = t::TR_SETSYSTIME as u16;
+        }
+        let restore = unsafe { exec::DoIO(base, request.cast()) };
+        ensure!(restore == 0);
+        test
+    })();
+
+    unsafe {
+        exec::CloseDevice(base, request.cast());
+        exec::DeleteIORequest(base, request.cast());
+        exec::DeleteMsgPort(base, port);
+    }
+    result
+}
+
+fn network() -> Result<&'static str, String> {
+    println!("network: opening stack");
+    if Library::open(c"bsdsocket.library", 3).is_none() {
+        ensure!(std::net::hostname().err().map(|e| e.kind()) == Some(ErrorKind::Unsupported));
+        ensure!(TcpListener::bind("127.0.0.1:0").err().map(|e| e.kind()) == Some(ErrorKind::Unsupported));
+        ensure!(UdpSocket::bind("127.0.0.1:0").err().map(|e| e.kind()) == Some(ErrorKind::Unsupported));
+        return Ok("absent");
+    }
+
+    println!("network: hostname");
+    ensure!(!std::net::hostname().map_err(|e| format!("hostname: {e}"))?.as_encoded_bytes().is_empty());
+    println!("network: resolving localhost");
+    ensure!(("localhost", 80).to_socket_addrs().map_err(|e| format!("DNS: {e}"))?.any(|addr| addr.ip().is_loopback()));
+    println!("network: binding TCP");
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("TCP bind: {e}"))?;
+    let address = listener.local_addr().map_err(|e| format!("TCP local addr: {e}"))?;
+    listener.set_nonblocking(true).map_err(text)?;
+    ensure!(listener.accept().err().map(|e| e.kind()) == Some(ErrorKind::WouldBlock));
+    listener.set_nonblocking(false).map_err(text)?;
+    println!("network: connecting TCP");
+    let client_stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(|e| format!("TCP connect: {e}"))?;
+    ensure!(client_stream.peer_addr().map_err(text)? == address);
+    client_stream.set_nodelay(true).map_err(text)?;
+    ensure!(client_stream.nodelay().map_err(text)?);
+    match client_stream.set_linger(Some(Duration::from_secs(1))) {
+        Ok(()) => {
+            ensure!(client_stream.linger().map_err(text)? == Some(Duration::from_secs(1)));
+            client_stream.set_linger(None).map_err(text)?;
+            ensure!(client_stream.linger().map_err(text)?.is_none());
+        }
+        Err(error) if error.kind() == ErrorKind::Unsupported => {}
+        Err(error) => return Err(format!("linger: {error}")),
+    }
+    println!("network: accepting TCP");
+    let (mut stream, _) = listener.accept().map_err(|e| format!("TCP accept: {e}"))?;
+    ensure!(stream.local_addr().map_err(text)? == address);
+    let client = thread::spawn(move || -> Check {
+        let mut stream = client_stream;
+        stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(text)?;
+        ensure!(stream.write_vectored(&[IoSlice::new(&[]), IoSlice::new(b"ping")]).map_err(text)? == 4);
+        let mut reply = [0; 4];
+        stream.read_exact(&mut reply).map_err(text)?;
+        ensure!(reply == *b"pong");
+        stream.write_all(b"more").map_err(text)?;
+        Ok(())
+    });
+    stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(text)?;
+    let mut request = [0; 4];
+    let peeked = stream.peek(&mut request).map_err(text)?;
+    ensure!(peeked > 0 && &request[..peeked] == &b"ping"[..peeked]);
+    stream.read_exact(&mut request).map_err(text)?;
+    ensure!(request == *b"ping");
+    stream.write_all(b"pong").map_err(text)?;
+    let mut more = [0; 4];
+    let mut empty = [];
+    let read = stream.read_vectored(&mut [IoSliceMut::new(&mut empty), IoSliceMut::new(&mut more)]).map_err(text)?;
+    ensure!(read > 0);
+    stream.read_exact(&mut more[read..]).map_err(text)?;
+    ensure!(more == *b"more");
+    client.join().map_err(|_| "network worker panicked")??;
+
+    let second = TcpStream::connect(address).map_err(|e| format!("TCP blocking connect: {e}"))?;
+    let (accepted, _) = listener.accept().map_err(text)?;
+    ensure!(second.peer_addr().map_err(text)? == address);
+    second.shutdown(std::net::Shutdown::Write).map_err(text)?;
+    let write_error = (&second).write(b"after shutdown").err().ok_or("write succeeded after shutdown")?;
+    if write_error.kind() != ErrorKind::BrokenPipe {
+        return Err(format!("write after shutdown: {write_error} ({:?})", write_error.kind()));
+    }
+    drop(second);
+    drop(accepted);
+
+    println!("network: UDP");
+    let receiver = UdpSocket::bind("127.0.0.1:0").map_err(text)?;
+    receiver.set_read_timeout(Some(Duration::from_secs(3))).map_err(text)?;
+    ensure!(receiver.read_timeout().map_err(text)? == Some(Duration::from_secs(3)));
+    let sender = UdpSocket::bind("127.0.0.1:0").map_err(text)?;
+    sender.set_broadcast(true).map_err(text)?;
+    ensure!(sender.broadcast().map_err(text)?);
+    sender.send_to(b"udp", receiver.local_addr().map_err(text)?).map_err(text)?;
+    let mut packet = [0; 16];
+    let (peeked, _) = receiver.peek_from(&mut packet).map_err(text)?;
+    ensure!(peeked == 3 && &packet[..peeked] == b"udp");
+    let (length, from) = receiver.recv_from(&mut packet).map_err(text)?;
+    ensure!(length == 3 && &packet[..length] == b"udp" && from == sender.local_addr().map_err(text)?);
+    receiver.set_nonblocking(true).map_err(text)?;
+    ensure!(receiver.recv_from(&mut packet).err().map(|e| e.kind()) == Some(ErrorKind::WouldBlock));
+    receiver.set_nonblocking(false).map_err(text)?;
+    sender.connect(receiver.local_addr().map_err(text)?).map_err(text)?;
+    ensure!(sender.peer_addr().map_err(text)? == receiver.local_addr().map_err(text)?);
+    ensure!(sender.send(b"connected").map_err(text)? == 9);
+    let (length, from) = receiver.recv_from(&mut packet).map_err(text)?;
+    ensure!(length == 9 && &packet[..length] == b"connected" && from == sender.local_addr().map_err(text)?);
+    receiver.send_to(b"reply", sender.local_addr().map_err(text)?).map_err(text)?;
+    ensure!(sender.recv(&mut packet).map_err(text)? == 5 && &packet[..5] == b"reply");
+    Ok("present")
+}
+
+fn network_peer(destination: &str) -> Check {
+    let host: std::net::Ipv4Addr = destination.parse().map_err(text)?;
+    let timeout = Duration::from_secs(10);
+    let mut tcp = TcpStream::connect_timeout(&SocketAddr::new(host.into(), 22), timeout)
+        .map_err(|error| format!("SSH TCP connect: {error}"))?;
+    tcp.set_read_timeout(Some(timeout)).map_err(text)?;
+    let mut banner = [0; 7];
+    tcp.read_exact(&mut banner).map_err(|error| format!("SSH TCP read: {error}"))?;
+    ensure!(banner == *b"SSH-2.0");
+
+    let udp_peer = SocketAddr::new(host.into(), 53);
+    let udp = UdpSocket::bind("0.0.0.0:0").map_err(text)?;
+    udp.set_read_timeout(Some(timeout)).map_err(text)?;
+    // DNS A query for example.com, transaction ID 0x4e56.
+    let query = b"\x4e\x56\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
+    udp.send_to(query, udp_peer).map_err(|error| format!("DNS UDP send: {error}"))?;
+    let mut packet = [0; 512];
+    let (size, sender) = udp.recv_from(&mut packet).map_err(|error| format!("DNS UDP receive: {error}"))?;
+    ensure!(sender == udp_peer && size >= 12 && packet[0..2] == query[0..2]);
+    ensure!(packet[2] & 0x80 != 0 && packet[3] & 0x0f == 0);
+    Ok(())
+}
+
+fn filesystem() -> Check {
+    println!("fs: terminal");
+    ensure!(!fs::File::open("NIL:").map_err(text)?.is_terminal());
+    ensure!(std::io::stdin().is_terminal() == std::io::stdin().lock().is_terminal());
+    ensure!(std::io::stdout().is_terminal() == std::io::stdout().lock().is_terminal());
+    ensure!(std::io::stderr().is_terminal() == std::io::stderr().lock().is_terminal());
+    match std::io::pipe() {
+        Ok((reader, writer)) => { drop(writer); drop(reader); }
+        Err(error) => ensure!(error.kind() == ErrorKind::NotFound),
+    }
+    for (code, kind) in [
+        (105, ErrorKind::ResourceBusy),
+        (114, ErrorKind::InvalidInput),
+        (115, ErrorKind::InvalidInput),
+        (116, ErrorKind::InvalidInput),
+        (117, ErrorKind::InvalidInput),
+        (118, ErrorKind::InvalidInput),
+        (119, ErrorKind::InvalidInput),
+        (120, ErrorKind::InvalidInput),
+        (122, ErrorKind::InvalidData),
+        (201, ErrorKind::NotFound),
+        (206, ErrorKind::InvalidFilename),
+        (211, ErrorKind::InvalidInput),
+        (213, ErrorKind::InvalidData),
+        (217, ErrorKind::FilesystemLoop),
+        (220, ErrorKind::InvalidInput),
+        (225, ErrorKind::InvalidData),
+        (235, ErrorKind::InvalidData),
+        (240, ErrorKind::InvalidInput),
+        (243, ErrorKind::InvalidInput),
+        (304, ErrorKind::Interrupted),
+        (305, ErrorKind::PermissionDenied),
+    ] {
+        ensure!(std::io::Error::from_raw_os_error(code).kind() == kind);
+    }
+    ensure!(std::io::Error::from_raw_os_error(304).is_interrupted());
+    ensure!(!std::io::Error::from_raw_os_error(305).is_interrupted());
+    let root = Path::new("SYS:").join("stdtest");
+    let file = root.join("data.txt");
+    let _ = fs::remove_dir_all(&root);
+
+    println!("fs: create");
+    fs::create_dir_all(root.join("nested/deep")).map_err(text)?;
+    println!("fs: write");
+    fs::write(&file, b"hello").map_err(text)?;
+    ensure!(fs::read(&file).map_err(text)? == b"hello");
+
+    let buffered = root.join("buffered.txt");
+    let mut writer = std::io::BufWriter::with_capacity(3, fs::File::create(&buffered).map_err(text)?);
+    writer.write_all(b"alpha\nbeta\n").map_err(text)?;
+    writer.flush().map_err(text)?;
+    drop(writer);
+    let mut reader = std::io::BufReader::with_capacity(2, fs::File::open(&buffered).map_err(text)?);
+    let mut line = String::new();
+    ensure!(reader.read_line(&mut line).map_err(text)? == 6 && line == "alpha\n");
+    line.clear();
+    ensure!(reader.read_line(&mut line).map_err(text)? == 5 && line == "beta\n");
+    ensure!(reader.read_line(&mut line).map_err(text)? == 0);
+    drop(reader);
+    fs::remove_file(&buffered).map_err(text)?;
+
+    println!("fs: append");
+    let append_error = fs::OpenOptions::new().append(true).open(&file).err().ok_or("append unexpectedly succeeded")?;
+    ensure!(append_error.kind() == ErrorKind::Unsupported && append_error.to_string().contains("atomic append"));
+    ensure!(fs::read(&file).map_err(text)? == b"hello");
+    fs::write(&file, b"hello world").map_err(text)?;
+
+    println!("fs: readonly preserves delete protection");
+    let protected = root.join("protected.txt");
+    fs::write(&protected, b"protected").map_err(text)?;
+    let canonical = fs::canonicalize(&protected).map_err(text)?;
+    let native = std::ffi::CString::new(canonical.to_string_lossy().as_bytes()).map_err(text)?;
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    ensure!(fs::metadata(&protected).map_err(text)?.is_file());
+    let original_mask = unsafe {
+        let lock = dos::Lock(dos.raw(), native.as_ptr().cast(), t::SHARED_LOCK);
+        if lock == 0 {
+            return Err(format!("raw DOS Lock failed: {} (path {})", dos::IoErr(dos.raw()), protected.display()));
+        }
+        let mut info = std::mem::MaybeUninit::<t::FileInfoBlock>::zeroed();
+        let examined = dos::Examine(dos.raw(), lock, info.as_mut_ptr());
+        dos::UnLock(dos.raw(), lock);
+        ensure!(examined != 0);
+        info.assume_init().fib_Protection
+    };
+    let protection = (|| -> Check {
+        ensure!(unsafe { dos::SetProtection(dos.raw(), native.as_ptr().cast(), original_mask | 1) } != 0);
+        let original = fs::metadata(&protected).map_err(text)?.permissions();
+        ensure!(!original.readonly());
+        let mut changed = original.clone();
+        changed.set_readonly(true);
+        fs::set_permissions(&protected, changed).map_err(text)?;
+        let mut changed = fs::metadata(&protected).map_err(text)?.permissions();
+        ensure!(changed.readonly());
+        changed.set_readonly(false);
+        fs::set_permissions(&protected, changed).map_err(text)?;
+        ensure!(fs::metadata(&protected).map_err(text)?.permissions() == original);
+        Ok(())
+    })();
+    let restored = unsafe { dos::SetProtection(dos.raw(), native.as_ptr().cast(), original_mask) };
+    let restore_error = (restored == 0).then(|| unsafe { dos::IoErr(dos.raw()) });
+    let removed = fs::remove_file(&protected);
+    if let Some(code) = restore_error {
+        return Err(format!("cannot restore test file protection: DOS error {code}"));
+    }
+    removed.map_err(text)?;
+    protection?;
+
+    println!("fs: metadata and sync");
+    let mut opened = fs::File::open(&file).map_err(text)?;
+    let metadata = opened.metadata().map_err(text)?;
+    ensure!(metadata.len() == 11);
+    let access_error = metadata.accessed().err().ok_or("access time unexpectedly available")?;
+    ensure!(access_error.kind() == ErrorKind::Unsupported && access_error.to_string().contains("access time"));
+    let creation_error = metadata.created().err().ok_or("creation time unexpectedly available")?;
+    ensure!(creation_error.kind() == ErrorKind::Unsupported && creation_error.to_string().contains("creation time"));
+    ensure!(fs::symlink_metadata(&file).map_err(text)?.is_file());
+    ensure!(opened.sync_all().err().map(|error| error.kind()) == Some(ErrorKind::Unsupported));
+    ensure!(opened.sync_data().err().map(|error| error.kind()) == Some(ErrorKind::Unsupported));
+    let times = fs::FileTimes::new().set_accessed(SystemTime::now());
+    let file_times_error = opened.set_times(times).err().ok_or("file access-time update unexpectedly succeeded")?;
+    ensure!(file_times_error.kind() == ErrorKind::Unsupported && file_times_error.to_string().contains("access time"));
+    let path_times_error = fs::set_times(&file, times).err().ok_or("path access-time update unexpectedly succeeded")?;
+    ensure!(path_times_error.kind() == ErrorKind::Unsupported && path_times_error.to_string().contains("access time"));
+    opened.seek(SeekFrom::Start(6)).map_err(text)?;
+    let mut tail = String::new();
+    opened.read_to_string(&mut tail).map_err(text)?;
+    ensure!(tail == "world");
+    ensure!(opened.write(b"x").is_err());
+    let mut cloned = opened.try_clone().map_err(text)?;
+    cloned.seek(SeekFrom::Start(0)).map_err(text)?;
+    ensure!(opened.stream_position().map_err(text)? == 0);
+    drop(opened);
+    let mut complete = String::new();
+    cloned.read_to_string(&mut complete).map_err(text)?;
+    ensure!(complete == "hello world");
+    drop(cloned);
+    let resize_path = root.join("resize.txt");
+    fs::write(&resize_path, b"abcdefgh").map_err(text)?;
+    let resized = fs::OpenOptions::new().write(true).open(&resize_path).map_err(text)?;
+    resized.set_len(3).map_err(text)?;
+    ensure!(resized.metadata().map_err(text)?.len() == 3);
+    resized.set_len(6).map_err(text)?;
+    ensure!(resized.metadata().map_err(text)?.len() == 6);
+    drop(resized);
+    fs::remove_file(&resize_path).map_err(text)?;
+    let modified = UNIX_EPOCH + Duration::from_secs(AMIGA_EPOCH_SECONDS + 123_456);
+    fs::set_times(&file, fs::FileTimes::new().set_modified(modified)).map_err(text)?;
+    ensure!(fs::metadata(&file).map_err(text)?.modified().map_err(text)? == modified);
+
+    println!("fs: locks");
+    let mut first = fs::OpenOptions::new().read(true).write(true).open(&file).map_err(|e| format!("first open: {e}"))?;
+    let second = fs::OpenOptions::new().read(true).write(true).open(&file).map_err(|e| format!("second open: {e}"))?;
+    first.lock().map_err(|e| format!("exclusive lock: {e}"))?;
+    ensure!(matches!(second.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    first.unlock().map_err(|e| format!("exclusive unlock: {e}"))?;
+    second.lock_shared().map_err(|e| format!("shared lock: {e}"))?;
+    ensure!(matches!(first.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    second.unlock().map_err(|e| format!("shared unlock: {e}"))?;
+    first.flush().map_err(|e| format!("flush: {e}"))?;
+    drop(first);
+    drop(second);
+
+    println!("fs: directory");
+    ensure!(fs::metadata(&root).map_err(text)?.is_dir());
+    ensure!(fs::metadata(&file).map_err(text)?.is_file());
+    let mut names: Vec<String> = fs::read_dir(&root)
+        .map_err(text)?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_, _>>()
+        .map_err(text)?;
+    names.sort();
+    ensure!(names == ["data.txt", "nested"]);
+
+    println!("fs: paths");
+    ensure!(Path::new("SYS:").is_absolute());
+    ensure!(Path::new(":").is_absolute());
+    ensure!(Path::new(":stdtest/data.txt").is_absolute());
+    ensure!(Path::new(":stdtest/data.txt").parent() == Some(Path::new(":stdtest")));
+    ensure!(Path::new("SYS:Tools").is_absolute());
+    ensure!(Path::new("SYS:Tools").parent() == Some(Path::new("SYS:")));
+    ensure!(Path::new("SYS:Tools/Info").parent() == Some(Path::new("SYS:Tools")));
+    ensure!(Path::new("SYS:Tools").file_name() == Some(std::ffi::OsStr::new("Tools")));
+    ensure!(Path::new("SYS:Tools").strip_prefix("SYS:").map_err(text)? == Path::new("Tools"));
+    let mut joined = std::path::PathBuf::from("SYS:");
+    joined.push("Tools");
+    ensure!(joined.is_absolute() && joined.file_name() == Some(std::ffi::OsStr::new("Tools")));
+    ensure!(std::path::absolute("SYS:Tools").map_err(text)?.is_absolute());
+    let start = env::current_dir().map_err(text)?;
+    let executable = env::current_exe().map_err(text)?;
+    let parent_file = root.join("nested/peer.txt");
+    fs::write(&parent_file, b"parent").map_err(text)?;
+    env::set_current_dir(root.join("nested/deep")).map_err(text)?;
+    ensure!(executable.is_file());
+    ensure!(fs::read(":stdtest/data.txt").map_err(text)? == b"hello world");
+    ensure!(fs::read("../../data.txt").map_err(text)? == b"hello world");
+    ensure!(fs::read("./../../data.txt").map_err(text)? == b"hello world");
+    ensure!(fs::read("/peer.txt").map_err(|error| format!("direct parent: {error}"))? == b"parent");
+    let mut pushed_parent = root.join("nested/deep");
+    pushed_parent.push("/peer.txt");
+    ensure!(fs::read(&pushed_parent).map_err(|error| format!("pushed parent {pushed_parent:?}: {error}"))? == b"parent");
+    let absolute_parent = std::path::absolute("/peer.txt").map_err(text)?;
+    ensure!(fs::read(&absolute_parent).map_err(|error| format!("absolute parent {absolute_parent:?}: {error}"))? == b"parent");
+    ensure!(fs::read("//data.txt").map_err(|error| format!("direct grandparent: {error}"))? == b"hello world");
+    let mut pushed_grandparent = root.join("nested/deep");
+    pushed_grandparent.push("//data.txt");
+    ensure!(fs::read(&pushed_grandparent).map_err(|error| format!("pushed grandparent {pushed_grandparent:?}: {error}"))? == b"hello world");
+    let absolute_grandparent = std::path::absolute("//data.txt").map_err(text)?;
+    ensure!(fs::read(&absolute_grandparent).map_err(|error| format!("absolute grandparent {absolute_grandparent:?}: {error}"))? == b"hello world");
+    env::set_current_dir(&start).map_err(text)?;
+    fs::remove_file(parent_file).map_err(text)?;
+
+    println!("fs: copy and rename");
+    let copied = root.join("copy.txt");
+    ensure!(fs::copy(&file, &copied).map_err(|e| format!("copy: {e}"))? == 11);
+    ensure!(fs::copy(&file, &file).is_err());
+    ensure!(fs::read(&file).map_err(text)? == b"hello world");
+    let replaced = root.join("replaced.txt");
+    fs::write(&replaced, b"old").map_err(|e| format!("write replacement: {e}"))?;
+    match fs::rename(&copied, &replaced) {
+        Ok(()) => ensure!(fs::read(&replaced).map_err(text)? == b"hello world"),
+        Err(error) if error.kind() == ErrorKind::Unsupported => {
+            ensure!(fs::read(&replaced).map_err(text)? == b"old");
+            ensure!(fs::read(&copied).map_err(text)? == b"hello world");
+            fs::rename(&copied, root.join("moved.txt")).map_err(text)?;
+        }
+        Err(error) => return Err(format!("rename replacement: {error}")),
+    }
+    ensure!(!copied.exists());
+
+    println!("fs: hard link");
+    let linked = root.join("linked.txt");
+    match fs::hard_link(&file, &linked) {
+        Ok(()) => {
+            println!("fs: hard link supported");
+            ensure!(fs::read(&linked).map_err(text)? == b"hello world");
+            ensure!(fs::copy(&file, &linked).is_err());
+            ensure!(fs::read(&file).map_err(text)? == b"hello world");
+            fs::remove_file(&linked).map_err(text)?;
+            ensure!(fs::read(&file).map_err(text)? == b"hello world");
+        }
+        Err(error) if error.kind() == ErrorKind::Unsupported => {
+            println!("fs: hard link unsupported");
+            ensure!(!linked.exists());
+        }
+        Err(error) => return Err(format!("hard link: {error}")),
+    }
+    let lock_probe = root.join("lock-probe.txt");
+    fs::write(&lock_probe, b"x").map_err(text)?;
+    let invalid_link = fs::hard_link(&lock_probe, root.join("bad\0link"))
+        .err().ok_or("hard link accepted NUL in destination")?;
+    ensure!(invalid_link.kind() == ErrorKind::InvalidInput);
+    fs::remove_file(&lock_probe).map_err(|error| format!("failed hard link left source locked: {error}"))?;
+
+    println!("fs: soft link");
+    ensure!(fs::read_link(&file).err().map(|error| error.kind()) == Some(ErrorKind::InvalidInput));
+    ensure!(fs::read_link(root.join("missing")).err().map(|error| error.kind()) == Some(ErrorKind::NotFound));
+    let soft = root.join("soft.txt");
+    #[allow(deprecated)]
+    let soft_result = fs::soft_link(&file, &soft);
+    match soft_result {
+        Ok(()) => {
+            println!("fs: soft link supported");
+            ensure!(fs::symlink_metadata(&soft).map_err(text)?.file_type().is_symlink());
+            let entry = fs::read_dir(&root).map_err(text)?
+                .map(|entry| entry.map_err(text))
+                .find_map(|entry| match entry {
+                    Ok(entry) if entry.file_name() == "soft.txt" => Some(Ok(entry)),
+                    Ok(_) => None,
+                    Err(error) => Some(Err(error)),
+                })
+                .ok_or("soft link missing from directory")??;
+            ensure!(entry.file_type().map_err(text)?.is_symlink());
+            ensure!(entry.metadata().map_err(text)?.is_file());
+            ensure!(fs::read_link(&soft).map_err(text)? == file);
+            let permissions_error = fs::set_permissions_nofollow(&soft, fs::metadata(&file).map_err(text)?.permissions())
+                .err().ok_or("symlink permission update unexpectedly succeeded")?;
+            ensure!(permissions_error.kind() == ErrorKind::Unsupported && permissions_error.to_string().contains("symlink permissions"));
+            let times_error = fs::set_times_nofollow(&soft, fs::FileTimes::new())
+                .err().ok_or("symlink time update unexpectedly succeeded")?;
+            ensure!(times_error.kind() == ErrorKind::Unsupported && times_error.to_string().contains("symlink times"));
+            ensure!(fs::read(&soft).map_err(text)? == b"hello world");
+            ensure!(fs::copy(&file, &soft).is_err());
+            ensure!(fs::read(&file).map_err(text)? == b"hello world");
+            fs::remove_file(&soft).map_err(text)?;
+            let relative = root.join("relative-soft.txt");
+            #[allow(deprecated)]
+            fs::soft_link("data.txt", &relative).map_err(text)?;
+            let target = fs::read_link(&relative).map_err(text)?;
+            ensure!(target == Path::new("data.txt"));
+            ensure!(fs::read(&relative).map_err(text)? == b"hello world");
+            fs::remove_file(&relative).map_err(text)?;
+            ensure!(fs::read(&file).map_err(text)? == b"hello world");
+        }
+        Err(error) if error.kind() == ErrorKind::Unsupported => {
+            println!("fs: soft link unsupported");
+            ensure!(!soft.exists());
+        }
+        Err(error) => return Err(format!("soft link: {error}")),
+    }
+
+    let created = fs::OpenOptions::new().write(true).create_new(true).open(&file);
+    ensure!(created.err().map(|error| error.kind()) == Some(ErrorKind::AlreadyExists));
+    let new_file = root.join("new-file.txt");
+    let created = fs::OpenOptions::new().write(true).create_new(true).open(&new_file);
+    ensure!(created.err().map(|error| error.kind()) == Some(ErrorKind::Unsupported));
+    ensure!(!new_file.exists());
+    let missing = fs::File::open(root.join("missing")).err().ok_or("missing file opened")?;
+    ensure!(missing.kind() == ErrorKind::NotFound);
+    ensure!(!missing.to_string().contains('\0'));
+
+    println!("fs: cleanup");
+    fs::remove_dir_all(&root).map_err(text)?;
+    ensure!(!root.exists());
+    Ok(())
+}
+
+fn time() -> Check {
+    let before_epoch = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).ok_or("pre-epoch time unavailable")?;
+    ensure!(UNIX_EPOCH.duration_since(before_epoch).map_err(text)? == Duration::from_secs(1));
+    let start = Instant::now();
+    thread::sleep(Duration::from_millis(100));
+    ensure!(start.elapsed() >= Duration::from_millis(100));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?;
+    ensure!(now.as_secs() >= AMIGA_EPOCH_SECONDS);
+    if let Some(library) = Library::open(c"locale.library", 38) {
+        // SAFETY: the locale remains valid until CloseLocale, before library closes.
+        let current = unsafe { locale::OpenLocale(library.raw().cast(), std::ptr::null()) };
+        if !current.is_null() {
+            let offset = unsafe { (*current).loc_GMTOffset } as i64;
+            unsafe { locale::CloseLocale(library.raw().cast(), current) };
+            let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+            let mut before: t::DateStamp = unsafe { std::mem::zeroed() };
+            let mut after: t::DateStamp = unsafe { std::mem::zeroed() };
+            unsafe { dos::DateStamp(dos.raw(), &mut before) };
+            let utc = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_secs() as i64;
+            unsafe { dos::DateStamp(dos.raw(), &mut after) };
+            let seconds = |date: &t::DateStamp| {
+                AMIGA_EPOCH_SECONDS as i64 + i64::from(date.ds_Days) * 86_400
+                    + i64::from(date.ds_Minute) * 60 + i64::from(date.ds_Tick) / 50 - offset * 60
+            };
+            ensure!(utc >= seconds(&before) && utc <= seconds(&after) + 1);
+            println!("time: GMT offset {offset} minutes");
+            println!("time: Unix {utc}");
+        }
+    }
+    Ok(())
+}
+
+fn memory() -> Check {
+    #[repr(align(64))]
+    struct Aligned([u8; 64]);
+
+    let base = amiga::sys::exec_base();
+    let mut chip: Vec<u16, Memory> = Vec::with_capacity_in(1024, Memory::CHIP);
+    chip.extend(0..2048);
+    ensure!(chip[2047] == 2047);
+    // SAFETY: the pointer refers to a live allocation.
+    let kind = unsafe { exec::TypeOfMem(base, chip.as_ptr().cast()) };
+    ensure!(kind & t::MEMF_CHIP != 0);
+
+    let cleared = Box::<[u8; 256], _>::new_zeroed_in(Memory::CHIP.cleared());
+    // SAFETY: the allocator returned zeroed memory.
+    let cleared = unsafe { cleared.assume_init() };
+    ensure!(cleared.iter().all(|&byte| byte == 0));
+
+    let aligned = Box::new_in(Aligned([7; 64]), Memory::ANY);
+    ensure!((&raw const *aligned).addr() % 64 == 0 && aligned.0[63] == 7);
+    Ok(())
+}
+
+fn core_helpers() -> Check {
+    struct CountWake(AtomicI32);
+    impl Wake for CountWake {
+        fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+        fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+    }
+    struct CountDrop(Arc<AtomicI32>);
+    impl Drop for CountDrop {
+        fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+    }
+    ensure!((RETURN_OK, RETURN_WARN, RETURN_ERROR, RETURN_FAIL) == (0, 5, 10, 20));
+    for (input, expected) in [
+        (&b""[..], None),
+        (b"0", Some(0)),
+        (b"4294967295", Some(u32::MAX)),
+        (b"4294967296", None),
+        (b"-1", None),
+        (b"1 ", None),
+        (b"12x", None),
+    ] {
+        ensure!(parse_decimal_u32(input) == expected);
+    }
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    ensure!(dos.format_volume(c"DH0:", c"bad/label", 0x444F5303) == Err(FormatError::InvalidName));
+    ensure!(writeln!(&mut dos.stdout(), "CORE {}", u32::MAX).is_ok());
+    let cstring = std::ffi::CString::new(format!("len{}", env::args().count())).map_err(text)?;
+    let cstring_view = unsafe { std::ffi::CStr::from_ptr(cstring.as_ptr()) };
+    ensure!(cstring_view.to_bytes().len() == cstring.as_bytes().len());
+    let mut polls = 0;
+    let mut pending_once = std::pin::pin!(std::future::poll_fn(|cx| {
+        polls += 1;
+        cx.waker().wake_by_ref();
+        if polls == 1 { Poll::Pending } else { Poll::Ready(polls) }
+    }));
+    let wake_count = Arc::new(CountWake(AtomicI32::new(0)));
+    let waker = Waker::from(Arc::clone(&wake_count));
+    let mut context = Context::from_waker(&waker);
+    ensure!(pending_once.as_mut().poll(&mut context) == Poll::Pending);
+    ensure!(wake_count.0.load(Ordering::SeqCst) == 1);
+    ensure!(pending_once.as_mut().poll(&mut context) == Poll::Ready(2));
+    waker.clone().wake();
+    ensure!(wake_count.0.load(Ordering::SeqCst) == 3);
+    let mut awaited = std::pin::pin!(async { std::future::ready(42).await });
+    ensure!(awaited.as_mut().poll(&mut context) == Poll::Ready(42));
+    let drop_count = Arc::new(AtomicI32::new(0));
+    let guard = CountDrop(Arc::clone(&drop_count));
+    let mut cancelled = Box::pin(async move {
+        let _guard = guard;
+        std::future::pending::<()>().await;
+    });
+    ensure!(cancelled.as_mut().poll(&mut context) == Poll::Pending);
+    drop(cancelled);
+    ensure!(drop_count.load(Ordering::SeqCst) == 1);
+    Ok(())
+}
+
+fn entropy() -> Check {
+    fn samples() -> ([u8; 640], [u8; 640]) {
+        let mut first = [0u8; 640];
+        let mut second = [0u8; 640];
+        SystemRng.fill_bytes(&mut first);
+        SystemRng.fill_bytes(&mut second);
+        (first, second)
+    }
+    let (first, second) = std::panic::catch_unwind(samples).map_err(|_| "SystemRng panicked")?;
+    ensure!(first.iter().any(|byte| *byte != 0));
+    ensure!(first != second);
+    let gate = Arc::new(Barrier::new(4));
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let gate = Arc::clone(&gate);
+            thread::spawn(move || {
+                gate.wait();
+                let mut bytes = [0u8; 640];
+                SystemRng.fill_bytes(&mut bytes);
+                bytes
+            })
+        })
+        .collect();
+    let mut seen = vec![first, second];
+    for worker in workers {
+        let bytes = worker.join().map_err(|_| "SystemRng worker panicked")?;
+        ensure!(bytes.iter().any(|byte| *byte != 0));
+        ensure!(seen.iter().all(|prior| prior != &bytes));
+        seen.push(bytes);
+    }
+    Ok(())
+}
+
+fn entropy_stress() -> Check {
+    entropy()?;
+    let gate = Arc::new(Barrier::new(4));
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let gate = Arc::clone(&gate);
+            thread::spawn(move || -> Result<Vec<[u8; 32]>, &'static str> {
+                gate.wait();
+                let mut prefixes = Vec::with_capacity(64);
+                for _ in 0..64 {
+                    let mut bytes = [0u8; 256];
+                    SystemRng.fill_bytes(&mut bytes);
+                    if bytes.iter().all(|byte| *byte == 0) {
+                        return Err("empty random block");
+                    }
+                    let mut prefix = [0u8; 32];
+                    prefix.copy_from_slice(&bytes[..32]);
+                    prefixes.push(prefix);
+                }
+                Ok(prefixes)
+            })
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    for worker in workers {
+        for prefix in worker.join().map_err(|_| "SystemRng worker panicked")?? {
+            ensure!(seen.insert(prefix));
+        }
+    }
+    ensure!(seen.len() == 256);
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<_> = env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--novus-child") {
+        let valid = args.len() == 11
+            && args[2] == "two words"
+            && args[3] == "quote\"mark"
+            && args[4] == "star*"
+            && args[5] == "dollar$"
+            && args[6].is_empty()
+            && args[7] == "semi;colon"
+            && args[8] == "two  spaces"
+            && args[9] == "héllo"
+            && args[10] == "star*n";
+        if !valid {
+            let _ = fs::write("SYS:std-child-args.txt", format!("{args:?}"));
+        }
+        process::exit(if valid { 5 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-cwd") {
+        let valid = env::current_dir().is_ok_and(|dir| dir.to_string_lossy().ends_with("std-child-dir"));
+        process::exit(if valid { 6 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-stdio") {
+        let written = std::io::stdout().write_all(b"stdout").is_ok()
+            && std::io::stderr().write_all(b"stderr").is_ok();
+        process::exit(if written { 7 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-stdin") {
+        let mut input = String::new();
+        let read = std::io::stdin().read_to_string(&mut input).is_ok();
+        process::exit(if read && input == "stdin" { 8 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-env") {
+        let expected = args.get(2).map(String::as_str);
+        let valid = env::var("NOVUS_CHILD_TEST").is_ok_and(|value| Some(value.as_str()) == expected)
+            && env::current_exe().is_ok_and(|path| path.file_name().is_some_and(|name| name == "stdcheck"))
+            && fs::metadata("PROGDIR:stdcheck").is_ok();
+        process::exit(if valid { 14 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-env-large") {
+        let valid = env::var("NOVUS_CHILD_TEST").is_ok_and(|value| value.len() == 70_000
+            && value.bytes().all(|byte| byte == b'L'))
+            && env::vars_os().any(|(name, value)| name == "NOVUS_CHILD_TEST"
+                && value.len() == 70_000);
+        process::exit(if valid { 14 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-exit") {
+        process::exit(9);
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-path") {
+        let valid = env::current_exe().is_ok_and(|path| path.file_name().is_some_and(|name| name == "std-path-child"))
+            && fs::metadata("PROGDIR:std-path-child").is_ok();
+        process::exit(if valid { 9 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-sleep") {
+        thread::sleep(Duration::from_millis(500));
+        process::exit(9);
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-detached") {
+        thread::sleep(Duration::from_millis(1500));
+        let written = fs::write(SPAWN_MARKER, b"child finished").is_ok();
+        process::exit(if written { 9 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-exe") {
+        let valid = args.get(2).is_some_and(|expected| {
+            env::current_exe().is_ok_and(|path| path.to_string_lossy() == expected.as_str())
+        }) && fs::metadata("PROGDIR:stdcheck").is_ok();
+        process::exit(if valid { 11 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-stdin-eof") {
+        let mut byte = [0];
+        let eof = std::io::stdin().read(&mut byte).is_ok_and(|count| count == 0);
+        process::exit(if eof { 12 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-output-large") {
+        let wrote = std::io::stdout().write_all(&vec![b'O'; 70_000]).is_ok()
+            && std::io::stderr().write_all(&vec![b'E'; 40_000]).is_ok();
+        process::exit(if wrote { 13 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-exit-10") {
+        let dos = Dos::startup().expect("dos.library unavailable");
+        // A real child can exit 10 with the same IoErr as a missing command.
+        unsafe { dos::SetIoErr(dos.raw(), 205) };
+        process::exit(10);
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-spawn-check") {
+        let line = match child_spawn() {
+            Ok(()) => "PASS spawn\n".to_owned(),
+            Err(error) => format!("FAIL spawn: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-path-search-check") {
+        let line = match child_path_search() {
+            Ok(()) => "PASS path search\n".to_owned(),
+            Err(error) => format!("FAIL path search: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-resident-check") {
+        let line = match child_resident() {
+            Ok(()) => "PASS resident command\n".to_owned(),
+            Err(error) => format!("FAIL resident command: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-output-check") {
+        let line = match child_output() {
+            Ok(()) => "PASS command output\n".to_owned(),
+            Err(error) => format!("FAIL command output: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-pipe-probe") {
+        let line = match pipe_handler_probe().and_then(|reader_opened_first| {
+            ensure!(reader_opened_first);
+            pipe_std_check()
+        }) {
+            Ok(()) => "PASS pipe handler and std pipe\n".to_owned(),
+            Err(error) => format!("FAIL pipe handler probe: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-spawn-detach-check") {
+        spawn_detached().expect("cannot launch detached child");
+        println!("spawn: parent returning");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-spawn-marker-check") {
+        let line = if fs::read(SPAWN_MARKER).is_ok_and(|value| value == b"child finished") {
+            "PASS spawn detached\n"
+        } else {
+            "FAIL spawn detached\n"
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        let _ = fs::remove_file(SPAWN_MARKER);
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-np-exit-check") {
+        let line = match np_exit_probe() {
+            Ok(()) => "PASS NP_ExitCode\n".to_owned(),
+            Err(error) => format!("FAIL NP_ExitCode: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-np-seg-check") {
+        let line = match np_seg_probe() {
+            Ok(()) => "PASS NP_Seglist\n".to_owned(),
+            Err(error) => format!("FAIL NP_Seglist: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-command-check") {
+        let line = match child_command() {
+            Ok(()) => "PASS command\n".to_owned(),
+            Err(error) => format!("FAIL command: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-command-missing-check") {
+        let line = match child_command_missing() {
+            Ok(()) => "PASS command missing\n".to_owned(),
+            Err(error) => format!("FAIL command missing: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-instant-clock-check") {
+        let line = match instant_clock_correction() {
+            Ok(()) => "PASS instant clock\n".to_owned(),
+            Err(error) => format!("FAIL instant clock: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-network-check") {
+        let line = match network() {
+            Ok(stack) => format!("PASS network {stack}\n"),
+            Err(error) => format!("FAIL network: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-rng-check") {
+        let line = match entropy() {
+            Ok(()) => "PASS rng\n".to_owned(),
+            Err(error) => format!("FAIL rng: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-rng-stress") {
+        let line = match entropy_stress() {
+            Ok(()) => "PASS rng stress\n".to_owned(),
+            Err(error) => format!("FAIL rng stress: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-env-shadow-check") {
+        let line = match env_global_shadow() {
+            Ok(()) => "PASS env shadow\n".to_owned(),
+            Err(error) => format!("FAIL env shadow: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-network-peer") {
+        let line = match args.get(2).map(|peer| network_peer(peer)).unwrap_or_else(|| Err("missing peer".into())) {
+            Ok(()) => "PASS network peer\n".to_owned(),
+            Err(error) => format!("FAIL network peer: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-check") {
+        let (name, check): (&str, fn() -> Check) = match args.get(2).map(String::as_str) {
+            Some("args") => ("args", arguments),
+            Some("collections") => ("collections", collections_and_sync),
+            Some("btree-range") => ("btree-range", btree_range_regression),
+            Some("simd") => ("simd", portable_simd_check),
+            Some("backtrace") => ("backtrace", backtrace_check),
+            Some("fs") => ("fs", filesystem),
+            Some("memory") => ("memory", memory),
+            Some("env") => ("env", environment),
+            Some("process") => ("process", process_identity),
+            Some("time") => ("time", time),
+            Some("core") => ("core", core_helpers),
+            _ => { println!("FAIL unknown check"); return; }
+        };
+        println!("checking {name}");
+        let line = match check() {
+            Ok(()) => format!("PASS {name}\n"),
+            Err(error) => format!("FAIL {name}: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    let checks: [(&str, fn() -> Check); 8] = [
+        ("args", arguments),
+        ("collections/sync", collections_and_sync),
+        ("env", environment),
+        ("process", process_identity),
+        ("fs", filesystem),
+        ("time", time),
+        ("memory", memory),
+        ("core helpers", core_helpers),
+    ];
+    let failures: Vec<String> = checks
+        .iter()
+        .filter_map(|(name, check)| {
+            println!("checking {name}");
+            check().err().map(|error| format!("{name}: {error}"))
+        })
+        .collect();
+    let line = if failures.is_empty() {
+        format!("PASS {} runtime checks\n", checks.len())
+    } else {
+        format!("FAIL {}\n", failures.join("; "))
+    };
+    print!("{line}");
+    fs::write(RESULT_FILE, line).expect("cannot write result file");
+}

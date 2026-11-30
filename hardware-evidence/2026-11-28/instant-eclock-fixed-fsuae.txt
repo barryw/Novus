@@ -1,0 +1,2 @@
+eclock frequency=709379 elapsed_ticks=732
+PASS instant clock

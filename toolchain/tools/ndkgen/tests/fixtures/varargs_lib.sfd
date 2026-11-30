@@ -1,0 +1,14 @@
+==basetype struct Library *
+==libname varargs.library
+==bias 30
+==public
+LONG TagsA(ULONG value, CONST struct TagItem *tags)(d0,a0)
+==varargs
+LONG Tags(ULONG value, ULONG firstTag, ...)(d0,a0)
+LONG FormatA(ULONG value, CONST LONG *args)(d0,a1)
+==varargs
+LONG Format(ULONG value, ...)(d0,a1)
+==private
+LONG HiddenA(ULONG value, CONST LONG *args)(d0,a1)
+==varargs
+LONG Hidden(ULONG value, ...)(d0,a1)

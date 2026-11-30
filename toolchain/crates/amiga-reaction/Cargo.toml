@@ -1,0 +1,9 @@
+[package]
+name = "amiga-reaction"
+version = "0.1.0"
+edition = "2024"
+description = "Small RAII ReAction/BOOPSI building blocks for AmigaOS 3.2"
+
+[dependencies]
+amiga-core = { path = "../amiga-core" }
+amiga-sys = { path = "../amiga-sys" }

@@ -1,0 +1,4 @@
+# Descriptor name and class base name come from the Cargo package name.
+magic = "RUSTDT"
+group = "text"
+kind = "ascii"

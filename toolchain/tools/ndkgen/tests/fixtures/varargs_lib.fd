@@ -1,0 +1,4 @@
+##base _VarargsBase
+##bias 30
+TagsA(value,tags)(d0,a0)
+FormatA(value,args)(d0,a1)

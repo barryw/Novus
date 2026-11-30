@@ -1,7 +1,0 @@
-from amiga::raw::dos import Printf
-from amiga::raw::consts import ID_DTYP, DATATYPESCLASS
-
-pub fn main() -> i32 {
-    Printf("NOVUS_VARARGS_OK %ld %s\n", ID_DTYP, DATATYPESCLASS)
-    return 0
-}

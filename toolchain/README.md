@@ -1,0 +1,59 @@
+# Novus Rust toolchain
+
+`rust/` contains the Novus Rust fork and its patched LLVM source. Exact upstream revisions are recorded in `UPSTREAM.md`. `amiga-link/` is the matching Amiga Hunk linker driver.
+
+Product requirements and current gates are in [`docs/novus-prd.md`](../docs/novus-prd.md) and [`PRD_COVERAGE.md`](PRD_COVERAGE.md). `crates/` and `tools/ndkgen/` contain the SDK source; no NDK files are included.
+
+CPU support and its limits are tracked in [`CPU_PROFILES.md`](CPU_PROFILES.md).
+FS-UAE CPU profiles are in [`smoke/fsuae-profiles`](smoke/fsuae-profiles); set
+`NOVUS_CPU=68030`, `68040`, or `68060` when running `smoke/test-cli-fsuae.py`.
+Project type build status is tracked in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).
+
+`llvm-m68k.patch` records LLVM changes relative to the upstream import, with paths relative to the LLVM project root. A separate GitHub LLVM fork remains to be created; the local source and patch are present here.
+
+Each host builds two separate binary trees: `dist/<host>/llvm` and `dist/<host>/rust`. Run both commands natively on macOS, Linux, and Windows:
+
+```sh
+python3 toolchain/build-toolchain.py llvm
+python3 toolchain/build-toolchain.py rust
+```
+
+LLVM build includes native host backend, M68k backend, Clang, and LLD. Rust build uses installed forked LLVM through `llvm-config`. Outputs are per-host; no host binary is reused on another OS. Windows requires Python, CMake, Ninja, and MSVC build environment. Rust bootstrap still downloads pinned stage-0 components.
+
+macOS arm64 and Linux x86_64 host builds and M68k link smokes pass. Windows remains untested. `llvm-amiga-hunk` emits a separate BSS hunk when relocations permit; PC-relative references into BSS keep one contiguous CODE hunk so linked addresses stay valid.
+Running the Rust build again replaces the previous host output after a complete staged copy. The packaged Rust tree includes its own `library/` source for `-Z build-std`; it does not depend on an absolute link back to this checkout. Rebuild the Rust component after editing forked stdlib sources. Project builders reject a packaged source copy that differs from the fork.
+
+Validate LLVM assembler, M68k linker, and Hunk writer on a host build:
+
+```sh
+python3 toolchain/smoke/test-llvm-link.py toolchain/dist/<host>/llvm/bin
+python3 toolchain/smoke/test-rust-link.py
+python3 toolchain/smoke/test-clang-interop.py toolchain/dist/<host>/llvm/bin
+python3 toolchain/smoke/test-cpu-profiles.py toolchain/dist/<host>/llvm/bin
+python3 toolchain/smoke/test-rust-link.py --cpu=M68080
+```
+
+Add `--vamos` to each smoke command when vamos is installed to execute generated Hunk binaries at 68020.
+
+After building `stdcheck`, test UTC conversion with a locally installed AmigaOS `locale.library`:
+
+```sh
+NOVUS_LOCALE_LIBRARY=/path/to/locale.library python3 toolchain/smoke/test-cli-fsuae.py --package=stdcheck
+```
+
+The smoke checks AmigaDOS `DateStamp`, locale offset, and host Unix time. Bare FS-UAE without this library tests GMT fallback only.
+
+`toolchain/smoke` also holds a Rust `std` sample. Pinned nightly Cargo and
+Rust stage-0 remain bootstrap dependencies.
+Rust `std` startup and `amiga-link` now use LLVM MC, LLD, and `llvm-amiga-hunk`.
+Build imported project starters with `build-executable-llvm.py` for Shell,
+Workbench, commodity, and handler projects, or `build-resident-llvm.py` for
+library, device, BOOPSI, datatype, and ROM projects. Both commands need
+`AMIGA_NDK` and packaged host Rust/LLVM trees. `new-project.sh` scaffolds all
+nine kinds. `crates/build.sh` and `crates/build-resident.sh` also dispatch to
+the LLVM builders. Forked Cargo tracks `-Z build-std` source files in its
+dep-info, so direct Cargo builds rebuild after packaged stdlib edits. Project
+builders also fingerprint packaged library sources and host tools into Cargo
+flags so cached binaries rebuild after toolchain edits. Builds retain host-only `.sym`
+files for crash report symbolization. Native lifecycle status
+and remaining gates are in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).

@@ -1,0 +1,9 @@
+[package]
+name = "amiga-sys"
+version = "0.1.0"
+edition = "2024"
+description = "Raw AmigaOS 3.x bindings generated from your local NDK (set AMIGA_NDK)"
+build = "build.rs"
+
+[build-dependencies]
+ndkgen = { path = "../../tools/ndkgen" }

@@ -1,8 +1,0 @@
-// Simplest possible print test
-
-from amiga::raw::dos import VPrintf
-
-pub fn main() -> i32 {
-    VPrintf("Hello World\n", (*u8)0)
-    return 0
-}

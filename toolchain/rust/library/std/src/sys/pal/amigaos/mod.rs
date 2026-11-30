@@ -1,0 +1,210 @@
+//! AmigaOS platform layer.
+//!
+//! OS calls are hand-written in `syscall` so building `std` never needs the NDK.
+//! Process startup and shutdown live in the `amiga-link` startup object.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod crash;
+pub(crate) use crash::capture_callers;
+pub(crate) use crash::locate as locate_hunk;
+pub mod syscall;
+
+pub(crate) use self::crash::{check_stack, prepare_thread};
+use self::syscall as sys;
+use crate::ffi::{OsStr, OsString};
+use crate::io as std_io;
+use crate::path::Path;
+
+pub const RETURN_FAIL: i32 = 20;
+pub const SHARED_LOCK: u32 = -2i32 as u32;
+pub const ERROR_LINE_TOO_LONG: u32 = 120;
+pub const ERROR_OBJECT_EXISTS: u32 = 203;
+pub const ERROR_OBJECT_NOT_FOUND: u32 = 205;
+pub const ERROR_NO_MORE_ENTRIES: u32 = 232;
+
+const MAX_SYSTEM_NAME: usize = 8192;
+
+unsafe extern "C" {
+    static mut __amiga_at_exit: Option<unsafe extern "C" fn()>;
+}
+
+// AmigaOS keeps the CLI's directory lock on our process, so it must be restored.
+// Only the main thread uses this.
+static mut ORIGINAL_DIRECTORY: Option<u32> = None;
+
+const MAX_EXIT_CALLBACKS: usize = 8;
+
+// Protected by Forbid until exit, when only the main thread remains.
+static mut EXIT_CALLBACKS: [Option<fn()>; MAX_EXIT_CALLBACKS] = [None; MAX_EXIT_CALLBACKS];
+static mut EXIT_CALLBACK_COUNT: usize = 0;
+
+pub(crate) fn add_exit_callback(callback: fn()) -> bool {
+    // SAFETY: Forbid excludes other threads, and the index is checked against the table.
+    unsafe {
+        sys::forbid();
+        let added = EXIT_CALLBACK_COUNT < MAX_EXIT_CALLBACKS;
+        if added {
+            EXIT_CALLBACKS[EXIT_CALLBACK_COUNT] = Some(callback);
+            EXIT_CALLBACK_COUNT += 1;
+        }
+        sys::permit();
+        added
+    }
+}
+
+unsafe extern "C" fn release_process_resources() {
+    crash::check_stack(false);
+    // Threads run from this program's code and may use anything released below.
+    crate::sys::thread::stop_other_threads();
+    // SAFETY: called once by the startup code, and no other thread remains.
+    unsafe {
+        while EXIT_CALLBACK_COUNT > 0 {
+            EXIT_CALLBACK_COUNT -= 1;
+            if let Some(callback) = EXIT_CALLBACKS[EXIT_CALLBACK_COUNT] {
+                callback();
+            }
+        }
+        if let Some(original) = ORIGINAL_DIRECTORY {
+            sys::unlock(sys::current_dir(original));
+            ORIGINAL_DIRECTORY = None;
+        }
+        crate::sys::thread::shutdown_main();
+        crate::sys::alloc::amigaos::release_all();
+        crate::sys::stdio::close_workbench_console();
+    }
+}
+
+pub(crate) fn register_exit_handler() {
+    // SAFETY: the startup object owns this slot and reads it only at exit.
+    unsafe { __amiga_at_exit = Some(release_process_resources) };
+}
+
+/// Records the lock replaced by `CurrentDir`, keeping only the process's original.
+pub(crate) unsafe fn remember_directory(previous: u32) {
+    register_exit_handler();
+    // SAFETY: `previous` is the lock just returned by CurrentDir.
+    unsafe {
+        // AmigaDOS releases a thread's current directory when its process ends.
+        if crate::sys::thread::is_worker() {
+            sys::unlock(previous);
+        } else if ORIGINAL_DIRECTORY.is_none() {
+            ORIGINAL_DIRECTORY = Some(previous);
+        } else {
+            sys::unlock(previous);
+        }
+    }
+}
+
+// SAFETY: must be called only once during runtime initialization.
+pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
+    crash::install();
+    // SAFETY: the runtime calls this once, before any other thread exists.
+    unsafe { crate::sys::thread::init_main() };
+    register_exit_handler();
+}
+
+// SAFETY: must be called only once during runtime cleanup.
+pub unsafe fn cleanup() {}
+
+pub fn unsupported<T>() -> std_io::Result<T> {
+    Err(unsupported_err())
+}
+
+pub fn unsupported_err() -> std_io::Error {
+    std_io::Error::UNSUPPORTED_PLATFORM
+}
+
+pub fn process_exit(code: i32) -> ! {
+    crate::sys::thread::exit_program(code)
+}
+
+pub fn abort_internal() -> ! {
+    process_exit(RETURN_FAIL)
+}
+
+/// Converts Rust text to a NUL-terminated Latin-1 AmigaOS string.
+pub(crate) fn to_native(text: &OsStr) -> std_io::Result<Vec<u8>> {
+    let bytes = text.as_encoded_bytes();
+    if bytes.contains(&0) {
+        return Err(std_io::const_error!(std_io::ErrorKind::InvalidInput, "text contains a NUL"));
+    }
+    let mut native = Vec::with_capacity(bytes.len() + 1);
+    match crate::str::from_utf8(bytes) {
+        Ok(text) => {
+            for character in text.chars() {
+                let code = u32::from(character);
+                if code > 0xFF {
+                    return Err(std_io::const_error!(
+                        std_io::ErrorKind::InvalidInput,
+                        "text cannot be represented in Latin-1",
+                    ));
+                }
+                native.push(code as u8);
+            }
+        }
+        // Non-UTF-8 strings came from the OS or the caller as raw bytes.
+        Err(_) => native.extend_from_slice(bytes),
+    }
+    native.push(0);
+    Ok(native)
+}
+
+pub(crate) fn from_native(bytes: &[u8]) -> OsString {
+    bytes.iter().map(|&byte| char::from(byte)).collect::<String>().into()
+}
+
+/// Maps Rust path conventions onto AmigaDOS, where `/` alone means parent.
+/// `Vol:/x` becomes `Vol:x`, `..` becomes an empty component, and `.` is removed.
+fn normalize_path(path: &[u8]) -> Vec<u8> {
+    let split = path.iter().rposition(|&byte| byte == b':').map_or(0, |index| index + 1);
+    let (volume, mut rest) = path.split_at(split);
+    if split > 0 && rest.first() == Some(&b'/') {
+        rest = &rest[1..];
+    }
+
+    let mut output = volume.to_vec();
+    let mut first = true;
+    let mut ends_with_parent = false;
+    for component in rest.split(|&byte| byte == b'/') {
+        ends_with_parent = component == b"..";
+        if component == b"." {
+            continue;
+        }
+        if !first {
+            output.push(b'/');
+        }
+        first = false;
+        if !ends_with_parent {
+            output.extend_from_slice(component);
+        }
+    }
+    if ends_with_parent {
+        output.push(b'/');
+    }
+    output
+}
+
+pub(crate) fn native_path(path: &Path) -> std_io::Result<Vec<u8>> {
+    let native = to_native(path.as_os_str())?;
+    let mut normalized = normalize_path(&native[..native.len() - 1]);
+    normalized.push(0);
+    Ok(normalized)
+}
+
+/// Calls an OS function that fills a name buffer, growing it when necessary.
+pub(crate) fn read_system_name(mut read: impl FnMut(u32, u32) -> u32) -> std_io::Result<OsString> {
+    let mut buffer = vec![0u8; 256];
+    loop {
+        if read(sys::addr(buffer.as_mut_ptr()), buffer.len() as u32) != 0 {
+            let end = buffer.iter().position(|&byte| byte == 0).unwrap_or(buffer.len());
+            return Ok(from_native(&buffer[..end]));
+        }
+        // SAFETY: IoErr has no preconditions.
+        let code = unsafe { sys::io_err() };
+        if code != ERROR_LINE_TOO_LONG || buffer.len() >= MAX_SYSTEM_NAME {
+            return Err(std_io::Error::from_raw_os_error(code as i32));
+        }
+        buffer.resize(buffer.len() * 2, 0);
+    }
+}

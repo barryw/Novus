@@ -1,3 +1,0 @@
-// Tier 2: safe GadTools builders and native toolkit concepts.
-pub use amiga::sys::gadtools::builder::*
-pub use amiga::sys::gadtools::menu::*

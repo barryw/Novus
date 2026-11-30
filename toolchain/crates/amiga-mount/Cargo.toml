@@ -1,0 +1,13 @@
+[package]
+name = "amiga-mount"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "AmigaOS expansion.library DOS mount operations"
+
+[target.'cfg(target_arch = "m68k")'.dependencies]
+amiga-core = { path = "../amiga-core" }
+amiga-sys = { path = "../amiga-sys" }
+
+[dev-dependencies]
+amiga-rdb = { path = "../amiga-rdb" }

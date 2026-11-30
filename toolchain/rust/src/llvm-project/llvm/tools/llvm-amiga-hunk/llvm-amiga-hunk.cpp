@@ -1,0 +1,297 @@
+//===- llvm-amiga-hunk.cpp ------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "llvm/BinaryFormat/ELF.h"
+#include "llvm/Object/ELFObjectFile.h"
+#include "llvm/Object/ObjectFile.h"
+#include "llvm/Support/Endian.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/raw_ostream.h"
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+using namespace llvm;
+using namespace llvm::object;
+using namespace llvm::support::endian;
+using namespace llvm::ELF;
+
+static constexpr uint32_t HUNK_CODE = 0x3e9;
+static constexpr uint32_t HUNK_BSS = 0x3eb;
+static constexpr uint32_t HUNK_RELOC32 = 0x3ec;
+static constexpr uint32_t HUNK_SYMBOL = 0x3f0;
+static constexpr uint32_t HUNK_END = 0x3f2;
+static constexpr uint32_t HUNK_HEADER = 0x3f3;
+
+static void word(raw_ostream &out, uint32_t value) {
+  uint8_t bytes[4];
+  write32be(bytes, value);
+  out.write(reinterpret_cast<const char *>(bytes), sizeof(bytes));
+}
+
+static int fail(const Twine &message) {
+  errs() << "llvm-amiga-hunk: " << message << '\n';
+  return 1;
+}
+
+int main(int argc, char **argv) {
+  if (argc != 3)
+    return fail("usage: llvm-amiga-hunk input.elf output.hunk");
+
+  auto buffer = MemoryBuffer::getFile(argv[1]);
+  if (!buffer)
+    return fail(buffer.getError().message());
+  auto object = ObjectFile::createObjectFile((*buffer)->getMemBufferRef());
+  if (!object)
+    return fail(toString(object.takeError()));
+  auto *elf = dyn_cast<ELF32BEObjectFile>(object->get());
+  if (!elf)
+    return fail("input must be big-endian ELF32");
+  const ELFFile<ELF32BE> &file = elf->getELFFile();
+  const auto &header = file.getHeader();
+  if (header.e_machine != EM_68K || header.e_type != ET_EXEC)
+    return fail("input must be a linked M68k ELF executable");
+
+  auto headers = file.program_headers();
+  if (!headers)
+    return fail(toString(headers.takeError()));
+  uint64_t base = std::numeric_limits<uint64_t>::max();
+  uint64_t end = 0;
+  unsigned loadCount = 0;
+  for (const auto &ph : *headers) {
+    if (ph.p_type != PT_LOAD)
+      continue;
+    ++loadCount;
+    if (ph.p_filesz > ph.p_memsz)
+      return fail("load segment file size exceeds memory size");
+    base = std::min(base, uint64_t(ph.p_vaddr));
+    end = std::max(end, uint64_t(ph.p_vaddr) + uint64_t(ph.p_memsz));
+  }
+  if (loadCount != 1 || end <= base ||
+      end - base > 64 * 1024 * 1024)
+    return fail("expected one load segment of at most 64 MiB");
+  if (header.e_entry != base)
+    return fail("entry point must start at first byte of load image");
+
+  const StringRef input = (*buffer)->getBuffer();
+  const auto &load = *std::find_if(headers->begin(), headers->end(),
+                                   [](const auto &ph) { return ph.p_type == PT_LOAD; });
+  const uint64_t fileCodeSize = (uint64_t(load.p_filesz) + 3) & ~uint64_t(3);
+  const uint64_t totalSize = (end - base + 3) & ~uint64_t(3);
+  if (!fileCodeSize || fileCodeSize > totalSize)
+    return fail("load segment file size exceeds aligned memory size");
+  std::vector<uint8_t> image(totalSize, 0);
+  for (const auto &ph : *headers) {
+    if (ph.p_type != PT_LOAD)
+      continue;
+    if (uint64_t(ph.p_offset) + uint64_t(ph.p_filesz) > input.size())
+      return fail("load segment extends past input file");
+    std::copy_n(reinterpret_cast<const uint8_t *>(input.data()) + ph.p_offset,
+                ph.p_filesz, image.data() + (uint64_t(ph.p_vaddr) - base));
+  }
+
+  auto sections = file.sections();
+  if (!sections)
+    return fail(toString(sections.takeError()));
+  bool splitBss = fileCodeSize < totalSize;
+  for (const auto &section : *sections) {
+    if (section.sh_type != SHT_RELA ||
+        section.sh_info >= sections->size() ||
+        !((*sections)[section.sh_info].sh_flags & SHF_ALLOC))
+      continue;
+    auto relas = file.relas(section);
+    if (!relas)
+      return fail(toString(relas.takeError()));
+    for (const auto &rel : *relas) {
+      const uint32_t type = rel.getType(false);
+      const unsigned width = type == R_68K_PC8 ? 1 :
+                             type == R_68K_PC16 ? 2 :
+                             type == R_68K_PC32 ? 4 : 0;
+      if (!width)
+        continue;
+      const uint64_t address = rel.r_offset;
+      if (address < base || address + width > base + fileCodeSize)
+        return fail("PC-relative relocation outside load image");
+      const uint8_t *site = image.data() + address - base;
+      const int64_t displacement = width == 1 ? int8_t(*site) :
+                                   width == 2 ? int16_t(read16be(site)) :
+                                                int32_t(read32be(site));
+      const int64_t target = int64_t(address) + displacement;
+      // Separate Hunk allocations cannot preserve a linked PC displacement into BSS.
+      if (target >= int64_t(base + fileCodeSize) && target <= int64_t(end))
+        splitBss = false;
+    }
+  }
+  const uint64_t codeSize = splitBss ? fileCodeSize : totalSize;
+  const uint32_t codeWords = codeSize / 4;
+  const uint32_t bssWords = (totalSize - codeSize) / 4;
+  image.resize(codeSize);
+  std::vector<uint32_t> relocations[2];
+  for (const auto &section : *sections) {
+    if (section.sh_type != SHT_RELA && section.sh_type != SHT_REL)
+      continue;
+    if (section.sh_info >= sections->size())
+      return fail("relocation section has invalid target");
+    if (!((*sections)[section.sh_info].sh_flags & SHF_ALLOC))
+      continue;
+    if (section.sh_type == SHT_REL)
+      return fail("REL relocations are unsupported; use LLVM RELA objects");
+    if (section.sh_link >= sections->size())
+      return fail("relocation section has invalid symbol table");
+    auto symbols = file.symbols(&(*sections)[section.sh_link]);
+    if (!symbols)
+      return fail(toString(symbols.takeError()));
+    auto relas = file.relas(section);
+    if (!relas)
+      return fail(toString(relas.takeError()));
+    for (const auto &rel : *relas) {
+      const uint32_t type = rel.getType(false);
+      if (type == R_68K_NONE)
+        continue;
+      const uint32_t symbolIndex = rel.getSymbol(false);
+      if (symbolIndex >= symbols->size())
+        return fail("relocation references invalid symbol");
+      const auto &symbol = (*symbols)[symbolIndex];
+      if (symbol.isUndefined())
+        return fail("relocation references undefined symbol");
+      if (symbol.isAbsolute()) {
+        if (type == R_68K_32 || type == R_68K_16 || type == R_68K_8)
+          continue;
+        return fail("PC-relative relocation to absolute symbol is unsupported");
+      }
+      if (type == R_68K_PC32 || type == R_68K_PC16 || type == R_68K_PC8)
+        continue;
+      if (type != R_68K_32)
+        return fail(Twine("unsupported runtime relocation ") + Twine(type));
+      const uint64_t address = rel.r_offset;
+      if (address < base || address + 4 > base + codeSize ||
+          (address - base) % 2 != 0)
+        return fail("absolute relocation outside aligned load image");
+      const uint32_t offset = address - base;
+      const uint64_t target = read32be(image.data() + offset);
+      // AmigaDOS places the first segment's BPTR immediately before _start.
+      const bool segmentHeader = target == uint32_t(base - 4) &&
+                                 symbol.st_value == base &&
+                                 rel.r_addend == -4;
+      if (!segmentHeader && (target < base || target > end))
+        return fail(Twine("absolute relocation target outside load image: site=") +
+                    Twine(address) + " target=" + Twine(target) +
+                    " base=" + Twine(base) + " end=" + Twine(end));
+      const unsigned targetHunk = bssWords && target >= base + codeSize;
+      write32be(image.data() + offset,
+                target - base - (targetHunk ? codeSize : 0));
+      relocations[targetHunk].push_back(offset);
+    }
+  }
+  for (auto &group : relocations) {
+    std::sort(group.begin(), group.end());
+    if (std::adjacent_find(group.begin(), group.end()) != group.end())
+      return fail("duplicate absolute relocation");
+  }
+  if (relocations[0].size() && relocations[1].size()) {
+    for (uint32_t offset : relocations[0])
+      if (std::binary_search(relocations[1].begin(), relocations[1].end(),
+                             offset))
+        return fail("duplicate absolute relocation");
+  }
+
+  std::error_code error;
+  raw_fd_ostream out(argv[2], error, sys::fs::OF_None);
+  if (error)
+    return fail(error.message());
+  word(out, HUNK_HEADER);
+  word(out, 0);
+  word(out, bssWords ? 2 : 1);
+  word(out, 0);
+  word(out, bssWords ? 1 : 0);
+  word(out, codeWords);
+  if (bssWords)
+    word(out, bssWords);
+  word(out, HUNK_CODE);
+  word(out, codeWords);
+  out.write(reinterpret_cast<const char *>(image.data()), image.size());
+  if (!relocations[0].empty() || !relocations[1].empty()) {
+    word(out, HUNK_RELOC32);
+    for (unsigned targetHunk = 0; targetHunk != 2; ++targetHunk) {
+      if (relocations[targetHunk].empty())
+        continue;
+      word(out, relocations[targetHunk].size());
+      word(out, targetHunk);
+      for (uint32_t offset : relocations[targetHunk])
+        word(out, offset);
+    }
+    word(out, 0);
+  }
+  word(out, HUNK_END);
+  if (bssWords) {
+    word(out, HUNK_BSS);
+    word(out, bssWords);
+    word(out, HUNK_END);
+  }
+  out.close();
+  if (out.has_error())
+    return fail("failed to write Hunk output");
+
+  std::vector<std::pair<uint32_t, std::string>> functionSymbols[2];
+  for (const SymbolRef &symbol : elf->symbols()) {
+    auto type = symbol.getType();
+    if (!type)
+      return fail(toString(type.takeError()));
+    if (*type != SymbolRef::ST_Function)
+      continue;
+    auto address = symbol.getAddress();
+    if (!address)
+      return fail(toString(address.takeError()));
+    if (*address < base || *address >= end)
+      continue;
+    auto name = symbol.getName();
+    if (!name)
+      return fail(toString(name.takeError()));
+    const unsigned hunk = bssWords && *address >= base + codeSize;
+    functionSymbols[hunk].emplace_back(*address - base - (hunk ? codeSize : 0), name->str());
+  }
+
+  const std::string symbolPath = std::string(argv[2]) + ".sym";
+  raw_fd_ostream symbolsOut(symbolPath, error, sys::fs::OF_None);
+  if (error)
+    return fail(error.message());
+  word(symbolsOut, HUNK_HEADER);
+  word(symbolsOut, 0);
+  word(symbolsOut, bssWords ? 2 : 1);
+  word(symbolsOut, 0);
+  word(symbolsOut, bssWords ? 1 : 0);
+  word(symbolsOut, codeWords);
+  if (bssWords)
+    word(symbolsOut, bssWords);
+  for (unsigned hunk = 0; hunk != (bssWords ? 2u : 1u); ++hunk) {
+    word(symbolsOut, hunk ? HUNK_BSS : HUNK_CODE);
+    word(symbolsOut, hunk ? bssWords : codeWords);
+    if (!hunk)
+      symbolsOut.write(reinterpret_cast<const char *>(image.data()), image.size());
+    word(symbolsOut, HUNK_SYMBOL);
+    for (const auto &[offset, name] : functionSymbols[hunk]) {
+      const uint32_t words = (name.size() + 3) / 4;
+      word(symbolsOut, words);
+      symbolsOut.write(name.data(), name.size());
+      for (unsigned padding = name.size(); padding < words * 4; ++padding)
+        symbolsOut.write("\0", 1);
+      word(symbolsOut, offset);
+    }
+    word(symbolsOut, 0);
+    word(symbolsOut, HUNK_END);
+  }
+  symbolsOut.close();
+  if (symbolsOut.has_error())
+    return fail("failed to write symbol file");
+  return 0;
+}

@@ -1,0 +1,13 @@
+checking spawn
+checking named
+checking mutex
+checking condvar
+checking channels
+checking rwlock/once
+checking thread locals
+checking scoped
+checking parking
+checking files
+checking libraries
+checking endings
+PASS 12 thread checks

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = [
+    # Public libraries
+    "amiga", "amiga-library-macros", "amiga-sys", "amiga-core", "amiga-bsdsocket", "amiga-reaction", "amiga-commodities", "amiga-handler", "amiga-runtime", "amiga-resident",
+    "amiga-blockdev", "amiga-rdb", "amiga-hunk", "amiga-mount", "amiga-fileops", "amiga-qoi", "amiga-nfs",
+    # Shipped starter projects and generated applications
+    "projects/*",
+    # Target integration probes
+    "tests/classprobe", "tests/commodityprobe", "tests/crashapp", "tests/datatypeprobe", "tests/fsprobe", "tests/handlerprobe", "tests/hunkcheck", "tests/launchapp", "tests/launchprobe", "tests/qoiprobe", "tests/romprobe",
+    "tests/reactioncheck", "tests/residentprobe", "tests/runtimecheck", "tests/stdcheck", "tests/threadcheck", "tests/workerprobe",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false

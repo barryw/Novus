@@ -1,0 +1,10 @@
+[build]
+target = "m68020-unknown-amigaos"
+rustc = "../rust/build/host/stage1/bin/rustc"
+
+[target.m68020-unknown-amigaos]
+linker = "../amiga-link/target/release/amiga-link"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+build-std-features = ["compiler-builtins-mem"]

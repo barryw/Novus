@@ -1,0 +1,10 @@
+[package]
+name = "amiga-handler"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "DOS packet loop and startup for Amiga handlers"
+
+[dependencies]
+amiga-core = { path = "../amiga-core" }
+amiga-sys = { path = "../amiga-sys" }

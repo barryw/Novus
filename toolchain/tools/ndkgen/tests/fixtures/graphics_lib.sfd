@@ -1,0 +1,8 @@
+==basetype struct Library *
+==libname graphics.library
+==bias 30
+==public
+WORD WeighTAMatch(ULONG value)(d0)
+==varargs
+WORD WeighTAMatchTags(ULONG value, ...)(d0)
+VOID NextPublic()()

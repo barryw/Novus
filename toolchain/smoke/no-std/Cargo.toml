@@ -1,0 +1,9 @@
+[package]
+name = "novus-no-std-smoke"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[workspace]

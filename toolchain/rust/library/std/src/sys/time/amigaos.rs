@@ -1,0 +1,177 @@
+use crate::sys::pal::syscall::{self as sys, DateStamp, addr};
+use crate::time::Duration;
+
+// AmigaOS counts from 1978-01-01 and stores local time without a zone.
+const SECONDS_TO_AMIGA_EPOCH: u64 = 252_460_800;
+const UNIX_EPOCH_OFFSET: u64 = u64::MAX / 2;
+const SECONDS_PER_DAY: u64 = 86_400;
+const TICKS_PER_SECOND: u64 = 50;
+const NANOS_PER_TICK: u32 = 20_000_000;
+
+static mut LAST_INSTANT: Duration = Duration::ZERO;
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub struct Instant(Duration);
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub struct SystemTime(Duration);
+
+pub const UNIX_EPOCH: SystemTime = SystemTime(Duration::from_secs(UNIX_EPOCH_OFFSET));
+
+fn since_amiga_epoch(date: &DateStamp) -> Duration {
+    let days = date.days.max(0) as u64;
+    let minutes = date.minute.max(0) as u64;
+    let ticks = date.tick.max(0) as u64;
+    Duration::new(
+        days * SECONDS_PER_DAY + minutes * 60 + ticks / TICKS_PER_SECOND,
+        (ticks % TICKS_PER_SECOND) as u32 * NANOS_PER_TICK,
+    )
+}
+
+fn gmt_offset_minutes() -> i32 {
+    crate::sys::env::without_requesters(|| {
+        // Locale.loc_GMTOffset is a signed LONG at byte 64; Date uses negative offsets west of GMT.
+        let base = unsafe { sys::open_library(addr(c"locale.library".as_ptr()), 38) };
+        if base == 0 {
+            return 0;
+        }
+        let locale = unsafe { sys::open_locale(base) };
+        let offset = if locale == 0 {
+            0
+        } else {
+            let value =
+                unsafe { crate::ptr::with_exposed_provenance::<i32>(locale as usize + 64).read() };
+            unsafe { sys::close_locale(base, locale) };
+            value
+        };
+        unsafe { sys::close_library(base) };
+        offset
+    })
+}
+
+fn current_date() -> DateStamp {
+    let mut date = DateStamp::default();
+    // SAFETY: `date` is a valid, longword-aligned DateStamp.
+    unsafe { sys::date_stamp(addr(&raw mut date)) };
+    date
+}
+
+fn current_eclock() -> Option<Duration> {
+    // TimeRequest is a 32-byte IORequest followed by an 8-byte TimeVal.
+    let port = unsafe { sys::create_msg_port() };
+    if port == 0 {
+        return None;
+    }
+    let request = unsafe { sys::create_io_request(port, 40) };
+    if request == 0 {
+        unsafe { sys::delete_msg_port(port) };
+        return None;
+    }
+    let opened = unsafe { sys::open_device(addr(c"timer.device".as_ptr()), 0, request, 0) };
+    let result = if opened == 0 {
+        // IORequest.io_Device is at byte offset 20 on 32-bit AmigaOS.
+        let base =
+            unsafe { crate::ptr::with_exposed_provenance::<u32>(request as usize + 20).read() };
+        let mut clock = [0u32; 2];
+        let frequency = unsafe { sys::read_eclock(base, addr(clock.as_mut_ptr())) };
+        unsafe { sys::close_device(request) };
+        if frequency == 0 {
+            None
+        } else {
+            let ticks = (u64::from(clock[0]) << 32) | u64::from(clock[1]);
+            let frequency = u64::from(frequency);
+            Some(Duration::new(
+                ticks / frequency,
+                ((ticks % frequency) * 1_000_000_000 / frequency) as u32,
+            ))
+        }
+    } else {
+        None
+    };
+    unsafe {
+        sys::delete_io_request(request);
+        sys::delete_msg_port(port);
+    }
+    result
+}
+
+impl Instant {
+    /// ReadEClock is monotonic across wall-clock changes.
+    pub fn now() -> Instant {
+        let current = current_eclock().expect("timer.device unavailable for Instant");
+        // SAFETY: Forbid serializes access to the shared high-water mark.
+        unsafe {
+            sys::forbid();
+            if current > LAST_INSTANT {
+                LAST_INSTANT = current;
+            }
+            let value = LAST_INSTANT;
+            sys::permit();
+            Instant(value)
+        }
+    }
+
+    pub fn checked_sub_instant(&self, other: &Instant) -> Option<Duration> {
+        self.0.checked_sub(other.0)
+    }
+
+    pub fn checked_add_duration(&self, other: &Duration) -> Option<Instant> {
+        Some(Instant(self.0.checked_add(*other)?))
+    }
+
+    pub fn checked_sub_duration(&self, other: &Duration) -> Option<Instant> {
+        Some(Instant(self.0.checked_sub(*other)?))
+    }
+}
+
+impl SystemTime {
+    pub const MAX: SystemTime = SystemTime(Duration::MAX);
+
+    pub const MIN: SystemTime = SystemTime(Duration::ZERO);
+
+    pub fn now() -> SystemTime {
+        SystemTime::from_date(&current_date())
+    }
+
+    pub(crate) fn from_date(date: &DateStamp) -> SystemTime {
+        let local =
+            UNIX_EPOCH.0 + Duration::from_secs(SECONDS_TO_AMIGA_EPOCH) + since_amiga_epoch(date);
+        let offset = i64::from(gmt_offset_minutes());
+        let difference = Duration::from_secs(offset.unsigned_abs() * 60);
+        SystemTime(if offset >= 0 { local - difference } else { local + difference })
+    }
+
+    /// Returns `None` for times AmigaOS cannot represent.
+    pub(crate) fn to_date(&self) -> Option<DateStamp> {
+        let offset = i64::from(gmt_offset_minutes());
+        let difference = Duration::from_secs(offset.unsigned_abs() * 60);
+        let local = if offset >= 0 {
+            self.0.checked_add(difference)?
+        } else {
+            self.0.checked_sub(difference)?
+        };
+        let since = local.checked_sub(UNIX_EPOCH.0 + Duration::from_secs(SECONDS_TO_AMIGA_EPOCH))?;
+        let seconds = since.as_secs();
+        let days = i32::try_from(seconds / SECONDS_PER_DAY).ok()?;
+        let day_seconds = seconds % SECONDS_PER_DAY;
+        let tick = (day_seconds % 60) * TICKS_PER_SECOND
+            + u64::from(since.subsec_nanos() / NANOS_PER_TICK);
+        Some(DateStamp {
+            days,
+            minute: (day_seconds / 60) as i32,
+            tick: tick as i32,
+        })
+    }
+
+    pub fn sub_time(&self, other: &SystemTime) -> Result<Duration, Duration> {
+        self.0.checked_sub(other.0).ok_or_else(|| other.0 - self.0)
+    }
+
+    pub fn checked_add_duration(&self, other: &Duration) -> Option<SystemTime> {
+        Some(SystemTime(self.0.checked_add(*other)?))
+    }
+
+    pub fn checked_sub_duration(&self, other: &Duration) -> Option<SystemTime> {
+        Some(SystemTime(self.0.checked_sub(*other)?))
+    }
+}

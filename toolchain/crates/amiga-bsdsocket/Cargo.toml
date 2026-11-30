@@ -1,0 +1,10 @@
+[package]
+name = "amiga-bsdsocket"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Bounded TCP sockets over Amiga bsdsocket.library"
+
+[dependencies]
+amiga-core = { path = "../amiga-core" }
+amiga-sys = { path = "../amiga-sys" }
