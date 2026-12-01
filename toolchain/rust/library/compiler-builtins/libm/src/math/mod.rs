@@ -93,6 +93,8 @@ mod rem_pio2;
 mod rem_pio2_large;
 mod rem_pio2f;
 #[cfg(f128_enabled)]
+mod expf128;
+#[cfg(f128_enabled)]
 mod rem_pio2f128;
 #[cfg(f128_enabled)]
 mod sin_cosf128;
@@ -344,6 +346,7 @@ cfg_select_nofmt! {
         pub use self::ceil::ceilf128;
         pub use self::copysign::copysignf128;
         pub use self::sin_cosf128::cosf128;
+        pub use self::expf128::expf128;
         pub use self::fabs::fabsf128;
         pub use self::fdim::fdimf128;
         pub use self::floor::floorf128;

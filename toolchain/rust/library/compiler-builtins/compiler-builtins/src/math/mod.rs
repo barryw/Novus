@@ -100,6 +100,7 @@ pub mod full_availability {
         fn ceilf128(x: f128) -> f128;
         fn copysignf128(x: f128, y: f128) -> f128;
         fn cosf128(x: f128) -> f128;
+        fn expf128(x: f128) -> f128;
         fn fabsf128(x: f128) -> f128;
         fn fdimf128(x: f128, y: f128) -> f128;
         fn floorf128(x: f128) -> f128;
