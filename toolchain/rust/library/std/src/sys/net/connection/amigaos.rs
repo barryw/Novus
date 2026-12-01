@@ -349,13 +349,28 @@ impl Socket {
     }
 
     fn receive(&self, bytes: &mut [u8], flags: u32) -> io::Result<usize> {
+        self.receive_raw(bytes.as_mut_ptr(), bytes.len(), flags)
+    }
+
+    fn receive_buf(&self, mut cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
+        // SAFETY: recv writes only the returned byte count into the cursor's spare capacity.
+        let buffer = unsafe { cursor.as_mut().as_mut_ptr().cast() };
+        let count = self.receive_raw(buffer, cursor.capacity(), 0)?;
+        unsafe { cursor.advance(count) };
+        Ok(())
+    }
+
+    fn receive_raw(&self, buffer: *mut u8, capacity: usize, flags: u32) -> io::Result<usize> {
         let (nonblocking, timeout) = { let state = self.0.lock().unwrap(); (state.nonblocking, state.read_timeout) };
         let start = Instant::now();
         loop {
             let result = self.with(|base, fd| {
-                let length = bytes.len().min(i32::MAX as usize) as u32;
-                base.checked(unsafe { base.invoke::<-78>(fd as u32, length, flags, 0, addr(bytes.as_mut_ptr()), 0, 0) })
-                    .map(|count| count as usize)
+                let length = capacity.min(i32::MAX as usize) as u32;
+                let count = base.checked(unsafe { base.invoke::<-78>(fd as u32, length, flags, 0, addr(buffer), 0, 0) })?;
+                if count as u32 > length {
+                    return Err(io::Error::new(ErrorKind::InvalidData, "socket read exceeded buffer"));
+                }
+                Ok(count as usize)
             });
             match result {
                 Err(ref error) if error.kind() == ErrorKind::WouldBlock && !nonblocking => wait_retry(start, timeout)?,
@@ -424,9 +439,9 @@ impl TcpStream {
                     return Err(socket_error(error));
                 }
                 if error != EISCONN {
-                    let deadline = Instant::now() + timeout;
+                    let start = Instant::now();
                     loop {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        let remaining = timeout.saturating_sub(start.elapsed());
                         if remaining.is_zero() {
                             return Err(io::Error::new(ErrorKind::TimedOut, "connection timed out"));
                         }
@@ -434,14 +449,15 @@ impl TcpStream {
                         if fd >= 256 { return Err(io::Error::new(ErrorKind::Unsupported, "socket descriptor exceeds select range")); }
                         bits[fd as usize / 32] = 1 << (fd as usize % 32);
                         let mut wait = TimeVal {
-                            seconds: remaining.as_secs().min(i32::MAX as u64) as i32,
+                            // shortcut: 30-second waits avoid socket stacks rejecting huge timeval values.
+                            seconds: remaining.as_secs().min(30) as i32,
                             micros: (remaining.subsec_micros() + 999).min(999_999) as i32,
                         };
                         let ready = unsafe { base.call::<-126>(
                             (fd + 1) as u32, 0, 0, 0, 0, addr(&raw mut bits), 0, addr(&raw mut wait),
                         ) } as i32;
                         if ready > 0 { break; }
-                        if ready == 0 { return Err(io::Error::new(ErrorKind::TimedOut, "connection timed out")); }
+                        if ready == 0 { continue; }
                         let error = base.error();
                         if error.kind() != ErrorKind::Interrupted { return Err(error); }
                     }
@@ -462,7 +478,7 @@ impl TcpStream {
     pub fn write_timeout(&self) -> io::Result<Option<Duration>> { self.0.timeout(SO_SNDTIMEO) }
     pub fn peek(&self, bytes: &mut [u8]) -> io::Result<usize> { self.0.receive(bytes, MSG_PEEK) }
     pub fn read(&self, bytes: &mut [u8]) -> io::Result<usize> { self.0.receive(bytes, 0) }
-    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> { io::default_read_buf(|buf| self.read(buf), cursor) }
+    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> { self.0.receive_buf(cursor) }
     pub fn read_vectored(&self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
         io::default_read_vectored(|buffer| self.read(buffer), buffers)
     }

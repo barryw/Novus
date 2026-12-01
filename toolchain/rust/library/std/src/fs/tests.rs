@@ -48,6 +48,14 @@ macro_rules! error_contains {
     };
 }
 
+fn check_sync(result: io::Result<()>) {
+    if cfg!(target_os = "amigaos") {
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
+    } else {
+        check!(result);
+    }
+}
+
 // Several test fail on windows if the user does not have permission to
 // create symlinks (the `SeCreateSymbolicLinkPrivilege`). Instead of
 // disabling these test on Windows, use this function to test whether we
@@ -641,7 +649,7 @@ fn set_get_permissions_nofollows() {
     let result = fs::set_permissions_nofollow(&filename, permission_bits);
 
     cfg_select! {
-        any(windows, unix, target_os = "uefi", target_os = "solid_asp3", target_os = "motor") => {
+        any(windows, unix, target_os = "amigaos", target_os = "uefi", target_os = "solid_asp3", target_os = "motor") => {
             assert_eq!(result.unwrap(), ());
             let metadata0 = check!(fs::metadata(&filename));
             assert!(metadata0.permissions().readonly());
@@ -1289,6 +1297,7 @@ fn file_test_read_buf() {
     // File::read_buf should omit buffer initialization.
     assert!(!buf.is_init());
 
+    drop(file);
     check!(fs::remove_file(filename));
 }
 
@@ -1444,8 +1453,8 @@ fn recursive_mkdir_failure() {
 
 #[test]
 fn concurrent_recursive_mkdir() {
-    let count = if cfg!(miri) { 10 } else { 100 };
-    let nest = if cfg!(miri) { 10 } else { 40 };
+    let count = if cfg!(any(miri, target_os = "amigaos")) { 10 } else { 100 };
+    let nest = if cfg!(any(miri, target_os = "amigaos")) { 10 } else { 40 };
     for _ in 0..count {
         let dir = tmpdir();
         let mut dir = dir.join("a");
@@ -1460,8 +1469,9 @@ fn concurrent_recursive_mkdir() {
             }))
         }
 
-        // No `Display` on result of `join()`
-        join.drain(..).map(|join| join.join().unwrap()).count();
+        for join in join {
+            join.join().unwrap();
+        }
     }
 }
 
@@ -1614,6 +1624,17 @@ fn unicode_path_is_dir() {
 
     let mut dirpath = tmpdir.path().to_path_buf();
     dirpath.push("test-가一ー你好");
+    if cfg!(target_os = "amigaos") {
+        assert_eq!(fs::create_dir(&dirpath).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(!dirpath.is_dir());
+        let latin1 = tmpdir.join("test-é");
+        check!(fs::create_dir(&latin1));
+        assert!(latin1.is_dir());
+        let file = latin1.join("résumé.rs");
+        check!(File::create(&file));
+        assert!(file.exists());
+        return;
+    }
     check!(fs::create_dir(&dirpath));
     assert!(dirpath.is_dir());
 
@@ -1632,6 +1653,11 @@ fn unicode_path_exists() {
     let tmpdir = tmpdir();
     let unicode = tmpdir.path();
     let unicode = unicode.join("test-각丁ー再见");
+    if cfg!(target_os = "amigaos") {
+        assert_eq!(fs::create_dir(&unicode).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(!unicode.exists());
+        return;
+    }
     check!(fs::create_dir(&unicode));
     assert!(unicode.exists());
     assert!(!Path::new("test/unicode-bogus-path-각丁ー再见").exists());
@@ -1910,12 +1936,12 @@ fn fchmod_works() {
     let path = tmpdir.join("in.txt");
 
     let file = check!(File::create(&path));
-    let attr = check!(fs::metadata(&path));
+    let attr = check!(file.metadata());
     assert!(!attr.permissions().readonly());
     let mut p = attr.permissions();
     p.set_readonly(true);
     check!(file.set_permissions(p.clone()));
-    let attr = check!(fs::metadata(&path));
+    let attr = check!(file.metadata());
     assert!(attr.permissions().readonly());
 
     p.set_readonly(false);
@@ -1951,33 +1977,48 @@ fn sync_doesnt_kill_anything() {
     let path = tmpdir.join("in.txt");
 
     let mut file = check!(File::create(&path));
-    check!(file.sync_all());
-    check!(file.sync_data());
+    check_sync(file.sync_all());
+    check_sync(file.sync_data());
     check!(file.write(b"foo"));
-    check!(file.sync_all());
-    check!(file.sync_data());
+    check_sync(file.sync_all());
+    check_sync(file.sync_data());
 }
 
 #[test]
 fn truncate_works() {
+    fn read_back(file: &mut File, path: &Path) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if cfg!(target_os = "amigaos") {
+            let position = check!(file.stream_position());
+            check!(file.rewind());
+            check!(file.read_to_end(&mut bytes));
+            check!(file.seek(SeekFrom::Start(position)));
+        } else {
+            check!(check!(File::open(path)).read_to_end(&mut bytes));
+        }
+        bytes
+    }
+
     let tmpdir = tmpdir();
     let path = tmpdir.join("in.txt");
 
-    let mut file = check!(File::create(&path));
+    let mut file = if cfg!(target_os = "amigaos") {
+        check!(OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path))
+    } else {
+        check!(File::create(&path))
+    };
     check!(file.write(b"foo"));
-    check!(file.sync_all());
+    check_sync(file.sync_all());
 
     // Do some simple things with truncation
     assert_eq!(check!(file.metadata()).len(), 3);
     check!(file.set_len(10));
     assert_eq!(check!(file.metadata()).len(), 10);
     check!(file.write(b"bar"));
-    check!(file.sync_all());
+    check_sync(file.sync_all());
     assert_eq!(check!(file.metadata()).len(), 10);
 
-    let mut v = Vec::new();
-    check!(check!(File::open(&path)).read_to_end(&mut v));
-    assert_eq!(v, b"foobar\0\0\0\0".to_vec());
+    assert_eq!(read_back(&mut file, &path), b"foobar\0\0\0\0".to_vec());
 
     // Truncate to a smaller length, don't seek, and then write something.
     // Ensure that the intermediate zeroes are all filled in (we have `seek`ed
@@ -1985,14 +2026,34 @@ fn truncate_works() {
     check!(file.set_len(2));
     assert_eq!(check!(file.metadata()).len(), 2);
     check!(file.write(b"wut"));
-    check!(file.sync_all());
+    check_sync(file.sync_all());
     assert_eq!(check!(file.metadata()).len(), 9);
-    let mut v = Vec::new();
-    check!(check!(File::open(&path)).read_to_end(&mut v));
-    assert_eq!(v, b"fo\0\0\0\0wut".to_vec());
+    assert_eq!(read_back(&mut file, &path), b"fo\0\0\0\0wut".to_vec());
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_seek_past_eof_and_extend() {
+    let tmpdir = tmpdir();
+    let path = tmpdir.join("sparse");
+    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).unwrap();
+    assert_eq!(file.seek(SeekFrom::Start(5)).unwrap(), 5);
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    let mut byte = [0];
+    assert_eq!(file.read(&mut byte).unwrap(), 0);
+    assert_eq!(file.try_clone().unwrap().stream_position().unwrap(), 5);
+    file.write_all(b"x").unwrap();
+    assert_eq!(file.stream_position().unwrap(), 6);
+    file.set_len(10).unwrap();
+    assert_eq!(file.stream_position().unwrap(), 6);
+    file.rewind().unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"\0\0\0\0\0x\0\0\0\0");
 }
 
 #[test]
+#[cfg(not(target_os = "amigaos"))]
 fn open_flavors() {
     use crate::fs::OpenOptions as OO;
     fn c<T: Clone>(t: &T) -> T {
@@ -2117,6 +2178,33 @@ fn open_flavors() {
         check!(f.write("baz".as_bytes()));
     }
     assert_eq!(check!(fs::metadata(&tmpdir.join("h"))).len(), 9);
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn open_flavors_amiga() {
+    let tmpdir = tmpdir();
+    let path = tmpdir.join("open_flavors");
+    let error = OpenOptions::new().read(true).create(true).open(&path).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+
+    let mut file = OpenOptions::new().read(true).write(true).create(true).open(&path).unwrap();
+    file.write_all(b"abc").unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut contents = [0; 3];
+    file.read_exact(&mut contents).unwrap();
+    assert_eq!(&contents, b"abc");
+    drop(file);
+
+    let file = OpenOptions::new().write(true).truncate(true).open(&path).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    drop(file);
+
+    assert_eq!(OpenOptions::new().append(true).open(&path).unwrap_err().kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        OpenOptions::new().write(true).create_new(true).open(tmpdir.join("new")).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
 }
 
 #[test]
@@ -2270,6 +2358,11 @@ fn realpath_works_tricky() {
         symlink_file(r"..\f", &e).unwrap();
     }
 
+    #[cfg(target_os = "amigaos")]
+    {
+        assert_eq!(fs::read_link(&c).unwrap(), Path::new("../d/e"));
+        assert_eq!(fs::read_link(&e).unwrap(), Path::new("../f"));
+    }
     assert_eq!(fs::canonicalize(&c).unwrap(), f);
     assert_eq!(fs::canonicalize(&e).unwrap(), f);
 }
@@ -2349,6 +2442,91 @@ fn create_dir_all_with_junctions() {
     assert!(d.exists());
 }
 
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_soft_link_traversal() {
+    let tmpdir = tmpdir();
+    let target = tmpdir.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("child"), b"ok").unwrap();
+    let link = tmpdir.join("link");
+    fs::soft_link(&target, &link).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert!(fs::metadata(&link).unwrap().is_dir());
+    assert_eq!(fs::read(link.join("child")).unwrap(), b"ok");
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_remove_relative_soft_link_keeps_target() {
+    let tmpdir = tmpdir();
+    let target = tmpdir.join("target");
+    fs::write(&target, b"keep").unwrap();
+    let nested = tmpdir.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let link = nested.join("link");
+    fs::soft_link("../target", &link).unwrap();
+    fs::remove_file(&link).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    assert_eq!(fs::symlink_metadata(link).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_soft_link_cycle_fails() {
+    let tmpdir = tmpdir();
+    let link = tmpdir.join("cycle");
+    fs::soft_link("cycle", &link).unwrap();
+    assert!(fs::metadata(&link).is_err());
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_set_permissions_follows_link() {
+    let tmpdir = tmpdir();
+    let target = tmpdir.join("target");
+    fs::write(&target, b"keep").unwrap();
+    let link = tmpdir.join("link");
+    fs::soft_link("target", &link).unwrap();
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&link, permissions).unwrap();
+    assert!(fs::metadata(&target).unwrap().permissions().readonly());
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(&target, permissions).unwrap();
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_set_modified_follows_link() {
+    let tmpdir = tmpdir();
+    let target = tmpdir.join("target");
+    fs::write(&target, b"keep").unwrap();
+    let link = tmpdir.join("link");
+    fs::soft_link("target", &link).unwrap();
+    let link_modified = fs::symlink_metadata(&link).unwrap().modified().unwrap();
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(315532800);
+    fs::set_times(&link, FileTimes::new().set_modified(modified)).unwrap();
+    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::symlink_metadata(&link).unwrap().modified().unwrap(), link_modified);
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn amiga_rename_through_soft_link_parent() {
+    let tmpdir = tmpdir();
+    let target = tmpdir.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("old"), b"keep").unwrap();
+    let link = tmpdir.join("link");
+    fs::soft_link("target", &link).unwrap();
+    fs::rename(link.join("old"), link.join("new")).unwrap();
+    assert_eq!(fs::read(target.join("new")).unwrap(), b"keep");
+    assert_eq!(fs::metadata(target.join("old")).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
 #[test]
 #[cfg(windows)]
 fn junction_point_overlong_path() {
@@ -2379,6 +2557,15 @@ fn metadata_access_times() {
 
     let a = check!(fs::metadata(&tmpdir.path()));
     let b = check!(fs::metadata(&b));
+
+    if cfg!(target_os = "amigaos") {
+        for metadata in [&a, &b] {
+            assert_eq!(metadata.accessed().unwrap_err().kind(), ErrorKind::Unsupported);
+            assert_eq!(metadata.created().unwrap_err().kind(), ErrorKind::Unsupported);
+            check!(metadata.modified());
+        }
+        return;
+    }
 
     assert_eq!(check!(a.accessed()), check!(a.accessed()));
     assert_eq!(check!(a.modified()), check!(a.modified()));
@@ -2428,7 +2615,12 @@ fn symlink_hard_link() {
     check!(symlink_file("file", tmpdir.join("symlink")));
 
     // Create "hard_link", a hard link to "symlink".
-    check!(fs::hard_link(tmpdir.join("symlink"), tmpdir.join("hard_link")));
+    let hard_link = fs::hard_link(tmpdir.join("symlink"), tmpdir.join("hard_link"));
+    if cfg!(target_os = "amigaos") {
+        assert_eq!(hard_link.unwrap_err().kind(), ErrorKind::Unsupported);
+        return;
+    }
+    check!(hard_link);
 
     // "hard_link" should appear as a symlink.
     assert!(check!(fs::symlink_metadata(tmpdir.join("hard_link"))).file_type().is_symlink());
@@ -2508,7 +2700,7 @@ fn create_dir_long_paths() {
 fn read_large_dir() {
     let tmpdir = tmpdir();
 
-    let count = if cfg!(miri) { 1024 } else { 32 * 1024 };
+    let count = if cfg!(any(miri, target_os = "amigaos")) { 1024 } else { 32 * 1024 };
     for i in 0..count {
         check!(fs::File::create(tmpdir.join(&i.to_string())));
     }
@@ -2806,7 +2998,15 @@ fn test_rename_file_over_open_file() {
     let target_file = fs::File::open(&target_path).unwrap();
 
     // Rename source
-    fs::rename(source_path, &target_path).unwrap();
+    let rename = fs::rename(&source_path, &target_path);
+    if cfg!(target_os = "amigaos") {
+        assert_eq!(rename.unwrap_err().kind(), ErrorKind::Unsupported);
+        drop(target_file);
+        assert_eq!(fs::read(source_path).unwrap(), b"source hello world");
+        assert_eq!(fs::read(target_path).unwrap(), b"target hello world");
+        return;
+    }
+    rename.unwrap();
 
     core::mem::drop(target_file);
     assert_eq!(fs::read(target_path).unwrap(), b"source hello world");

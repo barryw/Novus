@@ -26,6 +26,7 @@ fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
 
 #[test]
 #[cfg_attr(any(target_os = "emscripten", target_os = "wasi"), ignore)] // no threads
+#[cfg_attr(not(panic = "unwind"), ignore = "test requires unwinding support")]
 fn panic_doesnt_poison() {
     thread::spawn(|| {
         let _a = stdin();

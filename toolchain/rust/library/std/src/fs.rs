@@ -3916,6 +3916,19 @@ impl DirBuilder {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        fn existing_dir(path: &Path) -> bool {
+            // AmigaDOS CreateDir holds an exclusive lock until its creator releases it.
+            // shortcut: retry for 1 s; extend if a supported handler holds creation locks longer.
+            #[cfg(target_os = "amigaos")]
+            for _ in 0..50 {
+                match metadata(path) {
+                    Ok(metadata) => return metadata.is_dir(),
+                    Err(_) => crate::thread::sleep(crate::time::Duration::from_millis(20)),
+                }
+            }
+            path.is_dir()
+        }
+
         // if path's parent is None, it is "/" path, which should
         // return Ok immediately
         if path.is_empty() || path.parent().is_none() {
@@ -3945,7 +3958,7 @@ impl DirBuilder {
                 //    - in case the path exists as a *file*
                 //    - and to avoid calls to .is_dir() in case of other errs
                 //      (i.e. PermissionDenied)
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && ancestor.is_dir() => break,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && existing_dir(ancestor) => break,
                 Err(e) => return Err(e),
             }
         }
@@ -3956,7 +3969,7 @@ impl DirBuilder {
 
         for uncreated_dir in uncreated_dirs_vec.iter().rev() {
             if let Err(e) = self.inner.mkdir(uncreated_dir) {
-                if e.kind() != io::ErrorKind::AlreadyExists || !uncreated_dir.is_dir() {
+                if e.kind() != io::ErrorKind::AlreadyExists || !existing_dir(uncreated_dir) {
                     return Err(e);
                 }
             }

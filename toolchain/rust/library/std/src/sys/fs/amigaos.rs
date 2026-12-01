@@ -1,9 +1,10 @@
+use crate::borrow::Cow;
 use crate::ffi::OsString;
 use crate::fmt;
 use crate::fs::{self, TryLockError};
 use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
-use crate::path::{Path, PathBuf};
-use crate::sync::Arc;
+use crate::path::{Component, Path, PathBuf};
+use crate::sync::{Arc, Mutex, MutexGuard};
 pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, exists, remove_dir_all};
 use crate::sys::pal::syscall::{self as sys, FileInfoBlock, addr};
 use crate::sys::pal::{
@@ -17,8 +18,8 @@ const MODE_OLDFILE: u32 = 1005;
 const MODE_NEWFILE: u32 = 1006;
 const OFFSET_BEGINNING: i32 = -1;
 const OFFSET_CURRENT: i32 = 0;
-const OFFSET_END: i32 = 1;
 const ST_SOFTLINK: i32 = 3;
+const ERROR_IS_SOFT_LINK: i32 = 233;
 // Protection bits are active-low: a set bit denies the operation.
 const FIBF_WRITE: u32 = 1 << 2;
 const RECORD_LENGTH: u32 = i32::MAX as u32;
@@ -36,6 +37,105 @@ fn check(succeeded: u32) -> io::Result<()> {
     if succeeded != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
+fn unresolved_link(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ERROR_IS_SOFT_LINK)
+}
+
+fn resolved_parent_path(path: &Path) -> io::Result<Vec<u8>> {
+    let raw = native_path(path)?;
+    // Some handlers fail to follow a soft link inside a path.
+    for parent in path.ancestors().skip(1) {
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        let name = native_path(parent)?;
+        let lock = unsafe { sys::lock(addr(name.as_ptr()), SHARED_LOCK) };
+        if lock == 0 {
+            continue;
+        }
+        let canonical = read_system_name(|buffer, length| unsafe {
+            sys::name_from_lock(lock, buffer, length)
+        });
+        unsafe { sys::unlock(lock) };
+        let canonical = canonical?;
+        let Ok(suffix) = path.strip_prefix(parent) else { continue };
+        return native_path(&PathBuf::from(canonical).join(suffix));
+    }
+    Ok(raw)
+}
+
+fn call_path(path: &Path, follow_final_link: bool, mut call: impl FnMut(u32) -> u32) -> io::Result<u32> {
+    let mut path = Cow::Borrowed(path);
+    for _ in 0..15 {
+        let name = native_path(&path)?;
+        let result = call(addr(name.as_ptr()));
+        if result != 0 {
+            return Ok(result);
+        }
+        let mut error = io::Error::last_os_error();
+        if !unresolved_link(&error) {
+            return Err(error);
+        }
+        let resolved = resolved_parent_path(&path)?;
+        if resolved != name {
+            let result = call(addr(resolved.as_ptr()));
+            if result != 0 {
+                return Ok(result);
+            }
+            error = io::Error::last_os_error();
+            if !unresolved_link(&error) {
+                return Err(error);
+            }
+        }
+        let mut redirected = None;
+        for prefix in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            if !follow_final_link && prefix == path.as_ref() {
+                break;
+            }
+            let Some(name) = prefix.file_name() else {
+                continue;
+            };
+            let parent = prefix.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let mut found = false;
+            for entry in readdir(parent)? {
+                let entry = entry?;
+                if !entry.file_name().as_encoded_bytes().eq_ignore_ascii_case(name.as_encoded_bytes()) {
+                    continue;
+                }
+                found = true;
+                if entry.attr.file_type.soft_link {
+                    let target = readlink(prefix)?;
+                    let target_path = if target.is_absolute() {
+                        target
+                    } else {
+                        let mut target_path = parent.to_path_buf();
+                        for component in target.components() {
+                            match component {
+                                Component::ParentDir => { target_path.pop(); }
+                                Component::CurDir => {}
+                                _ => target_path.push(component),
+                            }
+                        }
+                        target_path
+                    };
+                    let suffix = path.strip_prefix(prefix).unwrap();
+                    redirected = Some(if suffix.as_os_str().is_empty() { target_path } else { target_path.join(suffix) });
+                }
+                break;
+            }
+            if !found || redirected.is_some() {
+                break;
+            }
+        }
+        if let Some(next) = redirected {
+            path = Cow::Owned(next);
+        } else {
+            return Err(error);
+        }
+    }
+    Err(io::const_error!(io::ErrorKind::FilesystemLoop, "too many AmigaDOS soft links"))
+}
+
 fn name_of(info: &FileInfoBlock) -> OsString {
     let end = info.file_name.iter().position(|&byte| byte == 0).unwrap_or(info.file_name.len());
     from_native(&info.file_name[..end])
@@ -47,7 +147,13 @@ pub struct File {
     writable: bool,
 }
 
-struct Handle(u32);
+struct Handle(u32, Mutex<Option<u64>>);
+
+impl Handle {
+    fn cursor(&self) -> MutexGuard<'_, Option<u64>> {
+        self.1.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+}
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -278,18 +384,21 @@ impl File {
 
     pub fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
         let writable = options.write || options.append;
-        let invalid = (!options.read && !writable)
-            || ((options.truncate || options.create || options.create_new) && !writable)
-            || (options.truncate && options.append && !options.create_new);
-        if invalid {
-            return Err(io::const_error!(io::ErrorKind::InvalidInput, "invalid open options"));
+        if (options.truncate || options.create || options.create_new) && !writable {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "creating or truncating a file requires write or append access"));
+        }
+        if options.truncate && options.append && !options.create_new {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "append and truncate cannot both be enabled"));
+        }
+        if !options.read && !writable {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "must specify at least one of read, write, or append access"));
         }
         if options.append {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot guarantee atomic append"));
         }
 
-        let name = native_path(path)?;
         if options.create_new {
+            let name = native_path(path)?;
             // SAFETY: `name` is a valid NUL-terminated string.
             unsafe {
                 let lock = sys::lock(addr(name.as_ptr()), SHARED_LOCK);
@@ -311,13 +420,10 @@ impl File {
         } else {
             MODE_OLDFILE
         };
-        // SAFETY: `name` is a valid NUL-terminated string.
-        let handle = unsafe { sys::open(addr(name.as_ptr()), mode) };
-        if handle == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // SAFETY: call_path passes a valid NUL-terminated name.
+        let handle = call_path(path, true, |name| unsafe { sys::open(name, mode) })?;
 
-        let file = File { handle: Arc::new(Handle(handle)), readable: options.read, writable };
+        let file = File { handle: Arc::new(Handle(handle, Mutex::new(None))), readable: options.read, writable };
         if options.truncate && mode == MODE_OLDFILE {
             file.truncate(0)?;
         }
@@ -373,21 +479,110 @@ impl File {
         }
     }
 
+    fn seek_raw(&self, position: u64) -> io::Result<()> {
+        let position = i32::try_from(position).map_err(|_| FILE_TOO_LARGE)?;
+        // SAFETY: the handle is open and position is representable by AmigaDOS.
+        if unsafe { sys::seek(self.handle.0, position as u32, OFFSET_BEGINNING as u32) } as i32 == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn tell_raw(&self) -> io::Result<u64> {
+        // SAFETY: a zero relative seek reports the current DOS position.
+        let position = unsafe { sys::seek(self.handle.0, 0, OFFSET_CURRENT as u32) } as i32;
+        if position < 0 { Err(io::Error::last_os_error()) } else { Ok(position as u64) }
+    }
+
+    fn write_zeros(&self, start: u64, end: u64) -> io::Result<()> {
+        self.seek_raw(start)?;
+        let zeros = [0u8; 4096];
+        let mut remaining = end - start;
+        while remaining != 0 {
+            let length = remaining.min(zeros.len() as u64) as u32;
+            // SAFETY: `zeros` contains `length` initialized bytes.
+            let count = unsafe { sys::write(self.handle.0, addr(zeros.as_ptr()), length) } as i32;
+            if count < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if count == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            if count as u32 > length {
+                return Err(io::const_error!(io::ErrorKind::InvalidData, "AmigaDOS write exceeded buffer"));
+            }
+            remaining -= count as u64;
+        }
+        Ok(())
+    }
+
+    fn materialize_read_cursor(&self, cursor: &mut Option<u64>) -> io::Result<bool> {
+        if let Some(position) = *cursor {
+            if position >= self.file_attr()?.size {
+                return Ok(false);
+            }
+            self.seek_raw(position)?;
+            *cursor = None;
+        }
+        Ok(true)
+    }
+
     pub fn truncate(&self, size: u64) -> io::Result<()> {
-        let size = i32::try_from(size).map_err(|_| FILE_TOO_LARGE)?;
-        // SAFETY: the handle is open.
-        let result = unsafe { sys::set_file_size(self.handle.0, size as u32, OFFSET_BEGINNING as u32) } as i32;
-        if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        let size = i32::try_from(size).map_err(|_| FILE_TOO_LARGE)? as u64;
+        if !self.writable {
+            return Err(io::const_error!(io::ErrorKind::PermissionDenied, "file is not open for writing"));
+        }
+        let mut cursor = self.handle.cursor();
+        let position = match *cursor { Some(position) => position, None => self.tell_raw()? };
+        let old_size = self.file_attr()?.size;
+        let result = if size > old_size {
+            self.write_zeros(old_size, size)
+        } else if size < old_size {
+            // SAFETY: the handle is open. DOS may move its cursor to the new EOF.
+            let new_size = unsafe { sys::set_file_size(self.handle.0, size as u32, OFFSET_BEGINNING as u32) } as i32;
+            if new_size < 0 {
+                Err(io::Error::last_os_error())
+            } else if new_size as u64 != size {
+                Err(io::const_error!(io::ErrorKind::InvalidData, "AmigaDOS did not set requested file size"))
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            *cursor = Some(position);
+            return Err(error);
+        }
+        if position > size {
+            *cursor = Some(position);
+            Ok(())
+        } else {
+            self.seek_raw(position)?;
+            *cursor = None;
+            Ok(())
+        }
     }
 
     pub fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         if !self.readable {
             return Err(io::const_error!(io::ErrorKind::PermissionDenied, "file is not open for reading"));
         }
+        let mut cursor = self.handle.cursor();
+        if buffer.is_empty() || !self.materialize_read_cursor(&mut cursor)? {
+            return Ok(0);
+        }
         let length = buffer.len().min(i32::MAX as usize) as u32;
         // SAFETY: the handle is open and the buffer is writable for `length`.
         let count = unsafe { sys::read(self.handle.0, addr(buffer.as_mut_ptr()), length) } as i32;
-        if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
+        if count < 0 {
+            Err(io::Error::last_os_error())
+        } else if count as u32 > length {
+            Err(io::const_error!(io::ErrorKind::InvalidData, "AmigaDOS read exceeded buffer"))
+        } else {
+            Ok(count as usize)
+        }
     }
 
     pub fn read_vectored(&self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
@@ -398,18 +593,60 @@ impl File {
         false
     }
 
-    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
-        crate::io::default_read_buf(|buffer| self.read(buffer), cursor)
+    pub fn read_buf(&self, mut cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
+        if !self.readable {
+            return Err(io::const_error!(io::ErrorKind::PermissionDenied, "file is not open for reading"));
+        }
+        let mut position = self.handle.cursor();
+        if !self.materialize_read_cursor(&mut position)? {
+            return Ok(());
+        }
+        let length = cursor.capacity().min(i32::MAX as usize) as u32;
+        if length == 0 {
+            return Ok(());
+        }
+        // SAFETY: DOS writes at most `length` bytes into the unfilled cursor region.
+        let count = unsafe {
+            sys::read(self.handle.0, addr(cursor.as_mut().as_mut_ptr().cast::<u8>()), length)
+        } as i32;
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if count as u32 > length {
+            return Err(io::const_error!(io::ErrorKind::InvalidData, "AmigaDOS read exceeded buffer"));
+        }
+        // SAFETY: `count` bytes were initialized by the successful DOS read.
+        unsafe { cursor.advance(count as usize) };
+        Ok(())
     }
 
     pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
         if !self.writable {
             return Err(io::const_error!(io::ErrorKind::PermissionDenied, "file is not open for writing"));
         }
+        let mut cursor = self.handle.cursor();
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if let Some(position) = *cursor {
+            let size = self.file_attr()?.size;
+            if position > size {
+                self.write_zeros(size, position)?;
+            } else {
+                self.seek_raw(position)?;
+            }
+            *cursor = None;
+        }
         let length = buffer.len().min(i32::MAX as usize) as u32;
         // SAFETY: the handle is open and the buffer is readable for `length`.
         let count = unsafe { sys::write(self.handle.0, addr(buffer.as_ptr()), length) } as i32;
-        if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
+        if count < 0 {
+            Err(io::Error::last_os_error())
+        } else if count as u32 > length {
+            Err(io::const_error!(io::ErrorKind::InvalidData, "AmigaDOS write exceeded buffer"))
+        } else {
+            Ok(count as usize)
+        }
     }
 
     pub fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -425,16 +662,25 @@ impl File {
     }
 
     pub fn seek(&self, position: SeekFrom) -> io::Result<u64> {
-        let (offset, mode) = match position {
-            SeekFrom::Start(offset) => (i32::try_from(offset).map_err(|_| FILE_TOO_LARGE)?, OFFSET_BEGINNING),
-            SeekFrom::End(offset) => (i32::try_from(offset).map_err(|_| FILE_TOO_LARGE)?, OFFSET_END),
-            SeekFrom::Current(offset) => (i32::try_from(offset).map_err(|_| FILE_TOO_LARGE)?, OFFSET_CURRENT),
+        let mut cursor = self.handle.cursor();
+        let size = self.file_attr()?.size;
+        let current = match *cursor { Some(position) => position, None => self.tell_raw()? };
+        let next = match position {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::End(offset) => size.checked_add_signed(offset),
+            SeekFrom::Current(offset) => current.checked_add_signed(offset),
         };
-        // SAFETY: the handle is open. Seek returns the old position or -1.
-        if unsafe { sys::seek(self.handle.0, offset as u32, mode as u32) } as i32 == -1 {
-            return Err(io::Error::last_os_error());
+        let next = next.ok_or(io::const_error!(io::ErrorKind::InvalidInput, "invalid file seek"))?;
+        if next > i32::MAX as u64 {
+            return Err(FILE_TOO_LARGE);
         }
-        self.tell()
+        if next > size {
+            *cursor = Some(next);
+        } else {
+            self.seek_raw(next)?;
+            *cursor = None;
+        }
+        Ok(next)
     }
 
     pub fn size(&self) -> Option<io::Result<u64>> {
@@ -442,9 +688,8 @@ impl File {
     }
 
     pub fn tell(&self) -> io::Result<u64> {
-        // SAFETY: the handle is open. A zero relative seek reports the position.
-        let position = unsafe { sys::seek(self.handle.0, 0, OFFSET_CURRENT as u32) } as i32;
-        if position < 0 { Err(io::Error::last_os_error()) } else { Ok(position as u64) }
+        let cursor = self.handle.cursor();
+        match *cursor { Some(position) => Ok(position), None => self.tell_raw() }
     }
 
     pub fn duplicate(&self) -> io::Result<File> {
@@ -501,24 +746,16 @@ impl DirBuilder {
     }
 
     pub fn mkdir(&self, path: &Path) -> io::Result<()> {
-        let name = native_path(path)?;
-        // SAFETY: `name` is valid, and the returned lock is released here.
-        unsafe {
-            let lock = sys::create_dir(addr(name.as_ptr()));
-            if lock == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            sys::unlock(lock);
-        }
+        // SAFETY: call_path passes a valid name, and the returned lock is released here.
+        let lock = call_path(path, false, |name| unsafe { sys::create_dir(name) })?;
+        unsafe { sys::unlock(lock) };
         Ok(())
     }
 }
 
 fn lock_path(path: &Path) -> io::Result<u32> {
-    let name = native_path(path)?;
-    // SAFETY: `name` is a valid NUL-terminated string.
-    let lock = unsafe { sys::lock(addr(name.as_ptr()), SHARED_LOCK) };
-    if lock == 0 { Err(io::Error::last_os_error()) } else { Ok(lock) }
+    // SAFETY: call_path passes a valid NUL-terminated name.
+    call_path(path, true, |name| unsafe { sys::lock(name, SHARED_LOCK) })
 }
 
 pub fn readdir(path: &Path) -> io::Result<ReadDir> {
@@ -541,14 +778,13 @@ pub fn unlink(path: &Path) -> io::Result<()> {
     if lstat(path)?.file_type.directory {
         return Err(io::const_error!(io::ErrorKind::IsADirectory, "is a directory"));
     }
-    let name = native_path(path)?;
-    // SAFETY: `name` is a valid NUL-terminated string.
-    check(unsafe { sys::delete_file(addr(name.as_ptr())) })
+    // SAFETY: call_path passes a valid NUL-terminated name.
+    call_path(path, false, |name| unsafe { sys::delete_file(name) }).map(|_| ())
 }
 
 pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
-    let from = native_path(old)?;
-    let to = native_path(new)?;
+    let from = rename_path(old)?;
+    let to = rename_path(new)?;
     // SAFETY: both names are valid NUL-terminated strings.
     unsafe {
         if sys::rename(addr(from.as_ptr()), addr(to.as_ptr())) != 0 {
@@ -562,9 +798,15 @@ pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
     }
 }
 
+fn rename_path(path: &Path) -> io::Result<Vec<u8>> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    native_path(&canonicalize(parent)?.join(name))
+}
+
 pub fn rename_noreplace(old: &Path, new: &Path) -> io::Result<()> {
-    let from = native_path(old)?;
-    let to = native_path(new)?;
+    let from = rename_path(old)?;
+    let to = rename_path(new)?;
     // SAFETY: both names are valid. AmigaDOS refuses to overwrite the target.
     check(unsafe { sys::rename(addr(from.as_ptr()), addr(to.as_ptr())) })
 }
@@ -583,9 +825,9 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
 }
 
 pub fn set_perm(path: &Path, permissions: FilePermissions) -> io::Result<()> {
-    let name = native_path(path)?;
-    // SAFETY: `name` is a valid NUL-terminated string.
-    check(unsafe { sys::set_protection(addr(name.as_ptr()), permissions.protection) })
+    let target = if lstat(path)?.file_type.soft_link { Cow::Owned(canonicalize(path)?) } else { Cow::Borrowed(path) };
+    // SAFETY: call_path passes a valid NUL-terminated name.
+    call_path(&target, true, |name| unsafe { sys::set_protection(name, permissions.protection) }).map(|_| ())
 }
 
 pub fn set_perm_nofollow(path: &Path, permissions: FilePermissions) -> io::Result<()> {
@@ -597,7 +839,8 @@ pub fn set_perm_nofollow(path: &Path, permissions: FilePermissions) -> io::Resul
 }
 
 pub fn set_times(path: &Path, times: FileTimes) -> io::Result<()> {
-    set_native_times(&native_path(path)?, times)
+    let target = if lstat(path)?.file_type.soft_link { Cow::Owned(canonicalize(path)?) } else { Cow::Borrowed(path) };
+    set_native_times(&native_path(&target)?, times)
 }
 
 pub fn set_times_nofollow(path: &Path, times: FileTimes) -> io::Result<()> {
@@ -612,9 +855,8 @@ pub fn rmdir(path: &Path) -> io::Result<()> {
     if !lstat(path)?.file_type.directory {
         return Err(io::const_error!(io::ErrorKind::NotADirectory, "not a directory"));
     }
-    let name = native_path(path)?;
-    // SAFETY: `name` is a valid NUL-terminated string.
-    check(unsafe { sys::delete_file(addr(name.as_ptr())) })
+    // SAFETY: call_path passes a valid NUL-terminated name.
+    call_path(path, false, |name| unsafe { sys::delete_file(name) }).map(|_| ())
 }
 
 pub fn readlink(path: &Path) -> io::Result<PathBuf> {
@@ -639,17 +881,18 @@ pub fn readlink(path: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn symlink(original: &Path, link: &Path) -> io::Result<()> {
-    let target = native_path(original)?;
-    let name = native_path(link)?;
+    let target = if original.is_absolute() { native_path(original)? } else { to_native(original.as_os_str())? };
     // SAFETY: both names are valid NUL-terminated strings for MakeLink.
-    check(unsafe { sys::make_link(addr(name.as_ptr()), addr(target.as_ptr()), 1) })
+    call_path(link, false, |name| unsafe { sys::make_link(name, addr(target.as_ptr()), 1) }).map(|_| ())
 }
 
 pub fn link(source: &Path, destination: &Path) -> io::Result<()> {
-    let name = native_path(destination)?;
+    if lstat(source)?.file_type.soft_link {
+        return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot hard-link a soft link"));
+    }
     let lock = lock_path(source)?;
     // SAFETY: the source lock and destination name remain valid for MakeLink.
-    let result = check(unsafe { sys::make_link(addr(name.as_ptr()), lock, 0) });
+    let result = call_path(destination, false, |name| unsafe { sys::make_link(name, lock, 0) }).map(|_| ());
     unsafe { sys::unlock(lock) };
     result
 }

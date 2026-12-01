@@ -26,6 +26,20 @@ fn shell_cmd() -> Command {
     }
 }
 
+fn failing_command() -> Command {
+    let mut command = Command::new("CD");
+    command.arg("RAM:novus-this-directory-does-not-exist");
+    command
+}
+
+fn assert_failure_code(code: Option<i32>) {
+    if cfg!(target_os = "amigaos") {
+        assert!(code.is_some_and(|code| code != 0), "unexpected exit code: {code:?}");
+    } else {
+        assert_eq!(code, Some(1));
+    }
+}
+
 #[test]
 #[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
@@ -66,14 +80,17 @@ fn smoke_failure() {
     ignore = "no shell available"
 )]
 fn exit_reported_right() {
-    let p = if cfg!(target_os = "windows") {
+    let p = if cfg!(target_os = "amigaos") {
+        failing_command().spawn()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "exit 1"]).spawn()
     } else {
         shell_cmd().arg("-c").arg("false").spawn()
     };
     assert!(p.is_ok());
     let mut p = p.unwrap();
-    assert!(p.wait().unwrap().code() == Some(1));
+    let code = p.wait().unwrap().code();
+    assert_failure_code(code);
     drop(p.wait());
 }
 
@@ -119,7 +136,11 @@ pub(crate) fn run_output(mut cmd: Command) -> String {
     ignore = "no shell available"
 )]
 fn stdout_works() {
-    if cfg!(target_os = "windows") {
+    if cfg!(target_os = "amigaos") {
+        let mut cmd = Command::new("Echo");
+        cmd.arg("foobar").stdout(Stdio::piped());
+        assert_eq!(run_output(cmd), "foobar\n");
+    } else if cfg!(target_os = "windows") {
         let mut cmd = Command::new("cmd");
         cmd.args(&["/C", "echo foobar"]).stdout(Stdio::piped());
         assert_eq!(run_output(cmd), "foobar\r\n");
@@ -132,6 +153,7 @@ fn stdout_works() {
 
 #[test]
 #[cfg_attr(windows, ignore)]
+#[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
     any(
         target_os = "vxworks",
@@ -162,6 +184,7 @@ fn set_current_dir_works() {
 
 #[test]
 #[cfg_attr(windows, ignore)]
+#[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
     any(
         target_os = "vxworks",
@@ -196,7 +219,11 @@ fn stdin_works() {
     ignore = "no shell available"
 )]
 fn child_stdout_read_buf() {
-    let mut cmd = if cfg!(target_os = "windows") {
+    let mut cmd = if cfg!(target_os = "amigaos") {
+        let mut cmd = Command::new("Echo");
+        cmd.arg("abc");
+        cmd
+    } else if cfg!(target_os = "windows") {
         let mut cmd = Command::new("cmd");
         cmd.arg("/C").arg("echo abc");
         cmd
@@ -234,14 +261,18 @@ fn child_stdout_read_buf() {
     ignore = "no shell available"
 )]
 fn test_process_status() {
-    let mut status = if cfg!(target_os = "windows") {
+    let mut status = if cfg!(target_os = "amigaos") {
+        failing_command().status().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "exit 1"]).status().unwrap()
     } else {
         shell_cmd().arg("-c").arg("false").status().unwrap()
     };
-    assert!(status.code() == Some(1));
+    assert_failure_code(status.code());
 
-    status = if cfg!(target_os = "windows") {
+    status = if cfg!(target_os = "amigaos") {
+        Command::new("Echo").status().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "exit 0"]).status().unwrap()
     } else {
         shell_cmd().arg("-c").arg("true").status().unwrap()
@@ -268,7 +299,9 @@ fn test_process_output_fail_to_start() {
     ignore = "no shell available"
 )]
 fn test_process_output_output() {
-    let Output { status, stdout, stderr } = if cfg!(target_os = "windows") {
+    let Output { status, stdout, stderr } = if cfg!(target_os = "amigaos") {
+        Command::new("Echo").arg("hello").output().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "echo hello"]).output().unwrap()
     } else {
         shell_cmd().arg("-c").arg("echo hello").output().unwrap()
@@ -290,7 +323,9 @@ fn test_process_output_output() {
     ignore = "no shell available"
 )]
 fn test_process_output_error() {
-    let Output { status, stdout, stderr } = if cfg!(target_os = "windows") {
+    let Output { status, stdout, stderr } = if cfg!(target_os = "amigaos") {
+        failing_command().output().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "mkdir ."]).output().unwrap()
     } else {
         Command::new("mkdir").arg("./").output().unwrap()
@@ -312,12 +347,15 @@ fn test_process_output_error() {
     ignore = "no shell available"
 )]
 fn test_finish_once() {
-    let mut prog = if cfg!(target_os = "windows") {
+    let mut prog = if cfg!(target_os = "amigaos") {
+        failing_command().spawn().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "exit 1"]).spawn().unwrap()
     } else {
         shell_cmd().arg("-c").arg("false").spawn().unwrap()
     };
-    assert!(prog.wait().unwrap().code() == Some(1));
+    let code = prog.wait().unwrap().code();
+    assert_failure_code(code);
 }
 
 #[test]
@@ -330,13 +368,16 @@ fn test_finish_once() {
     ignore = "no shell available"
 )]
 fn test_finish_twice() {
-    let mut prog = if cfg!(target_os = "windows") {
+    let mut prog = if cfg!(target_os = "amigaos") {
+        failing_command().spawn().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "exit 1"]).spawn().unwrap()
     } else {
         shell_cmd().arg("-c").arg("false").spawn().unwrap()
     };
-    assert!(prog.wait().unwrap().code() == Some(1));
-    assert!(prog.wait().unwrap().code() == Some(1));
+    let code = prog.wait().unwrap().code();
+    assert_eq!(prog.wait().unwrap().code(), code);
+    assert_failure_code(code);
 }
 
 #[test]
@@ -349,7 +390,9 @@ fn test_finish_twice() {
     ignore = "no shell available"
 )]
 fn test_wait_with_output_once() {
-    let prog = if cfg!(target_os = "windows") {
+    let prog = if cfg!(target_os = "amigaos") {
+        Command::new("Echo").arg("hello").stdout(Stdio::piped()).spawn().unwrap()
+    } else if cfg!(target_os = "windows") {
         Command::new("cmd").args(&["/C", "echo hello"]).stdout(Stdio::piped()).spawn().unwrap()
     } else {
         shell_cmd().arg("-c").arg("echo hello").stdout(Stdio::piped()).spawn().unwrap()

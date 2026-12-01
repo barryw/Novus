@@ -70,9 +70,14 @@ with `--target m68020-unknown-amigaos`, the generated
 `rust/build/<host>/stage1-std/` for `test-upstream-fsuae.py`; `x.py` cannot
 execute that Hunk on the host. Always pass the generated config: default
 bootstrap LLVM may be stale and has produced incorrect M68k byte loads.
-The internal unit harness currently links two `std` copies and cannot run
-multiple tests reliably on AmigaOS; standalone integration tests and
-`threadcheck` use one runtime and remain the executable qualification path.
+The internal unit harness links two `std` copies, so sequential tests in one
+process can fail on thread-local access. Pass `--isolate` to the FS-UAE runner
+to launch each unit test in a fresh Amiga process. Use `--reboot-every=1` if a
+test leaves a task running after its result is printed. FS-UAE's
+`bsdsocket.library` emulation is enabled by default. Set `NOVUS_BSDSOCKET` to
+test a real library; `--mode=network-absent` disables both providers to check
+the missing-library error path. Standalone integration tests and `threadcheck`
+use one runtime.
 Rust `std` startup and `amiga-link` now use LLVM MC, LLD, and `llvm-amiga-hunk`.
 Build imported project starters with `build-executable-llvm.py` for Shell,
 Workbench, commodity, and handler projects, or `build-resident-llvm.py` for

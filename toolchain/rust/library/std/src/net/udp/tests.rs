@@ -18,6 +18,9 @@ macro_rules! t {
 
 fn each_ip(f: &mut dyn FnMut(UdpSocket, UdpSocket)) {
     f(t!(UdpSocket::bind(LOCALHOST_IP4)), t!(UdpSocket::bind(LOCALHOST_IP4)));
+    #[cfg(target_os = "amigaos")]
+    assert_eq!(UdpSocket::bind(LOCALHOST_IP6).unwrap_err().kind(), ErrorKind::Unsupported);
+    #[cfg(not(target_os = "amigaos"))]
     f(t!(UdpSocket::bind(LOCALHOST_IP6)), t!(UdpSocket::bind(LOCALHOST_IP6)));
 }
 

@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as directory:
                         "-o", elf, obj], check=True)
         subprocess.run([llvm / "llvm-amiga-hunk", elf, hunk], check=True)
         (drive / "resident-fixture").write_bytes(hunk.read_bytes())
-    socket_library = os.environ.get("NOVUS_BSDSOCKET")
+    socket_library = os.environ.get("NOVUS_BSDSOCKET") if mode != "network-absent" else None
     if socket_library:
         (drive / "Libs").mkdir()
         (drive / "Libs/bsdsocket.library").write_bytes(Path(socket_library).read_bytes())
@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as directory:
     config.write_text(
         (Path(__file__).with_name("fsuae-profiles") / f"{cpu}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
-        f"bsdsocket_library = {int(mode == 'network' and not socket_library)}\n"
+        f"bsdsocket_library = {int(mode != 'network-absent' and not socket_library)}\n"
         f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
         f"fullscreen = 0\n{extra_drive}"
         "initial_input_grab = 0\nautomatic_input_grab = 0\nvolume = 0\n"

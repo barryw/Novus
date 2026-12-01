@@ -15,11 +15,21 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("program", type=Path)
 parser.add_argument("--cpu", choices=("68020", "68030", "68040", "68060"), default="68020")
 parser.add_argument("--filter")
+parser.add_argument("--from-test", help="resume isolated run at this exact test name")
 parser.add_argument("--list", action="store_true")
+parser.add_argument("--isolate", action="store_true", help="run each matching unit test in a fresh Amiga process")
+parser.add_argument("--reboot-every", type=int, default=0, metavar="N", help="reboot FS-UAE after every N isolated tests")
+parser.add_argument("--fail-on-panic", action="store_true", help="stop when a test reports any panic")
 parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
 parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS")
 parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()
+if args.list and args.isolate:
+    parser.error("--list and --isolate cannot be combined")
+if args.from_test and not args.isolate:
+    parser.error("--from-test requires --isolate")
+if args.reboot_every < 0 or (args.reboot_every and not args.isolate):
+    parser.error("--reboot-every requires --isolate and a positive count")
 if args.zorro_iii_memory < 0:
     parser.error("zorro iii memory must be nonnegative")
 if args.timeout <= 0:
@@ -53,59 +63,129 @@ with tempfile.TemporaryDirectory() as directory:
             "      StackSize = 3000\n"
             "      GlobVec = -1\n#\n"
         )
-    options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
-    if args.filter:
-        options += f" {args.filter}"
-    (drive / "S/Startup-Sequence").write_text(
-        "FailAt 200\n"
-        + ("SYS:C/Mount PIPE: FROM SYS:DEVS/Mountlist\n" if args.queue_handler_root else "")
-        + f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n"
-        "Echo finished >SYS:upstream-done.txt\n"
-    )
     config = directory / "test.fs-uae"
     config.write_text(
         (Path(__file__).with_name("fsuae-profiles") / f"{args.cpu}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
+        + "bsdsocket_library = 1\n"
         + f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
         + (f"zorro_iii_memory = {args.zorro_iii_memory * 1024}\n" if args.zorro_iii_memory else "")
         + "fullscreen = 0\ninitial_input_grab = 0\nautomatic_input_grab = 0\nvolume = 0\n"
     )
     log = directory / "fsuae.log"
-    with log.open("w") as stream:
-        process = subprocess.Popen([fsuae, config], stdout=stream, stderr=subprocess.STDOUT)
-        try:
-            deadline = time.monotonic() + args.timeout
-            while time.monotonic() < deadline:
-                if (drive / "upstream-done.txt").exists():
-                    break
-                if process.poll() is not None:
-                    raise RuntimeError(f"FS-UAE exited early: {log.read_text(errors='replace')[-2000:]}")
-                time.sleep(0.5)
-            else:
-                result = drive / "upstream-result.txt"
-                output = result.read_text(errors="replace")[-2000:] if result.exists() else "<not created>"
-                error = drive / "upstream-error.txt"
-                stderr = error.read_text(errors="replace")[-2000:] if error.exists() else "<not created>"
-                raise TimeoutError(
-                    f"upstream test Hunk did not return to Shell; output: {output}; error: {stderr}; "
-                    f"FS-UAE log: {log.read_text(errors='replace')[-2000:]}"
-                )
-            result = drive / "upstream-result.txt"
-            output = result.read_text(errors="replace") if result.exists() else "<no test output>"
-            error = drive / "upstream-error.txt"
-            stderr = error.read_text(errors="replace") if error.exists() else "<no error output>"
-            if args.list:
-                count = sum(': test' in line for line in output.splitlines())
-                if not count:
-                    raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
-                print(f"listed {count} tests")
-            elif "test result: ok" not in output:
-                raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
-            print("\n".join(output.splitlines()[-12:]))
-        finally:
-            process.terminate()
+
+    def boot(commands: str, names: list[str] | None = None) -> tuple[int, int]:
+        (drive / "upstream-done.txt").unlink(missing_ok=True)
+        if names:
+            for pattern in ("upstream-progress-*.txt*", "upstream-result-*.txt*", "upstream-error-*.txt*"):
+                for path in drive.glob(pattern):
+                    path.unlink()
+        (drive / "S/Startup-Sequence").write_text(
+            "FailAt 200\n"
+            + ("SYS:C/Mount PIPE: FROM SYS:DEVS/Mountlist\n" if args.queue_handler_root else "")
+            + commands + "Echo finished >SYS:upstream-done.txt\n"
+        )
+        with log.open("w") as stream:
+            process = subprocess.Popen([fsuae, config], stdout=stream, stderr=subprocess.STDOUT)
+            completed = -1
+            ignored = 0
             try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline:
+                    if args.fail_on_panic:
+                        index = completed + 1
+                        error = drive / (f"upstream-error-{index}.txt" if names else "upstream-error.txt")
+                        if error.exists() and "panicked at" in error.read_text(errors="replace"):
+                            current = names[index] if names else "testsuite"
+                            raise RuntimeError(f"{current} panicked:\n{error.read_text(errors='replace')[-3000:]}")
+                    if names:
+                        latest = completed
+                        for index in range(completed + 1, len(names)):
+                            if not (drive / f"upstream-progress-{index}.txt").exists():
+                                break
+                            output = (drive / f"upstream-result-{index}.txt").read_text(errors="replace")
+                            error = (drive / f"upstream-error-{index}.txt").read_text(errors="replace")
+                            if "test result: ok" not in output:
+                                raise RuntimeError(f"{names[index]} failed:\n{output[-3000:]}\n{error[-3000:]}")
+                            if "1 ignored" in output:
+                                ignored += 1
+                            elif "1 passed" not in output:
+                                raise RuntimeError(f"{names[index]} did not run:\n{output[-3000:]}")
+                            latest = index
+                        if latest > completed:
+                            completed = latest
+                            deadline = time.monotonic() + args.timeout
+                            if (completed + 1) % 10 == 0 or completed + 1 == len(names):
+                                print(f"isolated {completed + 1}/{len(names)}: {names[completed]}", flush=True)
+                    if (drive / "upstream-done.txt").exists():
+                        break
+                    if process.poll() is not None:
+                        raise RuntimeError(f"FS-UAE exited early: {log.read_text(errors='replace')[-2000:]}")
+                    time.sleep(0.5)
+                else:
+                    current = names[completed + 1] if names and completed + 1 < len(names) else "testsuite"
+                    index = completed + 1
+                    result = drive / (f"upstream-result-{index}.txt" if names else "upstream-result.txt")
+                    error = drive / (f"upstream-error-{index}.txt" if names else "upstream-error.txt")
+                    output = result.read_text(errors="replace")[-2000:] if result.exists() else "<not created>"
+                    stderr = error.read_text(errors="replace")[-2000:] if error.exists() else "<not created>"
+                    raise TimeoutError(
+                        f"{current} did not return to Shell; output: {output}; error: {stderr}; "
+                        f"FS-UAE log: {log.read_text(errors='replace')[-2000:]}"
+                    )
+                if names and completed + 1 != len(names):
+                    raise RuntimeError(f"only {completed + 1}/{len(names)} isolated tests completed")
+                return completed + 1, ignored
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+    if args.isolate:
+        boot("testsuite --list -Z unstable-options --exclude-should-panic >SYS:upstream-list.txt *>SYS:upstream-error.txt\n")
+        listing = (drive / "upstream-list.txt").read_text(errors="replace")
+        names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
+        if args.filter:
+            names = [name for name in names if args.filter in name]
+        if args.from_test:
+            if args.from_test not in names:
+                raise RuntimeError(f"test not listed: {args.from_test}")
+            names = names[names.index(args.from_test):]
+        if not names:
+            raise RuntimeError(f"no tests match {args.filter!r}: {listing[-2000:]}")
+        completed = ignored = 0
+        batch_size = args.reboot_every or len(names)
+        for start in range(0, len(names), batch_size):
+            batch = names[start:start + batch_size]
+            commands = "".join(
+                f"testsuite --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic --exact {name} "
+                f">SYS:upstream-result-{index}.txt *>SYS:upstream-error-{index}.txt\n"
+                f"Echo finished >SYS:upstream-progress-{index}.txt\n"
+                for index, name in enumerate(batch)
+            )
+            count, batch_ignored = boot(commands, batch)
+            completed += count
+            ignored += batch_ignored
+            if args.reboot_every:
+                print(f"reboot batches: {completed}/{len(names)} tests completed", flush=True)
+        print(f"isolated tests: {completed - ignored} passed; {ignored} ignored")
+    else:
+        options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
+        if args.filter:
+            options += f" {args.filter}"
+        boot(f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n")
+        result = drive / "upstream-result.txt"
+        output = result.read_text(errors="replace") if result.exists() else "<no test output>"
+        error = drive / "upstream-error.txt"
+        stderr = error.read_text(errors="replace") if error.exists() else "<no error output>"
+        if args.list:
+            count = sum(': test' in line for line in output.splitlines())
+            if not count:
+                raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
+            print(f"listed {count} tests")
+        elif "test result: ok" not in output:
+            raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
+        print("\n".join(output.splitlines()[-12:]))

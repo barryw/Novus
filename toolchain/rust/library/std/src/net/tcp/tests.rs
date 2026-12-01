@@ -24,6 +24,9 @@ macro_rules! t {
 
 fn each_ip(f: &mut dyn FnMut(TcpListener)) {
     f(t!(TcpListener::bind(LOCALHOST_IP4)));
+    #[cfg(target_os = "amigaos")]
+    assert_eq!(TcpListener::bind(LOCALHOST_IP6).unwrap_err().kind(), ErrorKind::Unsupported);
+    #[cfg(not(target_os = "amigaos"))]
     f(t!(TcpListener::bind(LOCALHOST_IP6)));
 }
 
@@ -69,7 +72,7 @@ fn connect_timeout_error() {
     assert_ne!(err.kind(), ErrorKind::TimedOut, "unexpected error: {err}");
 
     let _listener = TcpListener::bind(&socket_addr).unwrap();
-    assert!(TcpStream::connect_timeout(&socket_addr, Duration::MAX).is_ok());
+    t!(TcpStream::connect_timeout(&socket_addr, Duration::MAX));
 }
 
 #[test]
@@ -480,7 +483,7 @@ fn tcp_clone_two_write() {
     each_ip(&mut |acceptor| {
         let addr = t!(acceptor.local_addr());
 
-        let _t = thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let mut s = t!(TcpStream::connect(&addr));
             let mut buf = [0, 1];
             t!(s.read(&mut buf));
@@ -491,7 +494,7 @@ fn tcp_clone_two_write() {
         let s2 = t!(s1.try_clone());
 
         let (done, rx) = channel();
-        let _t = thread::spawn(move || {
+        let writer = thread::spawn(move || {
             let mut s2 = s2;
             t!(s2.write(&[1]));
             done.send(()).unwrap();
@@ -499,6 +502,9 @@ fn tcp_clone_two_write() {
         t!(s1.write(&[2]));
 
         rx.recv().unwrap();
+        drop(s1);
+        writer.join().unwrap();
+        reader.join().unwrap();
     })
 }
 
@@ -850,7 +856,12 @@ fn linger() {
     let stream = t!(TcpStream::connect(t!(listener.local_addr())));
 
     assert_eq!(None, t!(stream.linger()));
-    t!(stream.set_linger(Some(Duration::from_secs(1))));
+    if let Err(error) = stream.set_linger(Some(Duration::from_secs(1))) {
+        // FS-UAE's bsdsocket emulation does not round-trip the linger duration.
+        assert!(cfg!(target_os = "amigaos") && error.kind() == ErrorKind::Unsupported, "{error}");
+        assert_eq!(None, t!(stream.linger()));
+        return;
+    }
     assert_eq!(Some(Duration::from_secs(1)), t!(stream.linger()));
     t!(stream.set_linger(None));
     assert_eq!(None, t!(stream.linger()));
