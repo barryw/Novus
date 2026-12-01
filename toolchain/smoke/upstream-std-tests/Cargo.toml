@@ -23,4 +23,28 @@ path = "../../rust/library/std/tests/time.rs"
 name = "path"
 path = "../../rust/library/std/tests/path.rs"
 
+[[test]]
+name = "env"
+path = "../../rust/library/std/tests/env.rs"
+
+[[test]]
+name = "num"
+path = "../../rust/library/std/tests/num.rs"
+
+[[test]]
+name = "error"
+path = "../../rust/library/std/tests/error.rs"
+
+[[test]]
+name = "thread"
+path = "../../rust/library/std/tests/thread.rs"
+
+[[test]]
+name = "env_modify"
+path = "../../rust/library/std/tests/env_modify.rs"
+
+[[test]]
+name = "create_dir_all_bare"
+path = "../../rust/library/std/tests/create_dir_all_bare.rs"
+
 [workspace]

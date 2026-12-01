@@ -7,10 +7,10 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 | CPU | LLVM/Clang and Rust acceptance | Generated code validation | CPU tuning |
 | --- | --- | --- | --- |
 | 68020 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE and Miggy1200 | Baseline only |
-| 68030 | Mac arm64 and Linux x86_64 | C/assembly and no-std Rust Hunks link on both; baseline `stdcheck` runs on FS-UAE 68030 | CPU-selected full `stdcheck`, scheduling model, and native run pending |
+| 68030 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68030 | No measured codegen gain, scheduling model, or native run |
 | 68040 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68040 | No measured codegen gain, scheduling model, or native run |
-| 68060 | Mac arm64 and Linux x86_64 | C/assembly and no-std Rust Hunks link on both; baseline `stdcheck` runs on FS-UAE 68060 | CPU-selected full `stdcheck`, scheduling model, and native run pending |
-| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and no-std Rust Hunks link on both; baseline `stdcheck` runs on FS-UAE 68060 compatibility mode | CPU-selected full `stdcheck`, AMMX, Apollo scheduling, and native run pending |
+| 68060 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68060 | No measured codegen gain, scheduling model, or native run |
+| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68060 compatibility mode | No measured codegen gain, AMMX, Apollo scheduling, or native run |
 
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
@@ -25,8 +25,10 @@ M68040-selected `stdcheck` Hunks are still byte-identical (641,504 bytes;
 SHA-256 `80733d5bdc2fd043437f14a36ee49271d98125d92a6545d65faf50cc764c9c50`).
 The M68040 Hunk passed all eight `stdcheck` groups on FS-UAE 68040. This
 establishes flag forwarding and functional compatibility, not CPU-specific
-optimization. The FS-UAE
-harness loads checked-in profiles from [`smoke/fsuae-profiles`](smoke/fsuae-profiles)
+optimization. Newly built upstream `env` integration Hunks are also
+byte-identical (678,832 bytes) across M68020 and M68040, while both pass all
+six tests on their matching FS-UAE profiles. The FS-UAE harness loads checked-in
+profiles from [`smoke/fsuae-profiles`](smoke/fsuae-profiles)
 through `NOVUS_CPU=68020|68030|68040|68060`. It adds the disposable drive,
 Kickstart path, and mode-specific settings at runtime. FS-UAE has no 68080
 CPU profile; 68080 compatibility runs use its 68060 profile.

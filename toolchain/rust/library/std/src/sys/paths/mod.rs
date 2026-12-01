@@ -60,6 +60,7 @@ cfg_select! {
     }
     target_os = "amigaos" => {
         mod amigaos;
+        pub(crate) use amigaos::init_current_exe;
         #[expect(dead_code)]
         mod unsupported;
         mod imp {

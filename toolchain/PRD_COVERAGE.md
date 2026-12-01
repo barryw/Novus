@@ -73,6 +73,13 @@ The path run caught `PathBuf::push` inserting `/` after bare `SYS:` volume
 prefixes; shared push logic now preserves Amiga volume syntax. Panic-abort
 exclusions and the impractical `u32::MAX` reader-limit test are explicitly
 ignored; full `std` API certification remains open.
+FS-UAE 68020 additionally passed upstream `env` (6), `env_modify` (7 passed,
+one platform ignore), `num` (25), `error` (14), `thread` (5), and bare
+`create_dir_all` (1). `env::current_exe` failed in a libtest worker because
+AmigaDOS did not provide that process with the main program directory. The
+runtime now records the executable path before workers start; `env` passes
+on 68020 and a separately built M68040-selected Hunk. Those two Hunks are
+byte-identical, so this is functional coverage, not CPU tuning.
 
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |

@@ -1,6 +1,7 @@
 use crate::ffi::{OsStr, OsString};
 use crate::{fmt, io};
 use crate::path::{Path, PathBuf};
+use crate::sync::OnceLock;
 use crate::sys::pal::syscall::{self as sys, addr};
 use crate::sys::pal::{SHARED_LOCK, native_path, read_system_name, remember_directory};
 
@@ -29,7 +30,20 @@ pub fn chdir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+static MAIN_EXE: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn init_current_exe() {
+    // Worker DOS processes do not inherit the launching process's program directory.
+    if let Ok(path) = current_exe_for_process() {
+        let _ = MAIN_EXE.set(path);
+    }
+}
+
 pub fn current_exe() -> io::Result<PathBuf> {
+    MAIN_EXE.get().cloned().map(Ok).unwrap_or_else(current_exe_for_process)
+}
+
+fn current_exe_for_process() -> io::Result<PathBuf> {
     let name = crate::sys::args::args().next().ok_or(io::ErrorKind::NotFound)?;
     let dir = unsafe { sys::get_program_dir() };
     if dir == 0 {
