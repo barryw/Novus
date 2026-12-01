@@ -145,6 +145,7 @@ No separate Novus process or environment API is planned for behavior already cov
 | `python3 toolchain/smoke/test-rust-link.py` | Passed, 76-byte Hunk |
 | `python3 toolchain/smoke/test-rust-link.py --vamos` | Passed in earlier run, exit 0 |
 | Linux x86_64 `build-toolchain.py llvm` and `rust` on beast | Both passed; packaged LLVM reports `X86 M68k` |
+| Fresh Linux x86_64 checkout after binary128 lowering | Full LLVM and Rust builds passed after tracking `libclang.map` and moving bootstrap settings into a tracked config. Binary128 `llc`/`FileCheck` passed; all five C/assembly and all five Rust CPU selections linked Amiga Hunks. |
 | Linux x86_64 LLVM and Rust Hunk smokes on beast | Passed, 72-byte assembly, 84-byte split BSS, PC-relative fallback, 76-byte Rust; vamos unavailable on beast |
 | `test-clang-interop.py` on Mac (`--vamos`) and Linux | Passed: 144-byte 68020 Hunk, C-to-assembly and assembly-to-C calls; executed on Mac |
 | `test-cpu-profiles.py` on Mac (`--vamos`) and Linux | Five Clang/MC profiles compiled and linked 144-byte Hunks on both; 68020/68040 executed in vamos on Mac; default soft float and no CAS macros checked; unsupported hard float rejected |

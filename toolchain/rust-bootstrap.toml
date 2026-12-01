@@ -1,0 +1,17 @@
+change-id = "ignore"
+
+[build]
+docs = false
+extended = false
+# Bootstrap must not touch the locally patched LLVM submodule.
+submodules = false
+
+[llvm]
+download-ci-llvm = false
+targets = "AArch64;X86"
+experimental-targets = "M68k"
+ninja = true
+
+[rust]
+channel = "nightly"
+download-rustc = false

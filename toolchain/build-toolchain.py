@@ -98,7 +98,7 @@ def main() -> None:
     build_root.mkdir(parents=True, exist_ok=True)
     config = build_root / "rust-bootstrap.toml"
     config.write_text(
-        (ROOT / "rust/bootstrap.toml").read_text()
+        (ROOT / "rust-bootstrap.toml").read_text()
         + f'\n[target.{host}]\nllvm-config = "{llvm_config.as_posix()}"\nllvm-has-rust-patches = true\n'
     )
     run([

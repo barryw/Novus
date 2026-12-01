@@ -40,8 +40,10 @@ which are not binary128 runtime symbols. Its target lowering now selects
 The expanded `stdcheck` Hunk links and passes the complete default suite on
 FS-UAE with M68020-, M68030-, M68040-, and M68060-selected builds; an
 M68080-selected build passes the 68060 compatibility profile. These are
-functional checks, not measured CPU-specific gains. `f128::sin` still cannot
-link because no `sinf128` implementation is present; mapping it to `f64`
+functional checks, not measured CPU-specific gains. FS-UAE 68020 and 68040
+also passed bit-precision `f128::sqrt` and fused `mul_add` checks beyond `f64`
+precision. `f128::sin` still cannot link because no `sinf128` implementation is
+present; mapping it to `f64`
 would lose the requested precision.
 
 Network provider qualification uses the installed system stack. FS-UAE's

@@ -203,6 +203,9 @@ fn collections_and_sync() -> Check {
     ensure!((wide + wide) as f64 == 1.0);
     ensure!((wide * 6.0f128) as f64 == 3.0);
     ensure!(((wide.sqrt() as f64) - half.sqrt()).abs() < 1e-15);
+    let one = wide + wide;
+    let one_plus_2_to_minus_100 = f128::from_bits(one.to_bits() + (1u128 << 12));
+    ensure!(one_plus_2_to_minus_100.sqrt().to_bits() == one.to_bits() + (1u128 << 11));
     let two_and_half = wide * 5.0f128;
     ensure!(two_and_half.ceil() as f64 == 3.0);
     ensure!(two_and_half.floor() as f64 == 2.0);
@@ -210,6 +213,8 @@ fn collections_and_sync() -> Check {
     ensure!(two_and_half.round() as f64 == 3.0);
     ensure!(two_and_half.round_ties_even() as f64 == 2.0);
     ensure!(wide.mul_add(4.0f128, 1.0f128) as f64 == 3.0);
+    let epsilon = f128::from_bits(((0x3fff - 57) as u128) << 112);
+    ensure!((one + epsilon).mul_add(one - epsilon, -one) == -(epsilon * epsilon));
     let wide_zero = wide - wide;
     ensure!((wide / wide_zero).is_infinite());
     ensure!((wide_zero / wide_zero).is_nan());

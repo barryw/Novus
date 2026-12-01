@@ -16,8 +16,9 @@ __pycache__/
 /toolchain/smoke/no-std/target/
 /toolchain/rust/build/
 /toolchain/rust/target/
-/toolchain/rust/bootstrap.toml
 
 # Local test products
 *.map
+!/toolchain/rust/src/llvm-project/**/*.map
 *.sym
+!/toolchain/rust/src/llvm-project/**/*.sym
