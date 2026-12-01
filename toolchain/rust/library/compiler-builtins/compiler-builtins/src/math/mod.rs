@@ -99,6 +99,7 @@ pub mod full_availability {
     libm_intrinsics! {
         fn ceilf128(x: f128) -> f128;
         fn copysignf128(x: f128, y: f128) -> f128;
+        fn cosf128(x: f128) -> f128;
         fn fabsf128(x: f128) -> f128;
         fn fdimf128(x: f128, y: f128) -> f128;
         fn floorf128(x: f128) -> f128;
@@ -113,6 +114,7 @@ pub mod full_availability {
         fn rintf128(x: f128) -> f128;
         fn roundevenf128(x: f128) -> f128;
         fn roundf128(x: f128) -> f128;
+        fn sinf128(x: f128) -> f128;
         fn sqrtf128(x: f128) -> f128;
         fn truncf128(x: f128) -> f128;
     }

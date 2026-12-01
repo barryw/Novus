@@ -219,6 +219,34 @@ fn collections_and_sync() -> Check {
     ensure!((wide / wide_zero).is_infinite());
     ensure!((wide_zero / wide_zero).is_nan());
     ensure!((-0.0f128).is_sign_negative());
+    for (argument, expected_sin, expected_cos) in [
+        (wide, 0.479425538604203000273287935215571388_f128,
+            0.877582561890372716116281582603829652_f128),
+        (1_000_000.0f128, -0.349993502171292952117652486780771469_f128,
+            0.936752127533144786938532535074918776_f128),
+        (f128::from_bits(((0x3fff + 100) as u128) << 112), -0.872183605418267309780719778213470559_f128,
+            0.489178656974721449905789308751345885_f128),
+        (f128::from_bits(((0x3fff + 1000) as u128) << 112), -0.159201703086242438240048630820839034_f128,
+            0.987246077598913484239901796329468006_f128),
+        (f128::from_bits(((0x3fff + 16000) as u128) << 112), 0.699245882207296475024404079288278640_f128,
+            0.714881246233344453181191532977609171_f128),
+        (f128::from_bits(((0x3fff + 16383) as u128) << 112), 0.389362998589420812694811585261059541_f128,
+            0.921084390992190620687450952250575625_f128),
+    ] {
+        let sin = argument.sin();
+        let cos = argument.cos();
+        if (sin - expected_sin).abs() >= 1e-30_f128 {
+            return Err(format!("f128 sin({:032x}) = {:032x}, expected {:032x}",
+                argument.to_bits(), sin.to_bits(), expected_sin.to_bits()));
+        }
+        if (cos - expected_cos).abs() >= 1e-30_f128 {
+            return Err(format!("f128 cos({:032x}) = {:032x}, expected {:032x}",
+                argument.to_bits(), cos.to_bits(), expected_cos.to_bits()));
+        }
+        ensure!((-argument).sin() == -sin && (-argument).cos() == cos);
+    }
+    ensure!((-0.0f128).sin().to_bits() == (-0.0f128).to_bits());
+    ensure!(f128::INFINITY.sin().is_nan() && f128::NAN.cos().is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

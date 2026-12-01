@@ -40,8 +40,8 @@ const IPIO2: [i32; 66] = [
     0x73A8C9, 0x60E27B, 0xC08C6B,
 ];
 
-#[cfg(target_pointer_width = "64")]
-const IPIO2: [i32; 690] = [
+#[cfg(any(target_pointer_width = "64", f128_enabled))]
+const IPIO2_LONG: [i32; 690] = [
     0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
     0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
     0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C,
@@ -225,6 +225,19 @@ const PIO2: [f64; 8] = [
 /// independent of the exponent of the input.
 #[cfg_attr(assert_no_panic, no_panic::no_panic)]
 pub(crate) fn rem_pio2_large(x: &[f64], y: &mut [f64], e0: i32, prec: usize) -> i32 {
+    #[cfg(target_pointer_width = "64")]
+    let ipio2 = &IPIO2_LONG[..];
+    #[cfg(not(target_pointer_width = "64"))]
+    let ipio2 = &IPIO2[..];
+    rem_pio2_large_with_table(x, y, e0, prec, ipio2)
+}
+
+#[cfg(f128_enabled)]
+pub(crate) fn rem_pio2_large_f128(x: &[f64], y: &mut [f64], e0: i32) -> i32 {
+    rem_pio2_large_with_table(x, y, e0, 3, &IPIO2_LONG)
+}
+
+fn rem_pio2_large_with_table(x: &[f64], y: &mut [f64], e0: i32, prec: usize, ipio2: &[i32]) -> i32 {
     let x1p24 = f64::from_bits(0x4170000000000000); // 0x1p24 === 2 ^ 24
     let x1p_24 = f64::from_bits(0x3e70000000000000); // 0x1p_24 === 2 ^ (-24)
 
@@ -263,7 +276,7 @@ pub(crate) fn rem_pio2_large(x: &[f64], y: &mut [f64], e0: i32, prec: usize) -> 
         i!(f, i, =, if j < 0 {
             0.
         } else {
-            i!(IPIO2, j as usize) as f64
+            i!(ipio2, j as usize) as f64
         });
         j += 1;
     }
@@ -359,7 +372,7 @@ pub(crate) fn rem_pio2_large(x: &[f64], y: &mut [f64], e0: i32, prec: usize) -> 
 
                 for i in (jz + 1)..=(jz + k) {
                     /* add q[jz+1] to q[jz+k] */
-                    i!(f, jx + i, =, i!(IPIO2, jv + i) as f64);
+                    i!(f, jx + i, =, i!(ipio2, jv + i) as f64);
                     fw = 0f64;
                     for j in 0..=jx {
                         fw += i!(x, j) * i!(f, jx + i - j);

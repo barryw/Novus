@@ -46,9 +46,10 @@ precision. A Linux-built `stdcheck` Hunk passed its default suite on FS-UAE
 68020. Clang now accepts `__float128` for M68k C, and binary128 calls in both
 C-to-Rust and Rust-to-C directions pass on `vamos` 68020/68040, including a
 value beyond `f64` precision. All five CPU selections link that mixed Hunk on
-Mac and Linux. `f128::sin` still cannot link because no `sinf128`
-implementation is present; mapping it to `f64`
-would lose the requested precision.
+Mac and Linux. `f128::sin` and `f128::cos` now link to binary128 runtime
+implementations. Six reference inputs, including 2^16383, pass on FS-UAE
+68020 and 68040 without narrowing to `f64`. Other `f128` transcendental
+functions still need implementations and native qualification.
 
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF

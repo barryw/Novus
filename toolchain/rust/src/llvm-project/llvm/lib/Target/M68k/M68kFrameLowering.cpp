@@ -581,11 +581,13 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
 
   // Skip the callee-saved push instructions.
   bool PushedRegs = false;
+  unsigned PushedBytes = 0;
   int StackOffset = 2 * stackGrowth;
 
   while (MBBI != MBB.end() && MBBI->getFlag(MachineInstr::FrameSetup) &&
          MBBI->getOpcode() == M68k::PUSH32r) {
     PushedRegs = true;
+    PushedBytes += SlotSize;
     ++MBBI;
 
     if (!HasFP && NeedsDwarfCFI) {
@@ -602,7 +604,20 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
   // able to calculate their offsets from the frame pointer).
   if (TRI->hasStackRealignment(MF)) {
     assert(HasFP && "There should be a frame pointer if stack is realigned.");
+    // D0 can carry an incoming register argument. Save it before the
+    // realignment scratch sequence overwrites it, then reload via the frame
+    // pointer because SP has changed.
+    bool PreserveD0 = isRegLiveIn(MBB, M68k::D0);
+    if (PreserveD0)
+      BuildMI(MBB, MBBI, DL, TII.get(M68k::PUSH32r))
+          .addReg(M68k::D0)
+          .setMIFlag(MachineInstr::FrameSetup);
     BuildStackAlignAND(MBB, MBBI, DL, StackPtr, MaxAlign);
+    if (PreserveD0)
+      M68k::addRegIndirectWithDisp(
+          BuildMI(MBB, MBBI, DL, TII.get(M68k::MOV32rp), M68k::D0),
+          FramePtr, false, -static_cast<int>(NumBytes + PushedBytes + SlotSize))
+          .setMIFlag(MachineInstr::FrameSetup);
   }
 
   // If there is an SUB32ri of SP immediately before this instruction, merge

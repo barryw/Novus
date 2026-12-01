@@ -92,6 +92,10 @@ mod k_tanf;
 mod rem_pio2;
 mod rem_pio2_large;
 mod rem_pio2f;
+#[cfg(f128_enabled)]
+mod rem_pio2f128;
+#[cfg(f128_enabled)]
+mod sin_cosf128;
 
 // Private re-imports
 use self::expo2::expo2;
@@ -337,6 +341,7 @@ cfg_select_nofmt! {
         // verify-sorted-start
         pub use self::ceil::ceilf128;
         pub use self::copysign::copysignf128;
+        pub use self::sin_cosf128::cosf128;
         pub use self::fabs::fabsf128;
         pub use self::fdim::fdimf128;
         pub use self::floor::floorf128;
@@ -352,6 +357,7 @@ cfg_select_nofmt! {
         pub use self::round::roundf128;
         pub use self::roundeven::roundevenf128;
         pub use self::scalbn::scalbnf128;
+        pub use self::sin_cosf128::sinf128;
         pub use self::sqrt::sqrtf128;
         pub use self::trunc::truncf128;
         // verify-sorted-end

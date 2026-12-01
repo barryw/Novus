@@ -59,8 +59,12 @@ M68k LLVM now maps binary128 intrinsics to `sqrtf128`, `rintf128`, and related
 runtime symbols instead of long-double `*l` names. The expanded `stdcheck`
 passes `f16` arithmetic and selected math plus `f128` arithmetic, square root,
 rounding, fused multiply-add, and special values across FS-UAE CPU profiles.
-`f128` transcendental functions still lack a binary128 math implementation;
-`sinf128` is absent, so `f128::sin` remains unqualified.
+Binary128 `sinf128` and `cosf128` now use full-precision range reduction and
+polynomial kernels. Reference values for 0.5, 1,000,000, 2^100, 2^1000,
+2^16000, and 2^16383 pass on FS-UAE 68020 and 68040. The new tests exposed
+and fixed an LLVM M68k prologue bug that overwrote a live D0 argument during
+stack realignment.
+Other `f128` transcendental functions remain unqualified.
 The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
 2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
 True 68020 stress runs remain incomplete because the emulator runs 68020 at
