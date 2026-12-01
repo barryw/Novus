@@ -32,6 +32,10 @@ with tempfile.TemporaryDirectory() as directory:
         assert "__adddf3" in assembly.read_text()  # default soft float
         swap = assembly.read_text().split("byte_swap:", 1)[1].split(".Lfunc_end", 1)[0]
         assert swap.count("ror.w\t#8") == 2 and swap.count("swap\t") == 1, swap
+        rotate = assembly.read_text().split("rotate_halves:", 1)[1].split(".Lfunc_end", 1)[0]
+        assert rotate.count("swap\t") == 1 and "rol.l" not in rotate, rotate
+        rotate_right = assembly.read_text().split("rotate_right_halves:", 1)[1].split(".Lfunc_end", 1)[0]
+        assert rotate_right.count("swap\t") == 1 and "ror.l" not in rotate_right, rotate_right
 
         hard_float = subprocess.run(
             [llvm_bin / "clang", "-target", "m68k-unknown-amigaos",

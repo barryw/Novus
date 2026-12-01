@@ -1,8 +1,18 @@
 #![no_std]
 
 #[unsafe(no_mangle)]
-pub extern "C" fn novus_smoke_main() -> u32 {
-    (core::hint::black_box(0x1234_5678_u32).swap_bytes() != 0x7856_3412) as u32
+pub extern "C" fn novus_smoke_main(value: u32) -> u32 {
+    value.swap_bytes()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn novus_rotate_left(value: u32) -> u32 {
+    value.rotate_left(16)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn novus_rotate_right(value: u32) -> u32 {
+    value.rotate_right(16)
 }
 
 #[panic_handler]

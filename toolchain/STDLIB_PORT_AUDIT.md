@@ -152,3 +152,7 @@ failures before correction. See
 On FS-UAE 68020, the corrected Unicode range, checked multiplication,
 socket-address parsing, and all 48 pointer tests also pass. A full 68020
 `coretests` run remains open.
+A full FS-UAE 68020 attempt with 64 MiB Zorro III RAM timed out after 1,200
+seconds during `iter::range::test_char_range`, with no reported failures up to
+that point. The timeout covered the entire suite, not one test; a longer
+uninterrupted 68020 run is still needed.

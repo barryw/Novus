@@ -22,6 +22,13 @@ fixtures pass under `vamos` for 68020 and 68040. This is a shared 68k
 optimization, not CPU-specific tuning. A Rust `no_std` `u32::swap_bytes()`
 return-value smoke also links for all five selections and passes under
 `vamos` for 68020 and 68040.
+Halfword rotation by 16 bits also selects one `swap` instead of loading a
+count register and rotating. C and Rust return-value smokes cover it on
+68020 and 68040; all five CPU selections link.
+Fresh M68020- and M68040-selected `stdcheck` builds including both rotate
+directions are byte-identical at 671,216 bytes. Default and network checks pass
+on their matching FS-UAE CPU profiles. This still does not show distinct
+M68040 scheduling or instruction selection.
 Earlier full `stdcheck` builds that set only
 `CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS` were masked by the build
 helper's unconditional `RUSTFLAGS`: Cargo uses the global value first. Those

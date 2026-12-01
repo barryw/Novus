@@ -1496,6 +1496,8 @@ fn core_helpers() -> Check {
     }
     ensure!((RETURN_OK, RETURN_WARN, RETURN_ERROR, RETURN_FAIL) == (0, 5, 10, 20));
     ensure!(std::hint::black_box(0x1234_5678_u32).swap_bytes() == 0x7856_3412);
+    ensure!(std::hint::black_box(0x1234_5678_u32).rotate_left(16) == 0x5678_1234);
+    ensure!(std::hint::black_box(0x1234_5678_u32).rotate_right(16) == 0x5678_1234);
     for (input, expected) in [
         (&b""[..], None),
         (b"0", Some(0)),

@@ -106,3 +106,6 @@ let Defs = [CCR], Constraints = "$src = $dst" in {
   def BSWAP32 : MxPseudo<(outs MxDRD32:$dst), (ins MxDRD32:$src),
                           [(set i32:$dst, (bswap i32:$src))]>;
 }
+
+def : Pat<(rotl i32:$src, (i32 16)), (SWAP32 $src)>;
+def : Pat<(rotr i32:$src, (i32 16)), (SWAP32 $src)>;
