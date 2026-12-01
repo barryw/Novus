@@ -16,7 +16,7 @@ Detailed native results and known limits live in
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Upstream `std::path` passed 31 tests on FS-UAE 68020/40; one panic case was filtered. Upstream `std::env` passed 6 on 68020 and a 68040-selected build; `env_modify` passed 7 with one platform ignore on 68020. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
 | `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. Upstream bare `create_dir_all` passed on FS-UAE 68020. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
 | `net` | IPv4 TCP, UDP, DNS, socket options, and errors pass FS-UAE bridge and Miggy1200 Wi-Fi stack. | IPv6 unavailable on current Miggy1200 stack; alternate adapters/stacks and stress tests remain. |
-| `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. An explicit `Command::env("PATH", ...)` now searches the supplied semicolon-delimited directories after resident/current-directory lookup; upstream process spawning passed FS-UAE 68020/40 with a missing first path entry. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
+| `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. An explicit `Command::env("PATH", ...)` or inherited `std::env::PATH` now searches semicolon-delimited directories after resident/current-directory lookup; upstream process spawning passed FS-UAE 68020/40 with a missing first path entry. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
@@ -80,9 +80,16 @@ Upstream `process_spawning::issue_15149` passed FS-UAE 68020 and a
 an explicit `PATH` with a missing first entry and a path relative to its
 `current_dir`, and launches the copy by bare name. The Amiga `Command`
 backend previously forwarded `PATH` to the child
-but searched only the parent's Shell path. Default searches still follow the
-Shell path. The upstream test uses a child marker on Amiga so the copied
+but searched only the parent's Shell path. The test also sets inherited
+`std::env::PATH` and repeats the launch without a per-child override. With
+neither value, searches still follow the Shell path. The upstream test uses
+a child marker on Amiga so the copied
 libtest executable does not recursively rerun its parent test.
+
+Direct `cargo test -p std --lib -Z build-std` still fails with E0464:
+Cargo builds two `core` metadata candidates in both the checkout and packaged
+source workspaces. The standalone integration manifest avoids that collision;
+internal `std` unit tests still need a build-system route before certification.
 
 Upstream `coretests` compiles and links for Amiga in debug and release profiles
 with `compiler-builtins-mem`. Pointer tests now use explicit alignment where

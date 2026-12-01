@@ -89,7 +89,8 @@ Upstream `process_spawning::issue_15149` passed FS-UAE 68020 and a
 explicit semicolon-delimited path. The test copies its Hunk to a new drawer,
 skips a missing first path entry, resolves a relative entry against
 `Command::current_dir`, and launches the copy by bare name. Without
-an override, command search still follows the Amiga Shell path.
+an explicit override, it repeats the launch using `std::env::PATH`. With
+neither value, command search follows the Amiga Shell path.
 
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |

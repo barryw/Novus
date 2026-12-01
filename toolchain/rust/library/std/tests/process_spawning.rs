@@ -57,4 +57,24 @@ fn issue_15149() {
         str::from_utf8(&child_output.stdout).unwrap(),
         str::from_utf8(&child_output.stderr).unwrap()
     );
+
+    #[cfg(target_os = "amigaos")]
+    {
+        let previous = env::var_os("PATH");
+        unsafe { env::set_var("PATH", &path) };
+        let inherited = process::Command::new("mytest")
+            .args(env::args())
+            .arg("child")
+            .current_dir(temp.path())
+            .env("NOVUS_PROCESS_SPAWNING_CHILD", "1")
+            .output();
+        unsafe {
+            if let Some(previous) = previous {
+                env::set_var("PATH", previous);
+            } else {
+                env::remove_var("PATH");
+            }
+        }
+        assert!(inherited.unwrap().status.success());
+    }
 }

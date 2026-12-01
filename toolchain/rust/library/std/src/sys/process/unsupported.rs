@@ -161,9 +161,6 @@ impl Command {
         let bare = to_native(&self.program)?;
         let is_bare = !bare[..bare.len() - 1].contains(&b':') &&
             !bare[..bare.len() - 1].contains(&b'/');
-        let path_override = self.env.iter()
-            .find(|(key, _)| key.as_encoded_bytes().eq_ignore_ascii_case(b"PATH"))
-            .and_then(|(_, value)| value);
         let (segment, home_dir, resident) = if is_bare {
             if let Some((segment, resident)) = find_resident(&bare) {
                 (segment, 0, resident)
@@ -171,7 +168,11 @@ impl Command {
                 match load_program(&program) {
                     Ok((segment, home_dir)) => (segment, home_dir, 0),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        let (segment, home_dir) = if let Some(paths) = path_override {
+                        let explicit = self.env.iter()
+                            .find(|(key, _)| key.as_encoded_bytes().eq_ignore_ascii_case(b"PATH"))
+                            .and_then(|(_, value)| value);
+                        let inherited = if explicit.is_none() { env::var_os("PATH") } else { None };
+                        let (segment, home_dir) = if let Some(paths) = explicit.or(inherited.as_deref()) {
                             search_command_override(&self.program, paths, self.cwd.as_deref())?
                         } else {
                             search_command_path(&bare)?

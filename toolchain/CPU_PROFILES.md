@@ -27,7 +27,10 @@ The M68040 Hunk passed all eight `stdcheck` groups on FS-UAE 68040. This
 establishes flag forwarding and functional compatibility, not CPU-specific
 optimization. Newly built upstream `env` integration Hunks are also
 byte-identical (678,804 bytes) across M68020 and M68040, while both pass all
-six tests on their matching FS-UAE profiles. The FS-UAE harness loads checked-in
+six tests on their matching FS-UAE profiles.
+Current upstream `process_spawning` Hunks are likewise byte-identical
+(686,440 bytes) across M68020 and M68040; both pass native FS-UAE runs.
+The FS-UAE harness loads checked-in
 profiles from [`smoke/fsuae-profiles`](smoke/fsuae-profiles)
 through `NOVUS_CPU=68020|68030|68040|68060`. It adds the disposable drive,
 Kickstart path, and mode-specific settings at runtime. FS-UAE has no 68080
