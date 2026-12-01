@@ -38,12 +38,19 @@ executables on Miggy1200. Keep CPU tuning and native 68030/40/60/80 gates
 separate from functional compatibility.
 
 Upstream `coretests` compiles and links for Amiga in debug and release profiles
-with `compiler-builtins-mem`. One pointer test needed an M68k-safe layout
-fixture; two `f128` tests needed math capability gates. A large relocation
-group in the 3.7 MiB release Hunk prevented AmigaDOS from loading it. The Hunk
-writer now splits relocation tables into smaller groups, and a linker smoke
-checks 65,536 relocations. The release Hunk lists 2,977 tests on FS-UAE 68040.
-The full run reaches `iter::range::test_char_range`, where its Unicode range
-equality assertion fails at the surrogate boundary. Root cause is unresolved;
-upstream `coretests` has not passed. See
+with `compiler-builtins-mem`. Pointer tests now use explicit alignment where
+their assertions need it; memory layout tests use the AmigaOS ABI's 2-byte
+alignment for 32-bit values. Two `f128` tests needed math capability gates. A
+large relocation group in the 3.7 MiB release Hunk prevented AmigaDOS from
+loading it. The Hunk writer now splits relocation tables into smaller groups,
+and linker smoke checks 65,536 relocations. The release Hunk lists 2,977 tests
+on FS-UAE 68040.
+A full run passed 2,725 tests with 0 failures in 349.49 seconds; 5 were ignored
+upstream and 247 `should_panic` tests were filtered because AmigaOS currently
+uses panic-abort. The M68k backend fixes address-register immediate sign
+extension and narrow checked-multiplication overflow; both caused core test
+failures before correction. See
 [`smoke/test-upstream-fsuae.py`](smoke/test-upstream-fsuae.py).
+On FS-UAE 68020, the corrected Unicode range, checked multiplication,
+socket-address parsing, and all 48 pointer tests also pass. A full 68020
+`coretests` run remains open.

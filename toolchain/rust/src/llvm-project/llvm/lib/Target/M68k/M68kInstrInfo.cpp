@@ -412,7 +412,7 @@ bool M68kInstrInfo::ExpandMOVI(MachineInstrBuilder &MIB, MVT MVTSize) const {
     //
     // TODO: use lea imm.w, %an for further constants when 16-bit
     // absolute addressing is implemented.
-  } else if (AR32->contains(Reg) && isUInt<16>(Imm)) {
+  } else if (AR32->contains(Reg) && isInt<16>(Imm)) {
     LLVM_DEBUG(dbgs() << "MOVEA w/ implicit extend\n");
 
     unsigned SubReg = RI.getSubReg(Reg, M68k::MxSubRegIndex16Lo);

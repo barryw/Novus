@@ -147,3 +147,21 @@ define ptr @return_large_nonnull() {
 ; CHECK-NEXT:    rts
   ret ptr inttoptr (i32 74281 to ptr)
 }
+
+define ptr @return_high_unsigned_word() {
+; CHECK-LABEL: return_high_unsigned_word:
+; CHECK:         .cfi_startproc
+; CHECK-NEXT:  ; %bb.0:
+; CHECK-NEXT:    move.l #57344, %a0
+; CHECK-NEXT:    rts
+  ret ptr inttoptr (i32 57344 to ptr)
+}
+
+define ptr @return_signed_word_min() {
+; CHECK-LABEL: return_signed_word_min:
+; CHECK:         .cfi_startproc
+; CHECK-NEXT:  ; %bb.0:
+; CHECK-NEXT:    move.w #-32768, %a0
+; CHECK-NEXT:    rts
+  ret ptr inttoptr (i32 -32768 to ptr)
+}

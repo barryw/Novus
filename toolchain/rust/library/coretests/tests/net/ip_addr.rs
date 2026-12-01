@@ -89,6 +89,8 @@ fn test_from_str_ipv4_in_ipv6() {
 
 #[test]
 fn test_from_str_socket_addr() {
+    assert_eq!(core::hint::black_box(12345u16).checked_mul(10), None);
+    assert_eq!(core::hint::black_box(65530u16).checked_add(6), None);
     assert_eq!(Ok(sa4(Ipv4Addr::new(77, 88, 21, 11), 80)), "77.88.21.11:80".parse());
     assert_eq!(Ok(SocketAddrV4::new(Ipv4Addr::new(77, 88, 21, 11), 80)), "77.88.21.11:80".parse());
     assert_eq!(

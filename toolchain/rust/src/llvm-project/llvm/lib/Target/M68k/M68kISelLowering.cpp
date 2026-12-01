@@ -99,7 +99,7 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
   }
 
   for (auto OP : {ISD::SMULO, ISD::UMULO}) {
-    setOperationAction(OP, MVT::i8,  Custom);
+    setOperationAction(OP, MVT::i8, Custom);
     setOperationAction(OP, MVT::i16, Custom);
     setOperationAction(OP, MVT::i32, Custom);
   }
@@ -1550,6 +1550,11 @@ static bool isOverflowArithmetic(unsigned Opcode) {
   }
 }
 
+static bool isNarrowMultiplyOverflow(SDValue Op) {
+  return (Op.getOpcode() == ISD::UMULO || Op.getOpcode() == ISD::SMULO) &&
+         Op.getNode()->getValueType(0) != MVT::i32;
+}
+
 static void lowerOverflowArithmetic(SDValue Op, SelectionDAG &DAG,
                                     SDValue &Result, SDValue &CCR,
                                     unsigned &CC) {
@@ -1559,21 +1564,6 @@ static void lowerOverflowArithmetic(SDValue Op, SelectionDAG &DAG,
   SDValue RHS = N->getOperand(1);
   SDLoc DL(Op);
 
-  unsigned TruncOp = 0;
-  auto PromoteMULO = [&](unsigned ExtOp) {
-    // We don't have 8-bit multiplications, so promote i8 version of U/SMULO
-    // to i16.
-    // Ideally this should be done by legalizer but sadly there is no promotion
-    // rule for U/SMULO at this moment.
-    if (VT == MVT::i8) {
-      LHS = DAG.getNode(ExtOp, DL, MVT::i16, LHS);
-      RHS = DAG.getNode(ExtOp, DL, MVT::i16, RHS);
-      VT = MVT::i16;
-      TruncOp = ISD::TRUNCATE;
-    }
-  };
-
-  bool NoOverflow = false;
   unsigned BaseOp = 0;
   switch (Op.getOpcode()) {
   default:
@@ -1595,41 +1585,52 @@ static void lowerOverflowArithmetic(SDValue Op, SelectionDAG &DAG,
     CC = M68k::COND_CS;
     break;
   case ISD::UMULO:
-    PromoteMULO(ISD::ZERO_EXTEND);
-    NoOverflow = VT != MVT::i32;
-    BaseOp = NoOverflow ? (unsigned)ISD::MUL : (unsigned)M68kISD::UMUL;
+    assert(VT == MVT::i32 && "narrow multiply overflow must be lowered separately");
+    BaseOp = M68kISD::UMUL;
     CC = M68k::COND_VS;
     break;
   case ISD::SMULO:
-    PromoteMULO(ISD::SIGN_EXTEND);
-    NoOverflow = VT != MVT::i32;
-    BaseOp = NoOverflow ? (unsigned)ISD::MUL : (unsigned)M68kISD::SMUL;
+    assert(VT == MVT::i32 && "narrow multiply overflow must be lowered separately");
+    BaseOp = M68kISD::SMUL;
     CC = M68k::COND_VS;
     break;
   }
 
-  SDVTList VTs;
-  if (NoOverflow)
-    VTs = DAG.getVTList(VT);
-  else
-    // Also sets CCR.
-    VTs = DAG.getVTList(VT, MVT::i8);
-
-  SDValue Arith = DAG.getNode(BaseOp, DL, VTs, LHS, RHS);
+  // Also sets CCR.
+  SDValue Arith = DAG.getNode(BaseOp, DL, DAG.getVTList(VT, MVT::i8), LHS, RHS);
   Result = Arith.getValue(0);
-  if (TruncOp)
-    // Right now the only place to truncate is from i16 to i8.
-    Result = DAG.getNode(TruncOp, DL, MVT::i8, Arith);
-
-  if (NoOverflow)
-    CCR = DAG.getConstant(0, DL, N->getValueType(1));
-  else
-    CCR = Arith.getValue(1);
+  CCR = Arith.getValue(1);
 }
 
 SDValue M68kTargetLowering::LowerXALUO(SDValue Op, SelectionDAG &DAG) const {
   SDNode *N = Op.getNode();
   SDLoc DL(Op);
+  if (isNarrowMultiplyOverflow(Op)) {
+    EVT VT = N->getValueType(0);
+    unsigned ExtOp = Op.getOpcode() == ISD::UMULO ? ISD::ZERO_EXTEND
+                                                  : ISD::SIGN_EXTEND;
+    SDValue LHS = DAG.getNode(ExtOp, DL, MVT::i32, N->getOperand(0));
+    SDValue RHS = DAG.getNode(ExtOp, DL, MVT::i32, N->getOperand(1));
+    SDValue Product = DAG.getNode(ISD::MUL, DL, MVT::i32, LHS, RHS);
+    SDValue Result = DAG.getNode(ISD::TRUNCATE, DL, VT, Product);
+    SDValue Overflow;
+    if (Op.getOpcode() == ISD::UMULO) {
+      SDValue Max = DAG.getConstant(VT == MVT::i8 ? 255 : 65535, DL, MVT::i32);
+      Overflow = DAG.getSetCC(DL, N->getValueType(1), Product, Max,
+                              ISD::SETUGT);
+    } else {
+      int32_t Max = VT == MVT::i8 ? 127 : 32767;
+      SDValue Above = DAG.getSetCC(DL, N->getValueType(1), Product,
+                                   DAG.getConstant(Max, DL, MVT::i32),
+                                   ISD::SETGT);
+      SDValue Below = DAG.getSetCC(DL, N->getValueType(1), Product,
+                                   DAG.getConstant(-Max - 1, DL, MVT::i32),
+                                   ISD::SETLT);
+      Overflow = DAG.getNode(ISD::OR, DL, N->getValueType(1), Above, Below);
+    }
+    return DAG.getNode(ISD::MERGE_VALUES, DL, N->getVTList(), Result,
+                       Overflow);
+  }
 
   // Lower the "add/sub/mul with overflow" instruction into a regular ins plus
   // a "setcc" instruction that checks the overflow flag.
@@ -2348,7 +2349,8 @@ SDValue M68kTargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
       Cond = Cmp;
       addTest = false;
     }
-  } else if (isOverflowArithmetic(CondOpcode)) {
+  } else if (isOverflowArithmetic(CondOpcode) &&
+             !isNarrowMultiplyOverflow(Cond)) {
     // Result is unused here.
     SDValue Result;
     unsigned CCode;
@@ -2512,7 +2514,7 @@ SDValue M68kTargetLowering::LowerBRCOND(SDValue Op, SelectionDAG &DAG) const {
     }
   }
   CondOpcode = Cond.getOpcode();
-  if (isOverflowArithmetic(CondOpcode)) {
+  if (isOverflowArithmetic(CondOpcode) && !isNarrowMultiplyOverflow(Cond)) {
     SDValue Result;
     unsigned CCode;
     lowerOverflowArithmetic(Cond, DAG, Result, Cond, CCode);

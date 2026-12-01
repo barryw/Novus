@@ -475,8 +475,10 @@ fn align_offset_issue_103361() {
 
 #[test]
 fn is_aligned() {
-    let data = 42;
-    let ptr: *const i32 = &data;
+    #[repr(align(8))]
+    struct Aligned(i32);
+    let data = Aligned(42);
+    let ptr: *const i32 = &data.0;
     assert!(ptr.is_aligned());
     assert!(ptr.is_aligned_to(1));
     assert!(ptr.is_aligned_to(2));
@@ -760,18 +762,20 @@ fn thin_box() {
 
 #[test]
 fn nonnull_tagged_pointer_with_provenance() {
-    let raw_pointer = Box::into_raw(Box::new(10));
+    #[repr(align(4))]
+    struct Aligned(i32);
+    let raw_pointer = Box::into_raw(Box::new(Aligned(10)));
 
     let mut p = TaggedPointer::new(raw_pointer).unwrap();
     assert_eq!(p.tag(), 0);
 
     p.set_tag(1);
     assert_eq!(p.tag(), 1);
-    assert_eq!(unsafe { *p.pointer().as_ptr() }, 10);
+    assert_eq!(unsafe { (*p.pointer().as_ptr()).0 }, 10);
 
     p.set_tag(3);
     assert_eq!(p.tag(), 3);
-    assert_eq!(unsafe { *p.pointer().as_ptr() }, 10);
+    assert_eq!(unsafe { (*p.pointer().as_ptr()).0 }, 10);
 
     unsafe { drop(Box::from_raw(p.pointer().as_ptr())) };
 

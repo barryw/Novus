@@ -55,7 +55,7 @@ fn align_of_basic() {
     assert_eq!(align_of::<bool>(), 1);
     assert_eq!(align_of::<u8>(), 1);
     assert_eq!(align_of::<u16>(), 2);
-    assert_eq!(align_of::<u32>(), 4);
+    assert_eq!(align_of::<u32>(), if cfg!(target_os = "amigaos") { 2 } else { 4 });
 }
 
 #[test]
@@ -68,8 +68,10 @@ fn align_of_16() {
 #[test]
 #[cfg(target_pointer_width = "32")]
 fn align_of_32() {
-    assert_eq!(align_of::<usize>(), 4);
-    assert_eq!(align_of::<*const usize>(), 4);
+    // AmigaOS uses 16-bit ABI alignment for 32-bit integers and pointers.
+    let expected = if cfg!(target_os = "amigaos") { 2 } else { 4 };
+    assert_eq!(align_of::<usize>(), expected);
+    assert_eq!(align_of::<*const usize>(), expected);
 }
 
 #[test]
@@ -83,7 +85,7 @@ fn align_of_64() {
 fn align_of_val_basic() {
     assert_eq!(align_of_val(&1u8), 1);
     assert_eq!(align_of_val(&1u16), 2);
-    assert_eq!(align_of_val(&1u32), 4);
+    assert_eq!(align_of_val(&1u32), if cfg!(target_os = "amigaos") { 2 } else { 4 });
 }
 
 #[test]
@@ -589,11 +591,12 @@ fn offset_of() {
         offset_of!(Generic<T>, z)
     }
 
-    assert_eq!(offset_of!(Generic<u8>, z), 8);
-    assert_eq!(offs_of_z::<u8>(), 8);
+    let expected = if cfg!(target_os = "amigaos") { 6 } else { 8 };
+    assert_eq!(offset_of!(Generic<u8>, z), expected);
+    assert_eq!(offs_of_z::<u8>(), expected);
 
     // Ensure that it works with the implicit lifetime in `Box<dyn Trait + '_>`.
-    assert_eq!(offset_of!(Generic<Box<dyn Trait>>, z), 8);
+    assert_eq!(offset_of!(Generic<Box<dyn Trait>>, z), expected);
 }
 
 #[test]

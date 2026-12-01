@@ -48,11 +48,12 @@ Module-level inventory and unqualified surfaces: [`STDLIB_PORT_AUDIT.md`](STDLIB
 
 Upstream `coretests` builds and links as a 68020 Hunk after enabling
 `compiler-builtins-mem`, adding the `strlen` runtime symbol, and correcting
-one pointer test fixture and two `f128` math test gates. The Hunk writer now
+pointer alignment fixtures and two `f128` math test gates. The Hunk writer now
 splits large relocation tables into loader-friendly groups. Its release Hunk
-lists 2,977 tests on FS-UAE 68040. A full run fails at
-`iter::range::test_char_range` near the Unicode surrogate boundary; cause
-remains under investigation. This is not a passed test suite.
+lists 2,977 tests on FS-UAE 68040. The full run passed 2,725 with 0 failures;
+5 were ignored and 247 `should_panic` tests were filtered because AmigaOS uses
+panic-abort. M68k backend fixes addressed Unicode range comparison and narrow
+checked-multiplication overflow found during this run. Panic tests remain open.
 
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |

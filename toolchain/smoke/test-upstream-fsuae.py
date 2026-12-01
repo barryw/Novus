@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as directory:
     with log.open("w") as stream:
         process = subprocess.Popen([fsuae, config], stdout=stream, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 180
+            deadline = time.monotonic() + 600
             while time.monotonic() < deadline:
                 if (drive / "upstream-done.txt").exists():
                     break
