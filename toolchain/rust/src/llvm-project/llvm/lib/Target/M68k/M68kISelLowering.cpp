@@ -63,6 +63,28 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
   addRegisterClass(MVT::i16, &M68k::XR16RegClass);
   addRegisterClass(MVT::i32, &M68k::XR32RegClass);
 
+  // Rust f128 is binary128, not the C long double used by *l libcalls.
+  setLibcallImpl(RTLIB::SQRT_F128, RTLIB::impl_sqrtf128);
+  setLibcallImpl(RTLIB::SIN_F128, RTLIB::impl_sinf128);
+  setLibcallImpl(RTLIB::COS_F128, RTLIB::impl_cosf128);
+  setLibcallImpl(RTLIB::LOG_F128, RTLIB::impl_logf128);
+  setLibcallImpl(RTLIB::LOG2_F128, RTLIB::impl_log2f128);
+  setLibcallImpl(RTLIB::LOG10_F128, RTLIB::impl_log10f128);
+  setLibcallImpl(RTLIB::EXP_F128, RTLIB::impl_expf128);
+  setLibcallImpl(RTLIB::EXP2_F128, RTLIB::impl_exp2f128);
+  setLibcallImpl(RTLIB::POW_F128, RTLIB::impl_powf128);
+  setLibcallImpl(RTLIB::FLOOR_F128, RTLIB::impl_floorf128);
+  setLibcallImpl(RTLIB::CEIL_F128, RTLIB::impl_ceilf128);
+  setLibcallImpl(RTLIB::TRUNC_F128, RTLIB::impl_truncf128);
+  setLibcallImpl(RTLIB::ROUND_F128, RTLIB::impl_roundf128);
+  setLibcallImpl(RTLIB::ROUNDEVEN_F128, RTLIB::impl_roundevenf128);
+  setLibcallImpl(RTLIB::COPYSIGN_F128, RTLIB::impl_copysignf128);
+  setLibcallImpl(RTLIB::RINT_F128, RTLIB::impl_rintf128);
+  setLibcallImpl(RTLIB::FMA_F128, RTLIB::impl_fmaf128);
+  setLibcallImpl(RTLIB::REM_F128, RTLIB::impl_fmodf128);
+  setLibcallImpl(RTLIB::FMIN_F128, RTLIB::impl_fminf128);
+  setLibcallImpl(RTLIB::FMAX_F128, RTLIB::impl_fmaxf128);
+
   for (auto VT : MVT::integer_valuetypes()) {
     setLoadExtAction(ISD::SEXTLOAD, VT, MVT::i1, Promote);
     setLoadExtAction(ISD::ZEXTLOAD, VT, MVT::i1, Promote);

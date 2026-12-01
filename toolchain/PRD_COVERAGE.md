@@ -54,6 +54,13 @@ lists 2,977 tests on FS-UAE 68040. The full run passed 2,725 with 0 failures;
 5 were ignored and 247 `should_panic` tests were filtered because AmigaOS uses
 panic-abort. M68k backend fixes addressed Unicode range comparison and narrow
 checked-multiplication overflow found during this run. Panic tests remain open.
+
+M68k LLVM now maps binary128 intrinsics to `sqrtf128`, `rintf128`, and related
+runtime symbols instead of long-double `*l` names. The expanded `stdcheck`
+passes `f16` arithmetic and selected math plus `f128` arithmetic, square root,
+rounding, fused multiply-add, and special values across FS-UAE CPU profiles.
+`f128` transcendental functions still lack a binary128 math implementation;
+`sinf128` is absent, so `f128::sin` remains unqualified.
 The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
 2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
 True 68020 stress runs remain incomplete because the emulator runs 68020 at

@@ -1,7 +1,7 @@
 //! Exercises the AmigaOS `std` port on a real Kickstart.
 //! Expects the arguments: `one "two words"`.
 
-#![feature(allocator_api, asm_experimental_arch, core_io_internals, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+#![feature(allocator_api, asm_experimental_arch, core_io_internals, f16, f128, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
 use amiga::prelude::Memory;
 use amiga::sys::{dos, exec, locale, timer, types as t};
@@ -188,6 +188,32 @@ fn collections_and_sync() -> Check {
     let infinity32 = x / zero32;
     ensure!(infinity32.sin().is_nan() && (-x).sqrt().is_nan());
     ensure!(zero32.ln() == f32::NEG_INFINITY && zero32.exp() == 1.0);
+    let small = x as f16;
+    ensure!(small.to_bits() == 0x3800);
+    ensure!((small + small) as f32 == 1.0);
+    ensure!((small * 6.0f16) as f32 == 3.0);
+    ensure!(((small.sin() as f32) - x.sin()).abs() < 0.001);
+    ensure!(((small.exp() as f32) - x.exp()).abs() < 0.002);
+    ensure!(((small.ln() as f32) - x.ln()).abs() < 0.002);
+    ensure!(((small.sqrt() as f32) - x.sqrt()).abs() < 0.002);
+    ensure!(f16::NAN.is_nan() && f16::INFINITY.is_infinite());
+    ensure!((-0.0f16).is_sign_negative());
+    let wide = half as f128;
+    ensure!(wide.is_finite());
+    ensure!((wide + wide) as f64 == 1.0);
+    ensure!((wide * 6.0f128) as f64 == 3.0);
+    ensure!(((wide.sqrt() as f64) - half.sqrt()).abs() < 1e-15);
+    let two_and_half = wide * 5.0f128;
+    ensure!(two_and_half.ceil() as f64 == 3.0);
+    ensure!(two_and_half.floor() as f64 == 2.0);
+    ensure!(two_and_half.trunc() as f64 == 2.0);
+    ensure!(two_and_half.round() as f64 == 3.0);
+    ensure!(two_and_half.round_ties_even() as f64 == 2.0);
+    ensure!(wide.mul_add(4.0f128, 1.0f128) as f64 == 3.0);
+    let wide_zero = wide - wide;
+    ensure!((wide / wide_zero).is_infinite());
+    ensure!((wide_zero / wide_zero).is_nan());
+    ensure!((-0.0f128).is_sign_negative());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

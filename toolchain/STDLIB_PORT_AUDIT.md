@@ -21,7 +21,7 @@ Detailed native results and known limits live in
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
-| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. All four modules compile in target `std`. | Remaining values/functions and hardware FPU modes; `f16`/`f128` runtime behavior is unqualified. |
+| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, and `mul_add`, pass FS-UAE 68020/30/40/60 and 68080-selected compatibility. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. `f128` transcendental functions such as `sin` lack binary128 runtime implementations. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
@@ -32,6 +32,17 @@ randomness, stdio, synchronization, threads/TLS, and time. `process` uses its
 shared `unsupported.rs` implementation with Amiga-specific spawn/output/status
 branches. Generic Rust modules compile as part of `std`, but compile success
 does not prove every public method works on Amiga hardware.
+
+M68k LLVM previously lowered `f128::sqrt` and rounding to `sqrtl` and `rintl`,
+which are not binary128 runtime symbols. Its target lowering now selects
+`sqrtf128`, `rintf128`, and related binary128 names supplied by
+`compiler_builtins`. A compiler regression checks six generated libcall names.
+The expanded `stdcheck` Hunk links and passes the complete default suite on
+FS-UAE with M68020-, M68030-, M68040-, and M68060-selected builds; an
+M68080-selected build passes the 68060 compatibility profile. These are
+functional checks, not measured CPU-specific gains. `f128::sin` still cannot
+link because no `sinf128` implementation is present; mapping it to `f64`
+would lose the requested precision.
 
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF
