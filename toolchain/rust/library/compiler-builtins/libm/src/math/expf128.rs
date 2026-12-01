@@ -210,3 +210,47 @@ pub fn expf128(x: f128) -> f128 {
     let sum = hi + (lo + t * (q + r1));
     scalbnf128(sum, k)
 }
+
+pub fn expm1f128(x: f128) -> f128 {
+    if x == 0.0 {
+        return x;
+    }
+    if x.abs() >= 0.25f128 {
+        return expf128(x) - 1.0f128;
+    }
+
+    // Horner form of (exp(x) - 1 - x) / x^2 on [-1/4, 1/4].
+    const COEFFICIENTS: [f128; 26] = [
+        f128::from_bits(0x3fa1d1ab1c2dccea320a9a18f15d4277),
+        f128::from_bits(0x3fa688e85fc6a4e59a38f2050ba6b015),
+        f128::from_bits(0x3fab3f3ccdd165fa8d4e44a419776f11),
+        f128::from_bits(0x3faff2cf01972f577cca4b4067ca9d8a),
+        f128::from_bits(0x3fb4761b413163819d97b8704dd7f628),
+        f128::from_bits(0x3fb90ce396db7f8529450c90b7f338ec),
+        f128::from_bits(0x3fbd71b8ef6dcf5718bef146fcee6e45),
+        f128::from_bits(0x3fc1e542ba402022507a9cad2bf8f0bb),
+        f128::from_bits(0x3fc62f49b4681415724ca1ec3b7b9675),
+        f128::from_bits(0x3fca6827863b97d977bb004886a2c2ab),
+        f128::from_bits(0x3fce952c77030ad4a6b2605197771b00),
+        f128::from_bits(0x3fd2ae7f3e733b81f11d8656b0ee8cb0),
+        f128::from_bits(0x3fd6ae7f3e733b81f11d8656b0ee8cb0),
+        f128::from_bits(0x3fda93974a8c07c9d20badf145dfa3e5),
+        f128::from_bits(0x3fde6124613a86d097ca38331d23af68),
+        f128::from_bits(0x3fe21eed8eff8d897b544da987acfe85),
+        f128::from_bits(0x3fe5ae64567f544e38fe747e4b837dc7),
+        f128::from_bits(0x3fe927e4fb7789f5c72ef016d3ea6679),
+        f128::from_bits(0x3fec71de3a556c7338faac1c88e50017),
+        f128::from_bits(0x3fefa01a01a01a01a01a01a01a01a01a),
+        f128::from_bits(0x3ff2a01a01a01a01a01a01a01a01a01a),
+        f128::from_bits(0x3ff56c16c16c16c16c16c16c16c16c17),
+        f128::from_bits(0x3ff81111111111111111111111111111),
+        f128::from_bits(0x3ffa5555555555555555555555555555),
+        f128::from_bits(0x3ffc5555555555555555555555555555),
+        f128::from_bits(0x3ffe0000000000000000000000000000),
+    ];
+    let mut polynomial = COEFFICIENTS[0];
+    for coefficient in &COEFFICIENTS[1..] {
+        polynomial = *coefficient + x * polynomial;
+    }
+    x + x * x * polynomial
+}

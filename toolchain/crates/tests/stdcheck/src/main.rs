@@ -291,6 +291,31 @@ fn collections_and_sync() -> Check {
     ensure!(f128::INFINITY.exp().is_infinite() && f128::NEG_INFINITY.exp() == 0.0f128
         && f128::NAN.exp().is_nan());
     ensure!(11357.0f128.exp().is_infinite() && (-11434.0f128).exp() == 0.0f128);
+    for (argument, expected_bits) in [
+        (0.1f128, 0x3ffbaec7b35a00d39af8238c09856ab2u128),
+        (0.125f128, 0x3ffc10b022db7ae67ce76b441c27035cu128),
+        (-0.125f128, 0xbffbe14aed893eef3c3c14ed960d0a2bu128),
+        (0.25f128, 0x3ffd22d78f0fa06199d9ef0eda6eaaf9u128),
+        (-0.25f128, 0xbffcc5041854df7d45e5f51a1b14e4b8u128),
+        (1.0f128, 0x3fffb7e151628aed2a6abf7158809cf5u128),
+        (-1.0f128, 0xbffe43a54e4e988641ca8a4270fadf56u128),
+        (100.0f128, 0x408f3494a9b171bf4acc225093322428u128),
+        (-100.0f128, 0xbfff0000000000000000000000000000u128),
+        (f128::from_bits(((0x3fff - 100) as u128) << 112),
+            0x3f9b0000000000000000000000000800u128),
+        (-f128::from_bits(((0x3fff - 100) as u128) << 112),
+            0xbf9afffffffffffffffffffffffff000u128),
+    ] {
+        let actual = argument.exp_m1();
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 4 || (argument.abs() < 1e-20_f128 && error > 1) {
+            return Err(format!("f128 exp_m1({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    ensure!((-0.0f128).exp_m1().to_bits() == (-0.0f128).to_bits());
+    ensure!(f128::INFINITY.exp_m1().is_infinite()
+        && f128::NEG_INFINITY.exp_m1() == -1.0f128 && f128::NAN.exp_m1().is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

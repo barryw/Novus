@@ -21,7 +21,7 @@ Detailed native results and known limits live in
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
-| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, and `exp` pass FS-UAE 68020/40. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. Other `f128` transcendental functions still need binary128 runtime implementations. |
+| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, and `exp_m1` pass FS-UAE 68020/40. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. Other `f128` transcendental functions still need binary128 runtime implementations. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
@@ -53,8 +53,10 @@ binary128 range reduction and a binary128 kernel; six reference inputs plus
 the rounded binary128 value of pi/2 pass on FS-UAE 68020 and 68040.
 `f128::exp` uses a binary128 FreeBSD kernel and passes ten reference values
 covering normal and subnormal output plus finite overflow/underflow bounds on
-FS-UAE 68020 and 68040. Other `f128` transcendental functions still need
-implementations and native qualification.
+FS-UAE 68020 and 68040. `f128::exp_m1` uses that kernel outside a small
+interval and a full-precision polynomial near zero; eleven reference values,
+signed zero, NaN, and infinities pass on FS-UAE 68020 and 68040. Other `f128`
+transcendental functions still need implementations and native qualification.
 
 CPU codegen probe: `-mcpu=M68020` and `-mcpu=M68040/M68060/M68080` all lower
 basic `f64` add/multiply to `__adddf3`/`__muldf3` calls. LLVM's M68k target
@@ -62,6 +64,10 @@ declares FPU features for 68040 and later but does not register floating-point
 value classes in `M68kISelLowering`, so CPU selection does not yet turn those
 operations into FPU instructions. Hardware FP lowering and native ABI/precision
 qualification are open; `f128` must remain full-precision software arithmetic.
+A diagnostic attempt to register f32/f64 classes alone failed with
+`unable to allocate function argument #1` and `Cannot select` for f64 memory
+stores. It was reverted; calling convention and FP memory/arithmetic patterns
+must be implemented together before enabling hardware FP codegen.
 
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF

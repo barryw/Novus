@@ -68,7 +68,9 @@ Binary128 `tanf128` shares the range reducer and uses a dedicated tangent
 kernel. Six reference values and the rounded binary128 value of pi/2 pass
 FS-UAE 68020 and 68040. Binary128 `expf128` now uses the FreeBSD ld128
 range-reduction kernel and passes normal/subnormal and threshold probes on
-FS-UAE 68020 and 68040. Other `f128` transcendental functions remain unqualified.
+FS-UAE 68020 and 68040. `expm1f128` now preserves small results through a
+full-precision polynomial and passes native reference checks on both CPUs.
+Other `f128` transcendental functions remain unqualified.
 CPU selection currently changes integer instruction support, but an LLVM
 codegen probe shows `f64` add/multiply still use software libcalls even on
 M68040/M68060/M68080. M68k FPU lowering remains open.
