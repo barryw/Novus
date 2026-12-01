@@ -42,6 +42,9 @@ if args.queue_handler_root and not all(
     (args.queue_handler_root / name).is_file() for name in ("C/Mount", "L/Queue-Handler")
 ):
     parser.error("queue handler root must contain C/Mount and L/Queue-Handler")
+socket_library = os.environ.get("NOVUS_BSDSOCKET")
+if socket_library and not Path(socket_library).is_file():
+    parser.error(f"bsdsocket.library missing: {socket_library}")
 fsuae = Path(os.environ.get("FSUAE", "/Applications/FS-UAE.app/Contents/MacOS/fs-uae"))
 kickstart = Path(os.environ.get("KICKSTART", str(Path.home() / "Documents/FS-UAE/Kickstarts/kicka1200.rom")))
 if not fsuae.is_file() or not kickstart.is_file():
@@ -52,6 +55,9 @@ with tempfile.TemporaryDirectory() as directory:
     drive = directory / "dh0"
     (drive / "S").mkdir(parents=True)
     shutil.copy2(args.program, drive / "testsuite")
+    if socket_library:
+        (drive / "Libs").mkdir()
+        shutil.copy2(socket_library, drive / "Libs/bsdsocket.library")
     if args.queue_handler_root:
         for name in ("C/Mount", "L/Queue-Handler"):
             (drive / name).parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +73,7 @@ with tempfile.TemporaryDirectory() as directory:
     config.write_text(
         (Path(__file__).with_name("fsuae-profiles") / f"{args.cpu}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
-        + "bsdsocket_library = 1\n"
+        + f"bsdsocket_library = {int(not socket_library)}\n"
         + f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
         + (f"zorro_iii_memory = {args.zorro_iii_memory * 1024}\n" if args.zorro_iii_memory else "")
         + "fullscreen = 0\ninitial_input_grab = 0\nautomatic_input_grab = 0\nvolume = 0\n"

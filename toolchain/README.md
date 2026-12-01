@@ -63,21 +63,36 @@ The `pipe_subprocess` test needs AmigaOS Queue-Handler mounted as `PIPE:`.
 Pass `--queue-handler-root=/path/to/AmigaOS-disk` to the FS-UAE runner; it
 copies `C/Mount` and `L/Queue-Handler` into the disposable test drive and
 mounts `PIPE:` using the documented Queue-Handler mountlist entry.
-For internal `std` unit tests, use forked `rust/x.py test library/std --stage 1`
-with `--target m68020-unknown-amigaos`, the generated
-`build/<host>/rust-bootstrap.toml` config, target Clang, `llvm-ar`, and
-`amiga-link` paths, and `--warnings warn`. This produces a test Hunk under
-`rust/build/<host>/stage1-std/` for `test-upstream-fsuae.py`; `x.py` cannot
-execute that Hunk on the host. Always pass the generated config: default
-bootstrap LLVM may be stale and has produced incorrect M68k byte loads.
+For internal `std` unit tests, run this from `toolchain/rust`, replacing the
+host triple for Linux. Build `amiga-link` first if its release binary is absent.
+
+```sh
+NOVUS_ROOT="$(cd .. && pwd)"
+NOVUS_HOST=aarch64-apple-darwin
+export NOVUS_LLVM_BIN="$NOVUS_ROOT/dist/$NOVUS_HOST/llvm/bin"
+python3 x.py --config "$NOVUS_ROOT/build/$NOVUS_HOST/rust-bootstrap.toml" \
+  test library/std --stage 1 --target m68020-unknown-amigaos --warnings warn \
+  --set "target.m68020-unknown-amigaos.cc=$NOVUS_LLVM_BIN/clang" \
+  --set "target.m68020-unknown-amigaos.ar=$NOVUS_LLVM_BIN/llvm-ar" \
+  --set "target.m68020-unknown-amigaos.linker=$NOVUS_ROOT/amiga-link/target/release/amiga-link"
+```
+
+This produces a test Hunk under `rust/build/<host>/stage1-std/` for
+`test-upstream-fsuae.py`. `x.py` then reports a host execution error because
+the Hunk runs on AmigaOS; confirm that linking succeeded before using it.
+Use `test library/core` in the same command to rebuild `coretests` after
+compiler changes; do not rerun an older Hunk when qualifying a backend fix.
+Always pass the generated config: default bootstrap LLVM may be stale and has
+produced incorrect M68k byte loads.
 The internal unit harness links two `std` copies, so sequential tests in one
 process can fail on thread-local access. Pass `--isolate` to the FS-UAE runner
 to launch each unit test in a fresh Amiga process. Use `--reboot-every=1` if a
 test leaves a task running after its result is printed. FS-UAE's
 `bsdsocket.library` emulation is enabled by default. Set `NOVUS_BSDSOCKET` to
-test a real library; `--mode=network-absent` disables both providers to check
-the missing-library error path. Standalone integration tests and `threadcheck`
-use one runtime.
+stage a real library in the disposable `Libs:` directory. For
+`smoke/test-cli-fsuae.py`, `--mode=network-absent` disables both providers to
+check the missing-library error path. Standalone integration tests and
+`threadcheck` use one runtime.
 Rust `std` startup and `amiga-link` now use LLVM MC, LLD, and `llvm-amiga-hunk`.
 Build imported project starters with `build-executable-llvm.py` for Shell,
 Workbench, commodity, and handler projects, or `build-resident-llvm.py` for
