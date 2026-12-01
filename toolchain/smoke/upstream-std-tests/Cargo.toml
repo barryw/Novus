@@ -91,4 +91,11 @@ path = "../../rust/library/std/tests/sync_view.rs"
 name = "panic"
 path = "../../rust/library/std/tests/panic.rs"
 
+[[test]]
+name = "process_spawning"
+path = "../../rust/library/std/tests/process_spawning.rs"
+
 [workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(skip_unsupported_miri_tests)"] }

@@ -84,6 +84,12 @@ Eleven further upstream generic `std` integration targets passed all 18 cases
 on FS-UAE 68020, covering clone, equality, sorting stability, sequence
 comparison, unsized type names, volatile fat pointers, strings, enum
 formatting, `SyncView`, and panic-safety trait bounds.
+Upstream `process_spawning::issue_15149` passed FS-UAE 68020 and a
+68040-selected build after `Command::env("PATH", ...)` began searching its
+explicit semicolon-delimited path. The test copies its Hunk to a new drawer,
+skips a missing first path entry, resolves a relative entry against
+`Command::current_dir`, and launches the copy by bare name. Without
+an override, command search still follows the Amiga Shell path.
 
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |

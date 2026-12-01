@@ -161,6 +161,9 @@ impl Command {
         let bare = to_native(&self.program)?;
         let is_bare = !bare[..bare.len() - 1].contains(&b':') &&
             !bare[..bare.len() - 1].contains(&b'/');
+        let path_override = self.env.iter()
+            .find(|(key, _)| key.as_encoded_bytes().eq_ignore_ascii_case(b"PATH"))
+            .and_then(|(_, value)| value);
         let (segment, home_dir, resident) = if is_bare {
             if let Some((segment, resident)) = find_resident(&bare) {
                 (segment, 0, resident)
@@ -168,7 +171,11 @@ impl Command {
                 match load_program(&program) {
                     Ok((segment, home_dir)) => (segment, home_dir, 0),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        let (segment, home_dir) = search_command_path(&bare)?;
+                        let (segment, home_dir) = if let Some(paths) = path_override {
+                            search_command_override(&self.program, paths, self.cwd.as_deref())?
+                        } else {
+                            search_command_path(&bare)?
+                        };
                         (segment, home_dir, 0)
                     }
                     Err(error) => return Err(error),
@@ -413,6 +420,27 @@ fn search_command_path(program: &[u8]) -> io::Result<(u32, u32)> {
     c_program.extend_from_slice(&program[..program.len() - 1]);
     c_program.push(0);
     load_program(&c_program)
+}
+
+#[cfg(target_os = "amigaos")]
+fn search_command_override(
+    program: &OsStr,
+    paths: &OsStr,
+    cwd: Option<&OsStr>,
+) -> io::Result<(u32, u32)> {
+    for directory in env::split_paths(paths) {
+        let directory = match cwd {
+            Some(cwd) if directory.is_relative() => Path::new(cwd).join(directory),
+            _ => directory,
+        };
+        let candidate = to_native(directory.join(program).as_os_str())?;
+        match load_program(&candidate) {
+            Ok(loaded) => return Ok(loaded),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::ErrorKind::NotFound.into())
 }
 
 #[cfg(not(target_os = "amigaos"))]

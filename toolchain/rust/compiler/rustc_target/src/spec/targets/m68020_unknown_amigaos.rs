@@ -14,7 +14,7 @@ pub(crate) fn target() -> Target {
         features: "+no-cas".into(),
         max_atomic_width: Some(32),
         endian: Endian::Big,
-        // Wraps vlink, which produces Amiga hunk executables.
+        // The LLVM-backed linker driver produces Amiga Hunk executables.
         linker: Some("amiga-link".into()),
         linker_flavor: LinkerFlavor::Gnu(Cc::No, Lld::No),
         panic_strategy: PanicStrategy::Abort,

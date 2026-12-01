@@ -12,6 +12,11 @@ mod common;
     ignore = "fork is prohibited"
 )]
 fn issue_15149() {
+    #[cfg(target_os = "amigaos")]
+    if env::var_os("NOVUS_PROCESS_SPAWNING_CHILD").is_some() {
+        return;
+    }
+
     // If we're the parent, copy our own binary to a new directory.
     let my_path = env::current_exe().unwrap();
 
@@ -22,7 +27,14 @@ fn issue_15149() {
     let child_path = child_dir.join(&format!("mytest{}", env::consts::EXE_SUFFIX));
     fs::copy(&my_path, &child_path).unwrap();
 
-    // Append the new directory to our own PATH.
+    // Add the new directory to the command search path.
+    #[cfg(target_os = "amigaos")]
+    let path = env::join_paths([
+        std::path::Path::new("RAM:novus-missing-path"),
+        std::path::Path::new("issue-15140-child"),
+    ])
+    .unwrap();
+    #[cfg(not(target_os = "amigaos"))]
     let path = {
         let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap()).collect();
         paths.push(child_dir.to_path_buf());
@@ -33,12 +45,11 @@ fn issue_15149() {
     // not just `./test`. For such a case, use the same arguments for child to avoid executing
     // `runner` without an actual executable.
     let args = env::args();
-    let child_output = process::Command::new("mytest")
-        .args(args)
-        .env("PATH", &path)
-        .arg("child")
-        .output()
-        .unwrap();
+    let mut child = process::Command::new("mytest");
+    child.args(args).env("PATH", &path).arg("child");
+    #[cfg(target_os = "amigaos")]
+    child.current_dir(temp.path()).env("NOVUS_PROCESS_SPAWNING_CHILD", "1");
+    let child_output = child.output().unwrap();
 
     assert!(
         child_output.status.success(),
