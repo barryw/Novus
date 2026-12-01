@@ -5,6 +5,10 @@
 Product requirements and current gates are in [`docs/novus-prd.md`](../docs/novus-prd.md) and [`PRD_COVERAGE.md`](PRD_COVERAGE.md). `crates/` and `tools/ndkgen/` contain the SDK source; no NDK files are included.
 
 CPU support and its limits are tracked in [`CPU_PROFILES.md`](CPU_PROFILES.md).
+Select Rust CPU codegen with, for example,
+`CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS='-C target-cpu=M68040'`
+when invoking a project builder. The builder preserves this flag while adding
+its cache fingerprint; CPU-specific performance gains remain unproven.
 FS-UAE CPU profiles are in [`smoke/fsuae-profiles`](smoke/fsuae-profiles); set
 `NOVUS_CPU=68030`, `68040`, or `68060` when running `smoke/test-cli-fsuae.py`.
 Project type build status is tracked in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).

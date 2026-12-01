@@ -1,6 +1,7 @@
 """Make Cargo notice changes in the forked Rust library and host linker tools."""
 
 import hashlib
+import shlex
 from pathlib import Path
 
 
@@ -27,8 +28,17 @@ def fingerprint_rustflags(environment: dict[str, str], library: Path, tools: tup
         digest.update(str(tool).encode() + b"\0")
         digest.update(f"{stat.st_size}:{stat.st_mtime_ns}\0".encode())
     flag = f"metadata=novus{digest.hexdigest()[:16]}"
+    target = "CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS"
+    selected = environment.get(target, "")
     if "CARGO_ENCODED_RUSTFLAGS" in environment:
         existing = environment["CARGO_ENCODED_RUSTFLAGS"]
-        environment["CARGO_ENCODED_RUSTFLAGS"] = f"{existing + chr(31) if existing else ''}-C\x1f{flag}"
+        environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
+            [*([existing] if existing else []), *shlex.split(selected), "-C", flag]
+        )
+    elif "RUSTFLAGS" in environment:
+        environment["RUSTFLAGS"] = " ".join(part for part in
+            (environment["RUSTFLAGS"], selected, "-C", flag) if part)
     else:
-        environment["RUSTFLAGS"] = f"{environment.get('RUSTFLAGS', '')} -C {flag}".strip()
+        # Cargo ignores target-specific flags whenever RUSTFLAGS is set.
+        environment[target] = " ".join(part for part in
+            (environment.get("CARGO_BUILD_RUSTFLAGS", ""), selected, "-C", flag) if part)

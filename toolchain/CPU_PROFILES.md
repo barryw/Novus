@@ -7,35 +7,39 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 | CPU | LLVM/Clang and Rust acceptance | Generated code validation | CPU tuning |
 | --- | --- | --- | --- |
 | 68020 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE and Miggy1200 | Baseline only |
-| 68030 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE 68030 | No 68030 scheduling model or native run |
-| 68040 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE 68040 | No 68040 scheduling model or native run |
-| 68060 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE 68060 | No 68060 scheduling model or native run |
-| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` binary passes FS-UAE 68060 compatibility run | 68060-compatible lowering only; no AMMX, Apollo scheduling, or native run |
+| 68030 | Mac arm64 and Linux x86_64 | C/assembly and no-std Rust Hunks link on both; baseline `stdcheck` runs on FS-UAE 68030 | CPU-selected full `stdcheck`, scheduling model, and native run pending |
+| 68040 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68040 | No measured codegen gain, scheduling model, or native run |
+| 68060 | Mac arm64 and Linux x86_64 | C/assembly and no-std Rust Hunks link on both; baseline `stdcheck` runs on FS-UAE 68060 | CPU-selected full `stdcheck`, scheduling model, and native run pending |
+| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and no-std Rust Hunks link on both; baseline `stdcheck` runs on FS-UAE 68060 compatibility mode | CPU-selected full `stdcheck`, AMMX, Apollo scheduling, and native run pending |
 
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
-An earlier full `stdcheck` Hunk was byte-identical across all five Rust CPU selections
-(359,460 bytes; SHA-256 `6070f06a8ad307a01cd32c3fd8d48ab570d5e51887481fac49ccc00c673274a7`).
-Verbose Cargo output confirms `-C target-cpu=M68040` reaches `rustc`; the
-identical binaries are not evidence of CPU-specific optimization. The FS-UAE
+Earlier full `stdcheck` builds that set only
+`CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS` were masked by the build
+helper's unconditional `RUSTFLAGS`: Cargo uses the global value first. Those
+runtime matrices establish emulator compatibility, not CPU-selected `std`
+codegen. The helper now preserves target-specific flags; verbose Cargo output
+confirms `-C target-cpu=M68040` reaches `rustc`. Fresh M68020- and
+M68040-selected `stdcheck` Hunks are still byte-identical (641,504 bytes;
+SHA-256 `80733d5bdc2fd043437f14a36ee49271d98125d92a6545d65faf50cc764c9c50`).
+The M68040 Hunk passed all eight `stdcheck` groups on FS-UAE 68040. This
+establishes flag forwarding and functional compatibility, not CPU-specific
+optimization. The FS-UAE
 harness loads checked-in profiles from [`smoke/fsuae-profiles`](smoke/fsuae-profiles)
 through `NOVUS_CPU=68020|68030|68040|68060`. It adds the disposable drive,
-Kickstart path, and mode-specific settings at runtime. Each current `stdcheck`
-Hunk passed the matching profile. FS-UAE has no 68080 CPU profile, so the
-68080-selected Hunk ran under the 68060 profile as a compatibility check.
+Kickstart path, and mode-specific settings at runtime. FS-UAE has no 68080
+CPU profile; 68080 compatibility runs use its 68060 profile.
 
-The socket-error `stdcheck` was rebuilt in
-separate target directories with `-C target-cpu=M68020` through `M68080`.
-All five 631,616-byte Hunks are byte-identical (SHA-256
-`0794e8b306a146cd132335e560abc6113e8e1c2f2d513d6559964baa69721312`).
-Full eight-group `stdcheck` passes FS-UAE on matching 68020, 68030, 68040,
-and 68060 CPUs; the 68080-selected Hunk passes on FS-UAE 68060 compatibility
-mode. Focused network checks, including TCP peek, vectored I/O with an empty
+Earlier socket-error `stdcheck` builds also used target-specific flags while
+the cache helper set global `RUSTFLAGS`; their identical 631,616-byte Hunks
+do not prove CPU selection. Full eight-group `stdcheck` passed FS-UAE on 68020,
+68030, 68040, and 68060 CPUs; the Hunk also passed on FS-UAE 68060 compatibility
+mode for Apollo. Focused network checks, including TCP peek, vectored I/O with an empty
 first buffer, connected UDP send/receive, and `BrokenPipe` after shutdown,
-also pass all four profiles and 68080 compatibility. Miggy1200 passed focused
-network and full default checks on the same Hunk. CPU-specific tuning and
-real 68030/68040/68060/68080 hardware remain unqualified.
+also pass all four profiles. Miggy1200 passed focused network and full default
+checks on the same baseline Hunk. CPU-specific tuning and real
+68030/68040/68060/68080 hardware remain unqualified.
 
 The later 638,012-byte backtrace `stdcheck` Hunk (SHA-256
 `7079965ae42893fb9deadea4b88931c102b501a119c619ad5d54f6185d6f01fe`)
