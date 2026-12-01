@@ -116,6 +116,7 @@ pub mod full_availability {
         fn roundf128(x: f128) -> f128;
         fn sinf128(x: f128) -> f128;
         fn sqrtf128(x: f128) -> f128;
+        fn tanf128(x: f128) -> f128;
         fn truncf128(x: f128) -> f128;
     }
 }

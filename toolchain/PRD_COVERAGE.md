@@ -64,7 +64,9 @@ polynomial kernels. Reference values for 0.5, 1,000,000, 2^100, 2^1000,
 2^16000, and 2^16383 pass on FS-UAE 68020 and 68040. The new tests exposed
 and fixed an LLVM M68k prologue bug that overwrote a live D0 argument during
 stack realignment.
-Other `f128` transcendental functions remain unqualified.
+Binary128 `tanf128` shares the range reducer and uses a dedicated tangent
+kernel. Six reference values and the rounded binary128 value of pi/2 pass
+FS-UAE 68020 and 68040. Other `f128` transcendental functions remain unqualified.
 The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
 2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
 True 68020 stress runs remain incomplete because the emulator runs 68020 at

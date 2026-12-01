@@ -243,10 +243,26 @@ fn collections_and_sync() -> Check {
             return Err(format!("f128 cos({:032x}) = {:032x}, expected {:032x}",
                 argument.to_bits(), cos.to_bits(), expected_cos.to_bits()));
         }
+        let tan = argument.tan();
+        let expected_tan = expected_sin / expected_cos;
+        if ((tan - expected_tan) / expected_tan).abs() >= 1e-30_f128 {
+            return Err(format!("f128 tan({:032x}) = {:032x}, expected {:032x}",
+                argument.to_bits(), tan.to_bits(), expected_tan.to_bits()));
+        }
+        let negative_tan = (-argument).tan();
+        if ((negative_tan + tan) / tan).abs() >= 1e-30_f128 {
+            return Err(format!("f128 tan odd symmetry ({:032x}) = {:032x}, expected {:032x}",
+                argument.to_bits(), negative_tan.to_bits(), (-tan).to_bits()));
+        }
         ensure!((-argument).sin() == -sin && (-argument).cos() == cos);
     }
+    let half_pi = std::f128::consts::FRAC_PI_2;
+    let near_pole = 23063235587371561727661983816373738.97752449653759987526_f128;
+    ensure!(((half_pi.tan() - near_pole) / near_pole).abs() < 1e-30_f128);
     ensure!((-0.0f128).sin().to_bits() == (-0.0f128).to_bits());
-    ensure!(f128::INFINITY.sin().is_nan() && f128::NAN.cos().is_nan());
+    ensure!((-0.0f128).tan().to_bits() == (-0.0f128).to_bits());
+    ensure!(f128::INFINITY.sin().is_nan() && f128::NAN.cos().is_nan()
+        && f128::INFINITY.tan().is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

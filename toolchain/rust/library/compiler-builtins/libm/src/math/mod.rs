@@ -96,6 +96,8 @@ mod rem_pio2f;
 mod rem_pio2f128;
 #[cfg(f128_enabled)]
 mod sin_cosf128;
+#[cfg(f128_enabled)]
+mod tanf128;
 
 // Private re-imports
 use self::expo2::expo2;
@@ -359,6 +361,7 @@ cfg_select_nofmt! {
         pub use self::scalbn::scalbnf128;
         pub use self::sin_cosf128::sinf128;
         pub use self::sqrt::sqrtf128;
+        pub use self::tanf128::tanf128;
         pub use self::trunc::truncf128;
         // verify-sorted-end
     }
