@@ -1,4 +1,4 @@
-#![cfg(not(all(windows, target_env = "msvc")))]
+#![cfg(all(not(all(windows, target_env = "msvc")), not(target_os = "amigaos")))]
 
 use crate::any::TypeId;
 

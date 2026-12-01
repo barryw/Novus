@@ -123,7 +123,7 @@ with tempfile.TemporaryDirectory() as directory:
                         'PASS NP_Seglist' if mode == 'np-seg' else
                         ('PASS network present' if mode == 'network' else 'PASS network absent')
                         if mode.startswith('network') else 'PASS 8 runtime checks',
-                        'threadcheck': 'PASS 12 thread checks'}.get(package, 'Hello from AmigaOS CLI')
+                        'threadcheck': 'PASS 13 thread checks'}.get(package, 'Hello from AmigaOS CLI')
             while time.monotonic() < deadline:
                 if result.exists():
                     output = result.read_text(errors="replace")

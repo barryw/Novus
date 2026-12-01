@@ -97,7 +97,23 @@ an executable crash.
 Direct `cargo test -p std --lib -Z build-std` still fails with E0464:
 Cargo builds two `core` metadata candidates in both the checkout and packaged
 source workspaces. The standalone integration manifest avoids that collision;
-internal `std` unit tests still need a build-system route before certification.
+internal `std` unit tests build through `x.py test library/std --stage 1`
+with the generated bootstrap config and target tool paths. That produced a
+1.7 MiB Hunk listing 372 tests and two benchmarks on FS-UAE 68020.
+Individual filesystem and stdio tests passed, but sequential stdio tests
+failed on thread-local access: the unit harness links two Amiga `std` copies
+sharing one startup hook. The one-runtime `threadcheck` passed 13 checks,
+including repeated stdio locks across spawned threads. Internal unit harness
+is not yet a full-suite certification route.
+
+The filesystem unit suite also exposed an upstream test setup using
+`create_new(true)` for an EOF check. AmigaDOS cannot atomically create a file
+only when absent, so `std` returns `Unsupported`; the EOF check now uses
+ordinary creation while a separate Amiga test checks the unsupported contract.
+The fork keeps `std::fs::soft_link` non-deprecated on AmigaOS because it is the
+available portable-Rust entry point for both file and directory links there.
+The upstream EOF, exclusive-create contract, and symlink timestamp tests
+passed individually on FS-UAE 68020.
 
 Upstream `coretests` compiles and links for Amiga in debug and release profiles
 with `compiler-builtins-mem`. Pointer tests now use explicit alignment where

@@ -18,8 +18,6 @@ use crate::sys::pal::{RETURN_FAIL, SHARED_LOCK, to_native};
 use crate::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 #[cfg(target_os = "amigaos")]
 use crate::sys::sync::{futex_wait, futex_wake_all};
-#[cfg(target_os = "amigaos")]
-use crate::time::Duration;
 use crate::{fmt, io};
 #[cfg(target_os = "amigaos")]
 use crate::{env, fs, mem};
@@ -210,7 +208,7 @@ impl Command {
             0x8000_03f8, home_dir, // NP_HomeDir
         ];
         if with_environment {
-            tags.extend_from_slice(&[0x8000_03eb, __rust_amiga_child_entry as *const () as u32]); // NP_Entry
+            tags.extend_from_slice(&[0x8000_03eb, (__rust_amiga_child_entry as *const ()).addr() as u32]); // NP_Entry
         } else {
             tags.extend_from_slice(&[
                 0x8000_03e9, segment, // NP_Seglist
@@ -293,8 +291,8 @@ impl Command {
             files,
         }));
         tags.extend_from_slice(&[
-            0x8000_0400, __rust_amiga_child_exit as *const () as u32,
-            0x8000_0401, state as u32,
+            0x8000_0400, (__rust_amiga_child_exit as *const ()).addr() as u32,
+            0x8000_0401, state.addr() as u32,
             0, 0,
         ]);
         ACTIVE_CHILDREN.fetch_add(1, Ordering::AcqRel);
@@ -762,13 +760,18 @@ static ACTIVE_CHILDREN: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "amigaos")]
 static CHILD_SHUTDOWN_HOOK: AtomicU32 = AtomicU32::new(0);
 
-#[cfg(target_os = "amigaos")]
+#[cfg(all(target_os = "amigaos", not(test)))]
 crate::arch::global_asm!(
     ".globl __rust_amiga_child_exit\n__rust_amiga_child_exit:\nmove.l %d1,-(%sp)\nmove.l %d0,-(%sp)\njsr __rust_amiga_child_exit_done\nadda.l #8,%sp\nrts"
+);
+#[cfg(all(target_os = "amigaos", test))]
+crate::arch::global_asm!(
+    ".globl __rust_amiga_child_exit_test\n__rust_amiga_child_exit_test:\nmove.l %d1,-(%sp)\nmove.l %d0,-(%sp)\njsr __rust_amiga_child_exit_done_test\nadda.l #8,%sp\nrts"
 );
 
 #[cfg(target_os = "amigaos")]
 unsafe extern "C" {
+    #[cfg_attr(test, link_name = "__rust_amiga_child_exit_test")]
     fn __rust_amiga_child_exit();
 }
 
@@ -838,7 +841,8 @@ unsafe fn release_child(state: *mut ChildState) {
 }
 
 #[cfg(target_os = "amigaos")]
-#[unsafe(no_mangle)]
+#[cfg_attr(not(test), unsafe(no_mangle))]
+#[cfg_attr(test, unsafe(export_name = "__rust_amiga_child_exit_done_test"))]
 extern "C" fn __rust_amiga_child_exit_done(code: i32, data: u32) -> i32 {
     // SAFETY: NP_ExitData is the live child-owned reference until this callback.
     unsafe {

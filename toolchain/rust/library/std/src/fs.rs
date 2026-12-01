@@ -3343,6 +3343,7 @@ pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Re
 /// for this reason, the platform-specific [`std::os::unix::fs::symlink`]
 /// and [`std::os::windows::fs::symlink_file`] or [`symlink_dir`] should be
 /// used instead to make the intent explicit.
+/// On AmigaOS, this function handles both file and directory links.
 ///
 /// [`std::os::unix::fs::symlink`]: crate::os::unix::fs::symlink
 /// [`std::os::windows::fs::symlink_file`]: crate::os::windows::fs::symlink_file
@@ -3359,10 +3360,13 @@ pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Re
 /// }
 /// ```
 #[stable(feature = "rust1", since = "1.0.0")]
-#[deprecated(
-    since = "1.1.0",
-    note = "replaced with std::os::unix::fs::symlink and \
-            std::os::windows::fs::{symlink_file, symlink_dir}"
+#[cfg_attr(
+    not(target_os = "amigaos"),
+    deprecated(
+        since = "1.1.0",
+        note = "replaced with std::os::unix::fs::symlink and \
+                std::os::windows::fs::{symlink_file, symlink_dir}"
+    )
 )]
 pub fn soft_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
     fs_imp::symlink(original.as_ref(), link.as_ref())

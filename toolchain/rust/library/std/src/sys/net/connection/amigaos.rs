@@ -19,7 +19,6 @@ const SO_RCVTIMEO: u32 = 0x1006;
 const SO_SNDTIMEO: u32 = 0x1005;
 const MSG_PEEK: u32 = 2;
 const FIONBIO: u32 = 0x8004_667e;
-const EINTR: i32 = 4;
 const EAGAIN: i32 = 35;
 const EINPROGRESS: i32 = 36;
 const EISCONN: i32 = 56;
@@ -749,7 +748,9 @@ pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
         vec![SocketAddr::V4(SocketAddrV4::new(ip, port))]
     } else {
         let hostname = CString::new(host).map_err(|_| io::Error::new(ErrorKind::InvalidInput, "NUL in hostname"))?;
-        let entry = unsafe { base.invoke::<-210>(0, 0, 0, 0, addr(hostname.as_ptr()), 0, 0) } as *const HostEnt;
+        let entry = crate::ptr::with_exposed_provenance::<HostEnt>(
+            unsafe { base.invoke::<-210>(0, 0, 0, 0, addr(hostname.as_ptr()), 0, 0) } as u32 as usize,
+        );
         if entry.is_null() {
             let code = unsafe { base.call::<-162>(0, 0, 0, 0, 0, 0, 0, 0) } as i32;
             return Err(if code == 0 {

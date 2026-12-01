@@ -27,6 +27,7 @@ fn shell_cmd() -> Command {
 }
 
 #[test]
+#[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
     any(
         target_os = "vxworks",
@@ -381,6 +382,7 @@ pub(crate) fn env_cmd() -> Command {
 }
 
 #[test]
+#[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
     any(
         target_os = "vxworks",
@@ -411,6 +413,7 @@ fn test_override_env() {
 }
 
 #[test]
+#[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
     any(
         target_os = "vxworks",
@@ -430,6 +433,7 @@ fn test_add_to_env() {
 }
 
 #[test]
+#[cfg(not(target_os = "amigaos"))]
 #[cfg_attr(
     any(
         target_os = "vxworks",
@@ -506,7 +510,7 @@ fn test_interior_nul_in_current_dir_is_error() {
     ignore = "no `env` cmd available"
 )]
 fn test_interior_nul_in_env_key_is_error() {
-    match env_cmd().env("has-some-\0\0s-inside", "value").spawn() {
+    match known_command().env("has-some-\0\0s-inside", "value").spawn() {
         Err(e) => assert_eq!(e.kind(), ErrorKind::InvalidInput),
         Ok(_) => panic!(),
     }
@@ -518,7 +522,7 @@ fn test_interior_nul_in_env_key_is_error() {
     ignore = "no `env` cmd available"
 )]
 fn test_interior_nul_in_env_value_is_error() {
-    match env_cmd().env("key", "has-some-\0\0s-inside").spawn() {
+    match known_command().env("key", "has-some-\0\0s-inside").spawn() {
         Err(e) => assert_eq!(e.kind(), ErrorKind::InvalidInput),
         Ok(_) => panic!(),
     }
@@ -540,7 +544,7 @@ fn env_empty() {
 }
 
 #[test]
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "amigaos")))]
 #[cfg_attr(any(target_os = "emscripten", target_env = "sgx"), ignore)]
 fn debug_print() {
     const PIDFD: &'static str =

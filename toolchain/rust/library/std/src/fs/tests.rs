@@ -14,6 +14,12 @@ use crate::os::unix::fs::symlink as symlink_dir;
 use crate::os::unix::fs::symlink as symlink_file;
 #[cfg(unix)]
 use crate::os::unix::fs::symlink as junction_point;
+#[cfg(target_os = "amigaos")]
+use crate::fs::soft_link as symlink_dir;
+#[cfg(target_os = "amigaos")]
+use crate::fs::soft_link as symlink_file;
+#[cfg(target_os = "amigaos")]
+use crate::fs::soft_link as junction_point;
 #[cfg(windows)]
 use crate::os::windows::fs::{OpenOptionsExt, junction_point, symlink_dir, symlink_file};
 use crate::path::{Path, PathBuf};
@@ -456,7 +462,7 @@ fn file_test_io_eof() {
     let filename = tmpdir.join("file_rt_io_file_test_eof.txt");
     let mut buf = [0; 256];
     {
-        let oo = OpenOptions::new().create_new(true).write(true).read(true).clone();
+        let oo = OpenOptions::new().create(true).truncate(true).write(true).read(true).clone();
         let mut rw = check!(oo.open(&filename));
         assert_eq!(check!(rw.read(&mut buf)), 0);
         assert_eq!(check!(rw.read(&mut buf)), 0);
@@ -1385,6 +1391,16 @@ fn file_create_new_already_exists_error() {
     check!(fs::File::create(file));
     let e = fs::OpenOptions::new().write(true).create_new(true).open(file).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn file_create_new_missing_is_unsupported() {
+    let tmpdir = tmpdir();
+    let file = tmpdir.join("file_create_new_missing");
+    let error = OpenOptions::new().write(true).create_new(true).open(&file).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(!file.exists());
 }
 
 #[test]
@@ -3100,10 +3116,12 @@ fn test_fs_set_times_follows_symlink() {
     File::create(&target).unwrap();
 
     // Create a symlink to the target
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "amigaos"))]
     let link = tmp.join("link");
     #[cfg(unix)]
     crate::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(target_os = "amigaos")]
+    fs::soft_link(&target, &link).unwrap();
 
     #[cfg(windows)]
     let link = tmp.join("link.txt");
@@ -3200,10 +3218,12 @@ fn test_fs_set_times_nofollow() {
     let target = tmp.join("target");
     File::create(&target).unwrap();
 
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "amigaos"))]
     let link = tmp.join("link");
     #[cfg(unix)]
     crate::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(target_os = "amigaos")]
+    fs::soft_link(&target, &link).unwrap();
 
     #[cfg(windows)]
     let link = tmp.join("link.txt");

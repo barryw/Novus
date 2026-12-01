@@ -88,7 +88,7 @@ pub(crate) unsafe fn remember_directory(previous: u32) {
         // AmigaDOS releases a thread's current directory when its process ends.
         if crate::sys::thread::is_worker() {
             sys::unlock(previous);
-        } else if ORIGINAL_DIRECTORY.is_none() {
+        } else if let None = ORIGINAL_DIRECTORY {
             ORIGINAL_DIRECTORY = Some(previous);
         } else {
             sys::unlock(previous);

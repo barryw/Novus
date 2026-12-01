@@ -141,7 +141,7 @@ fn follows_call(address: u32, code: &Hunk) -> bool {
 /// Only return addresses preceded by a call in this program's code hunk qualify.
 pub(crate) fn capture_callers(mut callback: impl FnMut(u32, usize) -> bool) {
     let marker = 0u32;
-    let start = (&marker as *const u32 as usize + 3) & !3;
+    let start = ((&marker as *const u32).addr() + 3) & !3;
     let task = unsafe { sys::find_task(0) } as usize;
     // SAFETY: FindTask(NULL) returns the running task and Exec maintains its stack bounds.
     let (lower, upper) = unsafe {

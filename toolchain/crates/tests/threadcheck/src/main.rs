@@ -223,6 +223,21 @@ fn files_from_threads() -> Check {
     Ok(())
 }
 
+fn stdio_locks() -> Check {
+    for _ in 0..2 {
+        joined(thread::spawn(|| {
+            let _lock = std::io::stderr().lock();
+        }))?;
+        joined(thread::spawn(|| {
+            let _lock = std::io::stdin().lock();
+        }))?;
+        joined(thread::spawn(|| {
+            let _lock = std::io::stdout().lock();
+        }))?;
+    }
+    Ok(())
+}
+
 fn libraries_from_threads() -> Check {
     let handles: Vec<_> = (0..3)
         .map(|_| {
@@ -359,7 +374,7 @@ fn main() {
         process::exit(5);
     };
 
-    let checks: [(&str, fn() -> Check); 12] = [
+    let checks: [(&str, fn() -> Check); 13] = [
         ("spawn", spawn_and_join),
         ("named", named_thread),
         ("mutex", mutex_contention),
@@ -370,6 +385,7 @@ fn main() {
         ("scoped", scoped_threads),
         ("parking", parking),
         ("files", files_from_threads),
+        ("stdio locks", stdio_locks),
         ("libraries", libraries_from_threads),
         ("endings", program_endings),
     ];

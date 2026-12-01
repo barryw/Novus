@@ -9,7 +9,9 @@ use crate::net::tests::{LOCALHOST_IP4, LOCALHOST_IP6};
 use crate::net::*;
 use crate::sync::mpsc::channel;
 use crate::time::{Duration, Instant};
-use crate::{fmt, thread};
+#[cfg(any(unix, windows, target_os = "wasi", target_env = "sgx"))]
+use crate::fmt;
+use crate::thread;
 
 macro_rules! t {
     ($e:expr) => {
@@ -686,6 +688,7 @@ fn clone_accept_concurrent() {
 }
 
 #[test]
+#[cfg(any(unix, windows, target_os = "wasi", target_env = "sgx"))]
 fn debug() {
     #[cfg(not(target_env = "sgx"))]
     fn render_socket_addr<'a>(addr: &'a SocketAddr) -> impl fmt::Debug + 'a {

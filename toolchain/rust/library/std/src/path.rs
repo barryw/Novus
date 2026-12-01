@@ -196,6 +196,7 @@ pub enum Prefix<'a> {
     #[stable(feature = "rust1", since = "1.0.0")]
     Disk(#[stable(feature = "rust1", since = "1.0.0")] u8),
 
+    /// AmigaDOS volume or assign prefix, such as `RAM:` or `SYS:`.
     #[cfg(target_os = "amigaos")]
     #[unstable(feature = "amigaos_ext", issue = "none")]
     AmigaVolume(&'a OsStr),

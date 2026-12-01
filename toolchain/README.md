@@ -63,6 +63,16 @@ The `pipe_subprocess` test needs AmigaOS Queue-Handler mounted as `PIPE:`.
 Pass `--queue-handler-root=/path/to/AmigaOS-disk` to the FS-UAE runner; it
 copies `C/Mount` and `L/Queue-Handler` into the disposable test drive and
 mounts `PIPE:` using the documented Queue-Handler mountlist entry.
+For internal `std` unit tests, use forked `rust/x.py test library/std --stage 1`
+with `--target m68020-unknown-amigaos`, the generated
+`build/<host>/rust-bootstrap.toml` config, target Clang, `llvm-ar`, and
+`amiga-link` paths, and `--warnings warn`. This produces a test Hunk under
+`rust/build/<host>/stage1-std/` for `test-upstream-fsuae.py`; `x.py` cannot
+execute that Hunk on the host. Always pass the generated config: default
+bootstrap LLVM may be stale and has produced incorrect M68k byte loads.
+The internal unit harness currently links two `std` copies and cannot run
+multiple tests reliably on AmigaOS; standalone integration tests and
+`threadcheck` use one runtime and remain the executable qualification path.
 Rust `std` startup and `amiga-link` now use LLVM MC, LLD, and `llvm-amiga-hunk`.
 Build imported project starters with `build-executable-llvm.py` for Shell,
 Workbench, commodity, and handler projects, or `build-resident-llvm.py` for

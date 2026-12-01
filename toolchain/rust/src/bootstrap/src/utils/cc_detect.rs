@@ -32,13 +32,19 @@ use crate::utils::exec::{BootstrapCommand, command};
 /// Creates and configures a new [`cc::Build`] instance for the given target.
 fn new_cc_build(sess: &Session, target: TargetSelection) -> cc::Build {
     let mut cfg = cc::Build::new();
+    // cc-rs recognizes the LLVM M68k architecture name, not Rust's M68020 ABI target name.
+    let cc_target = if target.triple == "m68020-unknown-amigaos" {
+        "m68k-unknown-amigaos"
+    } else {
+        &target.triple
+    };
     cfg.cargo_metadata(false)
         .opt_level(2)
         .warnings(false)
         .debug(false)
         // We have to configure out_dir, otherwise flag_if_supported will not work
         .out_dir(sess.tempdir().join("cc-rs-out-dir"))
-        .target(&target.triple)
+        .target(cc_target)
         .host(&sess.host_target.triple);
 
     match sess.config.compress_debuginfo(target) {

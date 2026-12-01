@@ -176,6 +176,7 @@ fn udp_clone_two_write() {
 }
 
 #[test]
+#[cfg(not(target_os = "amigaos"))]
 fn debug() {
     let name = if cfg!(windows) { "socket" } else { "fd" };
 

@@ -656,7 +656,11 @@ pub fn std_cargo(
             .arg(features);
     } else {
         features += &builder.std_features(target);
-        features.push_str(compiler_builtins_c_feature);
+        if target.triple == "m68020-unknown-amigaos" {
+            features.push_str(" compiler-builtins-mem");
+        } else {
+            features.push_str(compiler_builtins_c_feature);
+        }
 
         cargo
             .arg("--features")
