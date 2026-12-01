@@ -12,6 +12,8 @@ a self-contained release. The standard library and all project lifecycles are
 not fully certified. An upstream `coretests` Hunk passed on FS-UAE 68040:
 2,725 passed, 5 ignored, and 247 panic tests filtered because target uses
 panic-abort. Windows host builds are untested.
+An upstream `alloctests` Hunk also passed on FS-UAE 68040 with 64 MiB Fast
+RAM: 1,239 passed, 144 ignored, and 120 filtered by the panic-abort harness.
 
 ## Repository layout
 
@@ -73,8 +75,8 @@ when direct NDK control is needed.
 ## Current limits
 
 - Rust `std` has AmigaOS backends and selected native probes. Full API coverage
-  and upstream `alloc`/`std` test-suite qualification remain open; the
-  `coretests` panic cases remain unrun: [`stdlib audit`](toolchain/STDLIB_PORT_AUDIT.md).
+  and upstream `std` test-suite qualification remain open; the `coretests` and
+  `alloctests` panic cases remain unrun: [`stdlib audit`](toolchain/STDLIB_PORT_AUDIT.md).
 - CPU profiles and optimization status: [`CPU profiles`](toolchain/CPU_PROFILES.md).
 - Project lifecycle evidence: [`project types`](toolchain/PROJECT_TYPES.md).
 - No installed `novus` command yet bundles compiler, LLVM tools, target

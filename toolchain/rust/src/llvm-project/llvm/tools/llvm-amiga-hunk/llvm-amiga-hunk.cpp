@@ -103,7 +103,31 @@ int main(int argc, char **argv) {
   auto sections = file.sections();
   if (!sections)
     return fail(toString(sections.takeError()));
-  bool splitBss = fileCodeSize < totalSize;
+  uint64_t requiredAlignment = 8;
+  for (const auto &section : *sections)
+    if (section.sh_flags & SHF_ALLOC)
+      requiredAlignment = std::max(requiredAlignment, uint64_t(section.sh_addralign));
+  if (requiredAlignment > UINT32_MAX ||
+      (requiredAlignment & (requiredAlignment - 1)) != 0)
+    return fail("unsupported static alignment");
+  uint64_t metadataAddress = 0;
+  if (requiredAlignment > 8) {
+    for (const SymbolRef &symbol : elf->symbols()) {
+      auto name = symbol.getName();
+      if (!name)
+        return fail(toString(name.takeError()));
+      if (*name != "__amiga_rebase_metadata")
+        continue;
+      auto address = symbol.getAddress();
+      if (!address)
+        return fail(toString(address.takeError()));
+      metadataAddress = *address;
+      break;
+    }
+    if (metadataAddress < base || metadataAddress + 28 > end)
+      return fail("startup alignment metadata missing from load image");
+  }
+  bool splitBss = requiredAlignment <= 8 && fileCodeSize < totalSize;
   for (const auto &section : *sections) {
     if (section.sh_type != SHT_RELA ||
         section.sh_info >= sections->size() ||
@@ -133,10 +157,10 @@ int main(int argc, char **argv) {
     }
   }
   const uint64_t codeSize = splitBss ? fileCodeSize : totalSize;
-  const uint32_t codeWords = codeSize / 4;
   const uint32_t bssWords = (totalSize - codeSize) / 4;
   image.resize(codeSize);
   std::vector<uint32_t> relocations[2];
+  std::vector<uint32_t> rebaseSites;
   for (const auto &section : *sections) {
     if (section.sh_type != SHT_RELA && section.sh_type != SHT_REL)
       continue;
@@ -191,6 +215,8 @@ int main(int argc, char **argv) {
       write32be(image.data() + offset,
                 target - base - (targetHunk ? codeSize : 0));
       relocations[targetHunk].push_back(offset);
+      if (!segmentHeader && requiredAlignment > 8)
+        rebaseSites.push_back(offset);
     }
   }
   for (auto &group : relocations) {
@@ -204,6 +230,23 @@ int main(int argc, char **argv) {
                              offset))
         return fail("duplicate absolute relocation");
   }
+
+  if (requiredAlignment > 8) {
+    const uint64_t tableOffset = image.size();
+    const uint64_t outputSize = tableOffset + rebaseSites.size() * 4;
+    if (outputSize > 64 * 1024 * 1024 ||
+        outputSize + requiredAlignment - 1 > UINT32_MAX)
+      return fail("aligned load image exceeds supported size");
+    image.resize(outputSize);
+    for (size_t index = 0; index < rebaseSites.size(); ++index)
+      write32be(image.data() + tableOffset + index * 4, rebaseSites[index]);
+    uint8_t *metadata = image.data() + metadataAddress - base;
+    write32be(metadata, requiredAlignment);
+    write32be(metadata + 4, tableOffset);
+    write32be(metadata + 8, tableOffset);
+    write32be(metadata + 12, rebaseSites.size());
+  }
+  const uint32_t codeWords = image.size() / 4;
 
   std::error_code error;
   raw_fd_ostream out(argv[2], error, sys::fs::OF_None);

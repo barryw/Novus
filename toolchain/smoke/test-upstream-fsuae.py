@@ -16,7 +16,13 @@ parser.add_argument("program", type=Path)
 parser.add_argument("--cpu", choices=("68020", "68030", "68040", "68060"), default="68020")
 parser.add_argument("--filter")
 parser.add_argument("--list", action="store_true")
+parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
+parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS")
 args = parser.parse_args()
+if args.zorro_iii_memory < 0:
+    parser.error("zorro iii memory must be nonnegative")
+if args.timeout <= 0:
+    parser.error("timeout must be positive")
 if args.filter and not re.fullmatch(r"[A-Za-z0-9_:]+", args.filter):
     parser.error("filter must be a Rust test name")
 if not args.program.is_file():
@@ -43,13 +49,14 @@ with tempfile.TemporaryDirectory() as directory:
         (Path(__file__).with_name("fsuae-profiles") / f"{args.cpu}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
         + f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
+        + (f"zorro_iii_memory = {args.zorro_iii_memory * 1024}\n" if args.zorro_iii_memory else "")
         + "fullscreen = 0\ninitial_input_grab = 0\nautomatic_input_grab = 0\nvolume = 0\n"
     )
     log = directory / "fsuae.log"
     with log.open("w") as stream:
         process = subprocess.Popen([fsuae, config], stdout=stream, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 600
+            deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
                 if (drive / "upstream-done.txt").exists():
                     break

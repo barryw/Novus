@@ -17,6 +17,7 @@
     .globl    __amiga_thread_entry
     .globl    __amiga_thread_leave
     .globl    __amiga_thread_main
+    .globl    __amiga_rebase_metadata
 
     .set STACK_SIZE, 65536
     .set STACK_GUARD, 0xDEADC0DE
@@ -51,6 +52,8 @@
     .set CRASH_STACK_LONGS, 256
     .set CRASH_SIZE, CRASH_STACK+CRASH_STACK_LONGS*4
     .set LVO_CURRENT_DIR, -126
+    .set LVO_OUTPUT, -60
+    .set LVO_WRITE, -48
     .set LVO_FORBID, -132
     .set LVO_ALLOC_MEM, -198
     .set LVO_FREE_MEM, -210
@@ -66,6 +69,110 @@
     .text
 
 _start:
+    ; AmigaDOS aligns Hunk allocations to eight bytes. A linked image with
+    ; stronger static alignment must run from an aligned copy of the image.
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    lea     __amiga_rebase_metadata,%a5
+    move.l  (%a5),%d1
+    beq     .start_in_place
+    move.l  4(%a5),%d0
+    add.l   %d1,%d0
+    bcs     .rebase_failed
+    sub.l   #1,%d0
+    move.l  %d0,20(%a5)
+    move.l  4,%a6
+    moveq   #0,%d1
+    jsr     (LVO_ALLOC_MEM,%a6)
+    cmpi.l  #0,%d0
+    beq     .rebase_failed
+    move.l  %d0,16(%a5)
+    move.l  (%a5),%d1
+    sub.l   #1,%d1
+    add.l   %d1,%d0
+    not.l   %d1
+    and.l   %d1,%d0
+    move.l  %d0,%a3
+    lea     _start(%pc),%a4
+    move.l  4(%a5),%d1
+    lsr.l   #2,%d1
+    move.l  %a4,%a0
+    move.l  %a3,%a1
+.copy_image:
+    move.l  (%a0)+,(%a1)+
+    sub.l   #1,%d1
+    bne     .copy_image
+    move.l  8(%a5),%d0
+    move.l  %a4,%a2
+    adda.l  %d0,%a2
+    move.l  12(%a5),%d1
+    move.l  %a3,%d2
+    sub.l   %a4,%d2
+    cmpi.l  #0,%d1
+    beq     .rebase_done
+.rebase_relocations:
+    move.l  (%a2)+,%d0
+    move.l  %a3,%a0
+    adda.l  %d0,%a0
+    add.l   %d2,(%a0)
+    sub.l   #1,%d1
+    bne     .rebase_relocations
+.rebase_done:
+    lea     .real_start(%pc),%a0
+    suba.l  %a4,%a0
+    adda.l  %a3,%a0
+    move.l  %a0,24(%a5)
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    move.l  __amiga_rebase_metadata+24,%a1
+    jsr     (%a1)
+    move.l  %d0,-(%sp)
+    movem.l %d2-%d7/%a2-%a6,-(%sp)
+    lea     __amiga_rebase_metadata,%a5
+    move.l  16(%a5),%a1
+    move.l  20(%a5),%d0
+    move.l  4,%a6
+    jsr     (LVO_FREE_MEM,%a6)
+    movem.l (%sp)+,%d2-%d7/%a2-%a6
+    move.l  (%sp)+,%d0
+    rts
+.rebase_failed:
+    move.l  4,%a6
+    lea     dos_name,%a1
+    moveq   #MIN_KICKSTART,%d0
+    jsr     (LVO_OPEN_LIBRARY,%a6)
+    move.l  %d0,%a5
+    beq     .reply_failed_start
+    move.l  %d0,%a6
+    jsr     (LVO_OUTPUT,%a6)
+    move.l  %d0,%d1
+    beq     .close_failed_dos
+    lea     rebase_error,%a0
+    move.l  %a0,%d2
+    moveq   #45,%d3
+    jsr     (LVO_WRITE,%a6)
+.close_failed_dos:
+    move.l  4,%a6
+    move.l  %a5,%a1
+    jsr     (LVO_CLOSE_LIBRARY,%a6)
+.reply_failed_start:
+    move.l  4,%a6
+    move.l  #0,%a1
+    jsr     (LVO_FIND_TASK,%a6)
+    move.l  %d0,%a2
+    cmpi.l  #0,(PR_CLI,%a2)
+    bne     .failed_return
+    lea     (PR_MSG_PORT,%a2),%a0
+    jsr     (LVO_WAIT_PORT,%a6)
+    lea     (PR_MSG_PORT,%a2),%a0
+    jsr     (LVO_GET_MSG,%a6)
+    move.l  %d0,%a1
+    jsr     (LVO_REPLY_MSG,%a6)
+.failed_return:
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+    moveq   #RETURN_FAIL,%d0
+    rts
+.start_in_place:
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+.real_start:
     movem.l %d2-%d7/%a2-%a6,-(%sp)
     .ifdef HANDLER_MODE
     move.l #0,__amiga_command_length
@@ -384,6 +491,10 @@ frame_sizes:
 dos_name:
     .asciz   "dos.library"
     .p2align 1
+    .data
+rebase_error:
+    .ascii   "Novus: cannot allocate aligned program image"
+    .byte    10
 
     .bss
 
@@ -419,5 +530,7 @@ __amiga_abort_hook:
     .space 4*    1
 __amiga_thread_main:
     .space 4*    1
+__amiga_rebase_metadata:
+    .space 4*    7
 __amiga_crash:
     .space     CRASH_SIZE

@@ -13,7 +13,7 @@ FS-UAE CPU profiles are in [`smoke/fsuae-profiles`](smoke/fsuae-profiles); set
 `NOVUS_CPU=68030`, `68040`, or `68060` when running `smoke/test-cli-fsuae.py`.
 Project type build status is tracked in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).
 
-`llvm-m68k.patch` records LLVM changes relative to the upstream import, with paths relative to the LLVM project root. A separate GitHub LLVM fork remains to be created; the local source and patch are present here.
+`llvm-m68k.patch` records selected M68k backend changes relative to the upstream import, with paths relative to the LLVM project root. The full patched LLVM source, including `llvm-amiga-hunk`, is under `rust/src/llvm-project`. A separate GitHub LLVM fork remains to be created.
 
 Each host builds two separate binary trees: `dist/<host>/llvm` and `dist/<host>/rust`. Run both commands natively on macOS, Linux, and Windows:
 
@@ -25,6 +25,10 @@ python3 toolchain/build-toolchain.py rust
 LLVM build includes native host backend, M68k backend, Clang, and LLD. Rust build uses installed forked LLVM through `llvm-config`. Outputs are per-host; no host binary is reused on another OS. Windows requires Python, CMake, Ninja, and MSVC build environment. Rust bootstrap still downloads pinned stage-0 components.
 
 macOS arm64 and Linux x86_64 host builds and M68k link smokes pass. Windows remains untested. `llvm-amiga-hunk` emits a separate BSS hunk when relocations permit; PC-relative references into BSS keep one contiguous CODE hunk so linked addresses stay valid.
+For ELF images with static alignment above AmigaDOS Hunk allocation alignment,
+the linker retains one contiguous Hunk and startup copies and relocates the
+image into aligned Exec memory before running Rust. This preserves Rust's
+alignment contract for over-aligned constants and statics.
 Running the Rust build again replaces the previous host output after a complete staged copy. The packaged Rust tree includes its own `library/` source for `-Z build-std`; it does not depend on an absolute link back to this checkout. Rebuild the Rust component after editing forked stdlib sources. Project builders reject a packaged source copy that differs from the fork.
 
 Validate LLVM assembler, M68k linker, and Hunk writer on a host build:

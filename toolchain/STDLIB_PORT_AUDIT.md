@@ -10,7 +10,7 @@ Detailed native results and known limits live in
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; common operations run through `stdcheck` and other project probes. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Upstream `core` target test suite, broader async behavior, and architecture-specific intrinsics are not qualified. |
-| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. | Full `alloc` target suite, allocation failure, and large/fragmented memory cases remain. |
+| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloctests` passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. | Remaining methods and edge cases; upstream collection test suite. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
@@ -32,10 +32,21 @@ shared `unsupported.rs` implementation with Amiga-specific spawn/output/status
 branches. Generic Rust modules compile as part of `std`, but compile success
 does not prove every public method works on Amiga hardware.
 
-Next qualification work: run broader upstream `core`/`alloc`/`std` tests on
-FS-UAE, add focused probes where OS behavior differs, then repeat changed
+Next qualification work: run upstream `std` and panic-specific `core`/`alloc`
+tests on FS-UAE, add focused probes where OS behavior differs, then repeat changed
 executables on Miggy1200. Keep CPU tuning and native 68030/40/60/80 gates
 separate from functional compatibility.
+
+Upstream `alloctests` lists 1,503 tests and benchmarks in the release Hunk.
+Amiga-specific sort lengths keep the upstream cases within practical target
+memory; string stress needs 64 MiB Zorro III RAM. The initial full run found
+that AmigaDOS Hunk loading broke 64-byte alignment of a `ThinBox` trait-object
+constant. `llvm-amiga-hunk` now records image relocations, and executable
+startup copies images needing more than 8-byte alignment into aligned Exec
+memory. `thin_box::align64zst` passes FS-UAE 68020/30/40/60; the full
+`alloctests` run passed 1,239, failed 0, ignored 144, and filtered 120 on
+FS-UAE 68040 in 168.69 seconds. Rebuilt `coretests`, which stays on the normal
+startup path, passed 55 pointer-filtered tests on FS-UAE 68020.
 
 Upstream `coretests` compiles and links for Amiga in debug and release profiles
 with `compiler-builtins-mem`. Pointer tests now use explicit alignment where

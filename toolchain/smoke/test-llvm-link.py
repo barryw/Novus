@@ -87,6 +87,25 @@ with tempfile.TemporaryDirectory() as directory:
     assert header_words[9:14] == (0xFFFFFFFC, 0x3EC, 1, 0, 4)
     print("PASS segment header relocation before _start")
 
+    aligned_obj = directory / "overalign.o"
+    aligned_elf = directory / "overalign.elf"
+    aligned_hunk = directory / "overalign.hunk"
+    subprocess.run([llvm_bin / "llvm-mc", "-triple=m68k", "-mcpu=M68020",
+                    "-filetype=obj", "-o", aligned_obj,
+                    source.with_name("llvm-overalign.s")], check=True)
+    subprocess.run([llvm_bin / "ld.lld", "-m", "m68kelf", "--emit-relocs",
+                    "--gc-sections", "-T", root / "amiga-link/amiga.ld",
+                    "-o", aligned_elf, aligned_obj], check=True)
+    subprocess.run([llvm_bin / "llvm-amiga-hunk", aligned_elf, aligned_hunk], check=True)
+    aligned_data = aligned_hunk.read_bytes()
+    aligned_words = struct.unpack(f">{len(aligned_data) // 4}I", aligned_data)
+    assert aligned_words[:5] == (0x3F3, 0, 1, 0, 0)
+    aligned_image = aligned_data[32:32 + aligned_words[7] * 4]
+    alignment, copy_size, table_offset, count = struct.unpack_from(">4I", aligned_image, 0x44)
+    assert alignment == 64 and copy_size == table_offset == 0x60 and count == 2
+    assert struct.unpack_from(">2I", aligned_image, table_offset) == (2, 8)
+    print("PASS over-aligned image relocation metadata")
+
     large_obj = directory / "large-reloc.o"
     large_elf = directory / "large-reloc.elf"
     large_hunk = directory / "large-reloc.hunk"

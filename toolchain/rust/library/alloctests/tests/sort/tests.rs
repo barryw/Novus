@@ -18,7 +18,13 @@ const TEST_LENGTHS: &[usize] = &[
     2_048, 5_000, 10_000, 100_000,
 ];
 
-#[cfg(all(not(miri), not(target_os = "emscripten")))]
+// AmigaOS test machines cannot hold multiple clones of 1 KiB records at host-sized lengths.
+#[cfg(all(not(miri), target_os = "amigaos"))]
+const TEST_LENGTHS: &[usize] = &[
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 20, 24, 30, 32, 33, 35, 50, 100, 200, 500, 1_000, 2_048,
+];
+
+#[cfg(all(not(miri), not(any(target_os = "emscripten", target_os = "amigaos"))))]
 const TEST_LENGTHS: &[usize] = &[
     2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 20, 24, 30, 32, 33, 35, 50, 100, 200, 500, 1_000,
     2_048, 5_000, 10_000, 100_000, 1_100_000,

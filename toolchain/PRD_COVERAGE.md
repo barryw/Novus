@@ -55,6 +55,15 @@ lists 2,977 tests on FS-UAE 68040. The full run passed 2,725 with 0 failures;
 panic-abort. M68k backend fixes addressed Unicode range comparison and narrow
 checked-multiplication overflow found during this run. Panic tests remain open.
 
+Upstream `alloctests` release Hunk lists 1,503 tests and benchmarks. Amiga
+sort cases retain their test patterns with target-sized lengths. With 64 MiB
+Fast RAM, FS-UAE 68040 passed 1,239 tests, ignored 144, and filtered 120
+under the panic-abort harness. A failing 64-byte `ThinBox` alignment case
+exposed Hunk loader alignment loss. The linker now copies and relocates only
+images that require stronger static alignment into aligned Exec memory.
+The alignment case passes FS-UAE 68020/30/40/60; upstream `std` tests and
+Miggy1200 reruns remain open.
+
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |
 | `std::env::{var, set_var, remove_var, vars_os}` | DOS `GetVar`/`SetVar`/`DeleteVar`; `vars_os` snapshots process local variables and reads global `ENV:` entries. Shared Rust change state makes set/remove visible to threads spawned before the change. Local values, Unicode conversion, removal, 300-byte values, cross-thread mutation, case-insensitive lookup, and enumeration pass FS-UAE and Miggy1200. Global enumeration now snapshots `ENV:` directory entries before calling `GetVar`; holding the directory iterator during `GetVar` caused a native `AN_BadFreeAddr` crash. A removed local variable now reveals a same-named global `ENV:` value in `var` and `vars_os`, including to a worker started while the local value existed. Focused regression failed before the fix and passes on Miggy1200 and FS-UAE. | DOS local variables in other worker processes are not updated by a Rust `set_var`; direct DOS callers in those workers may see their copied values. Broader global mutation and alternate-handler cases still need tests. |
