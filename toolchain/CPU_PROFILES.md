@@ -15,6 +15,13 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
+The M68k backend now lowers 32-bit `swap_bytes()` to two `ror.w #8` instructions
+and one `swap`, replacing spills and several logical operations. Clang emits
+the three-instruction sequence for all five profiles; C/assembly return-value
+fixtures pass under `vamos` for 68020 and 68040. This is a shared 68k
+optimization, not CPU-specific tuning. A Rust `no_std` `u32::swap_bytes()`
+return-value smoke also links for all five selections and passes under
+`vamos` for 68020 and 68040.
 Earlier full `stdcheck` builds that set only
 `CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS` were masked by the build
 helper's unconditional `RUSTFLAGS`: Cargo uses the global value first. Those

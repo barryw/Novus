@@ -1495,6 +1495,7 @@ fn core_helpers() -> Check {
         fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
     }
     ensure!((RETURN_OK, RETURN_WARN, RETURN_ERROR, RETURN_FAIL) == (0, 5, 10, 20));
+    ensure!(std::hint::black_box(0x1234_5678_u32).swap_bytes() == 0x7856_3412);
     for (input, expected) in [
         (&b""[..], None),
         (b"0", Some(0)),

@@ -140,6 +140,7 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
     setOperationAction(ISD::CTLZ, VT, Expand);
     setOperationAction(ISD::CTPOP, VT, Expand);
   }
+  setOperationAction(ISD::BSWAP, MVT::i32, Legal);
 
   setOperationAction(ISD::ConstantPool, MVT::i32, Custom);
   setOperationAction(ISD::JumpTable, MVT::i32, Custom);

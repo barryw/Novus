@@ -6,7 +6,13 @@ _start:
     jsr add_after_increment
     adda.l #8, %sp
     cmpi.l #6, %d0
+    bne failure
+    move.l #0x12345678, -(%sp)
+    jsr byte_swap
+    adda.l #4, %sp
+    cmpi.l #0x78563412, %d0
     beq success
+failure:
     moveq #1, %d0
     rts
 success:

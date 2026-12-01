@@ -12,7 +12,7 @@
 ///
 ///  Machine:
 ///
-///    SHL     [~]   ASR     [~]   LSR      [~]   SWAP     [ ]
+///    SHL     [~]   ASR     [~]   LSR      [~]   SWAP     [~]
 ///    ROL     [~]   ROR     [~]   ROXL     [ ]   ROXR     [ ]
 ///
 ///  Map:
@@ -96,3 +96,13 @@ defm ASR : MxSROp<"asr", sra, MxRODI_R, MxROOP_AS>;
 
 defm ROL : MxSROp<"rol", rotl, MxRODI_L, MxROOP_RO>;
 defm ROR : MxSROp<"ror", rotr, MxRODI_R, MxROOP_RO>;
+
+let Defs = [CCR], Constraints = "$src = $dst" in {
+  def SWAP32 : MxInst<(outs MxDRD32:$dst), (ins MxDRD32:$src),
+                      "swap\t$dst", []> {
+    let Inst = (descend 0b0100100001000, (operand "$src", 3));
+  }
+
+  def BSWAP32 : MxPseudo<(outs MxDRD32:$dst), (ins MxDRD32:$src),
+                          [(set i32:$dst, (bswap i32:$src))]>;
+}

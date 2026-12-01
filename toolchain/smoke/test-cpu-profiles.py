@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory() as directory:
             check=True,
         )
         assert "__adddf3" in assembly.read_text()  # default soft float
+        swap = assembly.read_text().split("byte_swap:", 1)[1].split(".Lfunc_end", 1)[0]
+        assert swap.count("ror.w\t#8") == 2 and swap.count("swap\t") == 1, swap
 
         hard_float = subprocess.run(
             [llvm_bin / "clang", "-target", "m68k-unknown-amigaos",

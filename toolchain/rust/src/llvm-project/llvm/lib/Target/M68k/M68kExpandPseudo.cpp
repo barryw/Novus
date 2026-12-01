@@ -79,6 +79,15 @@ bool M68kExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
   default:
     return false;
 
+  case M68k::BSWAP32: {
+    Register Reg = MI.getOperand(0).getReg();
+    BuildMI(MBB, MBBI, DL, TII->get(M68k::ROR16di), Reg).addReg(Reg).addImm(8);
+    BuildMI(MBB, MBBI, DL, TII->get(M68k::SWAP32), Reg).addReg(Reg);
+    BuildMI(MBB, MBBI, DL, TII->get(M68k::ROR16di), Reg).addReg(Reg).addImm(8);
+    MBB.erase(MBBI);
+    return true;
+  }
+
   case M68k::MOVI8di:
     return TII->ExpandMOVI(MIB, MVT::i8);
   case M68k::MOVI16ri:
