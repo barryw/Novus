@@ -101,7 +101,6 @@ pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
     crash::install();
     // SAFETY: the runtime calls this once, before any other thread exists.
     unsafe { crate::sys::thread::init_main() };
-    crate::sys::paths::init_current_exe();
     register_exit_handler();
 }
 

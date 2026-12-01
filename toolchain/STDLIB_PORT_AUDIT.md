@@ -62,10 +62,18 @@ FS-UAE 68020 also passed upstream `env` (6), `env_modify` (7 passed, one
 platform ignore), `num` (25), `error` (14), `thread` (5), and bare
 `create_dir_all` (1). `env::current_exe` initially failed inside libtest's
 worker DOS process, which lacks the main process's program-directory lock.
-Runtime initialization now records the main executable path before workers
+Thread creation now records the main executable path before workers
 start. The upstream `env` suite passes with that fix on 68020 and a
 68040-selected build. The two builds are byte-identical, so this test does
 not establish CPU-specific optimization.
+
+Eleven more upstream `std` integration targets passed all 18 tests on FS-UAE
+68020: builtin clone, equality dispatch, min/max stability, sequence
+comparison, array-to-slice coercion, unsized type names, volatile fat
+pointers, string allocation/append, enum formatting, `SyncView`
+projection, and panic-safety trait bounds. These cover selected generic
+behavior; they do not replace module-wide API or target-specific integration
+tests.
 
 Upstream `coretests` compiles and links for Amiga in debug and release profiles
 with `compiler-builtins-mem`. Pointer tests now use explicit alignment where

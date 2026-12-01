@@ -47,4 +47,48 @@ path = "../../rust/library/std/tests/env_modify.rs"
 name = "create_dir_all_bare"
 path = "../../rust/library/std/tests/create_dir_all_bare.rs"
 
+[[test]]
+name = "builtin_clone"
+path = "../../rust/library/std/tests/builtin-clone.rs"
+
+[[test]]
+name = "eq_multidispatch"
+path = "../../rust/library/std/tests/eq-multidispatch.rs"
+
+[[test]]
+name = "minmax_stability"
+path = "../../rust/library/std/tests/minmax-stability-issue-23687.rs"
+
+[[test]]
+name = "seq_compare"
+path = "../../rust/library/std/tests/seq-compare.rs"
+
+[[test]]
+name = "slice_from_array"
+path = "../../rust/library/std/tests/slice-from-array-issue-113238.rs"
+
+[[test]]
+name = "type_name_unsized"
+path = "../../rust/library/std/tests/type-name-unsized.rs"
+
+[[test]]
+name = "volatile_fat_ptr"
+path = "../../rust/library/std/tests/volatile-fat-ptr.rs"
+
+[[test]]
+name = "istr"
+path = "../../rust/library/std/tests/istr.rs"
+
+[[test]]
+name = "log_variants"
+path = "../../rust/library/std/tests/log-knows-the-names-of-variants-in-std.rs"
+
+[[test]]
+name = "sync_view"
+path = "../../rust/library/std/tests/sync_view.rs"
+
+[[test]]
+name = "panic"
+path = "../../rust/library/std/tests/panic.rs"
+
 [workspace]

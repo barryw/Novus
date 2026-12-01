@@ -406,6 +406,7 @@ unsafe impl Sync for Thread {}
 impl Thread {
     // unsafe: see thread::Builder::spawn_unchecked for safety requirements
     pub unsafe fn new(stack: usize, init: Box<ThreadInit>) -> io::Result<Thread> {
+        crate::sys::paths::init_current_exe();
         // AmigaDOS copies the name, so the pointer only needs to last for this call.
         let name = init.handle.cname().map_or(addr(c"Rust thread".as_ptr()), |name| addr(name.as_ptr()));
         let control = Box::into_raw(Box::new(Control::new()));

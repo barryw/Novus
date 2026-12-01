@@ -77,9 +77,13 @@ FS-UAE 68020 additionally passed upstream `env` (6), `env_modify` (7 passed,
 one platform ignore), `num` (25), `error` (14), `thread` (5), and bare
 `create_dir_all` (1). `env::current_exe` failed in a libtest worker because
 AmigaDOS did not provide that process with the main program directory. The
-runtime now records the executable path before workers start; `env` passes
+thread spawn now records the executable path before workers start; `env` passes
 on 68020 and a separately built M68040-selected Hunk. Those two Hunks are
 byte-identical, so this is functional coverage, not CPU tuning.
+Eleven further upstream generic `std` integration targets passed all 18 cases
+on FS-UAE 68020, covering clone, equality, sorting stability, sequence
+comparison, unsized type names, volatile fat pointers, strings, enum
+formatting, `SyncView`, and panic-safety trait bounds.
 
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |

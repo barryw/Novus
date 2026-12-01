@@ -34,6 +34,9 @@ static MAIN_EXE: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn init_current_exe() {
     // Worker DOS processes do not inherit the launching process's program directory.
+    if MAIN_EXE.get().is_some() {
+        return;
+    }
     if let Ok(path) = current_exe_for_process() {
         let _ = MAIN_EXE.set(path);
     }

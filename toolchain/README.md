@@ -55,7 +55,7 @@ The smoke checks AmigaDOS `DateStamp`, locale offset, and host Unix time. Bare F
 Rust stage-0 remain bootstrap dependencies.
 `smoke/upstream-std-tests` is a standalone Cargo manifest for upstream `std`
 path, time, synchronization, thread-local, environment, numeric, error,
-thread, and directory-creation integration tests. Build it with
+thread, directory-creation, and generic language/library integration tests. Build it with
 the target Rust compiler, linker, `NOVUS_LLVM_BIN`, and `-Z build-std`; run
 resulting Hunks through `smoke/test-upstream-fsuae.py`. It avoids compiling a
 second `core` crate, which occurs with `cargo test -p std -Z build-std`.
