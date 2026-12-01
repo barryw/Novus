@@ -15,6 +15,9 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
+A current M68020-built `coretests` Hunk passed all 2,725 runnable upstream
+core tests on FS-UAE 68030 (5 ignored, 247 panic-abort cases filtered). This
+tests emulator compatibility, not M68030-specific instruction selection.
 The M68k backend now lowers 32-bit `swap_bytes()` to two `ror.w #8` instructions
 and one `swap`, replacing spills and several logical operations. Clang emits
 the three-instruction sequence for all five profiles; C/assembly return-value

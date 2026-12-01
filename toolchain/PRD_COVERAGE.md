@@ -54,6 +54,10 @@ lists 2,977 tests on FS-UAE 68040. The full run passed 2,725 with 0 failures;
 5 were ignored and 247 `should_panic` tests were filtered because AmigaOS uses
 panic-abort. M68k backend fixes addressed Unicode range comparison and narrow
 checked-multiplication overflow found during this run. Panic tests remain open.
+The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
+2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
+True 68020 stress runs remain incomplete because the emulator runs 68020 at
+real speed while its 68030+ profiles run at maximum speed.
 
 Upstream `alloctests` release Hunk lists 1,503 tests and benchmarks. Amiga
 sort cases retain their test patterns with target-sized lengths. With 64 MiB

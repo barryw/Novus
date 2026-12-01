@@ -95,6 +95,11 @@ stage a real library in the disposable `Libs:` directory. For
 `smoke/test-cli-fsuae.py`, `--mode=network-absent` disables both providers to
 check the missing-library error path. Standalone integration tests and
 `threadcheck` use one runtime.
+Miggy1200's network ADF installs a 68020 `bsdsocket.library` with its matching
+`miggy1200netdev.device` and stack startup. Installing that library alone in
+FS-UAE leaves its hardware driver unavailable; use FS-UAE's socket provider
+there. Novus programs open whichever compatible provider is installed and
+report `Unsupported` when none is present.
 Rust `std` startup and `amiga-link` now use LLVM MC, LLD, and `llvm-amiga-hunk`.
 Build imported project starters with `build-executable-llvm.py` for Shell,
 Workbench, commodity, and handler projects, or `build-resident-llvm.py` for

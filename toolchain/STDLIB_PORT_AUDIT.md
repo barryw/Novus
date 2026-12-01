@@ -9,7 +9,7 @@ Detailed native results and known limits live in
 
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
-| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68040, with 5 ignored and 247 panic-abort cases filtered. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full 68020 `coretests`, broader async behavior, and architecture-specific intrinsics are not qualified. |
+| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68030 and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full 68020 `coretests`, broader async behavior, and architecture-specific intrinsics are not qualified. |
 | `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloctests` passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. | Remaining methods and edge cases, especially `alloc` collection modules; panic-dependent ignored tests. |
@@ -32,6 +32,13 @@ randomness, stdio, synchronization, threads/TLS, and time. `process` uses its
 shared `unsupported.rs` implementation with Amiga-specific spawn/output/status
 branches. Generic Rust modules compile as part of `std`, but compile success
 does not prove every public method works on Amiga hardware.
+
+Network provider qualification uses the installed system stack. FS-UAE's
+emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF
+installs its own 68020 library with `miggy1200netdev.device` and stack startup.
+Copying only that Miggy library into bare FS-UAE leaves stack initialization
+waiting for its hardware driver. The test runner can stage a real library via
+`NOVUS_BSDSOCKET`, but it cannot supply a missing device or stack setup.
 
 Next qualification work: run upstream `std` and panic-specific `core`/`alloc`
 tests on FS-UAE, add focused probes where OS behavior differs, then repeat changed
@@ -164,5 +171,18 @@ multiplication bug; the rebuilt Hunk passes that socket-address regression.
 The rebuilt full run passed through `num::flt2dec::strategy::dragon` and then
 hit its 3,600-second suite limit during `grisu::exact_sanity_test`, with no
 reported failures. The Grisu group then passed all 8 tests in its own bounded
-68020 run (966.52 seconds). The timeout covers the whole suite. Remaining core
-groups need bounded runs before full 68020 qualification.
+68020 run (966.52 seconds). The timeout covers the whole suite. Separate true
+68020 runs also passed `ops` (48), `option` (32), `panic` (8), `pattern` (9),
+`pin` (1), `pin_macro` (7), `process` (1), `ptr` (48), `result` (27), `simd`
+(1), `str` (18), `str_lossy` (2), `task` (2), `time` (42), `tuple` (12), and
+`waker` (2), all without failures. The 186-case `slice` group exceeded its
+1,800-second limit during `select_nth_unstable` after earlier cases passed;
+the same 68020-built Hunk passed all 186 on the faster FS-UAE 68030 profile
+in 223.54 seconds. The 18-case `unicode` group exceeded its 900-second limit
+during `to_casefold` after nine cases passed; the same Hunk passed all 18 on
+FS-UAE 68030 in 56.73 seconds. FS-UAE runs 68020 at real CPU speed and 68030+
+at maximum speed, so these timeouts do not establish test failures or CPU
+specific code-generation gains. The same current 68020-built Hunk passed a
+complete FS-UAE 68030 run: 2,725 passed, 0 failed, 5 ignored, 247
+panic-abort cases filtered, in 469.00 seconds. A complete true 68020 run
+remains open.
