@@ -62,6 +62,9 @@ with tempfile.TemporaryDirectory() as directory:
         for name in ("C/Mount", "L/Queue-Handler"):
             (drive / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(args.queue_handler_root / name, drive / name)
+        for name in ("C/Echo", "C/CD"):
+            if (args.queue_handler_root / name).is_file():
+                shutil.copy2(args.queue_handler_root / name, drive / name)
         (drive / "DEVS").mkdir()
         (drive / "DEVS/Mountlist").write_text(
             "PIPE: Handler = SYS:L/Queue-Handler\n"

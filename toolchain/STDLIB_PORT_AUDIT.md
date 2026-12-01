@@ -107,8 +107,13 @@ including repeated stdio locks across spawned threads. The FS-UAE runner now
 offers `--isolate`, which launches each listed unit test as a fresh Amiga
 process. The filesystem group passed 107 tests with one ignored on FS-UAE
 68020. The final 29 listed thread tests passed as 24 run and 5 ignored with a
-fresh emulator boot per test. A shared boot stalled after a passing thread
-test, so the whole `std` unit Hunk remains under qualification.
+fresh emulator boot per test. All 366 listed non-`should_panic` internal unit
+cases have now run on FS-UAE 68020 across a prefix and resumed tail; none
+reported a failed assertion. The disposable drive needed AmigaOS `PIPE:` and
+`C/Echo` for process tests. A single clean run stalled during
+process exit after a passing TCP test; the separately run tail passed 104 cases
+with 5 ignored using one emulator boot per case. The unit harness links two
+`std` copies, so this is not yet a one-run certification of its exit behavior.
 
 The filesystem unit suite also exposed an upstream test setup using
 `create_new(true)` for an EOF check. AmigaDOS cannot atomically create a file
@@ -154,5 +159,10 @@ socket-address parsing, and all 48 pointer tests also pass. A full 68020
 `coretests` run remains open.
 A full FS-UAE 68020 attempt with 64 MiB Zorro III RAM timed out after 1,200
 seconds during `iter::range::test_char_range`, with no reported failures up to
-that point. The timeout covered the entire suite, not one test; a longer
-uninterrupted 68020 run is still needed.
+that point. A later run using a stale Hunk exposed the pre-fix narrow checked
+multiplication bug; the rebuilt Hunk passes that socket-address regression.
+The rebuilt full run passed through `num::flt2dec::strategy::dragon` and then
+hit its 3,600-second suite limit during `grisu::exact_sanity_test`, with no
+reported failures. The Grisu group then passed all 8 tests in its own bounded
+68020 run (966.52 seconds). The timeout covers the whole suite. Remaining core
+groups need bounded runs before full 68020 qualification.

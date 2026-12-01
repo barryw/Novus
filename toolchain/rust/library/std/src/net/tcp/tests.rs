@@ -12,6 +12,7 @@ use crate::time::{Duration, Instant};
 #[cfg(any(unix, windows, target_os = "wasi", target_env = "sgx"))]
 use crate::fmt;
 use crate::thread;
+use crate::vec::Vec;
 
 macro_rules! t {
     ($e:expr) => {
@@ -210,20 +211,25 @@ fn multiple_connect_interleaved_greedy_schedule() {
     each_ip(&mut |acceptor| {
         let addr = t!(acceptor.local_addr());
 
-        let _t = thread::spawn(move || {
+        let accept = thread::spawn(move || {
             let acceptor = acceptor;
+            let mut workers = Vec::new();
             for (i, stream) in acceptor.incoming().enumerate().take(MAX) {
                 // Start another thread to handle the connection
-                let _t = thread::spawn(move || {
+                workers.push(thread::spawn(move || {
                     let mut stream = t!(stream);
                     let mut buf = [0];
                     t!(stream.read(&mut buf));
                     assert!(buf[0] == i as u8);
-                });
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
             }
         });
 
         connect(0, addr);
+        accept.join().unwrap();
     });
 
     fn connect(i: usize, addr: SocketAddr) {
@@ -248,19 +254,24 @@ fn multiple_connect_interleaved_lazy_schedule() {
     each_ip(&mut |acceptor| {
         let addr = t!(acceptor.local_addr());
 
-        let _t = thread::spawn(move || {
+        let accept = thread::spawn(move || {
+            let mut workers = Vec::new();
             for stream in acceptor.incoming().take(MAX) {
                 // Start another thread to handle the connection
-                let _t = thread::spawn(move || {
+                workers.push(thread::spawn(move || {
                     let mut stream = t!(stream);
                     let mut buf = [0];
                     t!(stream.read(&mut buf));
                     assert!(buf[0] == 99);
-                });
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
             }
         });
 
         connect(0, addr);
+        accept.join().unwrap();
     });
 
     fn connect(i: usize, addr: SocketAddr) {

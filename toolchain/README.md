@@ -62,7 +62,9 @@ second `core` crate, which occurs with `cargo test -p std -Z build-std`.
 The `pipe_subprocess` test needs AmigaOS Queue-Handler mounted as `PIPE:`.
 Pass `--queue-handler-root=/path/to/AmigaOS-disk` to the FS-UAE runner; it
 copies `C/Mount` and `L/Queue-Handler` into the disposable test drive and
-mounts `PIPE:` using the documented Queue-Handler mountlist entry.
+mounts `PIPE:` using the documented Queue-Handler mountlist entry. If the root
+also has `C/Echo` and `C/CD`, the runner copies them for upstream
+`std::process` tests.
 For internal `std` unit tests, run this from `toolchain/rust`, replacing the
 host triple for Linux. Build `amiga-link` first if its release binary is absent.
 
