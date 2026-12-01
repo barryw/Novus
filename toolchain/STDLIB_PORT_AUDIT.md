@@ -13,12 +13,12 @@ Detailed native results and known limits live in
 | `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloctests` passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. | Remaining methods and edge cases; upstream collection test suite. |
-| `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
+| `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Upstream `std::path` passed 31 tests on FS-UAE 68020/40; one panic case was filtered. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
 | `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
 | `net` | IPv4 TCP, UDP, DNS, socket options, and errors pass FS-UAE bridge and Miggy1200 Wi-Fi stack. | IPv6 unavailable on current Miggy1200 stack; alternate adapters/stacks and stress tests remain. |
 | `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
-| `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. | Full upstream synchronization suite, executor scheduling, and long stress remain. |
-| `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
+| `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; upstream thread-local suite passed all 12. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
+| `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
 | `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. All four modules compile in target `std`. | Remaining values/functions and hardware FPU modes; `f16`/`f128` runtime behavior is unqualified. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
@@ -47,6 +47,16 @@ memory. `thin_box::align64zst` passes FS-UAE 68020/30/40/60; the full
 `alloctests` run passed 1,239, failed 0, ignored 144, and filtered 120 on
 FS-UAE 68040 in 168.69 seconds. Rebuilt `coretests`, which stays on the normal
 startup path, passed 55 pointer-filtered tests on FS-UAE 68020.
+
+Upstream `std` integration tests run through
+[`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). FS-UAE 68040
+passed 287 synchronization tests (44 ignored, 3 panic cases filtered), all 12
+thread-local tests, all 14 time tests, and 31 path tests (1 panic case
+filtered). Time and path suites also passed on FS-UAE 68020. A 68020 condition
+variable timeout and channel timeout passed against the updated `Instant`
+backend. The synchronization reader-limit test is ignored on Amiga because it
+would require `u32::MAX` iterations; panic-dependent thread tests are ignored
+under panic-abort.
 
 Upstream `coretests` compiles and links for Amiga in debug and release profiles
 with `compiler-builtins-mem`. Pointer tests now use explicit alignment where

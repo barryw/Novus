@@ -270,6 +270,7 @@ fn oneshot_single_thread_send_port_close() {
 }
 
 #[test]
+#[cfg_attr(panic = "abort", ignore = "test requires unwinding support")]
 fn oneshot_single_thread_recv_chan_close() {
     // Receiving on a closed chan will panic
     let res = thread::spawn(move || {
@@ -352,6 +353,7 @@ fn oneshot_multi_task_recv_then_send() {
 }
 
 #[test]
+#[cfg_attr(panic = "abort", ignore = "test requires unwinding support")]
 fn oneshot_multi_task_recv_then_close() {
     let (tx, rx) = channel::<Box<i32>>();
     let _t = thread::spawn(move || {
@@ -376,6 +378,7 @@ fn oneshot_multi_thread_close_stress() {
 }
 
 #[test]
+#[cfg_attr(panic = "abort", ignore = "test requires unwinding support")]
 fn oneshot_multi_thread_send_close_stress() {
     for _ in 0..stress_factor() {
         let (tx, rx) = channel::<i32>();
@@ -390,6 +393,7 @@ fn oneshot_multi_thread_send_close_stress() {
 }
 
 #[test]
+#[cfg_attr(panic = "abort", ignore = "test requires unwinding support")]
 fn oneshot_multi_thread_recv_close_stress() {
     for _ in 0..stress_factor() {
         let (tx, rx) = channel::<i32>();

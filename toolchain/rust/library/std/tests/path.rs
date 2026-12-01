@@ -1675,7 +1675,15 @@ pub fn test_push() {
         });
     );
 
-    if cfg!(unix)
+    if cfg!(target_os = "amigaos") {
+        tp!("", "foo", "foo");
+        tp!("foo", "bar", "foo/bar");
+        tp!("foo/", "bar", "foo/bar");
+        tp!("foo", "", "foo/");
+        tp!("SYS:foo/bar", "/baz", "SYS:foo/baz");
+        tp!("SYS:foo/bar", "//baz", "SYS:baz");
+        tp!("SYS:foo", "RAM:bar", "RAM:bar");
+    } else if cfg!(unix)
         || cfg!(target_os = "wasi")
         || cfg!(all(target_env = "sgx", target_vendor = "fortanix"))
     {
@@ -1840,7 +1848,8 @@ pub fn test_set_file_name() {
     tfn!("foo", "bar", "bar");
     tfn!("foo", "", "");
     tfn!("", "foo", "foo");
-    if cfg!(unix)
+    if cfg!(target_os = "amigaos")
+        || cfg!(unix)
         || cfg!(target_os = "wasi")
         || cfg!(all(target_env = "sgx", target_vendor = "fortanix"))
     {

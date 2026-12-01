@@ -8,6 +8,7 @@
 #![feature(reentrant_lock)]
 #![feature(std_internals)]
 #![feature(sync_nonpoison)]
+#![feature(sync_poison_mod)]
 #![feature(nonpoison_condvar)]
 #![feature(nonpoison_mutex)]
 #![feature(nonpoison_rwlock)]

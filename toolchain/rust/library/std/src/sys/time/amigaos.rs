@@ -4,6 +4,8 @@ use crate::time::Duration;
 // AmigaOS counts from 1978-01-01 and stores local time without a zone.
 const SECONDS_TO_AMIGA_EPOCH: u64 = 252_460_800;
 const UNIX_EPOCH_OFFSET: u64 = u64::MAX / 2;
+// Keep room before boot so Instant arithmetic can represent earlier times.
+const INSTANT_EPOCH_OFFSET: Duration = Duration::from_secs(u64::MAX / 2);
 const SECONDS_PER_DAY: u64 = 86_400;
 const TICKS_PER_SECOND: u64 = 50;
 const NANOS_PER_TICK: u32 = 20_000_000;
@@ -107,7 +109,7 @@ impl Instant {
             }
             let value = LAST_INSTANT;
             sys::permit();
-            Instant(value)
+            Instant(value + INSTANT_EPOCH_OFFSET)
         }
     }
 

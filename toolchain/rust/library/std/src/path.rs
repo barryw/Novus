@@ -1366,12 +1366,12 @@ impl PathBuf {
         let buf = self.inner.as_encoded_bytes();
         let mut need_sep = buf.last().map(|c| !is_sep_byte(*c)).unwrap_or(false);
 
-        // in the special case of `C:` on Windows, do *not* add a separator
+        // Bare Windows drive and Amiga volume prefixes already delimit the next component.
         let comps = self.components();
 
         if comps.prefix_len() > 0
             && comps.prefix_len() == comps.path.len()
-            && comps.prefix.unwrap().is_drive()
+            && (comps.prefix.unwrap().is_drive() || cfg!(target_os = "amigaos"))
         {
             need_sep = false
         }

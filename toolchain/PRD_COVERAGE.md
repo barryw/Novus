@@ -64,6 +64,16 @@ images that require stronger static alignment into aligned Exec memory.
 The alignment case passes FS-UAE 68020/30/40/60; upstream `std` tests and
 Miggy1200 reruns remain open.
 
+Upstream `std` integration tests now use a standalone manifest at
+[`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). FS-UAE 68040
+passed 287 synchronization, 12 thread-local, 14 time, and 31 path cases;
+time and path also passed on 68020. The time run caught an `Instant` underflow
+on fresh boots; the Amiga backend now reserves representable time before boot.
+The path run caught `PathBuf::push` inserting `/` after bare `SYS:` volume
+prefixes; shared push logic now preserves Amiga volume syntax. Panic-abort
+exclusions and the impractical `u32::MAX` reader-limit test are explicitly
+ignored; full `std` API certification remains open.
+
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |
 | `std::env::{var, set_var, remove_var, vars_os}` | DOS `GetVar`/`SetVar`/`DeleteVar`; `vars_os` snapshots process local variables and reads global `ENV:` entries. Shared Rust change state makes set/remove visible to threads spawned before the change. Local values, Unicode conversion, removal, 300-byte values, cross-thread mutation, case-insensitive lookup, and enumeration pass FS-UAE and Miggy1200. Global enumeration now snapshots `ENV:` directory entries before calling `GetVar`; holding the directory iterator during `GetVar` caused a native `AN_BadFreeAddr` crash. A removed local variable now reveals a same-named global `ENV:` value in `var` and `vars_os`, including to a worker started while the local value existed. Focused regression failed before the fix and passes on Miggy1200 and FS-UAE. | DOS local variables in other worker processes are not updated by a Rust `set_var`; direct DOS callers in those workers may see their copied values. Broader global mutation and alternate-handler cases still need tests. |

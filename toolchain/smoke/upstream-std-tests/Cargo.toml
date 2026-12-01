@@ -1,0 +1,26 @@
+[package]
+name = "novus-std-upstream-tests"
+version = "0.0.0"
+edition = "2024"
+
+[dev-dependencies]
+rand = { version = "0.9.0", default-features = false, features = ["alloc"] }
+rand_xorshift = "0.4.0"
+
+[[test]]
+name = "sync"
+path = "../../rust/library/std/tests/sync/lib.rs"
+
+[[test]]
+name = "thread_local"
+path = "../../rust/library/std/tests/thread_local/lib.rs"
+
+[[test]]
+name = "time"
+path = "../../rust/library/std/tests/time.rs"
+
+[[test]]
+name = "path"
+path = "../../rust/library/std/tests/path.rs"
+
+[workspace]

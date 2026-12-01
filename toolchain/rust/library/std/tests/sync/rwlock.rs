@@ -901,6 +901,7 @@ fn test_rwlock_with_mut() {
 // - Every other platforms utilizes rwlock/no_threads.rs, which has a max reader of
 //   isize::MAX. An arithmetic overflow error occurs if it exceeds the max reader count.
 #[test]
+#[cfg_attr(target_os = "amigaos", ignore = "reader limit exceeds practical test bounds")]
 fn test_rwlock_max_readers() {
     let mut read_lock_ctr: u32 = 0;
     let rwlock: RwLock<i32> = RwLock::new(0);
