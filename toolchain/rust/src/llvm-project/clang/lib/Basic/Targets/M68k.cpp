@@ -33,6 +33,7 @@ M68kTargetInfo::M68kTargetInfo(const llvm::Triple &Triple,
   PtrDiffType = SignedInt;
   IntPtrType = SignedInt;
   IntAlign = LongAlign = PointerAlign = 16;
+  HasFloat128 = true;
 }
 
 bool M68kTargetInfo::setCPU(StringRef Name) {

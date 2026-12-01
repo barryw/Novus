@@ -22,6 +22,9 @@ An expanded `stdcheck` with `f16` math and `f128` arithmetic, square root, and
 rounding also passed full FS-UAE runs after separate M68020, M68030, M68040,
 and M68060 selections. M68080-selected code passed FS-UAE 68060 compatibility
 mode. These checks do not establish CPU-specific speed or Apollo behavior.
+Clang and Rust also link binary128 calls in both directions on all five CPU
+selections. The 68020 and 68040 Hunks pass under `vamos` with a value beyond `f64`
+precision. This checks one ABI path, not CPU tuning or complete binary128 math.
 The M68k backend now lowers 32-bit `swap_bytes()` to two `ror.w #8` instructions
 and one `swap`, replacing spills and several logical operations. Clang emits
 the three-instruction sequence for all five profiles; C/assembly return-value
