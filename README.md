@@ -6,10 +6,12 @@ M68k tools, an ELF-to-Amiga Hunk linker, AmigaOS support in Rust's standard
 library, and Amiga SDK crates. Programs use Rust syntax and semantics; there
 is no separate Novus language.
 
-**Status:** Source builds and selected generated binaries run on Amiga hardware
-and FS-UAE. This is a development checkout, not yet a self-contained release.
-The standard library and all project lifecycles are not fully certified.
-macOS arm64 and Linux x86_64 host builds have passed; Windows is untested.
+**Status:** macOS arm64 and Linux x86_64 host builds pass, and selected generated
+binaries run on Miggy1200 and FS-UAE. This is a development checkout, not yet
+a self-contained release. The standard library and all project lifecycles are
+not fully certified. An upstream `coretests` Hunk lists 2,977 tests on FS-UAE
+68040, but a full run fails at `iter::range::test_char_range`; that failure
+remains under investigation. Windows host builds are untested.
 
 ## Repository layout
 
@@ -70,8 +72,9 @@ when direct NDK control is needed.
 
 ## Current limits
 
-- Rust `std` has AmigaOS backends and selected native probes, but full API and
-  upstream test-suite coverage remain open: [`stdlib audit`](toolchain/STDLIB_PORT_AUDIT.md).
+- Rust `std` has AmigaOS backends and selected native probes. Full API coverage
+  and upstream test-suite qualification remain open; the `coretests` failure
+  above is a current release blocker: [`stdlib audit`](toolchain/STDLIB_PORT_AUDIT.md).
 - CPU profiles and optimization status: [`CPU profiles`](toolchain/CPU_PROFILES.md).
 - Project lifecycle evidence: [`project types`](toolchain/PROJECT_TYPES.md).
 - No installed `novus` command yet bundles compiler, LLVM tools, target

@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -29,12 +30,13 @@ with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     drive = directory / "dh0"
     (drive / "S").mkdir(parents=True)
-    (drive / "testsuite").write_bytes(args.program.read_bytes())
-    options = " --list" if args.list else " --test-threads=1 --exclude-should-panic"
+    shutil.copy2(args.program, drive / "testsuite")
+    options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
     if args.filter:
         options += f" {args.filter}"
     (drive / "S/Startup-Sequence").write_text(
-        f"testsuite{options} >SYS:upstream-result.txt\nEcho finished >SYS:upstream-done.txt\n"
+        f"FailAt 200\ntestsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n"
+        "Echo finished >SYS:upstream-done.txt\n"
     )
     config = directory / "test.fs-uae"
     config.write_text(
@@ -55,12 +57,25 @@ with tempfile.TemporaryDirectory() as directory:
                     raise RuntimeError(f"FS-UAE exited early: {log.read_text(errors='replace')[-2000:]}")
                 time.sleep(0.5)
             else:
-                raise TimeoutError("upstream test Hunk did not return to Shell")
-            output = (drive / "upstream-result.txt").read_text(errors="replace")
+                result = drive / "upstream-result.txt"
+                output = result.read_text(errors="replace")[-2000:] if result.exists() else "<not created>"
+                error = drive / "upstream-error.txt"
+                stderr = error.read_text(errors="replace")[-2000:] if error.exists() else "<not created>"
+                raise TimeoutError(
+                    f"upstream test Hunk did not return to Shell; output: {output}; error: {stderr}; "
+                    f"FS-UAE log: {log.read_text(errors='replace')[-2000:]}"
+                )
+            result = drive / "upstream-result.txt"
+            output = result.read_text(errors="replace") if result.exists() else "<no test output>"
+            error = drive / "upstream-error.txt"
+            stderr = error.read_text(errors="replace") if error.exists() else "<no error output>"
             if args.list:
-                print(f"listed {sum(': test' in line for line in output.splitlines())} tests")
+                count = sum(': test' in line for line in output.splitlines())
+                if not count:
+                    raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
+                print(f"listed {count} tests")
             elif "test result: ok" not in output:
-                raise RuntimeError(output[-3000:])
+                raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
             print("\n".join(output.splitlines()[-12:]))
         finally:
             process.terminate()

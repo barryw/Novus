@@ -86,3 +86,28 @@ with tempfile.TemporaryDirectory() as directory:
     assert header_words[:8] == (0x3F3, 0, 1, 0, 0, 2, 0x3E9, 2)
     assert header_words[9:14] == (0xFFFFFFFC, 0x3EC, 1, 0, 4)
     print("PASS segment header relocation before _start")
+
+    large_obj = directory / "large-reloc.o"
+    large_elf = directory / "large-reloc.elf"
+    large_hunk = directory / "large-reloc.hunk"
+    subprocess.run([llvm_bin / "llvm-mc", "-triple=m68k", "-mcpu=M68020",
+                    "-filetype=obj", "-o", large_obj,
+                    source.with_name("llvm-large-reloc.s")], check=True)
+    subprocess.run([llvm_bin / "ld.lld", "-m", "m68kelf", "--emit-relocs",
+                    "--gc-sections", "-T", root / "amiga-link/amiga.ld",
+                    "-o", large_elf, large_obj], check=True)
+    subprocess.run([llvm_bin / "llvm-amiga-hunk", large_elf, large_hunk], check=True)
+    large_data = large_hunk.read_bytes()
+    large_words = struct.unpack(f">{len(large_data) // 4}I", large_data)
+    position = 8 + large_words[7]
+    assert large_words[position] == 0x3EC
+    position += 1
+    groups = []
+    while large_words[position]:
+        count, target = large_words[position:position + 2]
+        assert target == 0
+        groups.append(count)
+        position += count + 2
+    assert sum(groups) == 65536 and len(groups) > 1
+    assert max(groups) <= 0x7fff
+    print(f"PASS large Hunk relocation table ({len(groups)} groups)")

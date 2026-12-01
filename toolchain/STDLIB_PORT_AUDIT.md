@@ -37,9 +37,13 @@ FS-UAE, add focused probes where OS behavior differs, then repeat changed
 executables on Miggy1200. Keep CPU tuning and native 68030/40/60/80 gates
 separate from functional compatibility.
 
-Upstream `coretests` now compiles and links for Amiga in both debug and release
-profiles with `compiler-builtins-mem`. One pointer test needed an M68k-safe
-layout fixture; two `f128` tests needed math capability gates. A release `coretests`
-Hunk (3.7 MiB) did not finish `--list` within 180 seconds in FS-UAE 68020;
-test execution and cause of the stall remain unverified. The disposable
-emulator was stopped. See [`smoke/test-upstream-fsuae.py`](smoke/test-upstream-fsuae.py).
+Upstream `coretests` compiles and links for Amiga in debug and release profiles
+with `compiler-builtins-mem`. One pointer test needed an M68k-safe layout
+fixture; two `f128` tests needed math capability gates. A large relocation
+group in the 3.7 MiB release Hunk prevented AmigaDOS from loading it. The Hunk
+writer now splits relocation tables into smaller groups, and a linker smoke
+checks 65,536 relocations. The release Hunk lists 2,977 tests on FS-UAE 68040.
+The full run reaches `iter::range::test_char_range`, where its Unicode range
+equality assertion fails at the surrogate boundary. Root cause is unresolved;
+upstream `coretests` has not passed. See
+[`smoke/test-upstream-fsuae.py`](smoke/test-upstream-fsuae.py).

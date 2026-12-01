@@ -46,10 +46,13 @@ Existing Rust APIs are the public interface where AmigaOS can preserve their beh
 
 Module-level inventory and unqualified surfaces: [`STDLIB_PORT_AUDIT.md`](STDLIB_PORT_AUDIT.md).
 
-Upstream `coretests` now builds and links as a 68020 Hunk after enabling
+Upstream `coretests` builds and links as a 68020 Hunk after enabling
 `compiler-builtins-mem`, adding the `strlen` runtime symbol, and correcting
-one pointer test fixture and two `f128` math test gates. Its first FS-UAE `--list`
-attempt timed out after 180 seconds. This is not a passed test suite.
+one pointer test fixture and two `f128` math test gates. The Hunk writer now
+splits large relocation tables into loader-friendly groups. Its release Hunk
+lists 2,977 tests on FS-UAE 68040. A full run fails at
+`iter::range::test_char_range` near the Unicode surrogate boundary; cause
+remains under investigation. This is not a passed test suite.
 
 | Rust API | AmigaOS mapping and status | Gap |
 | --- | --- | --- |

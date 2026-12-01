@@ -223,12 +223,15 @@ int main(int argc, char **argv) {
   if (!relocations[0].empty() || !relocations[1].empty()) {
     word(out, HUNK_RELOC32);
     for (unsigned targetHunk = 0; targetHunk != 2; ++targetHunk) {
-      if (relocations[targetHunk].empty())
-        continue;
-      word(out, relocations[targetHunk].size());
-      word(out, targetHunk);
-      for (uint32_t offset : relocations[targetHunk])
-        word(out, offset);
+      const auto &sites = relocations[targetHunk];
+      // Multiple groups for one target are valid; keep counts small for DOS loaders.
+      for (size_t start = 0; start < sites.size(); start += 0x7fff) {
+        const size_t count = std::min<size_t>(0x7fff, sites.size() - start);
+        word(out, count);
+        word(out, targetHunk);
+        for (size_t index = start; index < start + count; ++index)
+          word(out, sites[index]);
+      }
     }
     word(out, 0);
   }
