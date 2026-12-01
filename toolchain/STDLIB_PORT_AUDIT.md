@@ -15,6 +15,7 @@ Detailed native results and known limits live in
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. | Remaining methods and edge cases; upstream collection test suite. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Upstream `std::path` passed 31 tests on FS-UAE 68020/40; one panic case was filtered. Upstream `std::env` passed 6 on 68020 and a 68040-selected build; `env_modify` passed 7 with one platform ignore on 68020. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
 | `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. Upstream bare `create_dir_all` passed on FS-UAE 68020. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
+| `io::pipe` with subprocess | Upstream `pipe_subprocess` passed FS-UAE 68020 and 68040 with AmigaOS Queue-Handler mounted as `PIPE:`. | Queue-Handler availability and behavior on other AmigaOS installations and Miggy1200 remain unqualified. |
 | `net` | IPv4 TCP, UDP, DNS, socket options, and errors pass FS-UAE bridge and Miggy1200 Wi-Fi stack. | IPv6 unavailable on current Miggy1200 stack; alternate adapters/stacks and stress tests remain. |
 | `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. An explicit `Command::env("PATH", ...)` or inherited `std::env::PATH` now searches semicolon-delimited directories after resident/current-directory lookup; upstream process spawning passed FS-UAE 68020/40 with a missing first path entry. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
@@ -85,6 +86,13 @@ but searched only the parent's Shell path. The test also sets inherited
 neither value, searches still follow the Shell path. The upstream test uses
 a child marker on Amiga so the copied
 libtest executable does not recursively rerun its parent test.
+
+Upstream `pipe_subprocess` passed on FS-UAE 68020 and 68040. The disposable
+Kickstart-only test drive lacks `PIPE:` by default, so the run used local
+AmigaOS `C/Mount` and `L/Queue-Handler` files with the documented
+Queue-Handler mountlist entry. Without that device, `std::io::pipe()` returns
+AmigaDOS error 205 (`object not found`); this is an OS setup dependency, not
+an executable crash.
 
 Direct `cargo test -p std --lib -Z build-std` still fails with E0464:
 Cargo builds two `core` metadata candidates in both the checkout and packaged

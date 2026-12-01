@@ -15,7 +15,7 @@ panic-abort. Windows host builds are untested.
 An upstream `alloctests` Hunk also passed on FS-UAE 68040 with 64 MiB Fast
 RAM: 1,239 passed, 144 ignored, and 120 filtered by the panic-abort harness.
 Upstream `std` integration suites passed selected path, time, synchronization,
-and thread-local tests; full `std` certification remains open.
+thread-local, process, and pipe tests; full `std` certification remains open.
 
 ## Repository layout
 

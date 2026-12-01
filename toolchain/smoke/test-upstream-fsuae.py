@@ -18,6 +18,7 @@ parser.add_argument("--filter")
 parser.add_argument("--list", action="store_true")
 parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
 parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS")
+parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()
 if args.zorro_iii_memory < 0:
     parser.error("zorro iii memory must be nonnegative")
@@ -27,6 +28,10 @@ if args.filter and not re.fullmatch(r"[A-Za-z0-9_:]+", args.filter):
     parser.error("filter must be a Rust test name")
 if not args.program.is_file():
     parser.error(f"test Hunk missing: {args.program}")
+if args.queue_handler_root and not all(
+    (args.queue_handler_root / name).is_file() for name in ("C/Mount", "L/Queue-Handler")
+):
+    parser.error("queue handler root must contain C/Mount and L/Queue-Handler")
 fsuae = Path(os.environ.get("FSUAE", "/Applications/FS-UAE.app/Contents/MacOS/fs-uae"))
 kickstart = Path(os.environ.get("KICKSTART", str(Path.home() / "Documents/FS-UAE/Kickstarts/kicka1200.rom")))
 if not fsuae.is_file() or not kickstart.is_file():
@@ -37,11 +42,24 @@ with tempfile.TemporaryDirectory() as directory:
     drive = directory / "dh0"
     (drive / "S").mkdir(parents=True)
     shutil.copy2(args.program, drive / "testsuite")
+    if args.queue_handler_root:
+        for name in ("C/Mount", "L/Queue-Handler"):
+            (drive / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(args.queue_handler_root / name, drive / name)
+        (drive / "DEVS").mkdir()
+        (drive / "DEVS/Mountlist").write_text(
+            "PIPE: Handler = SYS:L/Queue-Handler\n"
+            "      Priority = 5\n"
+            "      StackSize = 3000\n"
+            "      GlobVec = -1\n#\n"
+        )
     options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
     if args.filter:
         options += f" {args.filter}"
     (drive / "S/Startup-Sequence").write_text(
-        f"FailAt 200\ntestsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n"
+        "FailAt 200\n"
+        + ("SYS:C/Mount PIPE: FROM SYS:DEVS/Mountlist\n" if args.queue_handler_root else "")
+        + f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n"
         "Echo finished >SYS:upstream-done.txt\n"
     )
     config = directory / "test.fs-uae"

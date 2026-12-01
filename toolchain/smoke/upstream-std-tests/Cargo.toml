@@ -95,6 +95,11 @@ path = "../../rust/library/std/tests/panic.rs"
 name = "process_spawning"
 path = "../../rust/library/std/tests/process_spawning.rs"
 
+[[test]]
+name = "pipe_subprocess"
+path = "../../rust/library/std/tests/pipe_subprocess.rs"
+harness = false
+
 [workspace]
 
 [lints.rust]

@@ -10,7 +10,7 @@ extern crate test;
 
 // No `Command` on Miri, emscripten or L4Re
 const RUN_TEST: bool = cfg!(all(
-    any(unix, windows),
+    any(unix, windows, target_os = "amigaos"),
     not(any(skip_unsupported_miri_tests, target_os = "emscripten", target_os = "l4re"))
 ));
 
