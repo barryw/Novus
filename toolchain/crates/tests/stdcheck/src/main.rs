@@ -316,6 +316,97 @@ fn collections_and_sync() -> Check {
     ensure!((-0.0f128).exp_m1().to_bits() == (-0.0f128).to_bits());
     ensure!(f128::INFINITY.exp_m1().is_infinite()
         && f128::NEG_INFINITY.exp_m1() == -1.0f128 && f128::NAN.exp_m1().is_nan());
+    let one = 1.0f128;
+    let near_one = f128::from_bits(one.to_bits() + (1u128 << 12));
+    let below_one = one - f128::from_bits(((0x3fff - 100) as u128) << 112);
+    for (argument, expected_bits) in [
+        (0.5f128, 0xbffe62e42fefa39ef35793c7673007e6u128),
+        (2.0f128, 0x3ffe62e42fefa39ef35793c7673007e6u128),
+        (10.0f128, 0x400026bb1bbb5551582dd4adac5705a6u128),
+        (0.75f128, 0xbffd269621134db92783beb7676c0aaau128),
+        (1.5f128, 0x3ffd9f323ecbf984bf2b68d766f40522u128),
+        (f128::from_bits(((0x3fff + 100) as u128) << 112),
+            0x40051542457337d42e1c6b73c89d862cu128),
+        (f128::from_bits(((0x3fff + 16383) as u128) << 112),
+            0x400c62dea45ee3e064dbc66918126b26u128),
+        (f128::from_bits(1u128 << 112), 0xc00c62d918ce2421d65ff90ac8f4ce66u128),
+        (f128::from_bits(1), 0xc00c6546282207802c89d24d65e96274u128),
+        (near_one, 0x3f9afffffffffffffffffffffffff000u128),
+        (below_one, 0xbf9b0000000000000000000000000800u128),
+    ] {
+        let actual = argument.ln();
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 4 || ((argument == near_one || argument == below_one) && error > 1) {
+            return Err(format!("f128 ln({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    ensure!(1.0f128.ln() == 0.0f128);
+    ensure!(0.0f128.ln() == f128::NEG_INFINITY && (-0.0f128).ln() == f128::NEG_INFINITY);
+    ensure!((-1.0f128).ln().is_nan() && f128::NEG_INFINITY.ln().is_nan());
+    ensure!(f128::INFINITY.ln() == f128::INFINITY && f128::NAN.ln().is_nan());
+    let tiny_log = f128::from_bits(((0x3fff - 100) as u128) << 112);
+    for (argument, expected_bits) in [
+        (0.1f128, 0x3ffb8663f793c46c69be23ca0e6f259du128),
+        (-0.1f128, 0xbffbaf8e8210a415d6e61283e0400d53u128),
+        (0.25f128, 0x3ffcc8ff7c79a9a21ac25d81ef2ffb9au128),
+        (-0.25f128, 0xbffd269621134db92783beb7676c0aaau128),
+        (1.0f128, 0x3ffe62e42fefa39ef35793c7673007e6u128),
+        (-0.5f128, 0xbffe62e42fefa39ef35793c7673007e6u128),
+        (f128::from_bits(((0x3fff + 100) as u128) << 112),
+            0x40051542457337d42e1c6b73c89d866cu128),
+        (-1.0f128 + tiny_log, 0xc0051542457337d42e1c6b73c89d862cu128),
+        (tiny_log, 0x3f9afffffffffffffffffffffffff000u128),
+        (-tiny_log, 0xbf9b0000000000000000000000000800u128),
+    ] {
+        let actual = argument.ln_1p();
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 4 || (argument.abs() == tiny_log && error > 1) {
+            return Err(format!("f128 ln_1p({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    ensure!((-0.0f128).ln_1p().to_bits() == (-0.0f128).to_bits());
+    ensure!((-1.0f128).ln_1p() == f128::NEG_INFINITY && (-2.0f128).ln_1p().is_nan());
+    ensure!(f128::INFINITY.ln_1p() == f128::INFINITY && f128::NAN.ln_1p().is_nan());
+    for (argument, expected_log2, expected_log10) in [
+        (0.5f128, 0xbfff0000000000000000000000000000u128,
+            0xbffd34413509f79fef311f12b35816f9u128),
+        (2.0f128, 0x3fff0000000000000000000000000000u128,
+            0x3ffd34413509f79fef311f12b35816f9u128),
+        (10.0f128, 0x4000a934f0979a3715fc9257edfe9b60u128,
+            0x3fff0000000000000000000000000000u128),
+        (0.75f128, 0xbffda8ff971810a5e1817fd3b7d7e5d1u128,
+            0xbffbffbfc2bbc780375837c4b0b84f39u128),
+        (1.5f128, 0x3ffe2b803473f7ad0f3f401624140d17u128,
+            0x3ffc68a288b60b7fc2b622430e540656u128),
+        (f128::from_bits(((0x3fff + 100) as u128) << 112),
+            0x40059000000000000000000000000000u128,
+            0x4003e1a5e2df92e9e5bcc08d3839a3e5u128),
+        (f128::from_bits(((0x3fff + 16383) as u128) << 112),
+            0x400cfff8000000000000000000000000u128,
+            0x400b343c6405237810b1624e370d4999u128),
+        (f128::from_bits(1), 0xc00d01b8000000000000000000000000u128,
+            0xc00b3653051d20c18a143b801b7c5661u128),
+        (near_one, 0x3f9b71547652b82fe1777d0ffda0c6b0u128,
+            0x3f99bcb7b1526e50e32a6ab7555f4c82u128),
+        (1000.0f128, 0x40023ee7b471b3a9507d6dc1f27ef488u128,
+            0x40008000000000000000000000000000u128),
+    ] {
+        for (actual, expected_bits, name) in [
+            (argument.log2(), expected_log2, "log2"),
+            (argument.log10(), expected_log10, "log10"),
+        ] {
+            let error = actual.to_bits().abs_diff(expected_bits);
+            if error > 4 {
+                return Err(format!("f128 {name}({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                    argument.to_bits(), actual.to_bits(), expected_bits));
+            }
+        }
+    }
+    ensure!(f128::from_bits(1).log2() == -16494.0f128);
+    ensure!(10.0f128.log10() == 1.0f128);
+    ensure!(0.0f128.log2() == f128::NEG_INFINITY && (-1.0f128).log10().is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

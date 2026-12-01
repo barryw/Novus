@@ -113,6 +113,10 @@ pub mod full_availability {
         fn fminimum_numf128(x: f128, y: f128) -> f128;
         fn fminimumf128(x: f128, y: f128) -> f128;
         fn fmodf128(x: f128, y: f128) -> f128;
+        fn log10f128(x: f128) -> f128;
+        fn log1pf128(x: f128) -> f128;
+        fn log2f128(x: f128) -> f128;
+        fn logf128(x: f128) -> f128;
         fn rintf128(x: f128) -> f128;
         fn roundevenf128(x: f128) -> f128;
         fn roundf128(x: f128) -> f128;

@@ -21,7 +21,7 @@ Detailed native results and known limits live in
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
-| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, and `exp_m1` pass FS-UAE 68020/40. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. Other `f128` transcendental functions still need binary128 runtime implementations. |
+| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. Other `f128` transcendental functions still need binary128 runtime implementations. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
@@ -55,8 +55,12 @@ the rounded binary128 value of pi/2 pass on FS-UAE 68020 and 68040.
 covering normal and subnormal output plus finite overflow/underflow bounds on
 FS-UAE 68020 and 68040. `f128::exp_m1` uses that kernel outside a small
 interval and a full-precision polynomial near zero; eleven reference values,
-signed zero, NaN, and infinities pass on FS-UAE 68020 and 68040. Other `f128`
-transcendental functions still need implementations and native qualification.
+signed zero, NaN, and infinities pass on FS-UAE 68020 and 68040. Binary128
+`ln` and `ln_1p` share an atanh kernel and pass eleven and ten reference values;
+`log2` and `log10` pass ten each on FS-UAE 68020 and 68040. Checks include
+near-one precision, smallest subnormal input, exact powers of two in `log2`,
+and exact `log10(10)`. Other `f128` transcendental functions still need
+implementations and native qualification.
 
 CPU codegen probe: `-mcpu=M68020` and `-mcpu=M68040/M68060/M68080` all lower
 basic `f64` add/multiply to `__adddf3`/`__muldf3` calls. LLVM's M68k target

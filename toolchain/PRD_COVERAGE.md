@@ -70,6 +70,9 @@ FS-UAE 68020 and 68040. Binary128 `expf128` now uses the FreeBSD ld128
 range-reduction kernel and passes normal/subnormal and threshold probes on
 FS-UAE 68020 and 68040. `expm1f128` now preserves small results through a
 full-precision polynomial and passes native reference checks on both CPUs.
+Binary128 `ln`, `ln_1p`, `log2`, and `log10` now share a full-precision
+logarithm kernel and pass reference and special-value checks on FS-UAE 68020
+and 68040. `log2` returns exact integer exponents for powers of two.
 Other `f128` transcendental functions remain unqualified.
 CPU selection currently changes integer instruction support, but an LLVM
 codegen probe shows `f64` add/multiply still use software libcalls even on
