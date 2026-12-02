@@ -22,7 +22,9 @@ checks pass all 175 M68k LLVM tests, including selection under all five CPU
 names. This optimization is common to all 68020+ CPUs, not CPU-specific tuning.
 The freshly built `stdcheck` Hunk shrank from 969,844 to 947,724 bytes in the
 same target build tree, and its ELF contains 5,750 quick instructions versus
-none in the prior ELF. The changed Hunk passed its default eight-group
+none in the prior ELF. The builds straddle an allocator feature-gate change;
+22,120 bytes is the observed net decrease, not an isolated instruction-saving
+measurement. The changed Hunk passed its default eight-group
 `stdcheck` suite on FS-UAE 68020/30/40/60; fresh `threadcheck` passed its 13
 checks on FS-UAE 68020.
 Both changed Hunks also passed on Miggy1200; see
