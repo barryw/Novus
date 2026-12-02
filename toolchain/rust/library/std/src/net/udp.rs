@@ -119,6 +119,7 @@ impl UdpSocket {
     /// In order to limit your view of the network the least, `bind` to
     /// [`Ipv4Addr::UNSPECIFIED`] or [`Ipv6Addr::UNSPECIFIED`].
     #[stable(feature = "rust1", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for IPv6 addresses.** An IPv6-only bind returns `ErrorKind::Unsupported`.")]
     pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<UdpSocket> {
         net_imp::UdpSocket::bind(addr).map(UdpSocket)
     }
@@ -213,6 +214,7 @@ impl UdpSocket {
     ///
     /// [Issue #34202]: https://github.com/rust-lang/rust/issues/34202
     #[stable(feature = "rust1", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for IPv6 addresses.** An IPv6 destination returns `ErrorKind::Unsupported`.")]
     pub fn send_to<A: ToSocketAddrs>(&self, buf: &[u8], addr: A) -> io::Result<usize> {
         match addr.to_socket_addrs()?.next() {
             Some(addr) => self.0.send_to(buf, &addr),
@@ -774,6 +776,7 @@ impl UdpSocket {
     /// `connect`s to non-loopback addresses might fail, depending
     /// on the platform.
     #[stable(feature = "net2_mutators", since = "1.9.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for IPv6 addresses.** An IPv6-only destination returns `ErrorKind::Unsupported`.")]
     pub fn connect<A: ToSocketAddrs>(&self, addr: A) -> io::Result<()> {
         self.0.connect(addr)
     }

@@ -166,6 +166,7 @@ impl TcpStream {
     /// }
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for IPv6 addresses.** An IPv6-only destination returns `ErrorKind::Unsupported`.")]
     pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<TcpStream> {
         net_imp::TcpStream::connect(addr).map(TcpStream)
     }
@@ -182,6 +183,7 @@ impl TcpStream {
     /// then uses an OS-specific mechanism to await the completion of the
     /// connection request.
     #[stable(feature = "tcpstream_connect_timeout", since = "1.21.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for IPv6 addresses.** An IPv6 destination returns `ErrorKind::Unsupported`.")]
     pub fn connect_timeout(addr: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
         net_imp::TcpStream::connect_timeout(addr, timeout).map(TcpStream)
     }
@@ -874,6 +876,7 @@ impl TcpListener {
     /// let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for IPv6 addresses.** An IPv6-only bind returns `ErrorKind::Unsupported`.")]
     pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<TcpListener> {
         net_imp::TcpListener::bind(addr).map(TcpListener)
     }

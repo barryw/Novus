@@ -123,7 +123,8 @@ or their module with `AmigaOS: unimplemented`.
 | `net` | `TcpStream`, `TcpListener`, `UdpSocket` IPv4 I/O and options; DNS and `hostname` | Conditional | Requires compatible `bsdsocket.library`; FS-UAE and Miggy1200 Wi-Fi probes pass. Missing library returns `Unsupported`. |
 | `net` | IPv6 bind/connect and all `*_v6` socket options and multicast methods | Unimplemented | Current Amiga socket backend supports IPv4 only; returns `Unsupported`. IPv6 address values and parsing remain implemented. |
 | `net` | `TcpStream::set_linger`, `linger` | Conditional | `Unsupported` when socket stack cannot preserve requested linger duration. |
-| `process` | `Command::spawn`, `status`, `output`, `env`, `current_dir`; `Child::wait`, `try_wait`, `id` | Implemented | Native process, path search, pipe, and child-environment probes. |
+| `process` | `Command::spawn`, `status`, `env`, `current_dir`; `Child::wait`, `try_wait`, `id` | Implemented | Native process, path search, pipe, and child-environment probes. |
+| `process` | `Command::output` | Conditional | Separate stderr capture needs AmigaDOS V47; older versions return `Unsupported`. V47 passed native probes. |
 | `process` | `Command::env_clear`, `env_remove` for one child; `Child::kill` on a running child | Unimplemented | AmigaDOS global `ENV:` cannot be hidden per child; no safe forced termination equivalent. `spawn` or `kill` returns `Unsupported`. |
 | `thread`, `sync`, `time` | `spawn`, `join`, TLS, locks, channels, `available_parallelism`, `sleep`, `Instant::now`, `SystemTime::now` | Implemented | Native probes and selected upstream suites; foreign Exec-task time path remains unverified. |
 | `thread`, TLS | Multiple linked `std` copies sharing an Amiga task | Open defect | Fresh upstream `std` unit Hunk can pass a test then fail to return to Shell after per-thread clock cleanup. See current regression below; ordinary single-`std` programs passed earlier hardware runs. |

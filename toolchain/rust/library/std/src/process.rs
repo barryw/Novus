@@ -1149,6 +1149,7 @@ impl Command {
     /// # io::Result::Ok(())
     /// ```
     #[stable(feature = "process", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented before AmigaDOS V47.** Separate stderr capture is required; `output` returns `ErrorKind::Unsupported` on older systems.")]
     pub fn output(&mut self) -> io::Result<Output> {
         let (status, stdout, stderr) = imp::output(&mut self.inner)?;
         Ok(Output { status: ExitStatus(status), stdout, stderr })
