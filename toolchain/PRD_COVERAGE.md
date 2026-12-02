@@ -80,6 +80,9 @@ cases within 16 ULP plus special-value checks on CPU-selected FS-UAE
 68020/30/40/60. Apollo 68080 links; native run remains open.
 Binary128 `cbrt` and `hypot` pass 14 mpmath reference cases within 16 ULP
 plus special-value checks on CPU-selected FS-UAE 68020/30/40/60.
+Rust `atanh` now handles inputs adjacent to `-1` consistently in `f16`,
+`f32`, `f64`, and `f128`. Three binary128 reference values and special cases
+pass FS-UAE 68020/30/40/60.
 Other `f128` transcendental functions remain unqualified.
 LLVM M68k now emits wide `mulu.l`/`muls.l` for 64-bit multiplication on
 68020/30/40 and Apollo 68080. The 68000/68060 profiles retain `__muldi3`

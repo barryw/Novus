@@ -129,6 +129,9 @@ fn collections_and_sync() -> Check {
     ensure!((half.asinh() - 0.481_211_825_059_603_47).abs() < 1e-10);
     ensure!(((half * 3.0).acosh() - 0.962_423_650_119_206_9).abs() < 1e-10);
     ensure!((half.atanh() - 0.549_306_144_334_054_8).abs() < 1e-10);
+    let near_negative_one64 = std::hint::black_box(f64::from_bits((-1.0f64).to_bits() - 1));
+    ensure!(near_negative_one64.atanh().is_finite());
+    ensure!(near_negative_one64.atanh() == -(-near_negative_one64).atanh());
     ensure!((half.ln_1p() - 0.405_465_108_108_164_4).abs() < 1e-10);
     ensure!((half.exp_m1() - 0.648_721_270_700_128_2).abs() < 1e-10);
     let (sin, cos) = half.sin_cos();
@@ -206,6 +209,9 @@ fn collections_and_sync() -> Check {
     let infinity32 = x / zero32;
     ensure!(infinity32.sin().is_nan() && (-x).sqrt().is_nan());
     ensure!(zero32.ln() == f32::NEG_INFINITY && zero32.exp() == 1.0);
+    let near_negative_one32 = std::hint::black_box(f32::from_bits((-1.0f32).to_bits() - 1));
+    ensure!(near_negative_one32.atanh().is_finite());
+    ensure!(near_negative_one32.atanh() == -(-near_negative_one32).atanh());
     let small = x as f16;
     ensure!(small.to_bits() == 0x3800);
     ensure!((small + small) as f32 == 1.0);
@@ -216,6 +222,9 @@ fn collections_and_sync() -> Check {
     ensure!(((small.sqrt() as f32) - x.sqrt()).abs() < 0.002);
     ensure!(f16::NAN.is_nan() && f16::INFINITY.is_infinite());
     ensure!((-0.0f16).is_sign_negative());
+    let near_negative_one16 = std::hint::black_box(f16::from_bits((-1.0f16).to_bits() - 1));
+    ensure!(near_negative_one16.atanh().is_finite());
+    ensure!(near_negative_one16.atanh() == -(-near_negative_one16).atanh());
     let wide = half as f128;
     ensure!(wide.is_finite());
     ensure!((wide + wide) as f64 == 1.0);
@@ -237,6 +246,26 @@ fn collections_and_sync() -> Check {
     ensure!((wide / wide_zero).is_infinite());
     ensure!((wide_zero / wide_zero).is_nan());
     ensure!((-0.0f128).is_sign_negative());
+    let near_negative_one128 = std::hint::black_box(f128::from_bits((-1.0f128).to_bits() - 1));
+    ensure!(near_negative_one128.atanh().is_finite());
+    ensure!(near_negative_one128.atanh() == -(-near_negative_one128).atanh());
+    for (argument, expected) in [
+        (wide, 0.549306144334054845697622618461262852_f128),
+        (-near_negative_one128, 39.509389291916882636782230923116064356_f128),
+        (f128::from_bits(((0x3fff - 100) as u128) << 112),
+            7.8886090522101180541172856528278622967e-31_f128),
+    ] {
+        let actual = std::hint::black_box(argument).atanh();
+        let error = actual.to_bits().abs_diff(expected.to_bits());
+        if error > 16 {
+            return Err(format!("f128 atanh({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected.to_bits()));
+        }
+        ensure!((-argument).atanh() == -actual);
+    }
+    ensure!((-0.0f128).atanh().to_bits() == (-0.0f128).to_bits());
+    ensure!(1.0f128.atanh() == f128::INFINITY && (-1.0f128).atanh() == f128::NEG_INFINITY);
+    ensure!(2.0f128.atanh().is_nan() && f128::NAN.atanh().is_nan());
     for (argument, expected_sin, expected_cos) in [
         (wide, 0.479425538604203000273287935215571388_f128,
             0.877582561890372716116281582603829652_f128),
