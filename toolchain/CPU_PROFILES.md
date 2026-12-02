@@ -148,6 +148,26 @@ describes AMMX and a distinct 68080 implementation; its instructions and
 timings need their own lowering, scheduling, tests, and hardware measurements.
 
 AmigaOS C defaults to software floating point and `+no-cas` on every CPU.
+
+After the process-wide TLS fix and the `set_linger` rustdoc update, fresh
+CPU-selected `stdcheck` builds produced these Hunks:
+
+| `-C target-cpu` | Hunk bytes | SHA-256 | Current native result |
+| --- | ---: | --- | --- |
+| `M68020` | 945,076 | `13b7ee6196ff0012b7ab7c8522047b55f6123e8b8e61f42dfbf2a371f1156693` | Full eight-group suite passed FS-UAE 68020 and Miggy1200. |
+| `M68030` | 945,076 | Same as M68020 | Full suite and network mode passed FS-UAE 68030. |
+| `M68040` | 945,076 | Same as M68020 | Full suite and network mode passed FS-UAE 68040. |
+| `M68060` | 955,548 | `e23bd099ed61ccb4926baf088e00f6250e0d222cc6553e0c3ae2dd6fcbbe70e6` | Full suite and network mode passed FS-UAE 68060. |
+| `M68080` | 945,076 | Same as M68020 | Hunk links; no Apollo hardware run. |
+
+The M68060 Hunk is 10,472 bytes larger than M68020. ELF `.text` grew 8,044
+bytes; `sqrtf128`, `__divtf3`, float formatting, and `__multf3` account for
+large symbol-size increases. This is an optimization gap, not evidence of a
+functional failure. Byte-identical M68020/30/40/80 Hunks show that this
+fixture does not exercise a CPU-specific codegen win for those profiles.
+These runs establish functional compatibility on the listed emulator CPUs;
+they do not establish optimal code or native 68030/40/60/80 hardware behavior.
+
 Explicit Clang `-mhard-float`/`-m68881` now fail: current M68k backend still
 lowers double addition to `__adddf3` even with those flags, so advertising
 hardware FP would be false. Rust's raw FPU target features need the same
