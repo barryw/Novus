@@ -58,6 +58,11 @@ With the small-count backend, fresh upstream `std` unit Hunk (1,817,172 bytes,
 SHA-256 `2e87708b629b933ca2e27720743187a92828ec8df37fcd4a12c96bbe80ae1295`)
 passed all 367 listed cases on FS-UAE 68020 and 68040, in one boot per CPU:
 355 passed, 12 ignored on each. The `PIPE:` Queue-Handler was mounted.
+The same backend's fresh 935,780-byte `stdcheck` Hunk (SHA-256
+`5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
+passed all eight runtime groups on Miggy1200 and returned to Shell without
+Guru. The required invocation and screenshot are in
+[`hardware-evidence/2026-12-02`](../hardware-evidence/2026-12-02/README.md).
 
 Fresh upstream `std` unit Hunk (SHA-256
 `5fa72510a1859be185a6a958e175073544ef28b5389bd9792d640daab3b7e061`)

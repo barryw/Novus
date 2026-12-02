@@ -11,3 +11,9 @@ Test ISO `NovusQuick-20261202.iso` was uploaded and read back with matching SHA-
 
 - Fresh M68020 [`stdcheck`](bfffo-stdcheck.png) includes runtime-sourced zero and nonzero `u32::leading_zeros()` checks. Full eight-group suite reported `PASS 8 runtime checks` and returned to Shell without Guru. Hunk: 935,012 bytes; SHA-256 `cd84b613955aacea3c45dcdb6c665b7227345c8ced99036f9296b22ce4dba8ba`.
 - `NovusBFFFO-20261202.iso` upload/readback SHA-256 matched `f917cf5926560dfaae23b619383cb8290b6fd1938c6ba81c56a2d994d1b0aca4`. Test ISO was ejected and removed afterward.
+
+## Small integer zero-count qualification
+
+- Fresh M68020 [`stdcheck`](small-zero-stdcheck.png) includes runtime-sourced zero and nonzero 8-, 16-, and 32-bit leading/trailing zero counts. `CD0:stdcheck one "two words"` reported `PASS 8 runtime checks` and returned to Shell without Guru. Hunk: 935,780 bytes; SHA-256 `5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`.
+- First invocation omitted the fixture's required arguments and reported two expected assertions. The corrected invocation above passed all eight groups.
+- `NovusSmallZero-20261202.iso` upload/readback SHA-256 matched `5e9908e787770aa3ca263970743566b5d8fc55e618edc94498c0cacecb7b7b96`. CD0 was ejected and the test ISO removed afterward.

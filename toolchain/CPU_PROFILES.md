@@ -49,7 +49,9 @@ selections with a 68000 software fallback. Exhaustive 8- and 16-bit reference
 checks passed. Fresh `stdcheck` (935,780 bytes, SHA-256
 `5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
 passes zero and nonzero edge cases on FS-UAE 68020/30/40/60, with its full
-eight-group suite passing on 68020. Miggy1200 remains untested for this build.
+eight-group suite passing on 68020 and Miggy1200. The hardware run used
+`CD0:stdcheck one "two words"`, reported `PASS 8 runtime checks`, and returned
+to Shell without Guru; see [`hardware-evidence/2026-12-02`](../hardware-evidence/2026-12-02/README.md).
 Before the small-count change, upstream `coretests` passed 2,725 tests
 (5 ignored) on FS-UAE 68040; its 45-case `num::u32` group passed on 68020
 and 68040. With the small-count backend, fresh `coretests` passed 2,725
