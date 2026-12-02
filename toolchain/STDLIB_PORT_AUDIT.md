@@ -122,6 +122,11 @@ sides, the gamma minimum, large finite values, and inputs adjacent to one.
 Poles, signed zero, NaN, and infinities have separate checks. The 68080-selected
 Hunk links but has no native run. Miggy1200 refused port 80, so these symbols
 have no real-hardware result yet.
+`f16`, `f32`, and `f64` `gamma`/`ln_gamma` now have native checks for negative
+half-integer values, signed log results, integer factorial, negative poles,
+signed zero, and NaN. The full `stdcheck` suite with these checks passes
+CPU-selected FS-UAE 68020/30/40/60. These methods remain unstable behind
+`float_gamma` for `f32`/`f64` and `f16` for half precision.
 
 LLVM M68k now selects the 68020/30/40 and Apollo 68080
 32-by-32-to-64-bit `mulu.l`/`muls.l` instructions for wide integer

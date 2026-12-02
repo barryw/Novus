@@ -1,7 +1,7 @@
 //! Exercises the AmigaOS `std` port on a real Kickstart.
 //! Expects the arguments: `one "two words"`.
 
-#![feature(allocator_api, asm_experimental_arch, core_io_internals, f16, f128, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+#![feature(allocator_api, asm_experimental_arch, core_io_internals, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
 mod gammaf128_reference;
 mod powf128_reference;
@@ -818,6 +818,22 @@ fn collections_and_sync() -> Check {
     ensure!(f128::NEG_INFINITY.gamma().is_nan());
     ensure!(f128::NEG_INFINITY.ln_gamma().0 == f128::INFINITY);
     ensure!((-0.0f128).ln_gamma().1 == -1 && 0.0f128.ln_gamma().1 == 1);
+    let (half_log16, half_sign16) = (-0.5f16).ln_gamma();
+    ensure!(((-0.5f16).gamma() as f32 + 3.5449077).abs() < 0.01);
+    ensure!(((half_log16 as f32) - 1.2655121).abs() < 0.01 && half_sign16 == -1);
+    ensure!(5.0f16.gamma() == 24.0 && (-1.0f16).gamma().is_nan());
+    ensure!((-0.0f16).gamma().is_infinite() && (-0.0f16).gamma().is_sign_negative());
+    let (half_log32, half_sign32) = (-0.5f32).ln_gamma();
+    ensure!(((-0.5f32).gamma() + 3.5449077).abs() < 1e-5);
+    ensure!((half_log32 - 1.2655121).abs() < 1e-5 && half_sign32 == -1);
+    ensure!(5.0f32.gamma() == 24.0 && (-1.0f32).gamma().is_nan());
+    ensure!((-0.0f32).gamma().is_infinite() && (-0.0f32).gamma().is_sign_negative());
+    let (half_log64, half_sign64) = (-0.5f64).ln_gamma();
+    ensure!(((-0.5f64).gamma() + 3.544907701811032).abs() < 1e-13);
+    ensure!((half_log64 - 1.2655121234846454).abs() < 1e-13 && half_sign64 == -1);
+    ensure!(5.0f64.gamma() == 24.0 && (-1.0f64).gamma().is_nan());
+    ensure!((-0.0f64).gamma().is_infinite() && (-0.0f64).gamma().is_sign_negative());
+    ensure!(f16::NAN.gamma().is_nan() && f32::NAN.gamma().is_nan() && f64::NAN.gamma().is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);
