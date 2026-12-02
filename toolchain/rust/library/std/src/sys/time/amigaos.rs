@@ -11,6 +11,42 @@ const TICKS_PER_SECOND: u64 = 50;
 const NANOS_PER_TICK: u32 = 20_000_000;
 
 static mut LAST_INSTANT: Duration = Duration::ZERO;
+// CreateMsgPort owns a signal in the calling task, so the handle is thread-local.
+crate::thread_local! {
+    static ECLOCK: EClock = open_eclock().expect("timer.device unavailable for Instant");
+}
+
+struct EClock {
+    port: u32,
+    request: u32,
+    base: u32,
+}
+
+impl Drop for EClock {
+    fn drop(&mut self) {
+        unsafe {
+            sys::close_device(self.request);
+            sys::delete_io_request(self.request);
+            sys::delete_msg_port(self.port);
+        }
+    }
+}
+
+impl EClock {
+    fn read(&self) -> Option<Duration> {
+        let mut ticks = [0u32; 2];
+        let frequency = unsafe { sys::read_eclock(self.base, addr(ticks.as_mut_ptr())) };
+        if frequency == 0 {
+            return None;
+        }
+        let ticks = (u64::from(ticks[0]) << 32) | u64::from(ticks[1]);
+        let frequency = u64::from(frequency);
+        Some(Duration::new(
+            ticks / frequency,
+            ((ticks % frequency) * 1_000_000_000 / frequency) as u32,
+        ))
+    }
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Instant(Duration);
@@ -58,7 +94,7 @@ fn current_date() -> DateStamp {
     date
 }
 
-fn current_eclock() -> Option<Duration> {
+fn open_eclock() -> Option<EClock> {
     // TimeRequest is a 32-byte IORequest followed by an 8-byte TimeVal.
     let port = unsafe { sys::create_msg_port() };
     if port == 0 {
@@ -70,31 +106,24 @@ fn current_eclock() -> Option<Duration> {
         return None;
     }
     let opened = unsafe { sys::open_device(addr(c"timer.device".as_ptr()), 0, request, 0) };
-    let result = if opened == 0 {
-        // IORequest.io_Device is at byte offset 20 on 32-bit AmigaOS.
-        let base =
-            unsafe { crate::ptr::with_exposed_provenance::<u32>(request as usize + 20).read() };
-        let mut clock = [0u32; 2];
-        let frequency = unsafe { sys::read_eclock(base, addr(clock.as_mut_ptr())) };
-        unsafe { sys::close_device(request) };
-        if frequency == 0 {
-            None
-        } else {
-            let ticks = (u64::from(clock[0]) << 32) | u64::from(clock[1]);
-            let frequency = u64::from(frequency);
-            Some(Duration::new(
-                ticks / frequency,
-                ((ticks % frequency) * 1_000_000_000 / frequency) as u32,
-            ))
+    if opened != 0 {
+        unsafe {
+            sys::delete_io_request(request);
+            sys::delete_msg_port(port);
         }
-    } else {
-        None
-    };
-    unsafe {
-        sys::delete_io_request(request);
-        sys::delete_msg_port(port);
+        return None;
     }
-    result
+    // IORequest.io_Device is at byte offset 20 on 32-bit AmigaOS.
+    let base = unsafe { crate::ptr::with_exposed_provenance::<u32>(request as usize + 20).read() };
+    Some(EClock { port, request, base })
+}
+
+fn current_eclock() -> Option<Duration> {
+    // Foreign Exec tasks have no std TLS destructor; close their handle after each read.
+    if crate::sys::thread::current_keys().is_none() {
+        return open_eclock()?.read();
+    }
+    ECLOCK.with(EClock::read)
 }
 
 impl Instant {

@@ -233,6 +233,7 @@ pub(crate) fn shutdown_main() {
         if MAIN_SENT_BREAK.load(Ordering::Relaxed) != 0 {
             sys::set_signal(0, SIGBREAKF_CTRL_C);
         }
+        crate::sys::thread_local::key::run_dtors(&raw mut (*main).keys);
         with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA).write(MAIN_USER_DATA);
         if (*main).signal >= 0 {
             sys::set_signal(0, signal_mask((*main).signal));

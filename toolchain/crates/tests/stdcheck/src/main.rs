@@ -2080,6 +2080,12 @@ fn time() -> Check {
     let before_epoch = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).ok_or("pre-epoch time unavailable")?;
     ensure!(UNIX_EPOCH.duration_since(before_epoch).map_err(text)? == Duration::from_secs(1));
     let start = Instant::now();
+    let mut previous = start;
+    for _ in 0..128 {
+        let current = Instant::now();
+        ensure!(current >= previous);
+        previous = current;
+    }
     thread::sleep(Duration::from_millis(100));
     ensure!(start.elapsed() >= Duration::from_millis(100));
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?;
@@ -2105,6 +2111,21 @@ fn time() -> Check {
             println!("time: Unix {utc}");
         }
     }
+    Ok(())
+}
+
+fn time_worker_first() -> Check {
+    for _ in 0..40 {
+        thread::spawn(|| {
+            let start = Instant::now();
+            ensure!(Instant::now() >= start);
+            Ok(())
+        })
+        .join()
+        .map_err(|_| "clock worker panicked".to_owned())??;
+    }
+    let start = Instant::now();
+    ensure!(Instant::now() >= start);
     Ok(())
 }
 
@@ -2552,6 +2573,7 @@ fn main() {
             Some("env") => ("env", environment),
             Some("process") => ("process", process_identity),
             Some("time") => ("time", time),
+            Some("time-worker-first") => ("time worker first", time_worker_first),
             Some("core") => ("core", core_helpers),
             _ => { println!("FAIL unknown check"); return; }
         };

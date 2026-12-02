@@ -17,3 +17,10 @@ Test ISO `NovusQuick-20261202.iso` was uploaded and read back with matching SHA-
 - Fresh M68020 [`stdcheck`](small-zero-stdcheck.png) includes runtime-sourced zero and nonzero 8-, 16-, and 32-bit leading/trailing zero counts. `CD0:stdcheck one "two words"` reported `PASS 8 runtime checks` and returned to Shell without Guru. Hunk: 935,780 bytes; SHA-256 `5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`.
 - First invocation omitted the fixture's required arguments and reported two expected assertions. The corrected invocation above passed all eight groups.
 - `NovusSmallZero-20261202.iso` upload/readback SHA-256 matched `5e9908e787770aa3ca263970743566b5d8fc55e618edc94498c0cacecb7b7b96`. CD0 was ejected and the test ISO removed afterward.
+
+## Cached `timer.device` qualification
+
+- Fresh M68020 [`stdcheck`](eclock-stdcheck.png) calls `Instant::now()` 128 times in succession. `CD0:stdcheck one "two words"` reported `PASS 8 runtime checks` and returned to Shell without Guru. Hunk: 939,476 bytes; SHA-256 `5cbe28c67274efbcd518b3418a78175864f2a866857261626a87d53a84addd13`.
+- [`CD0:stdcheck --novus-check time-worker-first`](eclock-worker-first.png) reported `PASS time worker first` and returned to Shell without Guru. Forty successive workers opened and closed their own timer handles before the main thread read the clock. This checks per-task ownership and signal-bit cleanup.
+- `NovusThreadClockFinal-20261202.iso` upload/readback SHA-256 matched `59eb6101c56971e94e3e5e3f67e1bab76fa001f01a2ed092a884789bde0b7a32`. CD0 was ejected and the test ISO removed afterward.
+- The Hunk is 3,696 bytes larger than the preceding 935,780-byte build. This includes the new clock tests, so it is not an isolated runtime size measurement. Clock-read latency has not yet been measured. The foreign Exec-task fallback has not been tested on a true foreign task.
