@@ -27,6 +27,11 @@ branch on 68020+. A fresh 935,244-byte `stdcheck` Hunk (SHA-256
 checks zero and nonzero inputs. Focused core checks pass FS-UAE 68020/30/40/60;
 the full eight-group suite passes FS-UAE 68020. This Hunk includes the new
 runtime checks and has not run on Miggy1200.
+The next backend build also lowers 8- and 16-bit leading and trailing zero
+counts through 32-bit `BFFFO`. Fresh `stdcheck` (935,780 bytes, SHA-256
+`5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
+passes zero and nonzero edge checks on FS-UAE 68020/30/40/60, plus the full
+eight-group suite on 68020. Hardware qualification remains open.
 Fresh upstream `coretests` Hunk (3,459,304 bytes, SHA-256
 `36b15d03187be28e58efd6f8538fe24bdd6486f9a409e5ee17994ea2a69e6133`)
 passed all 2,725 runnable tests on FS-UAE 68040 in one boot; 5 were ignored

@@ -184,6 +184,12 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
     setOperationAction(ISD::CTLZ_ZERO_POISON, MVT::i32, Legal);
     setOperationAction(ISD::CTTZ, MVT::i32, Custom);
     setOperationAction(ISD::CTTZ_ZERO_POISON, MVT::i32, Custom);
+    for (auto VT : {MVT::i8, MVT::i16}) {
+      setOperationAction(ISD::CTLZ, VT, Custom);
+      setOperationAction(ISD::CTLZ_ZERO_POISON, VT, Custom);
+      setOperationAction(ISD::CTTZ, VT, Custom);
+      setOperationAction(ISD::CTTZ_ZERO_POISON, VT, Custom);
+    }
   }
 
   setOperationAction(ISD::ConstantPool, MVT::i32, Custom);
@@ -236,11 +242,13 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
 }
 
 bool M68kTargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
-  return Subtarget.atLeastM68020() && Ty->isIntegerTy(32);
+  return Subtarget.atLeastM68020() &&
+         (Ty->isIntegerTy(8) || Ty->isIntegerTy(16) || Ty->isIntegerTy(32));
 }
 
 bool M68kTargetLowering::isCheapToSpeculateCttz(Type *Ty) const {
-  return Subtarget.atLeastM68020() && Ty->isIntegerTy(32);
+  return Subtarget.atLeastM68020() &&
+         (Ty->isIntegerTy(8) || Ty->isIntegerTy(16) || Ty->isIntegerTy(32));
 }
 
 TargetLoweringBase::AtomicExpansionKind
@@ -1451,19 +1459,32 @@ SDValue M68kTargetLowering::LowerOperation(SDValue Op,
     return LowerSETCCCARRY(Op, DAG);
   case ISD::SELECT:
     return LowerSELECT(Op, DAG);
+  case ISD::CTLZ:
+  case ISD::CTLZ_ZERO_POISON: {
+    SDLoc DL(Op);
+    EVT VT = Op.getValueType();
+    SDValue Wide = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i32, Op.getOperand(0));
+    SDValue Leading = DAG.getNode(ISD::CTLZ, DL, MVT::i32, Wide);
+    SDValue Count = DAG.getNode(ISD::SUB, DL, MVT::i32, Leading,
+                                DAG.getConstant(32 - VT.getScalarSizeInBits(), DL, MVT::i32));
+    return DAG.getNode(ISD::TRUNCATE, DL, VT, Count);
+  }
   case ISD::CTTZ:
   case ISD::CTTZ_ZERO_POISON: {
-    // ~x & (x - 1) becomes all ones at zero, yielding 32 without a branch.
+    // Width-bit arithmetic makes the mask all ones at zero, yielding its width.
     SDLoc DL(Op);
+    EVT VT = Op.getValueType();
     SDValue Value = Op.getOperand(0);
-    SDValue One = DAG.getConstant(1, DL, MVT::i32);
-    SDValue Ones = DAG.getConstant(-1, DL, MVT::i32);
-    SDValue Before = DAG.getNode(ISD::SUB, DL, MVT::i32, Value, One);
-    SDValue Inverted = DAG.getNode(ISD::XOR, DL, MVT::i32, Value, Ones);
-    SDValue Mask = DAG.getNode(ISD::AND, DL, MVT::i32, Before, Inverted);
+    SDValue Before = DAG.getNode(ISD::SUB, DL, VT, Value,
+                                 DAG.getConstant(1, DL, VT));
+    SDValue Inverted = DAG.getNOT(DL, Value, VT);
+    SDValue Mask = DAG.getNode(ISD::AND, DL, VT, Before, Inverted);
+    if (VT != MVT::i32)
+      Mask = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i32, Mask);
     SDValue Leading = DAG.getNode(ISD::CTLZ, DL, MVT::i32, Mask);
-    return DAG.getNode(ISD::SUB, DL, MVT::i32,
-                       DAG.getConstant(32, DL, MVT::i32), Leading);
+    SDValue Count = DAG.getNode(ISD::SUB, DL, MVT::i32,
+                                DAG.getConstant(32, DL, MVT::i32), Leading);
+    return VT == MVT::i32 ? Count : DAG.getNode(ISD::TRUNCATE, DL, VT, Count);
   }
   case ISD::BRCOND:
     return LowerBRCOND(Op, DAG);

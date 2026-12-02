@@ -15,6 +15,11 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
+Current LLVM emits `__addsf3` for scalar `f32` addition and `__muldf3` for
+scalar `f64` multiplication under M68040, M68060, and M68080, exactly as under
+M68020. FPU register allocation, loads/stores, and soft-ABI bridging remain
+unimplemented; selecting those CPUs alone does not activate hardware floating
+point arithmetic.
 LLVM M68k now selects two-byte `ADDQ`/`SUBQ` for 1–8 data-register operations
 and small stack adjustments; the latter use address-register forms, which
 leave CCR unchanged. Encoding, decoding, invalid-immediate, carry, and codegen
@@ -35,6 +40,16 @@ pre-codegen pass from restoring a zero check. Codegen checks pass on all five
 68020+ selections; 68000 keeps software lowering. The rebuilt `stdcheck`
 passes zero and nonzero cases on FS-UAE 68020/30/40/60. Hardware run remains
 open.
+For 8- and 16-bit zero counts, M68k now widens leading counts to 32-bit
+`BFFFO`, and computes trailing counts from a width-bit mask before widening.
+Zero stays defined without branching. On the same IR fixture under M68020,
+`leading_zeros` shrank from 28/39 to 4 instructions for i8/i16, and
+`trailing_zeros` from 23/26 to 9. Codegen checks pass on all five 68020+
+selections with a 68000 software fallback. Exhaustive 8- and 16-bit reference
+checks passed. Fresh `stdcheck` (935,780 bytes, SHA-256
+`5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
+passes zero and nonzero edge cases on FS-UAE 68020/30/40/60, with its full
+eight-group suite passing on 68020. Miggy1200 remains untested for this build.
 Fresh upstream `coretests` linked with this backend passed 2,725 tests
 (5 ignored) on FS-UAE 68040 in one boot. Its 45-case `num::u32` group passed
 on both 68020 and 68040. Fresh upstream `std` unit tests passed 355 cases

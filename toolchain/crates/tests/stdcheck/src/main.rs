@@ -2168,6 +2168,28 @@ fn core_helpers() -> Check {
             return Err(format!("trailing_zeros({input:#010x}) = {actual}, expected {expected}"));
         }
     }
+    for (input, leading, trailing) in [
+        (0_u8, 8, 8),
+        (1, 7, 0),
+        (0x80, 0, 7),
+        (0x10, 3, 4),
+        (u8::MAX, 0, 0),
+    ] {
+        let value = std::hint::black_box(input);
+        ensure!(value.leading_zeros() == leading);
+        ensure!(value.trailing_zeros() == trailing);
+    }
+    for (input, leading, trailing) in [
+        (0_u16, 16, 16),
+        (1, 15, 0),
+        (0x8000, 0, 15),
+        (0x1234, 3, 2),
+        (u16::MAX, 0, 0),
+    ] {
+        let value = std::hint::black_box(input);
+        ensure!(value.leading_zeros() == leading);
+        ensure!(value.trailing_zeros() == trailing);
+    }
     for (input, expected) in [
         (&b""[..], None),
         (b"0", Some(0)),
