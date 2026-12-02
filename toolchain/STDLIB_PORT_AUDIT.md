@@ -31,7 +31,9 @@ The next backend build also lowers 8- and 16-bit leading and trailing zero
 counts through 32-bit `BFFFO`. Fresh `stdcheck` (935,780 bytes, SHA-256
 `5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
 passes zero and nonzero edge checks on FS-UAE 68020/30/40/60, plus the full
-eight-group suite on 68020. Hardware qualification remains open.
+eight-group suite on 68020 and Miggy1200. Hardware run used
+`CD0:stdcheck one "two words"` and returned to Shell without Guru; see
+[`hardware-evidence/2026-12-02`](../hardware-evidence/2026-12-02/README.md).
 With this backend, fresh upstream `coretests` Hunk (3,457,768 bytes, SHA-256
 `78a3832cc37f8a04404b042db28fa61a6b8af145fe9da9d71b872120b88a242e`)
 passed 2,725 runnable tests on FS-UAE 68040, with 5 ignored and 247

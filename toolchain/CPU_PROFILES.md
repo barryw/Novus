@@ -38,8 +38,8 @@ For 32-bit `trailing_zeros()`, M68k now computes
 the result remains 32 without a branch. LLVM's cost hook prevents its generic
 pre-codegen pass from restoring a zero check. Codegen checks pass on all five
 68020+ selections; 68000 keeps software lowering. The rebuilt `stdcheck`
-passes zero and nonzero cases on FS-UAE 68020/30/40/60. Hardware run remains
-open.
+passes zero and nonzero cases on FS-UAE 68020/30/40/60. The later 935,780-byte
+Hunk includes this lowering and passed Miggy1200's full suite.
 For 8- and 16-bit zero counts, M68k now widens leading counts to 32-bit
 `BFFFO`, and computes trailing counts from a width-bit mask before widening.
 Zero stays defined without branching. On the same IR fixture under M68020,
