@@ -99,6 +99,8 @@ pub mod full_availability {
     libm_intrinsics! {
         fn acoshf128(x: f128) -> f128;
         fn asinhf128(x: f128) -> f128;
+        fn atan2f128(y: f128, x: f128) -> f128;
+        fn atanf128(x: f128) -> f128;
         fn cbrtf128(x: f128) -> f128;
         fn ceilf128(x: f128) -> f128;
         fn copysignf128(x: f128, y: f128) -> f128;

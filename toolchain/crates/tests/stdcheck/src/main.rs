@@ -620,6 +620,99 @@ fn collections_and_sync() -> Check {
     ensure!(f128::NEG_INFINITY.powf(3.0) == f128::NEG_INFINITY);
     ensure!(f128::NEG_INFINITY.powf(2.0) == f128::INFINITY);
     ensure!(f128::INFINITY.powf(-wide) == 0.0 && power_16383.powf(2.0) == f128::INFINITY);
+    for (argument_bits, expected_bits) in [
+        (0x3f9b0000000000000000000000000000u128, 0x3f9b0000000000000000000000000000u128),
+        (0x3ffc0000000000000000000000000000u128, 0x3ffbfd5ba9aac2f6dc65912f313e7d11u128),
+        (0x3ffe0000000000000000000000000000u128, 0x3ffddac670561bb4f68adfc88bd97875u128),
+        (0x3fff0000000000000000000000000000u128, 0x3ffe921fb54442d18469898cc51701b8u128),
+        (0x3fff8000000000000000000000000000u128, 0x3ffef730bd281f69b200f10f5e197794u128),
+        (0x40024000000000000000000000000000u128, 0x3fff789bd2c16005382eabf0cd4b6aaeu128),
+        (0x3ffdbfffffffffffffffffffffffffffu128, 0x3ffda64eec3cc23fcb6c84f92bd2003cu128),
+        (0x3ffdc000000000000000000000000000u128, 0x3ffda64eec3cc23fcb6c84f92bd2003du128),
+        (0x3ffdc000000000000000000000000001u128, 0x3ffda64eec3cc23fcb6c84f92bd2003eu128),
+        (0x3ffe5fffffffffffffffffffffffffffu128, 0x3ffe345f01cce37bb440844df1c4409fu128),
+        (0x3ffe6000000000000000000000000000u128, 0x3ffe345f01cce37bb440844df1c440a0u128),
+        (0x3ffe6000000000000000000000000001u128, 0x3ffe345f01cce37bb440844df1c440a1u128),
+        (0x3fff2fffffffffffffffffffffffffffu128, 0x3ffebde70ed439fe6cba95391a7f421au128),
+        (0x3fff3000000000000000000000000000u128, 0x3ffebde70ed439fe6cba95391a7f421bu128),
+        (0x3fff3000000000000000000000000001u128, 0x3ffebde70ed439fe6cba95391a7f421cu128),
+        (0x400037ffffffffffffffffffffffffffu128, 0x3fff2e75728833a54116e3ef7326bd98u128),
+        (0x40003800000000000000000000000000u128, 0x3fff2e75728833a54116e3ef7326bd98u128),
+        (0x40003800000000000000000000000001u128, 0x3fff2e75728833a54116e3ef7326bd99u128),
+        (0x40630000000000000000000000000000u128, 0x3fff921fb54442d18469898cc516f1b8u128),
+        (0x43e70000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51701b8u128),
+        (0x7ffe0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51701b8u128),
+    ] {
+        let argument = f128::from_bits(argument_bits);
+        let actual = std::hint::black_box(argument).atan();
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 16 {
+            return Err(format!("f128 atan({argument_bits:032x}) = {:032x}, expected {expected_bits:032x} ({error} ulp)",
+                actual.to_bits()));
+        }
+        ensure!((-argument).atan() == -actual);
+    }
+    ensure!((-0.0f128).atan().to_bits() == (-0.0f128).to_bits());
+    ensure!(f128::INFINITY.atan().to_bits() == 0x3fff921fb54442d18469898cc51701b8u128);
+    ensure!(f128::NAN.atan().is_nan());
+    // Binary128 reference results rounded from mpmath at 300 decimal digits.
+    for (y_bits, x_bits, expected_bits) in [
+        (0x3fff0000000000000000000000000000u128, 0x3fff0000000000000000000000000000u128, 0x3ffe921fb54442d18469898cc51701b8u128),
+        (0x3fff0000000000000000000000000000u128, 0xbfff0000000000000000000000000000u128, 0x40002d97c7f3321d234f272993d1414au128),
+        (0xbfff0000000000000000000000000000u128, 0x3fff0000000000000000000000000000u128, 0xbffe921fb54442d18469898cc51701b8u128),
+        (0xbfff0000000000000000000000000000u128, 0xbfff0000000000000000000000000000u128, 0xc0002d97c7f3321d234f272993d1414au128),
+        (0x40008000000000000000000000000000u128, 0x40010000000000000000000000000000u128, 0x3ffe4978fa3269ee12483350fe548afbu128),
+        (0x40008000000000000000000000000000u128, 0xc0010000000000000000000000000000u128, 0x40003fc176b7a855ffd77cb88581def9u128),
+        (0xc0008000000000000000000000000000u128, 0x40010000000000000000000000000000u128, 0xbffe4978fa3269ee12483350fe548afbu128),
+        (0xc0008000000000000000000000000000u128, 0xc0010000000000000000000000000000u128, 0xc0003fc176b7a855ffd77cb88581def9u128),
+        (0x4001c000000000000000000000000000u128, 0x40008000000000000000000000000000u128, 0x3fff2a78b84fbf5fc114fb2718b61c56u128),
+        (0x4001c000000000000000000000000000u128, 0xc0008000000000000000000000000000u128, 0x3ffff9c6b238c64347be17f27177e71au128),
+        (0x3f9b0000000000000000000000000000u128, 0x3fff0000000000000000000000000000u128, 0x3f9b0000000000000000000000000000u128),
+        (0xbf9b0000000000000000000000000000u128, 0x3fff0000000000000000000000000000u128, 0xbf9b0000000000000000000000000000u128),
+        (0x3f9b0000000000000000000000000000u128, 0xbfff0000000000000000000000000000u128, 0x4000921fb54442d18469898cc516f9b8u128),
+        (0xbf9b0000000000000000000000000000u128, 0xbfff0000000000000000000000000000u128, 0xc000921fb54442d18469898cc516f9b8u128),
+        (0x3fff0000000000000000000000000000u128, 0x3f9b0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc516f1b8u128),
+        (0xbfff0000000000000000000000000000u128, 0x3f9b0000000000000000000000000000u128, 0xbfff921fb54442d18469898cc516f1b8u128),
+        (0x3fff0000000000000000000000000000u128, 0xbf9b0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51711b8u128),
+        (0xbfff0000000000000000000000000000u128, 0xbf9b0000000000000000000000000000u128, 0xbfff921fb54442d18469898cc51711b8u128),
+        (0x40630000000000000000000000000000u128, 0x3fff0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc516f1b8u128),
+        (0x40630000000000000000000000000000u128, 0xbfff0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51711b8u128),
+        (0x3fff0000000000000000000000000000u128, 0x40630000000000000000000000000000u128, 0x3f9b0000000000000000000000000000u128),
+        (0x3fff0000000000000000000000000000u128, 0xc0630000000000000000000000000000u128, 0x4000921fb54442d18469898cc516f9b8u128),
+        (0x3ffdbfffffffffffffffffffffffffffu128, 0x3fff0000000000000000000000000000u128, 0x3ffda64eec3cc23fcb6c84f92bd2003cu128),
+        (0x3ffdc000000000000000000000000000u128, 0x3fff0000000000000000000000000000u128, 0x3ffda64eec3cc23fcb6c84f92bd2003du128),
+        (0x3ffdc000000000000000000000000001u128, 0x3fff0000000000000000000000000000u128, 0x3ffda64eec3cc23fcb6c84f92bd2003eu128),
+    ] {
+        let y = f128::from_bits(y_bits);
+        let x = f128::from_bits(x_bits);
+        let actual_bits = std::hint::black_box(y).atan2(std::hint::black_box(x)).to_bits();
+        let error = actual_bits.abs_diff(expected_bits);
+        if error > 16 {
+            return Err(format!("f128 atan2({y_bits:032x}, {x_bits:032x}) = {actual_bits:032x}, expected {expected_bits:032x} ({error} ulp)"));
+        }
+    }
+    let positive_zero = 0.0f128;
+    let negative_zero = -positive_zero;
+    let pi = std::f128::consts::PI;
+    let half_pi = std::f128::consts::FRAC_PI_2;
+    ensure!(positive_zero.atan2(1.0).to_bits() == positive_zero.to_bits());
+    ensure!(negative_zero.atan2(1.0).to_bits() == negative_zero.to_bits());
+    ensure!(positive_zero.atan2(-1.0).to_bits() == pi.to_bits());
+    ensure!(negative_zero.atan2(-1.0).to_bits() == (-pi).to_bits());
+    ensure!(positive_zero.atan2(negative_zero).to_bits() == pi.to_bits());
+    ensure!(negative_zero.atan2(negative_zero).to_bits() == (-pi).to_bits());
+    ensure!(1.0f128.atan2(positive_zero).to_bits() == half_pi.to_bits());
+    ensure!((-1.0f128).atan2(negative_zero).to_bits() == (-half_pi).to_bits());
+    ensure!(1.0f128.atan2(f128::INFINITY).to_bits() == positive_zero.to_bits());
+    ensure!((-1.0f128).atan2(f128::INFINITY).to_bits() == negative_zero.to_bits());
+    ensure!(1.0f128.atan2(f128::NEG_INFINITY).to_bits() == pi.to_bits());
+    ensure!(f128::INFINITY.atan2(1.0).to_bits() == half_pi.to_bits());
+    ensure!(f128::INFINITY.atan2(f128::INFINITY).to_bits() == std::f128::consts::FRAC_PI_4.to_bits());
+    ensure!(f128::NEG_INFINITY.atan2(f128::INFINITY).to_bits() == (-std::f128::consts::FRAC_PI_4).to_bits());
+    ensure!(f128::INFINITY.atan2(f128::NEG_INFINITY).to_bits() == 0x40002d97c7f3321d234f272993d1414au128);
+    ensure!(f128::MIN_POSITIVE.atan2(1.0).to_bits() == f128::MIN_POSITIVE.to_bits());
+    ensure!(f128::from_bits(1).atan2(1.0).to_bits() == 1);
+    ensure!(f128::NAN.atan2(1.0).is_nan() && 1.0f128.atan2(f128::NAN).is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);
