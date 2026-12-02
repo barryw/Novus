@@ -50,6 +50,17 @@ class CacheFingerprintTests(unittest.TestCase):
             self.assertIn("-C opt-level=s -C target-cpu=M68040 -C metadata=novus",
                           configured["CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS"])
 
+            host = {}
+            fingerprint_rustflags(host, root / "src", (tool,), host=True)
+            self.assertIn("-C metadata=novus", host["RUSTFLAGS"])
+            tool.write_bytes(b"new compiler")
+            rebuilt = {}
+            fingerprint_rustflags(rebuilt, root / "src", (tool,), host=True)
+            self.assertNotEqual(host["RUSTFLAGS"], rebuilt["RUSTFLAGS"])
+            host_configured = {"CARGO_BUILD_RUSTFLAGS": "-C opt-level=s"}
+            fingerprint_rustflags(host_configured, root / "src", (tool,), host=True)
+            self.assertIn("-C opt-level=s -C metadata=novus", host_configured["RUSTFLAGS"])
+
     def test_packaged_source_must_match_fork(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

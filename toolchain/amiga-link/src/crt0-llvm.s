@@ -10,13 +10,13 @@
     .globl    __amiga_command_length
     .globl    __amiga_wb_message
     .globl    __amiga_at_exit
+    .globl    __amiga_register_exit_handlers
     .globl    __amiga_crash_hook
     .globl    __amiga_stack_base
     .globl    __amiga_trap_handler
     .globl    __amiga_abort_hook
     .globl    __amiga_thread_entry
     .globl    __amiga_thread_leave
-    .globl    __amiga_thread_main
     .globl    __amiga_rebase_metadata
 
     .set STACK_SIZE, 65536
@@ -36,6 +36,8 @@
     .set TC_SP_UPPER, 62
     .set TC_USER_DATA, 88
     .set CONTROL_STACK_POINTER, 24
+    .set CONTROL_ENTRY, 28
+    .set MAX_EXIT_HANDLERS, 8
     .set TRAP_REGISTERS, 60
     .set EXEC_THIS_TASK, 276
     .set EXEC_ID_NEST, 294
@@ -279,7 +281,26 @@ finish:
     move.l  %d0,(TC_TRAP_CODE,%a0)
 
 .trap_restored:
-    ; std registers this hook so it can release tracked memory and locks.
+    ; Quiesce every std instance before any instance releases shared resources.
+    move.l  exit_handler_count,%d6
+    beq     .legacy_exit
+    lea     exit_handlers,%a5
+.quiesce_handlers:
+    move.l  (%a5),%a0
+    jsr     (%a0)
+    adda.l  #8,%a5
+    sub.l   #1,%d6
+    bne     .quiesce_handlers
+    ; Reverse order restores nested tc_UserData ownership on the main task.
+    move.l  exit_handler_count,%d6
+.cleanup_handlers:
+    suba.l  #8,%a5
+    move.l  4(%a5),%a0
+    jsr     (%a0)
+    sub.l   #1,%d6
+    bne     .cleanup_handlers
+
+.legacy_exit:
     move.l  __amiga_at_exit,%d0
     beq   .restore_directory
     move.l  %d0,%a0
@@ -335,11 +356,22 @@ abort:
 ; DOS starts each std thread here. std receives the stack pointer that ends the thread.
 __amiga_thread_entry:
     movem.l %d2-%d7/%a2-%a6,-(%sp)
-    move.l  %sp,%d0
-    move.l  %d0,-(%sp)
-    move.l  __amiga_thread_main,%a0
+    move.l  %sp,%d2
+    move.l  4,%a6
+    suba.l  %a1,%a1
+    jsr     (LVO_FIND_TASK,%a6)
+    move.l  %d0,%a2
+    adda.l  #PR_MSG_PORT,%a2
+    move.l  %a2,%a0
+    jsr     (LVO_WAIT_PORT,%a6)
+    move.l  %a2,%a0
+    jsr     (LVO_GET_MSG,%a6)
+    move.l  %d0,%a2
+    move.l  (CONTROL_ENTRY,%a2),%a0
+    move.l  %a2,-(%sp)
+    move.l  %d2,-(%sp)
     jsr     (%a0)
-    adda.l #4,%sp
+    adda.l  #8,%sp
 thread_return:
     movem.l (%sp)+,%d2-%d7/%a2-%a6
     moveq   #0,%d0
@@ -349,6 +381,29 @@ thread_return:
 __amiga_thread_leave:
     move.l  4(%sp),%sp
     bra   thread_return
+
+; extern "C" fn __amiga_register_exit_handlers(quiesce, cleanup) -> bool
+; Caller holds Exec Forbid while appending this pair.
+__amiga_register_exit_handlers:
+    movem.l %d2/%a2,-(%sp)
+    move.l  exit_handler_count,%d2
+    cmpi.l  #MAX_EXIT_HANDLERS,%d2
+    bcc     .exit_handler_full
+    lea     exit_handlers,%a2
+    move.l  %d2,%d0
+    lsl.l   #3,%d0
+    adda.l  %d0,%a2
+    move.l  12(%sp),(%a2)
+    move.l  16(%sp),4(%a2)
+    add.l   #1,%d2
+    move.l  %d2,exit_handler_count
+    moveq   #1,%d0
+    bra     .exit_handler_done
+.exit_handler_full:
+    moveq   #0,%d0
+.exit_handler_done:
+    movem.l (%sp)+,%d2/%a2
+    rts
 
 ; exec enters here in supervisor mode with the vector number above the exception frame.
 ; Faults that cannot be reported safely go to the handler that was installed before us.
@@ -508,6 +563,10 @@ __amiga_wb_message:
     .space 4*    1
 __amiga_at_exit:
     .space 4*    1
+exit_handler_count:
+    .space 4*    1
+exit_handlers:
+    .space 8*MAX_EXIT_HANDLERS
 stack_swap:
     .space 4*    3
 __amiga_stack_base:
@@ -527,8 +586,6 @@ crash_task:
 __amiga_crash_hook:
     .space 4*    1
 __amiga_abort_hook:
-    .space 4*    1
-__amiga_thread_main:
     .space 4*    1
 __amiga_rebase_metadata:
     .space 4*    7

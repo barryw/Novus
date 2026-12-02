@@ -21,7 +21,7 @@ def verify_packaged_source(source: Path, packaged: Path) -> None:
         raise ValueError("packaged Rust library differs from source; rebuild with build-toolchain.py rust")
 
 
-def fingerprint_rustflags(environment: dict[str, str], library: Path, tools: tuple[Path, ...]) -> None:
+def fingerprint_rustflags(environment: dict[str, str], library: Path, tools: tuple[Path, ...], *, host: bool = False) -> None:
     digest = hashlib.sha256(library_digest(library))
     for tool in tools:
         stat = tool.stat()
@@ -29,15 +29,16 @@ def fingerprint_rustflags(environment: dict[str, str], library: Path, tools: tup
         digest.update(f"{stat.st_size}:{stat.st_mtime_ns}\0".encode())
     flag = f"metadata=novus{digest.hexdigest()[:16]}"
     target = "CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS"
-    selected = environment.get(target, "")
+    selected = "" if host else environment.get(target, "")
     if "CARGO_ENCODED_RUSTFLAGS" in environment:
         existing = environment["CARGO_ENCODED_RUSTFLAGS"]
         environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
             [*([existing] if existing else []), *shlex.split(selected), "-C", flag]
         )
-    elif "RUSTFLAGS" in environment:
+    elif "RUSTFLAGS" in environment or host:
         environment["RUSTFLAGS"] = " ".join(part for part in
-            (environment["RUSTFLAGS"], selected, "-C", flag) if part)
+            (environment.get("RUSTFLAGS", environment.get("CARGO_BUILD_RUSTFLAGS", "")),
+             selected, "-C", flag) if part)
     else:
         # Cargo ignores target-specific flags whenever RUSTFLAGS is set.
         environment[target] = " ".join(part for part in

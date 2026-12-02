@@ -79,8 +79,6 @@ library_functions! { exec_base:
     alloc_signal = "-330" (number: "d0");
     free_signal = "-336" (number: "d0");
     put_msg = "-366" (port: "a0", message: "a1");
-    get_msg = "-372" (port: "a0");
-    wait_port = "-384" (port: "a0");
 }
 
 pub unsafe fn read_eclock(base: u32, destination: u32) -> u32 {

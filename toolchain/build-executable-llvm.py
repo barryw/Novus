@@ -41,14 +41,15 @@ def build(kind: str, package: str) -> Path:
 
     environment = os.environ.copy()
     environment["RUSTC"] = str(RUST / "rustc")
+    packaged_library = RUST.parent / "lib/rustlib/src/rust/library"
+    verify_packaged_source(ROOT / "rust/library", packaged_library)
     driver_environment = environment.copy()
     driver_environment.pop("CARGO_TARGET_DIR", None)
+    fingerprint_rustflags(driver_environment, packaged_library, (RUST / "rustc", RUST / "cargo"), host=True)
     subprocess.run([RUST / "cargo", "build", "--release", "--target", HOST],
                    cwd=ROOT / "amiga-link", env=driver_environment, check=True)
     environment["CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_LINKER"] = str(DRIVER)
     environment["NOVUS_LLVM_BIN"] = str(LLVM)
-    packaged_library = RUST.parent / "lib/rustlib/src/rust/library"
-    verify_packaged_source(ROOT / "rust/library", packaged_library)
     fingerprint_rustflags(environment, packaged_library,
                           (RUST / "rustc", LLVM / "llvm-mc", LLVM / "ld.lld",
                            LLVM / "llvm-amiga-hunk", DRIVER))

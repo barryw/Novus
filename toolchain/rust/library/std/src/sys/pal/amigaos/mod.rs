@@ -15,6 +15,7 @@ use self::syscall as sys;
 use crate::ffi::{OsStr, OsString};
 use crate::io as std_io;
 use crate::path::Path;
+use crate::sync::atomic::{AtomicBool, Ordering};
 
 pub const RETURN_FAIL: i32 = 20;
 pub const SHARED_LOCK: u32 = -2i32 as u32;
@@ -26,7 +27,10 @@ pub const ERROR_NO_MORE_ENTRIES: u32 = 232;
 const MAX_SYSTEM_NAME: usize = 8192;
 
 unsafe extern "C" {
-    static mut __amiga_at_exit: Option<unsafe extern "C" fn()>;
+    fn __amiga_register_exit_handlers(
+        quiesce: unsafe extern "C" fn(),
+        cleanup: unsafe extern "C" fn(),
+    ) -> i32;
 }
 
 // AmigaOS keeps the CLI's directory lock on our process, so it must be restored.
@@ -38,6 +42,7 @@ const MAX_EXIT_CALLBACKS: usize = 8;
 // Protected by Forbid until exit, when only the main thread remains.
 static mut EXIT_CALLBACKS: [Option<fn()>; MAX_EXIT_CALLBACKS] = [None; MAX_EXIT_CALLBACKS];
 static mut EXIT_CALLBACK_COUNT: usize = 0;
+static EXIT_HANDLER_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn add_exit_callback(callback: fn()) -> bool {
     // SAFETY: Forbid excludes other threads, and the index is checked against the table.
@@ -55,8 +60,6 @@ pub(crate) fn add_exit_callback(callback: fn()) -> bool {
 
 unsafe extern "C" fn release_process_resources() {
     crash::check_stack(false);
-    // Threads run from this program's code and may use anything released below.
-    crate::sys::thread::stop_other_threads();
     // SAFETY: called once by the startup code, and no other thread remains.
     unsafe {
         while EXIT_CALLBACK_COUNT > 0 {
@@ -75,9 +78,24 @@ unsafe extern "C" fn release_process_resources() {
     }
 }
 
+unsafe extern "C" fn quiesce_threads() {
+    crate::sys::thread::stop_other_threads();
+}
+
 pub(crate) fn register_exit_handler() {
-    // SAFETY: the startup object owns this slot and reads it only at exit.
-    unsafe { __amiga_at_exit = Some(release_process_resources) };
+    // Separate linked std copies each own threads and cleanup state.
+    unsafe {
+        sys::forbid();
+        let failed = !EXIT_HANDLER_REGISTERED.load(Ordering::Relaxed)
+            && __amiga_register_exit_handlers(quiesce_threads, release_process_resources) == 0;
+        if !failed {
+            EXIT_HANDLER_REGISTERED.store(true, Ordering::Relaxed);
+        }
+        sys::permit();
+        if failed {
+            panic!("too many Amiga runtime exit handlers");
+        }
+    }
 }
 
 /// Records the lock replaced by `CurrentDir`, keeping only the process's original.

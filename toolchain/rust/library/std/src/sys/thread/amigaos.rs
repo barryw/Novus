@@ -53,6 +53,7 @@ struct Control {
     task: u32,
     // The startup object's trap handler reads this at a fixed offset.
     stack_pointer: u32,
+    entry: unsafe extern "C" fn(u32, *mut Control),
     signal: i32,
     finished: Atomic<u32>,
     references: Atomic<u32>,
@@ -63,6 +64,7 @@ struct Control {
 }
 
 const _: () = assert!(offset_of!(Control, stack_pointer) == 24);
+const _: () = assert!(offset_of!(Control, entry) == 28);
 
 impl Control {
     const fn new() -> Control {
@@ -70,6 +72,7 @@ impl Control {
             message: [0; 10],
             task: 0,
             stack_pointer: 0,
+            entry: thread_main,
             signal: -1,
             finished: AtomicU32::new(0),
             references: AtomicU32::new(2),
@@ -85,7 +88,6 @@ unsafe extern "C" {
     fn __amiga_exit(code: i32) -> !;
     fn __amiga_thread_entry();
     fn __amiga_thread_leave(stack_pointer: u32) -> !;
-    static mut __amiga_thread_main: Option<unsafe extern "C" fn(u32)>;
     static mut __amiga_abort_hook: Option<unsafe extern "C" fn()>;
 }
 
@@ -209,7 +211,6 @@ pub(crate) unsafe fn init_main() {
         if (*main).task != 0 {
             return;
         }
-        __amiga_thread_main = Some(thread_main);
         __amiga_abort_hook = Some(abort_hook);
         crate::sys::pal::register_exit_handler();
         let task = sys::find_task(0);
@@ -371,13 +372,10 @@ unsafe fn finish_thread(control: *mut Control) {
     }
 }
 
-unsafe extern "C" fn thread_main(stack_pointer: u32) {
-    // SAFETY: the parent sends this process its control block as the first message.
+unsafe extern "C" fn thread_main(stack_pointer: u32, control: *mut Control) {
+    // SAFETY: the startup object took the control block from this process's port.
     unsafe {
         let task = sys::find_task(0);
-        let port = task + PR_MSG_PORT as u32;
-        sys::wait_port(port);
-        let control = with_exposed_provenance_mut::<Control>(sys::get_msg(port) as usize);
         (*control).stack_pointer = stack_pointer;
         (*control).signal = allocate_signal();
         with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA)

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("program", type=Path)
 parser.add_argument("--cpu", choices=("68020", "68030", "68040", "68060"), default="68020")
+parser.add_argument("--cpu-speed", choices=("real", "max"))
 parser.add_argument("--filter")
 parser.add_argument("--from-test", help="resume isolated run at this exact test name")
 parser.add_argument("--list", action="store_true")
@@ -76,6 +77,7 @@ with tempfile.TemporaryDirectory() as directory:
     config.write_text(
         (Path(__file__).with_name("fsuae-profiles") / f"{args.cpu}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
+        + (f"uae_cpu_speed = {args.cpu_speed}\n" if args.cpu_speed else "")
         + f"bsdsocket_library = {int(not socket_library)}\n"
         + f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
         + (f"zorro_iii_memory = {args.zorro_iii_memory * 1024}\n" if args.zorro_iii_memory else "")

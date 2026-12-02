@@ -55,6 +55,18 @@ lists 2,977 tests on FS-UAE 68040. The full run passed 2,725 with 0 failures;
 panic-abort. M68k backend fixes addressed Unicode range comparison and narrow
 checked-multiplication overflow found during this run. Panic tests remain open.
 
+Upstream `std` internal unit Hunk (SHA-256
+`36e241153869c7edabbac0ab410e9a1c8c1125aac9aad0d83366009c20938fba`)
+completed all 366 selected cases on FS-UAE 68020: 354 passed and 12 ignored;
+11 `should_panic` cases were excluded under panic-abort. Each case ran in a
+fresh Amiga process with AmigaOS `Echo`, `CD`, `Mount`, and Queue-Handler
+staged. The previous run printed `ok` but could leave Shell waiting after a
+test: the Hunk links two `std` copies, while startup held only one thread-entry
+callback and one cleanup callback. Startup now dispatches each worker through
+its owning `std` copy, stops all copies' threads before cleanup, and releases
+their main-task state in reverse registration order. Full run returned to
+Shell; focused `clone_while_reading` and packaged `stdcheck` also passed.
+
 M68k LLVM now maps binary128 intrinsics to `sqrtf128`, `rintf128`, and related
 runtime symbols instead of long-double `*l` names. The expanded `stdcheck`
 passes `f16` arithmetic and selected math plus `f128` arithmetic, square root,

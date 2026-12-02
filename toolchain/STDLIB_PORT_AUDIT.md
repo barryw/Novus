@@ -7,6 +7,14 @@ what the current target builds and tests; it is not full API certification.
 Detailed native results and known limits live in
 [`PRD_COVERAGE.md`](PRD_COVERAGE.md).
 
+Current upstream `std` unit Hunk (SHA-256
+`36e241153869c7edabbac0ab410e9a1c8c1125aac9aad0d83366009c20938fba`)
+completed on FS-UAE 68020: 354 passed, 12 ignored, and 11 `should_panic`
+cases filtered for panic-abort. Each test ran in a fresh Amiga process; the
+disposable boot included AmigaOS `Echo`, `CD`, `Mount`, and Queue-Handler.
+FS-UAE's uncapped clock shortened the run without changing 68020 instruction
+selection. This does not certify ignored cases or real hardware.
+
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68030 and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full 68020 `coretests`, broader async behavior, and architecture-specific intrinsics are not qualified. |

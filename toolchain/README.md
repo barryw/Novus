@@ -64,7 +64,7 @@ Pass `--queue-handler-root=/path/to/AmigaOS-disk` to the FS-UAE runner; it
 copies `C/Mount` and `L/Queue-Handler` into the disposable test drive and
 mounts `PIPE:` using the documented Queue-Handler mountlist entry. If the root
 also has `C/Echo` and `C/CD`, the runner copies them for upstream
-`std::process` tests.
+`std::process` tests. Full `std` unit runs require these commands in the root.
 For internal `std` unit tests, run this from `toolchain/rust`, replacing the
 host triple for Linux. Build `amiga-link` first if its release binary is absent.
 
@@ -95,6 +95,10 @@ stage a real library in the disposable `Libs:` directory. For
 `smoke/test-cli-fsuae.py`, `--mode=network-absent` disables both providers to
 check the missing-library error path. Standalone integration tests and
 `threadcheck` use one runtime.
+For long CPU-independent unit suites, `test-upstream-fsuae.py --cpu=68020
+--cpu-speed=max` keeps 68020 instruction selection while uncapping the
+emulated clock. Omit the override to retain FS-UAE's profile default; use
+`--cpu-speed=real` for timing tests.
 Miggy1200's network ADF installs a 68020 `bsdsocket.library` with its matching
 `miggy1200netdev.device` and stack startup. Installing that library alone in
 FS-UAE leaves its hardware driver unavailable; use FS-UAE's socket provider
