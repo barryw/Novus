@@ -32,6 +32,13 @@ counts through 32-bit `BFFFO`. Fresh `stdcheck` (935,780 bytes, SHA-256
 `5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
 passes zero and nonzero edge checks on FS-UAE 68020/30/40/60, plus the full
 eight-group suite on 68020. Hardware qualification remains open.
+With this backend, fresh upstream `coretests` Hunk (3,457,768 bytes, SHA-256
+`78a3832cc37f8a04404b042db28fa61a6b8af145fe9da9d71b872120b88a242e`)
+passed 2,725 runnable tests on FS-UAE 68040, with 5 ignored and 247
+panic-abort cases filtered. Its `num::u8` group passed 45/45 on 68020 in one
+boot. Its `num::u16` group passed 45/45 on 68020 across two boots: the first
+Shell stopped launching tests after 43 successes, and both remaining tests
+passed in a fresh boot. Full 68020 `coretests` qualification remains open.
 Fresh upstream `coretests` Hunk (3,459,304 bytes, SHA-256
 `36b15d03187be28e58efd6f8538fe24bdd6486f9a409e5ee17994ea2a69e6133`)
 passed all 2,725 runnable tests on FS-UAE 68040 in one boot; 5 were ignored
@@ -46,6 +53,11 @@ passed all 367 listed cases on FS-UAE 68020 and 68040 in one boot per CPU:
 355 passed, 12 ignored on each. The `PIPE:` Queue-Handler was mounted for
 process tests. An earlier 68020 attempt stopped after 76 cases; a repeat with
 a 600-second per-case timeout completed all 367. No runtime fix was needed.
+
+With the small-count backend, fresh upstream `std` unit Hunk (1,817,172 bytes,
+SHA-256 `2e87708b629b933ca2e27720743187a92828ec8df37fcd4a12c96bbe80ae1295`)
+passed all 367 listed cases on FS-UAE 68020 and 68040, in one boot per CPU:
+355 passed, 12 ignored on each. The `PIPE:` Queue-Handler was mounted.
 
 Fresh upstream `std` unit Hunk (SHA-256
 `5fa72510a1859be185a6a958e175073544ef28b5389bd9792d640daab3b7e061`)

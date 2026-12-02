@@ -50,11 +50,13 @@ checks passed. Fresh `stdcheck` (935,780 bytes, SHA-256
 `5482356a5fe2d3c4b1f64cf692d819243a2daddf13c5d2759a8b5bd2384d48a7`)
 passes zero and nonzero edge cases on FS-UAE 68020/30/40/60, with its full
 eight-group suite passing on 68020. Miggy1200 remains untested for this build.
-Fresh upstream `coretests` linked with this backend passed 2,725 tests
-(5 ignored) on FS-UAE 68040 in one boot. Its 45-case `num::u32` group passed
-on both 68020 and 68040. Fresh upstream `std` unit tests passed 355 cases
-(12 ignored) on each CPU in one boot. Both 68020 runs used a 600-second
-per-case timeout after shorter-wait runs stopped without failed assertions.
+Before the small-count change, upstream `coretests` passed 2,725 tests
+(5 ignored) on FS-UAE 68040; its 45-case `num::u32` group passed on 68020
+and 68040. With the small-count backend, fresh `coretests` passed 2,725
+tests (5 ignored) on 68040, plus 45/45 `num::u8` and 45/45 `num::u16` on
+68020; the latter needed two boots after a Shell stall. Fresh upstream `std`
+unit tests passed 355 cases (12 ignored) on both 68020 and 68040 in one
+boot per CPU. The 68020 test runs used a 600-second per-case timeout.
 The freshly built `stdcheck` Hunk shrank from 969,844 to 947,724 bytes in the
 same target build tree, and its ELF contains 5,750 quick instructions versus
 none in the prior ELF. The builds straddle an allocator feature-gate change;
