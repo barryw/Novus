@@ -93,6 +93,8 @@ mod rem_pio2;
 mod rem_pio2_large;
 mod rem_pio2f;
 #[cfg(f128_enabled)]
+mod asin_acosf128;
+#[cfg(f128_enabled)]
 mod atanf128;
 #[cfg(f128_enabled)]
 mod expf128;
@@ -353,7 +355,9 @@ cfg_select_nofmt! {
 cfg_select_nofmt! {
     f128_enabled => {
         // verify-sorted-start
+        pub use self::asin_acosf128::acosf128;
         pub use self::hyperbolicf128::acoshf128;
+        pub use self::asin_acosf128::asinf128;
         pub use self::hyperbolicf128::asinhf128;
         pub use self::atanf128::atan2f128;
         pub use self::atanf128::atanf128;

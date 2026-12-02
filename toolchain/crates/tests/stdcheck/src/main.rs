@@ -713,6 +713,43 @@ fn collections_and_sync() -> Check {
     ensure!(f128::MIN_POSITIVE.atan2(1.0).to_bits() == f128::MIN_POSITIVE.to_bits());
     ensure!(f128::from_bits(1).atan2(1.0).to_bits() == 1);
     ensure!(f128::NAN.atan2(1.0).is_nan() && 1.0f128.atan2(f128::NAN).is_nan());
+    // Binary128 inverse trig references rounded from mpmath at 350 decimal digits.
+    for (argument_bits, asin_bits, acos_bits) in [
+        (0x00000000000000000000000000000000u128, 0x00000000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51701b8u128),
+        (0x3f9b0000000000000000000000000000u128, 0x3f9b0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc516f1b8u128),
+        (0xbf9b0000000000000000000000000000u128, 0xbf9b0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51711b8u128),
+        (0x3ffc0000000000000000000000000000u128, 0x3ffc00abe0c129e1e0be7587724ea14eu128, 0x3fff720a392c1d954851badbd6cd2d8eu128),
+        (0xbffc0000000000000000000000000000u128, 0xbffc00abe0c129e1e0be7587724ea14eu128, 0x3fffb235315c680dc081583db360d5e2u128),
+        (0x3ffd0000000000000000000000000000u128, 0x3ffd02be9ce0b87cd1e5d09da2e0f042u128, 0x3fff51700e0c14b24ff015655c5ec5a8u128),
+        (0xbffd0000000000000000000000000000u128, 0xbffd02be9ce0b87cd1e5d09da2e0f042u128, 0x3fffd2cf5c7c70f0b8e2fdb42dcf3dc9u128),
+        (0x3ffe0000000000000000000000000000u128, 0x3ffe0c152382d73658465bb32e0f567bu128, 0x3fff0c152382d73658465bb32e0f567bu128),
+        (0xbffe0000000000000000000000000000u128, 0xbffe0c152382d73658465bb32e0f567bu128, 0x40000c152382d73658465bb32e0f567bu128),
+        (0x3ffe8000000000000000000000000000u128, 0x3ffeb235315c680dc081583db360d5e2u128, 0x3ffe720a392c1d954851badbd6cd2d8eu128),
+        (0xbffe8000000000000000000000000000u128, 0xbffeb235315c680dc081583db360d5e2u128, 0x4000359d26f93b6c32551ad5cf63b655u128),
+        (0x3ffee666666666666666666666666666u128, 0x3fff40d41159f3409eefe7ff923a94c2u128, 0x3ffd452e8fa93e4395e68634cb71b3d7u128),
+        (0xbffee666666666666666666666666666u128, 0xbfff40d41159f3409eefe7ff923a94c2u128, 0x40006979e34f1b0911acb8c62ba8cb3du128),
+        (0x3ffefffffffffffffffffffffffffffeu128, 0x3fff921fb54442d182ff7fa65d2344efu128, 0x3fc76a09e667f3bcc908b2fb1366ea96u128),
+        (0xbffefffffffffffffffffffffffffffeu128, 0xbfff921fb54442d182ff7fa65d2344efu128, 0x4000921fb54442d183b48499911d2354u128),
+        (0x3fff0000000000000000000000000000u128, 0x3fff921fb54442d18469898cc51701b8u128, 0x00000000000000000000000000000000u128),
+        (0xbfff0000000000000000000000000000u128, 0xbfff921fb54442d18469898cc51701b8u128, 0x4000921fb54442d18469898cc51701b8u128),
+        (0x3ffdffffffffffffffffffffffffffffu128, 0x3ffe0c152382d73658465bb32e0f567au128, 0x3fff0c152382d73658465bb32e0f567bu128),
+        (0x3ffe0000000000000000000000000001u128, 0x3ffe0c152382d73658465bb32e0f567cu128, 0x3fff0c152382d73658465bb32e0f567au128),
+        (0x3ffee666666666666666666666666665u128, 0x3fff40d41159f3409eefe7ff923a94c1u128, 0x3ffd452e8fa93e4395e68634cb71b3ddu128),
+        (0x3ffee666666666666666666666666667u128, 0x3fff40d41159f3409eefe7ff923a94c4u128, 0x3ffd452e8fa93e4395e68634cb71b3d1u128),
+    ] {
+        let argument = f128::from_bits(argument_bits);
+        let actual_asin = std::hint::black_box(argument).asin().to_bits();
+        let actual_acos = std::hint::black_box(argument).acos().to_bits();
+        if actual_asin.abs_diff(asin_bits) > 16 || actual_acos.abs_diff(acos_bits) > 16 {
+            return Err(format!("f128 asin/acos({argument_bits:032x}) = {actual_asin:032x}/{actual_acos:032x}, expected {asin_bits:032x}/{acos_bits:032x}"));
+        }
+    }
+    ensure!((-0.0f128).asin().to_bits() == (-0.0f128).to_bits());
+    ensure!(f128::from_bits(1).asin().to_bits() == 1);
+    ensure!(f128::NAN.asin().is_nan() && f128::NAN.acos().is_nan());
+    ensure!(f128::INFINITY.asin().is_nan() && f128::NEG_INFINITY.acos().is_nan());
+    ensure!((1.0f128 + f128::EPSILON).asin().is_nan());
+    ensure!((-1.0f128 - f128::EPSILON).acos().is_nan());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

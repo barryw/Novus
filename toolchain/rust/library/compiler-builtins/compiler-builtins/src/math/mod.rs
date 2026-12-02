@@ -97,7 +97,9 @@ pub mod full_availability {
 
     #[cfg(f128_enabled)]
     libm_intrinsics! {
+        fn acosf128(x: f128) -> f128;
         fn acoshf128(x: f128) -> f128;
+        fn asinf128(x: f128) -> f128;
         fn asinhf128(x: f128) -> f128;
         fn atan2f128(y: f128, x: f128) -> f128;
         fn atanf128(x: f128) -> f128;
