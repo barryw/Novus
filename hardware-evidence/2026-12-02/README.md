@@ -32,3 +32,9 @@ Test ISO `NovusQuick-20261202.iso` was uploaded and read back with matching SHA-
 - [`CD0:stdcheck one "two words"`](stdlib-status-default.png) returned `PASS 8 runtime checks` and a Shell prompt without Guru. Hunk: 942,204 bytes; SHA-256 `3dd1c9c4c01826ae10ff99a1eef5dd85b5a5814e7cd305f15197a3359bb81852`.
 - The same Hunk passed FS-UAE 68020 `network`, `network-absent`, and full default smoke runs. ISO upload/readback SHA-256 matched `2ef5561856bf2038ab3697339878c5f780d5ecc68793b01f16b56efc8d5fc0bf`; CD0 was ejected and the test ISO removed afterward.
 - A Rustdoc-only update changed the rebuilt Hunk, so it was tested again: [`network`](stdlib-docstatus-network.png) returned `PASS network present`, and the [full suite](stdlib-docstatus-default.png) returned `PASS 8 runtime checks` and a Shell prompt without Guru. Hunk: 942,084 bytes; SHA-256 `746d873f5257dad718ee14814560ebaa0da8e96d2e1862a29b28a9d180553114`. FS-UAE 68020 `network`, `network-absent`, and full default runs also passed. ISO upload/readback SHA-256 matched `da30ac318ac84925773d170da46e4ff7fb71566f092442a949f64144e586e936`; CD0 was ejected and the test ISO removed.
+
+## `WaitSelect` descriptor sizing
+
+- Fresh M68020 `stdcheck` with a dynamically sized bitset for TCP `connect_timeout` returned [`PASS network present`](stdlib-select-network.png) and [`PASS 8 runtime checks`](stdlib-select-default.png) on Miggy1200; both returned to Shell without Guru.
+- Same Hunk passed FS-UAE 68020 `network`, `network-absent`, and full default checks. Hunk: 942,588 bytes; SHA-256 `fabc5d10a2537df5b18493e122b3b75c833f179e30f2bfa21ede30989c885f82`. ISO upload/readback SHA-256 matched `f82dac3ced52d1d01fae6eb9854e70874dd5522d72985d0e3b08032fc3e5e7ea`; CD0 was ejected and test ISO removed.
+- Hunk grew 504 bytes from preceding build. Current stacks did not yield a socket descriptor above 255, so larger-set branch remains unverified on a live stack.

@@ -440,21 +440,30 @@ impl TcpStream {
                 }
                 if error != EISCONN {
                     let start = Instant::now();
+                    let index = fd as usize / 32;
+                    let nfds = fd.checked_add(1).ok_or(ErrorKind::InvalidData)? as u32;
+                    let mut inline_bits = [0u32; 8];
+                    let mut extra_bits = Vec::new();
+                    let bits: &mut [u32] = if index < inline_bits.len() {
+                        &mut inline_bits
+                    } else {
+                        extra_bits.try_reserve_exact(index + 1).map_err(|_| ErrorKind::OutOfMemory)?;
+                        extra_bits.resize(index + 1, 0);
+                        &mut extra_bits
+                    };
                     loop {
                         let remaining = timeout.saturating_sub(start.elapsed());
                         if remaining.is_zero() {
                             return Err(io::Error::new(ErrorKind::TimedOut, "connection timed out"));
                         }
-                        let mut bits = [0u32; 8];
-                        if fd >= 256 { return Err(io::Error::new(ErrorKind::Unsupported, "socket descriptor exceeds select range")); }
-                        bits[fd as usize / 32] = 1 << (fd as usize % 32);
+                        bits[index] = 1 << (fd as usize % 32);
                         let mut wait = TimeVal {
                             // shortcut: 30-second waits avoid socket stacks rejecting huge timeval values.
                             seconds: remaining.as_secs().min(30) as i32,
                             micros: (remaining.subsec_micros() + 999).min(999_999) as i32,
                         };
                         let ready = unsafe { base.call::<-126>(
-                            (fd + 1) as u32, 0, 0, 0, 0, addr(&raw mut bits), 0, addr(&raw mut wait),
+                            nfds, 0, 0, 0, 0, addr(bits.as_mut_ptr()), 0, addr(&raw mut wait),
                         ) } as i32;
                         if ready > 0 { break; }
                         if ready == 0 { continue; }
