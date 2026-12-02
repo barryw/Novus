@@ -97,6 +97,8 @@ mod asin_acosf128;
 #[cfg(f128_enabled)]
 mod atanf128;
 #[cfg(f128_enabled)]
+mod erff128;
+#[cfg(f128_enabled)]
 mod expf128;
 #[cfg(f128_enabled)]
 mod hyperbolicf128;
@@ -366,6 +368,8 @@ cfg_select_nofmt! {
         pub use self::copysign::copysignf128;
         pub use self::sin_cosf128::cosf128;
         pub use self::hyperbolicf128::coshf128;
+        pub use self::erff128::erfcf128;
+        pub use self::erff128::erff128;
         pub use self::expf128::expf128;
         pub use self::expf128::exp2f128;
         pub use self::expf128::expm1f128;

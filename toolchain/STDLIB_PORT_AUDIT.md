@@ -21,7 +21,7 @@ Detailed native results and known limits live in
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
-| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `hypot`, and `powf` pass reference and special-value checks on CPU-selected FS-UAE 68020/30/40/60. | Other values/functions, new math changes on Miggy1200, real hardware beyond 68020, and hardware FPU modes remain. Binary128 `gamma`, `ln_gamma`, `erf`, and `erfc` still need runtime implementations. |
+| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `hypot`, `powf`, `erf`, and `erfc` pass reference and special-value checks on CPU-selected FS-UAE 68020/30/40/60. | Other values/functions, new math changes on Miggy1200, real hardware beyond 68020, and hardware FPU modes remain. Binary128 `gamma` and `ln_gamma` still need runtime implementations. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
@@ -101,8 +101,17 @@ Binary128 `asin` and `acos` share a Rust port of [FreeBSD's asin kernel](https:/
 and binary128 rational coefficients. Twenty-one paired mpmath reference cases
 pass within 16 ULP on CPU-selected FS-UAE 68020/30/40/60, including values
 adjacent to branch thresholds and ±1. Signed zero, subnormal, domain, NaN,
-and infinity checks pass. `gamma`, `ln_gamma`, `erf`, and `erfc` remain missing
-from the binary128 runtime. No Miggy1200 run of these new functions exists yet.
+and infinity checks pass. No Miggy1200 run of these new functions exists yet.
+Binary128 `erf` and `erfc` use a positive series near zero and [NIST's
+continued fraction](https://dlmf.nist.gov/7.9.E1) for the complementary tail.
+Thirty paired mpmath reference cases pass within 16 ULP on CPU-selected
+FS-UAE 68020/30/40/60, including signed inputs, smallest subnormal, and
+near-underflow `erfc(106.6)`. Exact checks cover the last nonzero subnormal
+at `erfc(106.9)` and zero at `erfc(106.95)`. The continued fraction can require up to
+800 binary128 divisions near 1.25; speed and binary size have not been
+benchmarked. The 68080-selected Hunk links but has no native run. Miggy1200
+refused connection during this check. `gamma` and `ln_gamma` remain missing
+binary128 runtime symbols.
 
 LLVM M68k now selects the 68020/30/40 and Apollo 68080
 32-by-32-to-64-bit `mulu.l`/`muls.l` instructions for wide integer

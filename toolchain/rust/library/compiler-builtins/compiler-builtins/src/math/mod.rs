@@ -108,6 +108,8 @@ pub mod full_availability {
         fn copysignf128(x: f128, y: f128) -> f128;
         fn cosf128(x: f128) -> f128;
         fn coshf128(x: f128) -> f128;
+        fn erfcf128(x: f128) -> f128;
+        fn erff128(x: f128) -> f128;
         fn expf128(x: f128) -> f128;
         fn exp2f128(x: f128) -> f128;
         fn expm1f128(x: f128) -> f128;
