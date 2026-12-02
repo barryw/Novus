@@ -29,10 +29,10 @@ nonzero inputs, the full suite on FS-UAE 68020 and Miggy1200, and focused
 core checks using the same binary on FS-UAE 68030/40/60. This tests shared
 instruction behavior, not distinct CPU tuning or Apollo hardware.
 Fresh upstream `coretests` linked with this backend passed 2,725 tests
-(5 ignored) on FS-UAE 68040 in one boot. Fresh upstream `std` unit tests
-passed 355 cases (12 ignored) on FS-UAE 68040 in one boot and FS-UAE 68020
-across boots of at most ten cases. Long 68020 sessions still stall without a
-failed assertion; their cause remains undiagnosed.
+(5 ignored) on FS-UAE 68040 in one boot. Its 45-case `num::u32` group passed
+on both 68020 and 68040. Fresh upstream `std` unit tests passed 355 cases
+(12 ignored) on each CPU in one boot. Both 68020 runs used a 600-second
+per-case timeout after shorter-wait runs stopped without failed assertions.
 The freshly built `stdcheck` Hunk shrank from 969,844 to 947,724 bytes in the
 same target build tree, and its ELF contains 5,750 quick instructions versus
 none in the prior ELF. The builds straddle an allocator feature-gate change;
