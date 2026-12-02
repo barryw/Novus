@@ -127,7 +127,7 @@ or their module with `AmigaOS: unimplemented`.
 | `process` | `Command::output` | Conditional | Separate stderr capture needs AmigaDOS V47; older versions return `Unsupported`. V47 passed native probes. |
 | `process` | `Command::env_clear`, `env_remove` for one child; `Child::kill` on a running child | Unimplemented | AmigaDOS global `ENV:` cannot be hidden per child; no safe forced termination equivalent. `spawn` or `kill` returns `Unsupported`. |
 | `thread`, `sync`, `time` | `spawn`, `join`, TLS, locks, channels, `available_parallelism`, `sleep`, `Instant::now`, `SystemTime::now` | Implemented | Native probes and selected upstream suites; foreign Exec-task time path remains unverified. |
-| `thread`, TLS | Multiple linked `std` copies sharing an Amiga task | Open defect | Fresh upstream `std` unit Hunk can pass a test then fail to return to Shell after per-thread clock cleanup. See current regression below; ordinary single-`std` programs passed earlier hardware runs. |
+| `thread`, TLS | Multiple linked `std` copies sharing an Amiga task | Implemented | One process-wide TLS registry owns keys and destructors across linked copies. Worker test initializes both copies' TLS and verifies both destructors on FS-UAE 68020 and Miggy1200; both return to Shell. |
 | `random` | `SystemRng` | Conditional | Uses optional `novusrng.library` and Miggy1200 entropy provider; returns a clear error if provider is absent. Entropy quality remains unverified. |
 | `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. |
 | `simd`, `arch`, `autodiff`, `offload` | Four-lane SIMD operations; CPU-specific intrinsics; compiler-backed modules | Unverified | Only named SIMD probes have native evidence. Other lane types, AMMX, autodiff, and offload lack target qualification. |
@@ -147,15 +147,19 @@ allocation failure returns `OutOfMemory`. Existing network and full-suite
 checks pass on FS-UAE 68020 and Miggy1200. Neither stack yielded a descriptor
 above 255, so the larger-set path has no native execution evidence yet.
 
-Current regression: the 1,821,064-byte upstream `std` unit Hunk (SHA-256
+The earlier 1,821,064-byte upstream `std` unit Hunk (SHA-256
 `6e99ebe3303daa654e88d5ab205b4b59791044da0cc1b49f3e264157bee557ed`)
-passed 240 selected FS-UAE 68020 tests before `net::tcp::tests::bind_error`
-printed `ok` but did not return to Shell. Diagnostic builds traced mixed TLS
-controls from two linked `std` copies; those experiments were reverted pending
-a complete runtime fix. On Miggy1200, a diagnostic Hunk found that the installed
-lwIP `bsdsocket.library` accepts binding a nonlocal IPv4 address, unlike the
-FS-UAE socket stack. Its upstream test assumes rejection, then panicked and
-failed to exit. Neither result is marked `Unimplemented` or certified.
+could print `ok` then stall during process exit. Its two linked `std` copies
+each owned TLS keys, destructors, and controls on the same Exec task. The
+process-wide TLS registry and owned-control lookup fix that cause. A fresh
+1,819,740-byte unit Hunk (SHA-256
+`b15a577bce102ea011db79919e3dd4cae6d70c90b4110f9d6d188f7ca1ed40ff`)
+passed the linked-copy destructor test, 21 time-related tests, and all 37 TCP
+unit tests on FS-UAE 68020; each run returned to Shell. The linked-copy test
+also passed and returned on Miggy1200. A separate test-compatibility limit
+remains: Miggy1200's installed lwIP `bsdsocket.library` accepts binding a
+nonlocal IPv4 address, unlike the FS-UAE socket stack. The upstream
+`net::tcp::tests::bind_error` assertion cannot be used on that stack.
 
 Target-specific backends are selected for allocation, arguments, environment,
 filesystem, I/O errors and terminal detection, networking, pipes, paths,

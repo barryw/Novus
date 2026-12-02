@@ -208,7 +208,7 @@ pub(crate) mod key {
         target_os = "amigaos" => {
             mod amigaos;
             mod racy;
-            pub(crate) use amigaos::run_dtors;
+            pub(crate) use amigaos::{discard, has_task, register_task, run_dtors};
             pub(super) use amigaos::{Key, get, set};
             use amigaos::{create, destroy};
             pub(super) use racy::LazyKey;

@@ -38,3 +38,9 @@ Test ISO `NovusQuick-20261202.iso` was uploaded and read back with matching SHA-
 - Fresh M68020 `stdcheck` with a dynamically sized bitset for TCP `connect_timeout` returned [`PASS network present`](stdlib-select-network.png) and [`PASS 8 runtime checks`](stdlib-select-default.png) on Miggy1200; both returned to Shell without Guru.
 - Same Hunk passed FS-UAE 68020 `network`, `network-absent`, and full default checks. Hunk: 942,588 bytes; SHA-256 `fabc5d10a2537df5b18493e122b3b75c833f179e30f2bfa21ede30989c885f82`. ISO upload/readback SHA-256 matched `f82dac3ced52d1d01fae6eb9854e70874dd5522d72985d0e3b08032fc3e5e7ea`; CD0 was ejected and test ISO removed.
 - Hunk grew 504 bytes from preceding build. Current stacks did not yield a socket descriptor above 255, so larger-set branch remains unverified on a live stack.
+
+## Process-wide Rust TLS
+
+- Final 68020 [`stdcheck`](stdlib-tls-stdcheck.png) reported `PASS 8 runtime checks` and returned to Shell without Guru. [`--novus-network-check`](stdlib-tls-network.png) reported `PASS network present` and returned. Hunk: 945,076 bytes; SHA-256 `c39167797b87ead0cd6fb071c5b561fb5a2576a38f4fd2dbb3e362708f165a34`.
+- Fresh upstream [`std` unit Hunk](stdlib-tls-linked-copies.png) ran `linked_std_copies_destroy_both_thread_locals`: 1 passed, 0 failed, both linked `std` copies' thread-local destructors ran, and Shell prompt returned without Guru. Hunk: 1,819,740 bytes; SHA-256 `b15a577bce102ea011db79919e3dd4cae6d70c90b4110f9d6d188f7ca1ed40ff`.
+- Same unit Hunk passed that regression, 21 time-related tests, and 37 TCP tests on FS-UAE 68020. Final `stdcheck` passed its full eight-group FS-UAE 68020 run. ISO upload/readback SHA-256 matched `c1b01f8923c90f7ac9f4bbc050498d5373cb3602cb9b71690db1d78ed2ec8284`; CD0 was ejected and test ISO removed.

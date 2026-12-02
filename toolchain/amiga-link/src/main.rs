@@ -14,6 +14,7 @@ use std::{env, fs};
 
 const CRT0: &str = include_str!("crt0-llvm.s");
 const ALIB: &str = include_str!("alib-llvm.s");
+const TLS: &str = include_str!("tls.c");
 const LINKER_SCRIPT: &str = include_str!("../amiga.ld");
 
 #[derive(Debug, Default, PartialEq)]
@@ -81,17 +82,20 @@ fn run(program: &Path, arguments: &[&OsStr]) -> Result<(), String> {
 fn link(request: &LinkRequest) -> Result<(), String> {
     let output = PathBuf::from(request.output.as_ref().ok_or("missing -o")?);
     let llvm = PathBuf::from(env::var_os("NOVUS_LLVM_BIN").ok_or("set NOVUS_LLVM_BIN to packaged LLVM bin directory")?);
-    for tool in ["llvm-mc", "ld.lld", "llvm-amiga-hunk"] {
+    for tool in ["clang", "llvm-mc", "ld.lld", "llvm-amiga-hunk"] {
         if !llvm.join(tool).is_file() { return Err(format!("{} is missing", llvm.join(tool).display())); }
     }
     let source = with_suffix(&output, ".crt0.s");
     let object = with_suffix(&output, ".crt0.o");
     let alib_source = with_suffix(&output, ".alib.s");
     let alib_object = with_suffix(&output, ".alib.o");
+    let tls_source = with_suffix(&output, ".tls.c");
+    let tls_object = with_suffix(&output, ".tls.o");
     let script = with_suffix(&output, ".amiga.ld");
     let elf = with_suffix(&output, ".elf");
     fs::write(&source, CRT0).map_err(|error| format!("{}: {error}", source.display()))?;
     fs::write(&alib_source, ALIB).map_err(|error| format!("{}: {error}", alib_source.display()))?;
+    fs::write(&tls_source, TLS).map_err(|error| format!("{}: {error}", tls_source.display()))?;
     fs::write(&script, LINKER_SCRIPT).map_err(|error| format!("{}: {error}", script.display()))?;
 
     let mut assembler_args: Vec<&OsStr> = vec!["-triple=m68k".as_ref(), "-mcpu=M68000".as_ref(), "-filetype=obj".as_ref()];
@@ -103,10 +107,16 @@ fn link(request: &LinkRequest) -> Result<(), String> {
             "-triple=m68k".as_ref(), "-mcpu=M68000".as_ref(), "-filetype=obj".as_ref(),
             "-o".as_ref(), alib_object.as_os_str(), alib_source.as_os_str(),
         ])?;
+        run(&llvm.join("clang"), &[
+            "-target".as_ref(), "m68k-unknown-elf".as_ref(), "-mcpu=68020".as_ref(),
+            "-ffreestanding".as_ref(), "-fno-builtin".as_ref(), "-fno-stack-protector".as_ref(),
+            "-ffunction-sections".as_ref(), "-fdata-sections".as_ref(), "-O2".as_ref(),
+            "-c".as_ref(), tls_source.as_os_str(), "-o".as_ref(), tls_object.as_os_str(),
+        ])?;
         let mut inputs: Vec<OsString> = vec![
             "-m".into(), "m68kelf".into(), "--emit-relocs".into(),
             "--gc-sections".into(), "-T".into(), script.clone().into(),
-            "-o".into(), elf.clone().into(), object.clone().into(), alib_object.clone().into(),
+            "-o".into(), elf.clone().into(), object.clone().into(), alib_object.clone().into(), tls_object.clone().into(),
         ];
         inputs.extend(request.search_paths.iter().map(|path| [OsStr::new("-L"), path].concat_os()));
         inputs.push("--start-group".into());
@@ -136,6 +146,8 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     let _ = fs::remove_file(object);
     let _ = fs::remove_file(alib_source);
     let _ = fs::remove_file(alib_object);
+    let _ = fs::remove_file(tls_source);
+    let _ = fs::remove_file(tls_object);
     let _ = fs::remove_file(script);
     linked?;
     #[cfg(unix)]

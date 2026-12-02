@@ -120,7 +120,7 @@ fn open_eclock() -> Option<EClock> {
 
 fn current_eclock() -> Option<Duration> {
     // Foreign Exec tasks have no std TLS destructor; close their handle after each read.
-    if crate::sys::thread::current_keys().is_none() {
+    if !crate::sys::thread_local::key::has_task() {
         return open_eclock()?.read();
     }
     ECLOCK.with(EClock::read)

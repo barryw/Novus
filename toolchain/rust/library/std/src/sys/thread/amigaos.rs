@@ -18,7 +18,6 @@ use crate::thread::ThreadInit;
 use crate::time::Duration;
 
 pub const DEFAULT_MIN_STACK_SIZE: usize = 32 * 1024;
-pub(crate) const MAX_TLS_KEYS: usize = 32;
 
 const MIN_STACK_SIZE: usize = 8 * 1024;
 const NANOS_PER_TICK: u128 = 20_000_000;
@@ -60,7 +59,6 @@ struct Control {
     next: *mut Control,
     previous: *mut Control,
     init: Option<Box<ThreadInit>>,
-    keys: [*mut u8; MAX_TLS_KEYS],
 }
 
 const _: () = assert!(offset_of!(Control, stack_pointer) == 24);
@@ -79,7 +77,6 @@ impl Control {
             next: null_mut(),
             previous: null_mut(),
             init: None,
-            keys: [null_mut(); MAX_TLS_KEYS],
         }
     }
 }
@@ -88,6 +85,7 @@ unsafe extern "C" {
     fn __amiga_exit(code: i32) -> !;
     fn __amiga_thread_entry();
     fn __amiga_thread_leave(stack_pointer: u32) -> !;
+    static __amiga_main_task: u32;
     fn abort() -> !;
 }
 
@@ -115,8 +113,8 @@ fn allocate_signal() -> i32 {
 }
 
 pub(crate) fn main_task() -> u32 {
-    // SAFETY: MAIN.task is written once, before any other thread exists.
-    unsafe { (*(&raw const MAIN)).task }
+    // SAFETY: startup writes this once before it calls Rust main.
+    unsafe { __amiga_main_task }
 }
 
 pub(crate) fn is_worker() -> bool {
@@ -126,24 +124,25 @@ pub(crate) fn is_worker() -> bool {
 }
 
 fn current_control() -> *mut Control {
-    // SAFETY: tc_UserData is checked against this task before it is trusted. Until
-    // the main thread is set up, it is the only thread.
+    // SAFETY: compare tc_UserData with this std copy's controls before dereferencing.
     unsafe {
-        // The runtime stores the main thread's ID before it calls `sys::init`.
-        if main_task() == 0 {
+        let task = sys::find_task(0);
+        if (*(&raw const MAIN)).task == 0 && task == main_task() {
             init_main();
         }
-        let task = sys::find_task(0);
         let control = read_long(task as usize + TC_USER_DATA) as usize;
         let control = with_exposed_provenance_mut::<Control>(control);
-        if !control.is_null() && (*control).task == task { control } else { null_mut() }
+        if control == &raw mut MAIN && (*control).task == task {
+            return control;
+        }
+        sys::forbid();
+        let mut owned = LIVE;
+        while !owned.is_null() && owned != control {
+            owned = (*owned).next;
+        }
+        sys::permit();
+        if !owned.is_null() && (*owned).task == task { control } else { null_mut() }
     }
-}
-
-pub(crate) fn current_keys() -> Option<*mut [*mut u8; MAX_TLS_KEYS]> {
-    let control = current_control();
-    // SAFETY: a non-null result is this thread's live control block.
-    (!control.is_null()).then(|| unsafe { &raw mut (*control).keys })
 }
 
 /// The current thread's name for diagnostics.
@@ -213,7 +212,11 @@ pub(crate) unsafe fn init_main() {
         }
         crate::sys::pal::register_exit_handler();
         let task = sys::find_task(0);
+        if task != main_task() {
+            rtabort!("Amiga main thread initialized from worker");
+        }
         (*main).task = task;
+        crate::sys::thread_local::key::register_task();
         (*main).signal = allocate_signal();
         MAIN_USER_DATA = read_long(task as usize + TC_USER_DATA);
         with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA)
@@ -233,7 +236,6 @@ pub(crate) fn shutdown_main() {
         if MAIN_SENT_BREAK.load(Ordering::Relaxed) != 0 {
             sys::set_signal(0, SIGBREAKF_CTRL_C);
         }
-        crate::sys::thread_local::key::run_dtors(&raw mut (*main).keys);
         with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA).write(MAIN_USER_DATA);
         if (*main).signal >= 0 {
             sys::set_signal(0, signal_mask((*main).signal));
@@ -346,6 +348,37 @@ pub(crate) unsafe extern "C" fn abort_owned_worker() {
 
 #[cfg(test)]
 mod tests {
+    use crate::sync::atomic::{AtomicUsize, Ordering};
+
+    static TLS_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Tracked;
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            TLS_DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    crate::thread_local! {
+        static LOCAL_TLS: crate::cell::RefCell<Option<Tracked>> = crate::cell::RefCell::new(None);
+    }
+    crate::realstd::thread_local! {
+        static LINKED_TLS: crate::realstd::cell::RefCell<Option<Tracked>> = crate::realstd::cell::RefCell::new(None);
+    }
+
+    #[test]
+    fn linked_std_copies_destroy_both_thread_locals() {
+        let before = TLS_DROPS.load(Ordering::SeqCst);
+        crate::realstd::thread::spawn(|| {
+            LOCAL_TLS.with(|value| *value.borrow_mut() = Some(Tracked));
+            LINKED_TLS.with(|value| *value.borrow_mut() = Some(Tracked));
+        })
+        .join()
+        .unwrap();
+        assert_eq!(TLS_DROPS.load(Ordering::SeqCst), before + 2);
+    }
+
     #[test]
     fn abort_worker_uses_owning_runtime() {
         const TEST: &str = "sys::thread::amigaos::tests::abort_worker_uses_owning_runtime";
@@ -387,6 +420,7 @@ unsafe fn leave_worker() -> ! {
             }
         }
         let stack_pointer = (*control).stack_pointer;
+        crate::sys::thread_local::key::discard();
         finish_thread(control);
         __amiga_thread_leave(stack_pointer)
     }
@@ -430,13 +464,14 @@ unsafe extern "C" fn thread_main(stack_pointer: u32, control: *mut Control) {
         (*control).signal = allocate_signal();
         with_exposed_provenance_mut::<u32>(task as usize + TC_USER_DATA)
             .write(control.expose_provenance() as u32);
+        crate::sys::thread_local::key::register_task();
         prepare_thread(task, main_task());
 
         if let Some(init) = (*control).init.take() {
             let start = init.init();
             start();
         }
-        crate::sys::thread_local::key::run_dtors(&raw mut (*control).keys);
+        crate::sys::thread_local::key::run_dtors();
         check_stack(false);
         finish_thread(control);
     }

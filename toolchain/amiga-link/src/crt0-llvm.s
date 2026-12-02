@@ -18,6 +18,9 @@
     .globl    __amiga_thread_entry
     .globl    __amiga_thread_leave
     .globl    __amiga_rebase_metadata
+    .globl    __amiga_main_task
+    .globl    __amiga_tls_destructor_hook
+    .globl    __amiga_tls_cleanup_hook
 
     .set STACK_SIZE, 65536
     .set STACK_GUARD, 0xDEADC0DE
@@ -291,6 +294,12 @@ finish:
     adda.l  #12,%a5
     sub.l   #1,%d6
     bne     .quiesce_handlers
+    ; All std copies are alive while process-wide TLS destructors run.
+    move.l  __amiga_tls_destructor_hook,%d0
+    beq     .cleanup_start
+    move.l  %d0,%a0
+    jsr     (%a0)
+.cleanup_start:
     ; Reverse order restores nested tc_UserData ownership on the main task.
     move.l  exit_handler_count,%d6
 .cleanup_handlers:
@@ -301,6 +310,11 @@ finish:
     bne     .cleanup_handlers
 
 .legacy_exit:
+    move.l  __amiga_tls_cleanup_hook,%d0
+    beq     .legacy_callback
+    move.l  %d0,%a0
+    jsr     (%a0)
+.legacy_callback:
     move.l  __amiga_at_exit,%d0
     beq   .restore_directory
     move.l  %d0,%a0
@@ -591,6 +605,11 @@ original_directory:
 directory_changed:
     .space 4*    1
 this_task:
+__amiga_main_task:
+    .space 4*    1
+__amiga_tls_destructor_hook:
+    .space 4*    1
+__amiga_tls_cleanup_hook:
     .space 4*    1
 original_trap_code:
     .space 4*    1
