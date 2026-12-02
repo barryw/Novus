@@ -3,6 +3,8 @@
 
 #![feature(allocator_api, asm_experimental_arch, core_io_internals, f16, f128, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
+mod powf128_reference;
+
 use amiga::prelude::Memory;
 use amiga::sys::{dos, exec, locale, timer, types as t};
 use amiga::{parse_decimal_u32, Dos, FormatError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN};
@@ -594,6 +596,19 @@ fn collections_and_sync() -> Check {
         if error > 16 {
             return Err(format!("f128 powf({:032x}, {:032x}) = {:032x}, expected {:032x} ({error} ulp)",
                 base.to_bits(), exponent.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    for (case_index, &(base_bits, exponent_bits, expected_bits)) in
+        powf128_reference::CASES.iter().enumerate()
+    {
+        let base = f128::from_bits(base_bits);
+        let exponent = f128::from_bits(exponent_bits);
+        let actual_bits = std::hint::black_box(base).powf(std::hint::black_box(exponent)).to_bits();
+        let error = actual_bits.abs_diff(expected_bits);
+        let expected_magnitude = expected_bits & !(1u128 << 127);
+        let exact_class = expected_magnitude == 0 || expected_magnitude == f128::INFINITY.to_bits();
+        if (exact_class && error != 0) || (!exact_class && error > 16) {
+            return Err(format!("f128 powf case {case_index}: ({base_bits:032x}, {exponent_bits:032x}) = {actual_bits:032x}, expected {expected_bits:032x} ({error} ulp)"));
         }
     }
     ensure!(one.powf(f128::NAN) == one && f128::NAN.powf(0.0) == one);
