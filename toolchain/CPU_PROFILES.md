@@ -28,6 +28,11 @@ suite. A freshly rebuilt 935,012-byte M68020 `stdcheck` Hunk passes zero and
 nonzero inputs, the full suite on FS-UAE 68020 and Miggy1200, and focused
 core checks using the same binary on FS-UAE 68030/40/60. This tests shared
 instruction behavior, not distinct CPU tuning or Apollo hardware.
+Fresh upstream `coretests` linked with this backend passed 2,725 tests
+(5 ignored) on FS-UAE 68040 in one boot. Fresh upstream `std` unit tests
+passed 355 cases (12 ignored) on FS-UAE 68040 in one boot and FS-UAE 68020
+across boots of at most ten cases. Long 68020 sessions still stall without a
+failed assertion; their cause remains undiagnosed.
 The freshly built `stdcheck` Hunk shrank from 969,844 to 947,724 bytes in the
 same target build tree, and its ELF contains 5,750 quick instructions versus
 none in the prior ELF. The builds straddle an allocator feature-gate change;

@@ -21,13 +21,24 @@ Zero and nonzero results and the full eight-group suite pass FS-UAE 68020 and
 Miggy1200; focused core checks pass FS-UAE 68030/40/60 using the same Hunk.
 The Hunk is 12,712 bytes smaller than the prior qualified build, a net
 observation spanning an added runtime check, not an isolated instruction cost.
-Fresh upstream `coretests` linked against this backend, but a 45-case
-`num::u32` FS-UAE 68020 run did not complete. Ten isolated cases passed in one
-boot before the eleventh printed `ok` without returning to Shell; that case
-passed when run alone. A second run rebooting every ten cases stalled before
+Fresh upstream `coretests` Hunk (3,459,304 bytes, SHA-256
+`36b15d03187be28e58efd6f8538fe24bdd6486f9a409e5ee17994ea2a69e6133`)
+passed all 2,725 runnable tests on FS-UAE 68040 in one boot; 5 were ignored
+and 247 panic-abort cases filtered. Its `num::u32` group passed 45/45 there.
+On FS-UAE 68020, a 45-case `num::u32` run did not complete. Ten isolated cases
+passed in one boot before the eleventh printed `ok` without returning to Shell;
+that case passed alone. A second run rebooting every ten cases stalled before
 the fifth case produced output, although it passed in the first boot. These
-stalls need runner/emulator diagnosis; the fresh upstream group is not
-qualified by this run.
+stalls need runner/emulator diagnosis; fresh full `coretests` remains
+unqualified on 68020.
+
+Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
+`9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)
+passed all 367 listed cases on FS-UAE 68040 in one boot and FS-UAE 68020
+across boots of at most ten cases: 355 passed, 12 ignored on each CPU. The
+`PIPE:` Queue-Handler was mounted for process tests. A continuous 68020 run
+stalled after 76 cases before the next case produced output; that exact case
+passed alone. Reboot batches prove case results, not long-session stability.
 
 Fresh upstream `std` unit Hunk (SHA-256
 `5fa72510a1859be185a6a958e175073544ef28b5389bd9792d640daab3b7e061`)
