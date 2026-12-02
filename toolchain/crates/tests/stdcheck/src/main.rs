@@ -59,6 +59,15 @@ fn collections_and_sync() -> Check {
     let left = std::hint::black_box(-0x1234_5678i64);
     let right = std::hint::black_box(0x1020_3040i64);
     ensure!(left.wrapping_mul(right) == -0x0125_8f60_ac4c_1e00i64);
+    let signed = std::hint::black_box(-100_003i32);
+    let divisor = std::hint::black_box(97i32);
+    ensure!(signed / divisor == -1030 && signed % divisor == -93);
+    let signed = std::hint::black_box(i32::MIN);
+    let divisor = std::hint::black_box(3i32);
+    ensure!(signed / divisor == -715_827_882 && signed % divisor == -2);
+    let unsigned = std::hint::black_box(u32::MAX);
+    let divisor = std::hint::black_box(97u32);
+    ensure!(unsigned / divisor == 44_278_013 && unsigned % divisor == 34);
     let mut map = HashMap::new();
     for value in 0..200u32 {
         map.insert(value, value * value);

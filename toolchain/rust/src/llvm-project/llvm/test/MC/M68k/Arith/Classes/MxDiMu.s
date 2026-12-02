@@ -24,6 +24,12 @@ divs.l	%d0, %d1
 ; CHECK:	divu.l	%d3, %d2
 ; CHECK-SAME:	encoding: [0x4c,0x43,0x20,0x02]
 divu.l	%d3, %d2
+; CHECK:      divsl.l  %d1, %d2:%d0
+; CHECK-SAME: encoding: [0x4c,0x41,0x08,0x02]
+divsl.l %d1, %d2:%d0
+; CHECK:      divul.l  %d3, %d4:%d5
+; CHECK-SAME: encoding: [0x4c,0x43,0x50,0x04]
+divul.l %d3, %d4:%d5
 ; CHECK:      muls  %d1, %d0
 ; CHECK-SAME: encoding: [0xc1,0xc1]
 muls	%d1, %d0

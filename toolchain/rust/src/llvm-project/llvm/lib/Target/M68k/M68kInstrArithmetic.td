@@ -14,7 +14,7 @@
 ///
 ///    ADD       [~]   ADDA      [~]   ADDI        [~]   ADDQ [ ]   ADDX [~]
 ///    CLR       [ ]   CMP       [~]   CMPA        [~]   CMPI [~]   CMPM [ ]
-///    CMP2      [ ]   DIVS/DIVU [~]   DIVSL/DIVUL [ ]   EXT  [~]   EXTB [ ]
+///    CMP2      [ ]   DIVS/DIVU [~]   DIVSL/DIVUL [~]   EXT  [~]   EXTB [ ]
 ///    MULS/MULU [~]   NEG       [~]   NEGX        [~]   NOT  [~]   SUB  [~]
 ///    SUBA      [~]   SUBI      [~]   SUBQ        [ ]   SUBX [~]
 ///
@@ -635,8 +635,36 @@ multiclass MxDiMuOp<string MN, bits<4> CMD> {
 
 defm DIV : MxDiMuOp<"div", 0x8>;
 
+let isCodeGenOnly = 1 in {
 def SDIVd32d32 : MxDiMuOp_DD_Long<"divs.l", sdiv, 0x131, /*SIGNED*/true, /*DIVIDE*/true>;
 def UDIVd32d32 : MxDiMuOp_DD_Long<"divu.l", udiv, 0x131, /*SIGNED*/false, /*DIVIDE*/true>;
+}
+let isAsmParserOnly = 1 in {
+def SDIVd32d32Asm : MxDiMuOp_DD_Long<"divs.l", sdiv, 0x131, /*SIGNED*/true, /*DIVIDE*/true> {
+  let Pattern = [];
+}
+def UDIVd32d32Asm : MxDiMuOp_DD_Long<"divu.l", udiv, 0x131, /*SIGNED*/false, /*DIVIDE*/true> {
+  let Pattern = [];
+}
+}
+
+// Size zero divides a 32-bit dividend and writes quotient and remainder.
+let Defs = [CCR], Constraints = "$lhs = $quot" in {
+class MxDivRem_DD<string MN, SDNode NODE, bit SIGNED>
+    : MxInst<(outs MxDRD32:$quot, MxDRD32:$rem),
+             (ins MxDRD32:$lhs, MxDRD32:$rhs),
+             MN#"\t$rhs, ${rem}:${quot}",
+             [(set i32:$quot, i32:$rem, (NODE i32:$lhs, i32:$rhs))]> {
+  let Inst = (ascend
+    (descend 0b0100110001, 0b000, (operand "$rhs", 3)),
+    (descend 0b0, (operand "$quot", 3), SIGNED, 0b0,
+             0b0000000, (operand "$rem", 3))
+  );
+}
+}
+
+def SDIVREMd32d32 : MxDivRem_DD<"divsl.l", sdivrem, /*SIGNED*/true>;
+def UDIVREMd32d32 : MxDivRem_DD<"divul.l", udivrem, /*SIGNED*/false>;
 
 // This is used to cast immediates to 16-bits for operations which don't
 // support smaller immediate sizes.

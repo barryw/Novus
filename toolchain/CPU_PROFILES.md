@@ -24,6 +24,11 @@ and M68060 selections. Earlier M68080-selected code passed FS-UAE 68060
 compatibility mode before 68080 wide multiplication was enabled. Current
 M68080-selected code must run on Apollo hardware, not a 68060 compatibility
 profile. These checks do not establish CPU-specific speed or Apollo behavior.
+LLVM now selects 32-bit `DIVSL.L`/`DIVUL.L` for quotient and remainder on all
+68020+ profiles, sharing one instruction when both results are used. Assembler
+encoding, disassembly, and codegen checks cover all five selections; runtime
+sourced signed and unsigned cases pass the full `stdcheck` suite under matching
+FS-UAE 68020/30/40/60 profiles. Apollo 68080 remains untested on hardware.
 Clang and Rust also link binary128 calls in both directions on all five CPU
 selections. The 68020 and 68040 Hunks pass under `vamos` with a value beyond `f64`
 precision. This checks one ABI path, not CPU tuning or complete binary128 math.

@@ -75,6 +75,11 @@ format](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf).
 Runtime-sourced signed and unsigned 64-bit multiplication passes the full
 `stdcheck` suite on FS-UAE 68020, 68030, 68040, and 68060. The 68080-selected binary is no
 longer suitable for a 68060 compatibility run when it contains wide multiply.
+LLVM also uses the 32-bit-dividend `DIVSL.L`/`DIVUL.L` forms for 32-bit division
+and remainder on 68020/30/40/60/80, merging quotient and remainder into one
+instruction when both are needed. Runtime sourced negative, `i32::MIN`, and
+`u32::MAX` cases pass the full `stdcheck` suite on matching FS-UAE
+68020/30/40/60 profiles. 68080 execution remains unqualified.
 
 CPU codegen probe: `-mcpu=M68020` and `-mcpu=M68040/M68060/M68080` all lower
 basic `f64` add/multiply to `__adddf3`/`__muldf3` calls. LLVM's M68k target

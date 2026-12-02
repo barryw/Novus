@@ -19,7 +19,7 @@ define i32 @sdiv_32(i32 %A, i32 %B) {
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    move.l (8,%sp), %d1
 ; CHECK-NEXT:    move.l (4,%sp), %d0
-; CHECK-NEXT:    divs.l %d1, %d0
+; CHECK-NEXT:    divsl.l %d1, %d1:%d0
 ; CHECK-NEXT:    rts
     %div = sdiv i32 %A, %B
     ret i32 %div
@@ -31,7 +31,7 @@ define i32 @udiv32(i32 %A, i32 %B) {
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    move.l (8,%sp), %d1
 ; CHECK-NEXT:    move.l (4,%sp), %d0
-; CHECK-NEXT:    divu.l %d1, %d0
+; CHECK-NEXT:    divul.l %d1, %d1:%d0
 ; CHECK-NEXT:    rts
     %div = udiv i32 %A, %B
     ret i32 %div

@@ -80,6 +80,10 @@ LLVM M68k now emits wide `mulu.l`/`muls.l` for 64-bit multiplication on
 68020/30/40 and Apollo 68080. The 68000/68060 profiles retain `__muldi3`
 because 68060 traps on the wide instruction. Runtime-sourced signed and
 unsigned 64-bit cases pass FS-UAE 68020, 68030, 68040, and 68060.
+LLVM M68k now selects 32-bit `DIVSL.L`/`DIVUL.L` for 68020+ quotient and
+remainder, sharing one instruction when both are used. Codegen checks cover
+68020/30/40/60/80 and a 68000 software fallback. Runtime sourced signed and
+unsigned cases pass FS-UAE 68020, 68030, 68040, and 68060.
 CPU selection currently changes integer instruction support, but an LLVM
 codegen probe shows `f64` add/multiply still use software libcalls even on
 M68040/M68060/M68080. M68k FPU lowering remains open.

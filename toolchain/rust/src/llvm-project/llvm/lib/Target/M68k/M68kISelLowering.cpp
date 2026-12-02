@@ -101,10 +101,12 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
 
   setOperationAction({ISD::MUL, ISD::SDIV, ISD::UDIV}, MVT::i8, Promote);
   setOperationAction({ISD::MUL, ISD::SDIV, ISD::UDIV}, MVT::i16, Legal);
-  if (Subtarget.atLeastM68020())
-    setOperationAction({ISD::MUL, ISD::SDIV, ISD::UDIV}, MVT::i32, Legal);
-  else
+  if (Subtarget.atLeastM68020()) {
+    setOperationAction(ISD::MUL, MVT::i32, Legal);
+    setOperationAction({ISD::SDIV, ISD::UDIV}, MVT::i32, Expand);
+  } else {
     setOperationAction({ISD::MUL, ISD::SDIV, ISD::UDIV}, MVT::i32, LibCall);
+  }
   setOperationAction(ISD::MUL, MVT::i64, LibCall);
 
   for (auto OP :
@@ -121,6 +123,12 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
     setOperationAction(ISD::SMUL_LOHI, MVT::i32, Legal);
     setOperationAction(ISD::MULHU, MVT::i32, Expand);
     setOperationAction(ISD::MULHS, MVT::i32, Expand);
+  }
+  if (Subtarget.atLeastM68020()) {
+    setOperationAction(ISD::SDIVREM, MVT::i32, Legal);
+    setOperationAction(ISD::UDIVREM, MVT::i32, Legal);
+    setOperationAction(ISD::SREM, MVT::i32, Expand);
+    setOperationAction(ISD::UREM, MVT::i32, Expand);
   }
 
   for (auto OP : {ISD::UMUL_LOHI, ISD::SMUL_LOHI}) {
