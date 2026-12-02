@@ -182,6 +182,8 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
   if (Subtarget.atLeastM68020()) {
     setOperationAction(ISD::CTLZ, MVT::i32, Legal);
     setOperationAction(ISD::CTLZ_ZERO_POISON, MVT::i32, Legal);
+    setOperationAction(ISD::CTTZ, MVT::i32, Custom);
+    setOperationAction(ISD::CTTZ_ZERO_POISON, MVT::i32, Custom);
   }
 
   setOperationAction(ISD::ConstantPool, MVT::i32, Custom);
@@ -234,6 +236,10 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
 }
 
 bool M68kTargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
+  return Subtarget.atLeastM68020() && Ty->isIntegerTy(32);
+}
+
+bool M68kTargetLowering::isCheapToSpeculateCttz(Type *Ty) const {
   return Subtarget.atLeastM68020() && Ty->isIntegerTy(32);
 }
 
@@ -1445,6 +1451,20 @@ SDValue M68kTargetLowering::LowerOperation(SDValue Op,
     return LowerSETCCCARRY(Op, DAG);
   case ISD::SELECT:
     return LowerSELECT(Op, DAG);
+  case ISD::CTTZ:
+  case ISD::CTTZ_ZERO_POISON: {
+    // ~x & (x - 1) becomes all ones at zero, yielding 32 without a branch.
+    SDLoc DL(Op);
+    SDValue Value = Op.getOperand(0);
+    SDValue One = DAG.getConstant(1, DL, MVT::i32);
+    SDValue Ones = DAG.getConstant(-1, DL, MVT::i32);
+    SDValue Before = DAG.getNode(ISD::SUB, DL, MVT::i32, Value, One);
+    SDValue Inverted = DAG.getNode(ISD::XOR, DL, MVT::i32, Value, Ones);
+    SDValue Mask = DAG.getNode(ISD::AND, DL, MVT::i32, Before, Inverted);
+    SDValue Leading = DAG.getNode(ISD::CTLZ, DL, MVT::i32, Mask);
+    return DAG.getNode(ISD::SUB, DL, MVT::i32,
+                       DAG.getConstant(32, DL, MVT::i32), Leading);
+  }
   case ISD::BRCOND:
     return LowerBRCOND(Op, DAG);
   case ISD::ADDC:

@@ -21,6 +21,12 @@ Zero and nonzero results and the full eight-group suite pass FS-UAE 68020 and
 Miggy1200; focused core checks pass FS-UAE 68030/40/60 using the same Hunk.
 The Hunk is 12,712 bytes smaller than the prior qualified build, a net
 observation spanning an added runtime check, not an isolated instruction cost.
+The M68k backend now lowers 32-bit `trailing_zeros()` without a zero-input
+branch on 68020+. A fresh 935,244-byte `stdcheck` Hunk (SHA-256
+`7aad33b8192fe8037c8811444e3036e4462c3e71efdc6143cf64b39b2100a2a5`)
+checks zero and nonzero inputs. Focused core checks pass FS-UAE 68020/30/40/60;
+the full eight-group suite passes FS-UAE 68020. This Hunk includes the new
+runtime checks and has not run on Miggy1200.
 Fresh upstream `coretests` Hunk (3,459,304 bytes, SHA-256
 `36b15d03187be28e58efd6f8538fe24bdd6486f9a409e5ee17994ea2a69e6133`)
 passed all 2,725 runnable tests on FS-UAE 68040 in one boot; 5 were ignored

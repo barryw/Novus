@@ -28,6 +28,13 @@ suite. A freshly rebuilt 935,012-byte M68020 `stdcheck` Hunk passes zero and
 nonzero inputs, the full suite on FS-UAE 68020 and Miggy1200, and focused
 core checks using the same binary on FS-UAE 68030/40/60. This tests shared
 instruction behavior, not distinct CPU tuning or Apollo hardware.
+For 32-bit `trailing_zeros()`, M68k now computes
+`32 - leading_zeros(~x & (x - 1))`. The mask is all ones when `x` is zero, so
+the result remains 32 without a branch. LLVM's cost hook prevents its generic
+pre-codegen pass from restoring a zero check. Codegen checks pass on all five
+68020+ selections; 68000 keeps software lowering. The rebuilt `stdcheck`
+passes zero and nonzero cases on FS-UAE 68020/30/40/60. Hardware run remains
+open.
 Fresh upstream `coretests` linked with this backend passed 2,725 tests
 (5 ignored) on FS-UAE 68040 in one boot. Its 45-case `num::u32` group passed
 on both 68020 and 68040. Fresh upstream `std` unit tests passed 355 cases

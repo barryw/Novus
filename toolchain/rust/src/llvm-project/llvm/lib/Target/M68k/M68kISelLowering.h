@@ -51,6 +51,7 @@ public:
                               const M68kSubtarget &STI);
 
   bool isCheapToSpeculateCtlz(Type *Ty) const override;
+  bool isCheapToSpeculateCttz(Type *Ty) const override;
 
   static const M68kTargetLowering *create(const M68kTargetMachine &TM,
                                           const M68kSubtarget &STI);

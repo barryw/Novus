@@ -2157,6 +2157,18 @@ fn core_helpers() -> Check {
         }
     }
     for (input, expected) in [
+        (0_u32, 32),
+        (1, 0),
+        (0x8000_0000, 31),
+        (0x1234_0000, 18),
+        (u32::MAX, 0),
+    ] {
+        let actual = std::hint::black_box(input).trailing_zeros();
+        if actual != expected {
+            return Err(format!("trailing_zeros({input:#010x}) = {actual}, expected {expected}"));
+        }
+    }
+    for (input, expected) in [
         (&b""[..], None),
         (b"0", Some(0)),
         (b"4294967295", Some(u32::MAX)),
