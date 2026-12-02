@@ -101,6 +101,8 @@ mod logf128;
 #[cfg(f128_enabled)]
 mod rem_pio2f128;
 #[cfg(f128_enabled)]
+mod rootsf128;
+#[cfg(f128_enabled)]
 mod sin_cosf128;
 #[cfg(f128_enabled)]
 mod tanf128;
@@ -350,6 +352,7 @@ cfg_select_nofmt! {
         pub use self::hyperbolicf128::acoshf128;
         pub use self::hyperbolicf128::asinhf128;
         pub use self::ceil::ceilf128;
+        pub use self::rootsf128::cbrtf128;
         pub use self::copysign::copysignf128;
         pub use self::sin_cosf128::cosf128;
         pub use self::hyperbolicf128::coshf128;
@@ -365,6 +368,7 @@ cfg_select_nofmt! {
         pub use self::fminimum_fmaximum_num::{fmaximum_numf128, fminimum_numf128};
         pub use self::fmod::fmodf128;
         pub use self::frexp::frexpf128;
+        pub use self::rootsf128::hypotf128;
         pub use self::ilogb::ilogbf128;
         pub use self::ldexp::ldexpf128;
         pub use self::logf128::log10f128;

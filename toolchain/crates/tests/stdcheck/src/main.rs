@@ -492,6 +492,49 @@ fn collections_and_sync() -> Check {
     ensure!(f128::NAN.sinh().is_nan() && f128::NAN.cosh().is_nan()
         && f128::NAN.tanh().is_nan() && f128::NAN.asinh().is_nan() && f128::NAN.acosh().is_nan());
     ensure!((wide * 22716.0f128).sinh().is_infinite() && (wide * 22716.0f128).cosh().is_infinite());
+    for (argument, expected_bits) in [
+        (wide, 0x3ffe965fea53d6e3c82b05999ab43dc5u128),
+        (wide * 4.0, 0x3fff428a2f98d728ae223ddab715be25u128),
+        (wide * 16.0, 0x40000000000000000000000000000000u128),
+        (wide * 20.0, 0x400013c484138704eca8a22d724dea09u128),
+        (f128::from_bits(((0x3fff + 1000) as u128) << 112), 0x414c428a2f98d728ae223ddab715be25u128),
+        (f128::from_bits(((0x3fff - 1000) as u128) << 112), 0x3eb1965fea53d6e3c82b05999ab43dc5u128),
+        (f128::from_bits(1), 0x2a850000000000000000000000000000u128),
+        (f128::from_bits(((0x3fff + 16383) as u128) << 112), 0x55540000000000000000000000000000u128),
+    ] {
+        let actual = std::hint::black_box(argument).cbrt();
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 16 {
+            return Err(format!("f128 cbrt({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected_bits));
+        }
+        ensure!((-argument).cbrt() == -actual);
+    }
+    let min_subnormal = f128::from_bits(1);
+    let power_1000 = f128::from_bits(((0x3fff + 1000) as u128) << 112);
+    let power_16383 = f128::from_bits(((0x3fff + 16383) as u128) << 112);
+    for (x, y, expected_bits) in [
+        (wide * 6.0, wide * 8.0, 0x40014000000000000000000000000000u128),
+        (wide, wide * 1.5, 0x3ffecd82b446159f360fedeccf37f9e5u128),
+        (power_1000, power_1000 * 0.5, 0x43e71e3779b97f4a7c15f39cc0605ceeu128),
+        (min_subnormal, min_subnormal, 1u128),
+        (one, f128::from_bits(((0x3fff - 50) as u128) << 112), 0x3fff0000000000000000000000000800u128),
+        (power_16383, power_16383 * 0.5, 0x7ffe1e3779b97f4a7c15f39cc0605ceeu128),
+    ] {
+        let actual = std::hint::black_box(x).hypot(std::hint::black_box(y));
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 16 {
+            return Err(format!("f128 hypot({:032x}, {:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                x.to_bits(), y.to_bits(), actual.to_bits(), expected_bits));
+        }
+        ensure!(x.hypot(y) == y.hypot(x));
+    }
+    ensure!((-0.0f128).cbrt().to_bits() == (-0.0f128).to_bits());
+    ensure!(std::hint::black_box(8.0f128).cbrt() == 2.0);
+    ensure!((-0.0f128).hypot(-0.0).to_bits() == 0.0f128.to_bits());
+    ensure!(f128::NEG_INFINITY.cbrt() == f128::NEG_INFINITY && f128::NAN.cbrt().is_nan());
+    ensure!(f128::INFINITY.hypot(f128::NAN) == f128::INFINITY);
+    ensure!(f128::NAN.hypot(f128::INFINITY) == f128::INFINITY);
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);
