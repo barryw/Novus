@@ -95,6 +95,8 @@ mod rem_pio2f;
 #[cfg(f128_enabled)]
 mod expf128;
 #[cfg(f128_enabled)]
+mod hyperbolicf128;
+#[cfg(f128_enabled)]
 mod logf128;
 #[cfg(f128_enabled)]
 mod rem_pio2f128;
@@ -345,9 +347,12 @@ cfg_select_nofmt! {
 cfg_select_nofmt! {
     f128_enabled => {
         // verify-sorted-start
+        pub use self::hyperbolicf128::acoshf128;
+        pub use self::hyperbolicf128::asinhf128;
         pub use self::ceil::ceilf128;
         pub use self::copysign::copysignf128;
         pub use self::sin_cosf128::cosf128;
+        pub use self::hyperbolicf128::coshf128;
         pub use self::expf128::expf128;
         pub use self::expf128::exp2f128;
         pub use self::expf128::expm1f128;
@@ -371,8 +376,10 @@ cfg_select_nofmt! {
         pub use self::roundeven::roundevenf128;
         pub use self::scalbn::scalbnf128;
         pub use self::sin_cosf128::sinf128;
+        pub use self::hyperbolicf128::sinhf128;
         pub use self::sqrt::sqrtf128;
         pub use self::tanf128::tanf128;
+        pub use self::hyperbolicf128::tanhf128;
         pub use self::trunc::truncf128;
         // verify-sorted-end
     }

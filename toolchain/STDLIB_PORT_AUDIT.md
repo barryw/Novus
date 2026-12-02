@@ -21,7 +21,7 @@ Detailed native results and known limits live in
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
-| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. Other `f128` transcendental functions still need binary128 runtime implementations. |
+| `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, and `acosh` now pass reference and special-value checks on CPU-selected FS-UAE 68020/30/40/60. | Other values/functions, real hardware beyond 68020, and hardware FPU modes remain. Other `f128` transcendental functions still need binary128 runtime implementations. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
@@ -62,8 +62,14 @@ signed zero, NaN, and infinities pass on FS-UAE 68020 and 68040. Binary128
 near-one precision, smallest subnormal input, exact powers of two in `log2`,
 and exact `log10(10)`. `exp2` uses binary128 `exp` with exact integer scaling;
 ten reference values, subnormal output, and finite overflow boundaries pass
-FS-UAE 68020 and 68040. Other `f128` transcendental functions still need
-implementations and native qualification.
+FS-UAE 68020 and 68040. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, and `acosh`
+now use full-precision exponential, logarithm, and square-root kernels.
+Twenty-one mpmath reference cases pass within 16 ULP on matching FS-UAE
+68020/30/40/60 profiles, including tiny values, `acosh(1+2^-100)`,
+`2^1000`, and finite values near hyperbolic overflow. Signed zero, domain,
+NaN, and infinity cases also pass. Apollo 68080 links but has no native run.
+Other `f128` transcendental functions still need implementations and native
+qualification.
 
 LLVM M68k now selects the 68020/30/40 and Apollo 68080
 32-by-32-to-64-bit `mulu.l`/`muls.l` instructions for wide integer

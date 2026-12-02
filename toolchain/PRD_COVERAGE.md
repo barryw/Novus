@@ -75,6 +75,9 @@ logarithm kernel and pass reference and special-value checks on FS-UAE 68020
 and 68040. `log2` returns exact integer exponents for powers of two.
 Binary128 `exp2` passes ten reference values, including subnormal and near
 overflow outputs, plus special-value checks on FS-UAE 68020 and 68040.
+Binary128 `sinh`, `cosh`, `tanh`, `asinh`, and `acosh` pass 21 mpmath reference
+cases within 16 ULP plus special-value checks on CPU-selected FS-UAE
+68020/30/40/60. Apollo 68080 links; native run remains open.
 Other `f128` transcendental functions remain unqualified.
 LLVM M68k now emits wide `mulu.l`/`muls.l` for 64-bit multiplication on
 68020/30/40 and Apollo 68080. The 68000/68060 profiles retain `__muldi3`

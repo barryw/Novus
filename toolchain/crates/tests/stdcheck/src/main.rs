@@ -448,6 +448,50 @@ fn collections_and_sync() -> Check {
     ensure!(f128::from_bits(1).log2() == -16494.0f128);
     ensure!(10.0f128.log10() == 1.0f128);
     ensure!(0.0f128.log2() == f128::NEG_INFINITY && (-1.0f128).log10().is_nan());
+    let tiny_hyperbolic = f128::from_bits(((0x3fff - 100) as u128) << 112);
+    let huge_hyperbolic = f128::from_bits(((0x3fff + 1000) as u128) << 112);
+    for (name, method, argument, expected_bits) in [
+        ("sinh", f128::sinh as fn(f128) -> f128, wide, 0x3ffe0acd00fe63b96ca357895761ae66u128),
+        ("sinh", f128::sinh, wide * 4.0, 0x4000d03cf63b6e19f6f34c802c962009u128),
+        ("sinh", f128::sinh, wide * 120.0, 0x405479dbc9dc53c664932bca99420625u128),
+        ("sinh", f128::sinh, wide * 22714.0, 0x7ffe9c4ee6ccd99198cfae8ca4db64a7u128),
+        ("sinh", f128::sinh, tiny_hyperbolic, 0x3f9b0000000000000000000000000000u128),
+        ("cosh", f128::cosh, wide, 0x3fff20ac1862ae8d0645823a4f060801u128),
+        ("cosh", f128::cosh, wide * 4.0, 0x4000e18fa0df2d9bc29327f717774d0cu128),
+        ("cosh", f128::cosh, wide * 120.0, 0x405479dbc9dc53c664932bca99420625u128),
+        ("cosh", f128::cosh, wide * 22714.0, 0x7ffe9c4ee6ccd99198cfae8ca4db64a7u128),
+        ("tanh", f128::tanh, wide, 0x3ffdd9353d7568af365128ee21c65b09u128),
+        ("tanh", f128::tanh, wide * 4.0, 0x3ffeed9505e1bc3d3d33c432fc3e8256u128),
+        ("tanh", f128::tanh, wide * 120.0, 0x3fff0000000000000000000000000000u128),
+        ("tanh", f128::tanh, tiny_hyperbolic, 0x3f9b0000000000000000000000000000u128),
+        ("asinh", f128::asinh, wide, 0x3ffdecc2caec5160994be04204a968c7u128),
+        ("asinh", f128::asinh, wide * 4.0, 0x3fff719218313d0872f8e831837f0e95u128),
+        ("asinh", f128::asinh, huge_hyperbolic, 0x40085aeb8fdc01b221605c35ac9eb3b9u128),
+        ("asinh", f128::asinh, tiny_hyperbolic, 0x3f9b0000000000000000000000000000u128),
+        ("acosh", f128::acosh, one_plus_2_to_minus_100, 0x3fcd6a09e667f3bcc908b2fb1366e8b3u128),
+        ("acosh", f128::acosh, wide * 3.0, 0x3ffeecc2caec5160994be04204a968c7u128),
+        ("acosh", f128::acosh, wide * 4.0, 0x3fff51242719804349be684bd0188d53u128),
+        ("acosh", f128::acosh, huge_hyperbolic, 0x40085aeb8fdc01b221605c35ac9eb3b9u128),
+    ] {
+        let actual = method(std::hint::black_box(argument));
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 16 {
+            return Err(format!("f128 {name}({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    ensure!((-0.0f128).sinh().to_bits() == (-0.0f128).to_bits());
+    ensure!((-0.0f128).tanh().to_bits() == (-0.0f128).to_bits());
+    ensure!((-0.0f128).asinh().to_bits() == (-0.0f128).to_bits());
+    ensure!(f128::INFINITY.sinh() == f128::INFINITY && f128::NEG_INFINITY.sinh() == f128::NEG_INFINITY);
+    ensure!(f128::INFINITY.cosh() == f128::INFINITY && f128::NEG_INFINITY.cosh() == f128::INFINITY);
+    ensure!(f128::INFINITY.tanh() == 1.0 && f128::NEG_INFINITY.tanh() == -1.0);
+    ensure!(f128::INFINITY.asinh() == f128::INFINITY && f128::NEG_INFINITY.asinh() == f128::NEG_INFINITY);
+    ensure!(f128::INFINITY.acosh() == f128::INFINITY && 1.0f128.acosh() == 0.0);
+    ensure!(0.5f128.acosh().is_nan() && f128::NEG_INFINITY.acosh().is_nan());
+    ensure!(f128::NAN.sinh().is_nan() && f128::NAN.cosh().is_nan()
+        && f128::NAN.tanh().is_nan() && f128::NAN.asinh().is_nan() && f128::NAN.acosh().is_nan());
+    ensure!((wide * 22716.0f128).sinh().is_infinite() && (wide * 22716.0f128).cosh().is_infinite());
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);
