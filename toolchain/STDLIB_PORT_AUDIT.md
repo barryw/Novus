@@ -101,6 +101,46 @@ selection. This does not certify ignored cases or real hardware.
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
 
+## Function status for OS-backed APIs
+
+`Implemented` means target backend exists and cited tests cover the listed behavior;
+it does not certify every input. `Conditional` means an installed OS service or
+specific argument decides availability. `Unimplemented` means the backend
+returns `io::ErrorKind::Unsupported` rather than panicking or silently weakening
+Rust's contract. `Unverified` means a public API compiles but lacks native
+evidence. `Open defect` means behavior failed; it must not be described as an
+intentional unsupported API. Rustdoc marks directly unsupported public methods
+or their module with `AmigaOS: unimplemented`.
+
+| Module | Functions or behavior | Status | Evidence or reason |
+| --- | --- | --- | --- |
+| `env`, `path` | `args_os`, `vars_os`, `var_os`, `set_var`, `remove_var`, `current_dir`, `set_current_dir`, `current_exe`, `temp_dir`, `home_dir`, path resolution | Implemented | Selected `stdcheck` and upstream `env`/`path` tests; unusual assigns and volumes remain unverified. |
+| `fs`, `io` | `File::open`, `create`, `read`, `write`, `seek`, `set_len`, `try_clone`, file locks; `read_dir`, `create_dir_all`, `remove_file`, `copy`, soft links, metadata modification time | Implemented | Upstream filesystem and stdio unit groups plus focused sparse-seek and link probes. |
+| `fs` | `Metadata::accessed`, `Metadata::created`, `File::sync_all`, `File::sync_data` | Unimplemented | AmigaDOS exposes neither access/creation timestamps nor a durable-sync guarantee. Each returns `Unsupported`. |
+| `fs` | `File::create_new`, `OpenOptions::create_new(true)`, `OpenOptions::append(true)` | Unimplemented | Atomic exclusive creation and append cannot be guaranteed. `open` returns `Unsupported` for a missing exclusive-create path or enabled append; an existing exclusive-create path returns `AlreadyExists`. |
+| `fs` | `File::set_times`, `fs::set_times`, `fs::set_times_nofollow`, `fs::set_permissions_nofollow`, `fs::rename`, `fs::hard_link` | Conditional | Modification time and ordinary-file operations work. Access-time updates, symlink metadata updates, atomic replacement of an existing file, and hard-linking a soft link return `Unsupported`. |
+| `io::pipe` | `pipe`, child stdin/stdout/stderr capture | Conditional | Works with AmigaOS Queue-Handler mounted as `PIPE:`; FS-UAE 68020/40 probes pass. Other installations remain unverified. |
+| `net` | `TcpStream`, `TcpListener`, `UdpSocket` IPv4 I/O and options; DNS and `hostname` | Conditional | Requires compatible `bsdsocket.library`; FS-UAE and Miggy1200 Wi-Fi probes pass. Missing library returns `Unsupported`. |
+| `net` | IPv6 bind/connect and all `*_v6` socket options and multicast methods | Unimplemented | Current Amiga socket backend supports IPv4 only; returns `Unsupported`. IPv6 address values and parsing remain implemented. |
+| `net` | `TcpStream::set_linger`, `linger` | Conditional | `Unsupported` when socket stack cannot preserve requested linger duration. |
+| `process` | `Command::spawn`, `status`, `output`, `env`, `current_dir`; `Child::wait`, `try_wait`, `id` | Implemented | Native process, path search, pipe, and child-environment probes. |
+| `process` | `Command::env_clear`, `env_remove` for one child; `Child::kill` on a running child | Unimplemented | AmigaDOS global `ENV:` cannot be hidden per child; no safe forced termination equivalent. `spawn` or `kill` returns `Unsupported`. |
+| `thread`, `sync`, `time` | `spawn`, `join`, TLS, locks, channels, `available_parallelism`, `sleep`, `Instant::now`, `SystemTime::now` | Implemented | Native probes and selected upstream suites; foreign Exec-task time path remains unverified. |
+| `thread`, TLS | Multiple linked `std` copies sharing an Amiga task | Open defect | Fresh upstream `std` unit Hunk can pass a test then fail to return to Shell after per-thread clock cleanup. See current regression below; ordinary single-`std` programs passed earlier hardware runs. |
+| `random` | `SystemRng` | Conditional | Uses optional `novusrng.library` and Miggy1200 entropy provider; returns a clear error if provider is absent. Entropy quality remains unverified. |
+| `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. |
+| `simd`, `arch`, `autodiff`, `offload` | Four-lane SIMD operations; CPU-specific intrinsics; compiler-backed modules | Unverified | Only named SIMD probes have native evidence. Other lane types, AMMX, autodiff, and offload lack target qualification. |
+
+Current regression: the 1,821,064-byte upstream `std` unit Hunk (SHA-256
+`6e99ebe3303daa654e88d5ab205b4b59791044da0cc1b49f3e264157bee557ed`)
+passed 240 selected FS-UAE 68020 tests before `net::tcp::tests::bind_error`
+printed `ok` but did not return to Shell. Diagnostic builds traced mixed TLS
+controls from two linked `std` copies; those experiments were reverted pending
+a complete runtime fix. On Miggy1200, a diagnostic Hunk found that the installed
+lwIP `bsdsocket.library` accepts binding a nonlocal IPv4 address, unlike the
+FS-UAE socket stack. Its upstream test assumes rejection, then panicked and
+failed to exit. Neither result is marked `Unimplemented` or certified.
+
 Target-specific backends are selected for allocation, arguments, environment,
 filesystem, I/O errors and terminal detection, networking, pipes, paths,
 randomness, stdio, synchronization, threads/TLS, and time. `process` uses its

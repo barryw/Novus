@@ -924,6 +924,7 @@ impl Command {
     /// # std::io::Result::Ok(())
     /// ```
     #[stable(feature = "process", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for child-local removal.** `spawn` returns `ErrorKind::Unsupported` because global `ENV:` values cannot be hidden from one child.")]
     pub fn env_remove<K: AsRef<OsStr>>(&mut self, key: K) -> &mut Command {
         self.inner.env_mut().remove(key.as_ref());
         self
@@ -956,6 +957,7 @@ impl Command {
     /// # std::io::Result::Ok(())
     /// ```
     #[stable(feature = "process", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for child-local clearing.** `spawn` returns `ErrorKind::Unsupported` because global `ENV:` values cannot be hidden from one child.")]
     pub fn env_clear(&mut self) -> &mut Command {
         self.inner.env_mut().clear();
         self
@@ -2355,6 +2357,7 @@ impl Child {
     /// [`InvalidInput`]: io::ErrorKind::InvalidInput
     #[stable(feature = "process", since = "1.0.0")]
     #[cfg_attr(not(test), rustc_diagnostic_item = "child_kill")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for a running child.** Forced termination has no AmigaDOS equivalent; returns `ErrorKind::Unsupported`.")]
     pub fn kill(&mut self) -> io::Result<()> {
         self.handle.kill()
     }

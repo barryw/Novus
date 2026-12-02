@@ -474,6 +474,7 @@ pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> io::Result
 #[doc(alias = "utimes")]
 #[doc(alias = "utime")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_set_times")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: access-time updates unimplemented.** Modification-time updates work; requesting access time returns `ErrorKind::Unsupported`.")]
 pub fn set_times<P: AsRef<Path>>(path: P, times: FileTimes) -> io::Result<()> {
     fs_imp::set_times(path.as_ref(), times.0)
 }
@@ -515,6 +516,7 @@ pub fn set_times<P: AsRef<Path>>(path: P, times: FileTimes) -> io::Result<()> {
 #[doc(alias = "lutimens")]
 #[doc(alias = "lutimes")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_set_times_nofollow")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: symlink and access-time updates unimplemented.** Those cases return `ErrorKind::Unsupported`; modification time on ordinary files works.")]
 pub fn set_times_nofollow<P: AsRef<Path>>(path: P, times: FileTimes) -> io::Result<()> {
     fs_imp::set_times_nofollow(path.as_ref(), times.0)
 }
@@ -719,6 +721,7 @@ impl File {
     /// }
     /// ```
     #[stable(feature = "file_create_new", since = "1.77.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** Exclusive creation cannot be guaranteed; a missing path returns `ErrorKind::Unsupported`.")]
     pub fn create_new<P: AsRef<Path>>(path: P) -> io::Result<File> {
         OpenOptions::new().read(true).write(true).create_new(true).open(path.as_ref())
     }
@@ -787,6 +790,7 @@ impl File {
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
     #[doc(alias = "fsync")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** AmigaDOS cannot guarantee durable synchronization; returns `ErrorKind::Unsupported`.")]
     pub fn sync_all(&self) -> io::Result<()> {
         self.inner.fsync()
     }
@@ -819,6 +823,7 @@ impl File {
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
     #[doc(alias = "fdatasync")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** AmigaDOS cannot guarantee durable synchronization; returns `ErrorKind::Unsupported`.")]
     pub fn sync_data(&self) -> io::Result<()> {
         self.inner.datasync()
     }
@@ -1275,6 +1280,7 @@ impl File {
     #[doc(alias = "futimes")]
     #[doc(alias = "SetFileTime")]
     #[doc(alias = "filetime")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: access-time updates unimplemented.** Requesting access time returns `ErrorKind::Unsupported`; modification time works.")]
     pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
         self.inner.set_times(times.0)
     }
@@ -2081,6 +2087,7 @@ impl OpenOptions {
     /// let file = OpenOptions::new().append(true).open("foo.txt");
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented when enabled.** `open` returns `ErrorKind::Unsupported` because AmigaDOS cannot guarantee atomic append.")]
     pub fn append(&mut self, append: bool) -> &mut Self {
         self.0.append(append);
         self
@@ -2164,6 +2171,7 @@ impl OpenOptions {
     ///                              .open("foo.txt");
     /// ```
     #[stable(feature = "expand_open_options2", since = "1.9.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented when enabled.** `open` returns `ErrorKind::Unsupported` for a missing path because AmigaDOS lacks exclusive creation.")]
     pub fn create_new(&mut self, create_new: bool) -> &mut Self {
         self.0.create_new(create_new);
         self
@@ -2437,6 +2445,7 @@ impl Metadata {
     /// ```
     #[doc(alias = "atime", alias = "ftLastAccessTime")]
     #[stable(feature = "fs_time", since = "1.10.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** File metadata has no access timestamp; returns `ErrorKind::Unsupported`.")]
     pub fn accessed(&self) -> io::Result<SystemTime> {
         self.0.accessed().map(FromInner::from_inner)
     }
@@ -2470,6 +2479,7 @@ impl Metadata {
     /// ```
     #[doc(alias = "btime", alias = "birthtime", alias = "ftCreationTime")]
     #[stable(feature = "fs_time", since = "1.10.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** File metadata has no creation timestamp; returns `ErrorKind::Unsupported`.")]
     pub fn created(&self) -> io::Result<SystemTime> {
         self.0.created().map(FromInner::from_inner)
     }
@@ -3150,6 +3160,7 @@ pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
 #[doc(alias = "mv", alias = "MoveFile", alias = "MoveFileEx")]
 #[stable(feature = "rust1", since = "1.0.0")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_rename")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: atomic replacement unimplemented.** Renaming to an absent destination works; replacing an existing file returns `ErrorKind::Unsupported`.")]
 pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
     fs_imp::rename(from.as_ref(), to.as_ref())
 }
@@ -3332,6 +3343,7 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
 #[doc(alias = "CreateHardLink", alias = "linkat")]
 #[stable(feature = "rust1", since = "1.0.0")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_hard_link")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: hard-linking a soft link unimplemented.** AmigaDOS follows the source link, so that case returns `ErrorKind::Unsupported`.")]
 pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
     fs_imp::hard_link(original.as_ref(), link.as_ref())
 }
@@ -3847,6 +3859,7 @@ pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result
 #[doc(alias = "fchmodat", alias = "SetFileInformationByHandle")]
 #[unstable(feature = "set_permissions_nofollow", issue = "141607")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_set_permissions_nofollow")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: symlink permission updates unimplemented.** That case returns `ErrorKind::Unsupported`; ordinary files work.")]
 pub fn set_permissions_nofollow<P: AsRef<Path>>(path: P, perm: Permissions) -> io::Result<()> {
     fs_imp::set_permissions_nofollow(path.as_ref(), perm.0)
 }

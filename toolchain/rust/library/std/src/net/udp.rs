@@ -538,6 +538,7 @@ impl UdpSocket {
     /// socket.set_multicast_loop_v6(false).expect("set_multicast_loop_v6 should succeed");
     /// ```
     #[stable(feature = "net2_mutators", since = "1.9.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn set_multicast_loop_v6(&self, multicast_loop_v6: bool) -> io::Result<()> {
         self.0.set_multicast_loop_v6(multicast_loop_v6)
     }
@@ -556,6 +557,7 @@ impl UdpSocket {
     /// assert_eq!(socket.multicast_loop_v6().unwrap(), false);
     /// ```
     #[stable(feature = "net2_mutators", since = "1.9.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn multicast_loop_v6(&self) -> io::Result<bool> {
         self.0.multicast_loop_v6()
     }
@@ -611,6 +613,7 @@ impl UdpSocket {
     /// socket.set_hop_limit_v6(88).expect("set_hop_limit_v6 call failed");
     /// ```
     #[unstable(feature = "ipv6_hop_limit", issue = "139166")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn set_hop_limit_v6(&self, limit: u8) -> io::Result<()> {
         self.0.set_hop_limit_v6(limit)
     }
@@ -630,6 +633,7 @@ impl UdpSocket {
     /// assert_eq!(socket.hop_limit_v6().unwrap(), 88);
     /// ```
     #[unstable(feature = "ipv6_hop_limit", issue = "139166")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn hop_limit_v6(&self) -> io::Result<u8> {
         self.0.hop_limit_v6()
     }
@@ -649,6 +653,7 @@ impl UdpSocket {
     /// socket.set_multicast_hop_limit_v6(88).expect("set_multicast_hop_limit_v6 call failed");
     /// ```
     #[unstable(feature = "ipv6_hop_limit", issue = "139166")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn set_multicast_hop_limit_v6(&self, limit: u8) -> io::Result<()> {
         self.0.set_multicast_hop_limit_v6(limit)
     }
@@ -668,6 +673,7 @@ impl UdpSocket {
     /// assert_eq!(socket.multicast_hop_limit_v6().unwrap(), 88);
     /// ```
     #[unstable(feature = "ipv6_hop_limit", issue = "139166")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> {
         self.0.multicast_hop_limit_v6()
     }
@@ -690,6 +696,7 @@ impl UdpSocket {
     /// The address must be a valid multicast address, and `interface` is the
     /// index of the interface to join/leave (or 0 to indicate any interface).
     #[stable(feature = "net2_mutators", since = "1.9.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn join_multicast_v6(&self, multiaddr: &Ipv6Addr, interface: u32) -> io::Result<()> {
         self.0.join_multicast_v6(multiaddr, interface)
     }
@@ -706,6 +713,7 @@ impl UdpSocket {
     ///
     /// For more information about this option, see [`UdpSocket::join_multicast_v6`].
     #[stable(feature = "net2_mutators", since = "1.9.0")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** IPv6 sockets are unavailable; returns `ErrorKind::Unsupported`.")]
     pub fn leave_multicast_v6(&self, multiaddr: &Ipv6Addr, interface: u32) -> io::Result<()> {
         self.0.leave_multicast_v6(multiaddr, interface)
     }

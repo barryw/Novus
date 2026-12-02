@@ -82,6 +82,12 @@ passes on FS-UAE 68020 and returns to Shell. A fresh packaged `stdcheck` also
 passes its default suite on FS-UAE 68020. Crash and abort paths on Miggy1200
 remain unqualified with this change.
 
+The later per-thread `timer.device` cache exposed a fresh linked-two-`std`
+TLS/exit regression in the upstream unit Hunk: `bind_error` can print `ok`
+without returning to Shell on FS-UAE 68020. This is an open runtime defect,
+not an intentionally unsupported API. The function-level status inventory is
+in [`STDLIB_PORT_AUDIT.md`](STDLIB_PORT_AUDIT.md#function-status-for-os-backed-apis).
+
 M68k LLVM now maps binary128 intrinsics to `sqrtf128`, `rintf128`, and related
 runtime symbols instead of long-double `*l` names. The expanded `stdcheck`
 passes `f16` arithmetic and selected math plus `f128` arithmetic, square root,

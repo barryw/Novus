@@ -21,6 +21,7 @@
 //! flag on Windows.
 
 #![stable(feature = "rust1", since = "1.0.0")]
+#![cfg_attr(target_os = "amigaos", doc = "## AmigaOS status\n\nIPv4 TCP, UDP, and DNS use optional `bsdsocket.library`. IPv6 socket operations are **unimplemented** and return `ErrorKind::Unsupported`; IPv6 address values and parsing remain available.")]
 
 #[stable(feature = "rust1", since = "1.0.0")]
 pub use core::net::AddrParseError;
