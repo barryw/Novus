@@ -179,6 +179,10 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
     setOperationAction(ISD::CTPOP, VT, Expand);
   }
   setOperationAction(ISD::BSWAP, MVT::i32, Legal);
+  if (Subtarget.atLeastM68020()) {
+    setOperationAction(ISD::CTLZ, MVT::i32, Legal);
+    setOperationAction(ISD::CTLZ_ZERO_POISON, MVT::i32, Legal);
+  }
 
   setOperationAction(ISD::ConstantPool, MVT::i32, Custom);
   setOperationAction(ISD::JumpTable, MVT::i32, Custom);
@@ -227,6 +231,10 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
       {MVT::i8, MVT::i16, MVT::i32}, LibCall);
 
   setMinFunctionAlignment(Align(2));
+}
+
+bool M68kTargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
+  return Subtarget.atLeastM68020() && Ty->isIntegerTy(32);
 }
 
 TargetLoweringBase::AtomicExpansionKind

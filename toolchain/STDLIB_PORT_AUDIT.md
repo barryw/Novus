@@ -14,6 +14,14 @@ Its default eight-group suite passed on FS-UAE 68020. Fresh `threadcheck`
 (SHA-256 `0648fbcc6af9b750e54a1faa121323decb65af39cd4feab06afc89487de85860`)
 passed all 13 checks there. Both passed on Miggy1200 and returned to Shell
 without Guru; see [hardware evidence](../hardware-evidence/2026-12-02/README.md).
+After 32-bit `leading_zeros()` began selecting `BFFFO`, fresh packaged Rust
+built a 935,012-byte `stdcheck` Hunk (SHA-256
+`cd84b613955aacea3c45dcdb6c665b7227345c8ced99036f9296b22ce4dba8ba`).
+Zero and nonzero results and the full eight-group suite pass FS-UAE 68020 and
+Miggy1200; focused core checks pass FS-UAE 68030/40/60 using the same Hunk.
+The Hunk is 12,712 bytes smaller than the prior qualified build, a net
+observation spanning an added runtime check, not an isolated instruction cost.
+
 Fresh upstream `std` unit Hunk (SHA-256
 `5fa72510a1859be185a6a958e175073544ef28b5389bd9792d640daab3b7e061`)
 completed all 367 listed cases on FS-UAE 68020: 355 passed, 12 ignored. One

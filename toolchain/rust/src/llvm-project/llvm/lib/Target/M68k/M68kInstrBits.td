@@ -23,6 +23,20 @@
 ///
 //===----------------------------------------------------------------------===//
 
+// BFFFO with a complete data register field returns 32 when the input is zero.
+// The instruction exists from 68020 onward and implements i32 leading_zeros.
+let Defs = [CCR], Predicates = [AtLeastM68020] in
+def BFFFO32dd : MxInst<(outs MxDRD32:$dst), (ins MxDRD32:$src),
+                       "bfffo\t$src\\{0:32\\}, $dst",
+                       [(set i32:$dst, (ctlz i32:$src))]> {
+  let Inst = (ascend
+    (descend 0b1110110111, 0b000, (operand "$src", 3)),
+    (descend 0b0, (operand "$dst", 3), 0b000000000000));
+}
+
+let Predicates = [AtLeastM68020] in
+def : Pat<(i32 (ctlz_zero_poison i32:$src)), (BFFFO32dd MxDRD32:$src)>;
+
 //===----------------------------------------------------------------------===//
 // BTST
 //===----------------------------------------------------------------------===//

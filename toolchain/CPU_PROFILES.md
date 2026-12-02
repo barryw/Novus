@@ -20,6 +20,14 @@ and small stack adjustments; the latter use address-register forms, which
 leave CCR unchanged. Encoding, decoding, invalid-immediate, carry, and codegen
 checks pass all 175 M68k LLVM tests, including selection under all five CPU
 names. This optimization is common to all 68020+ CPUs, not CPU-specific tuning.
+LLVM now selects one `BFFFO` for 32-bit `leading_zeros()` on 68020+ and keeps
+the software lowering for 68000. GNU m68k assembler independently confirms the
+`EDC1 0000` encoding for `bfffo %d1{0:32},%d0`. LLVM encoding, disassembly,
+codegen, invalid-operand, and CPU gating checks pass in the 179-test M68k
+suite. A freshly rebuilt 935,012-byte M68020 `stdcheck` Hunk passes zero and
+nonzero inputs, the full suite on FS-UAE 68020 and Miggy1200, and focused
+core checks using the same binary on FS-UAE 68030/40/60. This tests shared
+instruction behavior, not distinct CPU tuning or Apollo hardware.
 The freshly built `stdcheck` Hunk shrank from 969,844 to 947,724 bytes in the
 same target build tree, and its ELF contains 5,750 quick instructions versus
 none in the prior ELF. The builds straddle an allocator feature-gate change;

@@ -2145,6 +2145,18 @@ fn core_helpers() -> Check {
     ensure!(std::hint::black_box(0x1234_5678_u32).rotate_left(16) == 0x5678_1234);
     ensure!(std::hint::black_box(0x1234_5678_u32).rotate_right(16) == 0x5678_1234);
     for (input, expected) in [
+        (1, 31),
+        (0x8000_0000, 0),
+        (0x00f0_0000, 8),
+        (u32::MAX, 0),
+        (0_u32, 32),
+    ] {
+        let actual = std::hint::black_box(input).leading_zeros();
+        if actual != expected {
+            return Err(format!("leading_zeros({input:#010x}) = {actual}, expected {expected}"));
+        }
+    }
+    for (input, expected) in [
         (&b""[..], None),
         (b"0", Some(0)),
         (b"4294967295", Some(u32::MAX)),

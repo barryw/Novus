@@ -6,3 +6,8 @@ Freshly rebuilt Rust executables using LLVM's M68k `ADDQ`/`SUBQ` selection ran o
 - [`threadcheck`](quick-threadcheck.png): `CD0:threadcheck RAM:thread-result.txt` reported `PASS 13 thread checks`; typing result file showed same pass line. Returned to Shell without Guru. Hunk SHA-256 `0648fbcc6af9b750e54a1faa121323decb65af39cd4feab06afc89487de85860`.
 
 Test ISO `NovusQuick-20261202.iso` was uploaded and read back with matching SHA-256 `de1bd4672cb95307c4d32e533838b3a360180237d3a4c55b9d0bd45c9e436306`. CD0 was ejected and test ISO removed from board afterward.
+
+## `BFFFO` leading-zero backend qualification
+
+- Fresh M68020 [`stdcheck`](bfffo-stdcheck.png) includes runtime-sourced zero and nonzero `u32::leading_zeros()` checks. Full eight-group suite reported `PASS 8 runtime checks` and returned to Shell without Guru. Hunk: 935,012 bytes; SHA-256 `cd84b613955aacea3c45dcdb6c665b7227345c8ced99036f9296b22ce4dba8ba`.
+- `NovusBFFFO-20261202.iso` upload/readback SHA-256 matched `f917cf5926560dfaae23b619383cb8290b6fd1938c6ba81c56a2d994d1b0aca4`. Test ISO was ejected and removed afterward.

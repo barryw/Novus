@@ -1046,8 +1046,35 @@ bool M68kAsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
       continue;
     }
 
+    if (Name.equals_insensitive("bfffo") &&
+        Parser.getTok().is(AsmToken::LCurly)) {
+      SMLoc Loc = getLexer().getLoc();
+      Operands.push_back(M68kOperand::createToken("{", Loc, Loc));
+      Parser.Lex();
+      if (Parser.getTok().isNot(AsmToken::Integer) ||
+          Parser.getTok().getIntVal() != 0)
+        return Error(getLexer().getLoc(), "BFFFO requires {0:32}");
+      Parser.Lex();
+      if (Parser.getTok().isNot(AsmToken::Colon))
+        return Error(getLexer().getLoc(), "BFFFO requires {0:32}");
+      Parser.Lex();
+      if (Parser.getTok().isNot(AsmToken::Integer) ||
+          Parser.getTok().getIntVal() != 32)
+        return Error(getLexer().getLoc(), "BFFFO requires {0:32}");
+      Operands.push_back(M68kOperand::createToken("0:32", Loc, Loc));
+      Parser.Lex();
+      if (Parser.getTok().isNot(AsmToken::RCurly))
+        return Error(getLexer().getLoc(), "BFFFO requires {0:32}");
+      Operands.push_back(M68kOperand::createToken("}", Loc, Loc));
+      Parser.Lex();
+      continue;
+    }
+
     ParseStatus MatchResult = MatchOperandParserImpl(Operands, Name);
     if (MatchResult.isSuccess())
+      continue;
+    if (Name.equals_insensitive("bfffo") &&
+        parseRegOrMoveMask(Operands).isSuccess())
       continue;
 
     // Add custom operand formats here...
