@@ -3,6 +3,7 @@
 
 #![feature(allocator_api, asm_experimental_arch, core_io_internals, f16, f128, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
+mod gammaf128_reference;
 mod powf128_reference;
 
 use amiga::prelude::Memory;
@@ -797,6 +798,26 @@ fn collections_and_sync() -> Check {
     ensure!(f128::INFINITY.erf() == 1.0 && f128::NEG_INFINITY.erf() == -1.0);
     ensure!(f128::INFINITY.erfc() == 0.0 && f128::NEG_INFINITY.erfc() == 2.0);
     ensure!(f128::NAN.erf().is_nan() && f128::NAN.erfc().is_nan());
+    for &(argument_bits, gamma_bits, lgamma_bits, expected_sign) in gammaf128_reference::CASES {
+        let argument = f128::from_bits(argument_bits);
+        let actual_gamma = std::hint::black_box(argument).gamma().to_bits();
+        let (actual_log, actual_sign) = std::hint::black_box(argument).ln_gamma();
+        if actual_gamma.abs_diff(gamma_bits) > 16
+            || actual_log.to_bits().abs_diff(lgamma_bits) > 16
+            || actual_sign != expected_sign
+        {
+            return Err(format!("f128 gamma/ln_gamma({argument_bits:032x}) = {actual_gamma:032x}/{:032x}, sign {actual_sign}; expected {gamma_bits:032x}/{lgamma_bits:032x}, sign {expected_sign}", actual_log.to_bits()));
+        }
+    }
+    ensure!(5.0f128.gamma() == 24.0);
+    ensure!(0.0f128.gamma() == f128::INFINITY);
+    ensure!((-0.0f128).gamma() == f128::NEG_INFINITY);
+    ensure!((-1.0f128).gamma().is_nan());
+    ensure!(f128::NAN.gamma().is_nan() && f128::NAN.ln_gamma().0.is_nan());
+    ensure!(f128::INFINITY.gamma() == f128::INFINITY);
+    ensure!(f128::NEG_INFINITY.gamma().is_nan());
+    ensure!(f128::NEG_INFINITY.ln_gamma().0 == f128::INFINITY);
+    ensure!((-0.0f128).ln_gamma().1 == -1 && 0.0f128.ln_gamma().1 == 1);
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

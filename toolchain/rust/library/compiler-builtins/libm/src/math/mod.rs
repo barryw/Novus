@@ -103,6 +103,9 @@ mod expf128;
 #[cfg(f128_enabled)]
 mod hyperbolicf128;
 #[cfg(f128_enabled)]
+mod lgammaf128;
+mod tgammaf128;
+#[cfg(f128_enabled)]
 mod logf128;
 #[cfg(f128_enabled)]
 mod powf128;
@@ -385,6 +388,7 @@ cfg_select_nofmt! {
         pub use self::rootsf128::hypotf128;
         pub use self::ilogb::ilogbf128;
         pub use self::ldexp::ldexpf128;
+        pub use self::lgammaf128::lgammaf128_r;
         pub use self::logf128::log10f128;
         pub use self::logf128::log1pf128;
         pub use self::logf128::log2f128;
@@ -399,6 +403,7 @@ cfg_select_nofmt! {
         pub use self::sqrt::sqrtf128;
         pub use self::tanf128::tanf128;
         pub use self::hyperbolicf128::tanhf128;
+        pub use self::tgammaf128::tgammaf128;
         pub use self::trunc::truncf128;
         // verify-sorted-end
     }

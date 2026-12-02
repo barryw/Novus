@@ -125,6 +125,7 @@ pub mod full_availability {
         fn fminimumf128(x: f128, y: f128) -> f128;
         fn fmodf128(x: f128, y: f128) -> f128;
         fn hypotf128(x: f128, y: f128) -> f128;
+        fn lgammaf128_r(x: f128, sign: &mut i32) -> f128;
         fn log10f128(x: f128) -> f128;
         fn log1pf128(x: f128) -> f128;
         fn log2f128(x: f128) -> f128;
@@ -138,6 +139,7 @@ pub mod full_availability {
         fn sqrtf128(x: f128) -> f128;
         fn tanf128(x: f128) -> f128;
         fn tanhf128(x: f128) -> f128;
+        fn tgammaf128(x: f128) -> f128;
         fn truncf128(x: f128) -> f128;
     }
 }
