@@ -451,6 +451,7 @@ impl TcpStream {
     /// stream.set_linger(Some(Duration::from_secs(0))).expect("set_linger should succeed");
     /// ```
     #[unstable(feature = "tcp_linger", issue = "88494")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: subsecond linger durations unimplemented.** `set_linger` returns `ErrorKind::Unsupported` if the socket stack cannot preserve the requested duration.")]
     pub fn set_linger(&self, linger: Option<Duration>) -> io::Result<()> {
         self.0.set_linger(linger)
     }
