@@ -21,6 +21,13 @@ Zero and nonzero results and the full eight-group suite pass FS-UAE 68020 and
 Miggy1200; focused core checks pass FS-UAE 68030/40/60 using the same Hunk.
 The Hunk is 12,712 bytes smaller than the prior qualified build, a net
 observation spanning an added runtime check, not an isolated instruction cost.
+Fresh upstream `coretests` linked against this backend, but a 45-case
+`num::u32` FS-UAE 68020 run did not complete. Ten isolated cases passed in one
+boot before the eleventh printed `ok` without returning to Shell; that case
+passed when run alone. A second run rebooting every ten cases stalled before
+the fifth case produced output, although it passed in the first boot. These
+stalls need runner/emulator diagnosis; the fresh upstream group is not
+qualified by this run.
 
 Fresh upstream `std` unit Hunk (SHA-256
 `5fa72510a1859be185a6a958e175073544ef28b5389bd9792d640daab3b7e061`)
