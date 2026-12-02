@@ -72,6 +72,12 @@ Binary128 `cbrt` starts from a scaled `f64` estimate and refines at binary128
 precision; `hypot` uses a scaled binary128 square root. Fourteen mpmath
 reference cases pass within 16 ULP on FS-UAE 68020/30/40/60, including
 subnormal and near-overflow inputs.
+Binary128 `powf` now uses a Rust port of
+[FreeBSD's binary128 power kernel](https://github.com/freebsd/freebsd-src/blob/main/lib/msun/ld128/e_powl.c).
+Eleven mpmath reference cases pass within 16 ULP on FS-UAE 68020/30/40/60, including
+large fractional exponents, bases adjacent to one, subnormal input, and
+near-overflow input. NaN, infinity, signed-zero, negative-base, and domain
+cases also pass.
 `atanh` now uses one sign-symmetric formula for `f16`, `f32`, `f64`, and
 `f128`, preserving finite results one representable value above `-1`.
 Three binary128 mpmath references, signed zero, domain, and infinity cases

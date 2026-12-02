@@ -572,6 +572,39 @@ fn collections_and_sync() -> Check {
     ensure!(f128::NEG_INFINITY.cbrt() == f128::NEG_INFINITY && f128::NAN.cbrt().is_nan());
     ensure!(f128::INFINITY.hypot(f128::NAN) == f128::INFINITY);
     ensure!(f128::NAN.hypot(f128::INFINITY) == f128::INFINITY);
+    let power_100 = f128::from_bits(((0x3fff + 100) as u128) << 112);
+    for (base, exponent, expected_bits) in [
+        (one + wide, 3.25, 0x4000de162ab790f2a87f2046868dfddfu128),
+        (one - f128::from_bits(((0x3fff - 10) as u128) << 112), 10000.0,
+            0x3ff0df23548c687fc3fcda58ddf965a4u128),
+        (power_1000, wide, 0x41f30000000000000000000000000000u128),
+        (f128::from_bits(((0x3fff - 1000) as u128) << 112), -wide,
+            0x41f30000000000000000000000000000u128),
+        (one_plus_2_to_minus_100, power_100, 0x40005bf0a8b1457695355fb8ac40439bu128),
+        (f128::from_bits(one.to_bits() - (1u128 << 13)), power_100,
+            0x3ffd78b56362cef37c6aeb7b1e0a358eu128),
+        (min_subnormal, wide, 0x1fc80000000000000000000000000000u128),
+        (power_16383, -wide, 0x1fff6a09e667f3bcc908b2fb1366ea95u128),
+        (one + wide * wide, -2.75, 0x3ffe152efbfc1dcc7cfe75a2da824491u128),
+        (3.0, wide, 0x3fffbb67ae8584caa73b25742d7078b8u128),
+        (2.0, 11.5, 0x400a6a09e667f3bcc908b2fb1366ea95u128),
+    ] {
+        let actual = std::hint::black_box(base).powf(std::hint::black_box(exponent));
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 16 {
+            return Err(format!("f128 powf({:032x}, {:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                base.to_bits(), exponent.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    ensure!(one.powf(f128::NAN) == one && f128::NAN.powf(0.0) == one);
+    ensure!((-one).powf(f128::INFINITY) == one);
+    ensure!((-3.0f128).powf(3.0) == -27.0 && (-3.0f128).powf(4.0) == 81.0);
+    ensure!((-3.0f128).powf(wide).is_nan());
+    ensure!((-0.0f128).powf(3.0).to_bits() == (-0.0f128).to_bits());
+    ensure!((-0.0f128).powf(-3.0) == f128::NEG_INFINITY);
+    ensure!(f128::NEG_INFINITY.powf(3.0) == f128::NEG_INFINITY);
+    ensure!(f128::NEG_INFINITY.powf(2.0) == f128::INFINITY);
+    ensure!(f128::INFINITY.powf(-wide) == 0.0 && power_16383.powf(2.0) == f128::INFINITY);
 
     let shared = Arc::new(Mutex::new(40));
     let other = Arc::clone(&shared);

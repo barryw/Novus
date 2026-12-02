@@ -123,6 +123,7 @@ pub mod full_availability {
         fn log1pf128(x: f128) -> f128;
         fn log2f128(x: f128) -> f128;
         fn logf128(x: f128) -> f128;
+        fn powf128(x: f128, y: f128) -> f128;
         fn rintf128(x: f128) -> f128;
         fn roundevenf128(x: f128) -> f128;
         fn roundf128(x: f128) -> f128;

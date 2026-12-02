@@ -99,6 +99,8 @@ mod hyperbolicf128;
 #[cfg(f128_enabled)]
 mod logf128;
 #[cfg(f128_enabled)]
+mod powf128;
+#[cfg(f128_enabled)]
 mod rem_pio2f128;
 #[cfg(f128_enabled)]
 mod rootsf128;
@@ -375,6 +377,7 @@ cfg_select_nofmt! {
         pub use self::logf128::log1pf128;
         pub use self::logf128::log2f128;
         pub use self::logf128::logf128;
+        pub use self::powf128::powf128;
         pub use self::rint::rintf128;
         pub use self::round::roundf128;
         pub use self::roundeven::roundevenf128;

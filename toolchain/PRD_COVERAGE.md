@@ -80,6 +80,9 @@ cases within 16 ULP plus special-value checks on CPU-selected FS-UAE
 68020/30/40/60. Apollo 68080 links; native run remains open.
 Binary128 `cbrt` and `hypot` pass 14 mpmath reference cases within 16 ULP
 plus special-value checks on CPU-selected FS-UAE 68020/30/40/60.
+Binary128 `powf` uses a Rust port of FreeBSD's binary128 kernel. Eleven
+mpmath reference values within 16 ULP and special cases pass FS-UAE
+68020/30/40/60.
 Rust `atanh` now handles inputs adjacent to `-1` consistently in `f16`,
 `f32`, `f64`, and `f128`. Three binary128 reference values and special cases
 pass FS-UAE 68020/30/40/60.
