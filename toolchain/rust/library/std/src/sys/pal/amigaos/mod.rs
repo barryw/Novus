@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn __amiga_register_exit_handlers(
         quiesce: unsafe extern "C" fn(),
         cleanup: unsafe extern "C" fn(),
+        abort_worker: unsafe extern "C" fn(),
     ) -> i32;
 }
 
@@ -87,7 +88,11 @@ pub(crate) fn register_exit_handler() {
     unsafe {
         sys::forbid();
         let failed = !EXIT_HANDLER_REGISTERED.load(Ordering::Relaxed)
-            && __amiga_register_exit_handlers(quiesce_threads, release_process_resources) == 0;
+            && __amiga_register_exit_handlers(
+                quiesce_threads,
+                release_process_resources,
+                crate::sys::thread::abort_owned_worker,
+            ) == 0;
         if !failed {
             EXIT_HANDLER_REGISTERED.store(true, Ordering::Relaxed);
         }

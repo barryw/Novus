@@ -88,7 +88,7 @@ unsafe extern "C" {
     fn __amiga_exit(code: i32) -> !;
     fn __amiga_thread_entry();
     fn __amiga_thread_leave(stack_pointer: u32) -> !;
-    static mut __amiga_abort_hook: Option<unsafe extern "C" fn()>;
+    fn abort() -> !;
 }
 
 // MAIN is written once during startup. LIVE is protected by Forbid.
@@ -211,7 +211,6 @@ pub(crate) unsafe fn init_main() {
         if (*main).task != 0 {
             return;
         }
-        __amiga_abort_hook = Some(abort_hook);
         crate::sys::pal::register_exit_handler();
         let task = sys::find_task(0);
         (*main).task = task;
@@ -318,12 +317,62 @@ pub(crate) fn exit_program(code: i32) -> ! {
 /// Called after a crash report. Returning lets the main thread run the normal exit.
 pub(crate) fn after_crash() {
     if is_worker() {
-        exit_program(RETURN_FAIL);
+        // SAFETY: startup dispatches abort to the std copy owning this worker.
+        unsafe { abort() }
     }
 }
 
-unsafe extern "C" fn abort_hook() {
-    after_crash();
+pub(crate) unsafe extern "C" fn abort_owned_worker() {
+    // SAFETY: Forbid keeps every instance's worker list stable during lookup.
+    unsafe {
+        sys::forbid();
+        let current = sys::find_task(0);
+        let mut control = LIVE;
+        let mut owned = false;
+        while !control.is_null() {
+            if (*control).task == current {
+                owned = true;
+                break;
+            }
+            control = (*control).next;
+        }
+        sys::permit();
+        if owned {
+            exit_program(RETURN_FAIL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn abort_worker_uses_owning_runtime() {
+        const TEST: &str = "sys::thread::amigaos::tests::abort_worker_uses_owning_runtime";
+        const CHILD: &str = "NOVUS_ABORT_WORKER_TEST";
+        if crate::realstd::env::var_os(CHILD).is_none() {
+            let status = crate::realstd::process::Command::new(
+                crate::realstd::env::current_exe().unwrap(),
+            )
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+            assert_eq!(status.code(), Some(super::RETURN_FAIL));
+            return;
+        }
+
+        let barrier = crate::realstd::sync::Arc::new(crate::realstd::sync::Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let worker = crate::realstd::thread::spawn(move || {
+            worker_barrier.wait();
+            crate::realstd::process::abort();
+        });
+        // Register second linked std after first copy owns worker.
+        crate::sys::pal::register_exit_handler();
+        barrier.wait();
+        worker.join().unwrap();
+        panic!("worker abort returned");
+    }
 }
 
 unsafe fn leave_worker() -> ! {
@@ -456,6 +505,7 @@ impl Thread {
             }
             release(this.control);
         }
+        check_exit();
     }
 }
 

@@ -133,8 +133,8 @@ cfg_select! {
             yield_now,
         };
         pub(crate) use amigaos::{
-            MAX_TLS_KEYS, WaitSignal, after_crash, check_exit, current_keys, current_name,
-            exit_pending, exit_program, init_main, is_worker, main_task, shutdown_main,
+            MAX_TLS_KEYS, WaitSignal, abort_owned_worker, after_crash, check_exit, current_keys,
+            current_name, exit_pending, exit_program, init_main, is_worker, main_task, shutdown_main,
             stop_other_threads,
         };
     }

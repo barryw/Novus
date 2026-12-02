@@ -18,6 +18,11 @@ does **not** establish optimal code or instruction legality for every program.
 A current M68020-built `coretests` Hunk passed all 2,725 runnable upstream
 core tests on FS-UAE 68030 (5 ignored, 247 panic-abort cases filtered). This
 tests emulator compatibility, not M68030-specific instruction selection.
+On true FS-UAE 68020 with an uncapped clock, the same Hunk advanced into
+`slice::brute_force_rotate_test_0` before a 4,800-second suite limit. No test
+failure was reported; the remaining cases are being run separately. A current
+upstream `std` unit Hunk passed 355 selected tests with 12 ignored on FS-UAE
+68020. Neither result establishes CPU-specific optimization.
 An expanded `stdcheck` with `f16` math and `f128` arithmetic, square root, and
 rounding also passed full FS-UAE runs after separate M68020, M68030, M68040,
 and M68060 selections. Earlier M68080-selected code passed FS-UAE 68060

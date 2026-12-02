@@ -288,13 +288,13 @@ finish:
 .quiesce_handlers:
     move.l  (%a5),%a0
     jsr     (%a0)
-    adda.l  #8,%a5
+    adda.l  #12,%a5
     sub.l   #1,%d6
     bne     .quiesce_handlers
     ; Reverse order restores nested tc_UserData ownership on the main task.
     move.l  exit_handler_count,%d6
 .cleanup_handlers:
-    suba.l  #8,%a5
+    suba.l  #12,%a5
     move.l  4(%a5),%a0
     jsr     (%a0)
     sub.l   #1,%d6
@@ -345,6 +345,16 @@ __amiga_exit:
 
 ; Referenced by compiler_builtins. std's hook ends the thread if this is not the main task.
 abort:
+    move.l  exit_handler_count,%d6
+    beq     .legacy_abort
+    lea     exit_handlers,%a5
+.abort_handlers:
+    move.l  8(%a5),%a0
+    jsr     (%a0)
+    adda.l  #12,%a5
+    sub.l   #1,%d6
+    bne     .abort_handlers
+.legacy_abort:
     move.l  __amiga_abort_hook,%d0
     beq   .main_task
     move.l  %d0,%a0
@@ -382,8 +392,8 @@ __amiga_thread_leave:
     move.l  4(%sp),%sp
     bra   thread_return
 
-; extern "C" fn __amiga_register_exit_handlers(quiesce, cleanup) -> bool
-; Caller holds Exec Forbid while appending this pair.
+; extern "C" fn __amiga_register_exit_handlers(quiesce, cleanup, abort_worker) -> bool
+; Caller holds Exec Forbid while appending this triplet.
 __amiga_register_exit_handlers:
     movem.l %d2/%a2,-(%sp)
     move.l  exit_handler_count,%d2
@@ -391,10 +401,13 @@ __amiga_register_exit_handlers:
     bcc     .exit_handler_full
     lea     exit_handlers,%a2
     move.l  %d2,%d0
-    lsl.l   #3,%d0
+    lsl.l   #1,%d0
+    add.l   %d2,%d0
+    lsl.l   #2,%d0
     adda.l  %d0,%a2
     move.l  12(%sp),(%a2)
     move.l  16(%sp),4(%a2)
+    move.l  20(%sp),8(%a2)
     add.l   #1,%d2
     move.l  %d2,exit_handler_count
     moveq   #1,%d0
@@ -566,7 +579,7 @@ __amiga_at_exit:
 exit_handler_count:
     .space 4*    1
 exit_handlers:
-    .space 8*MAX_EXIT_HANDLERS
+    .space 12*MAX_EXIT_HANDLERS
 stack_swap:
     .space 4*    3
 __amiga_stack_base:

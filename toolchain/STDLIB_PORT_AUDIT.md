@@ -8,8 +8,8 @@ Detailed native results and known limits live in
 [`PRD_COVERAGE.md`](PRD_COVERAGE.md).
 
 Current upstream `std` unit Hunk (SHA-256
-`36e241153869c7edabbac0ab410e9a1c8c1125aac9aad0d83366009c20938fba`)
-completed on FS-UAE 68020: 354 passed, 12 ignored, and 11 `should_panic`
+`8c652704e52c98862ad9edd89bafa44e571ff4016e7f0d6b13afdab71b711537`)
+completed on FS-UAE 68020: 355 passed, 12 ignored, and 11 `should_panic`
 cases filtered for panic-abort. Each test ran in a fresh Amiga process; the
 disposable boot included AmigaOS `Echo`, `CD`, `Mount`, and Queue-Handler.
 FS-UAE's uncapped clock shortened the run without changing 68020 instruction
@@ -18,7 +18,7 @@ selection. This does not certify ignored cases or real hardware.
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68030 and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full 68020 `coretests`, broader async behavior, and architecture-specific intrinsics are not qualified. |
-| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloctests` passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
+| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020: 289 passed, 21 ignored, 28 filtered. Separate integration Hunk passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. Full 68020 integration run remains open. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. | Remaining methods and edge cases, especially `alloc` collection modules; panic-dependent ignored tests. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Upstream `std::path` passed 31 tests on FS-UAE 68020/40; one panic case was filtered. Upstream `std::env` passed 6 on 68020 and a 68040-selected build; `env_modify` passed 7 with one platform ignore on 68020. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
@@ -28,7 +28,7 @@ selection. This does not certify ignored cases or real hardware.
 | `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. An explicit `Command::env("PATH", ...)` or inherited `std::env::PATH` now searches semicolon-delimited directories after resident/current-directory lookup; upstream process spawning passed FS-UAE 68020/40 with a missing first path entry. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
 | `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. | Positive GMT offsets, older locale/timer versions, and `Instant::now` overhead remain. |
-| `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
+| `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. A linked-two-`std` worker-abort regression exits with code 20 and returns to Shell on FS-UAE 68020; `Thread::join` observes pending exit before reading the missing worker result. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. The changed abort path still needs a Miggy1200 run. |
 | `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `hypot`, `powf`, `erf`, `erfc`, `gamma`, and `ln_gamma` pass reference and special-value checks on CPU-selected FS-UAE 68020/30/40/60. | Other values/functions, new math changes on Miggy1200, real hardware beyond 68020, and hardware FPU modes remain. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
@@ -310,9 +310,10 @@ reported failures. The Grisu group then passed all 8 tests in its own bounded
 the same 68020-built Hunk passed all 186 on the faster FS-UAE 68030 profile
 in 223.54 seconds. The 18-case `unicode` group exceeded its 900-second limit
 during `to_casefold` after nine cases passed; the same Hunk passed all 18 on
-FS-UAE 68030 in 56.73 seconds. FS-UAE runs 68020 at real CPU speed and 68030+
-at maximum speed, so these timeouts do not establish test failures or CPU
-specific code-generation gains. The same current 68020-built Hunk passed a
+FS-UAE 68030 in 56.73 seconds. Those earlier FS-UAE runs used real speed for
+68020 and maximum speed for 68030+; subsequent 68020 runs explicitly use the
+uncapped clock. These timeouts do not establish test failures or CPU-specific
+code-generation gains. The same current 68020-built Hunk passed a
 complete FS-UAE 68030 run: 2,725 passed, 0 failed, 5 ignored, 247
 panic-abort cases filtered, in 469.00 seconds. A complete true 68020 run
 remains open.

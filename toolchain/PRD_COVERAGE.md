@@ -56,8 +56,8 @@ panic-abort. M68k backend fixes addressed Unicode range comparison and narrow
 checked-multiplication overflow found during this run. Panic tests remain open.
 
 Upstream `std` internal unit Hunk (SHA-256
-`36e241153869c7edabbac0ab410e9a1c8c1125aac9aad0d83366009c20938fba`)
-completed all 366 selected cases on FS-UAE 68020: 354 passed and 12 ignored;
+`8c652704e52c98862ad9edd89bafa44e571ff4016e7f0d6b13afdab71b711537`)
+completed all 367 selected cases on FS-UAE 68020: 355 passed and 12 ignored;
 11 `should_panic` cases were excluded under panic-abort. Each case ran in a
 fresh Amiga process with AmigaOS `Echo`, `CD`, `Mount`, and Queue-Handler
 staged. The previous run printed `ok` but could leave Shell waiting after a
@@ -66,6 +66,16 @@ callback and one cleanup callback. Startup now dispatches each worker through
 its owning `std` copy, stops all copies' threads before cleanup, and releases
 their main-task state in reverse registration order. Full run returned to
 Shell; focused `clone_while_reading` and packaged `stdcheck` also passed.
+An isolated 68020 regression then exposed the same single-hook flaw in worker
+`abort`: a worker from one linked `std` copy could enter another copy's thread
+cleanup. Startup now asks each registered copy whether it owns the current
+worker, and only that copy ends the worker. Amiga `Thread::join` also checks a
+pending process exit after the worker finishes, before reading its missing join
+value. The regression spawns a worker from the first copy, registers the second
+copy, aborts from that worker, and verifies the child exits with code 20; it
+passes on FS-UAE 68020 and returns to Shell. A fresh packaged `stdcheck` also
+passes its default suite on FS-UAE 68020. Crash and abort paths on Miggy1200
+remain unqualified with this change.
 
 M68k LLVM now maps binary128 intrinsics to `sqrtf128`, `rintf128`, and related
 runtime symbols instead of long-double `*l` names. The expanded `stdcheck`
@@ -117,8 +127,9 @@ codegen probe shows `f64` add/multiply still use software libcalls even on
 M68040/M68060/M68080. M68k FPU lowering remains open.
 The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
 2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
-True 68020 stress runs remain incomplete because the emulator runs 68020 at
-real speed while its 68030+ profiles run at maximum speed.
+True 68020 stress runs remain incomplete. The default emulator profile runs
+68020 at real speed; later runs explicitly use the uncapped clock while
+retaining the 68020 instruction set.
 
 Upstream `alloctests` release Hunk lists 1,503 tests and benchmarks. Amiga
 sort cases retain their test patterns with target-sized lengths. With 64 MiB
@@ -128,6 +139,10 @@ exposed Hunk loader alignment loss. The linker now copies and relocates only
 images that require stronger static alignment into aligned Exec memory.
 The alignment case passes FS-UAE 68020/30/40/60; upstream `std` tests and
 Miggy1200 reruns remain open.
+The separate upstream `alloc` unit Hunk (SHA-256
+`f0b2c310e7205347bedcaa937913107d3356b3300a7567f00ae7648ecb4cc07d`)
+passed FS-UAE 68020: 289 passed, 21 ignored, 28 filtered. The 1,503-case
+integration Hunk is a separate build and needs its own 68020 result.
 
 Upstream `std` integration tests now use a standalone manifest at
 [`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). FS-UAE 68040
