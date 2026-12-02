@@ -1,7 +1,7 @@
 //! Exercises the AmigaOS `std` port on a real Kickstart.
 //! Expects the arguments: `one "two words"`.
 
-#![feature(allocator_api, asm_experimental_arch, core_io_internals, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+#![feature(allocator_ext, asm_experimental_arch, core_io_internals, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
 mod gammaf128_reference;
 mod powf128_reference;

@@ -6,7 +6,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
-#![cfg_attr(feature = "std", feature(allocator_api, amigaos_ext))]
+#![cfg_attr(feature = "std", feature(amigaos_ext))]
 
 extern crate alloc;
 

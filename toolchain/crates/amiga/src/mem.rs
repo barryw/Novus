@@ -1,7 +1,7 @@
 //! Rust-native AmigaOS memory selection.
 //!
 //! ```rust,no_run
-//! #![feature(allocator_api)]
+//! #![feature(allocator_ext)]
 //! use amiga::mem::Memory;
 //! let mut plane = Vec::with_capacity_in(1024, Memory::CHIP);
 //! plane.push(0u8);
