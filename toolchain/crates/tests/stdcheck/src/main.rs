@@ -1514,6 +1514,15 @@ extern "C" fn novus_np_exit_probe_done(code: i32, data: *const AtomicI32) -> i32
 }
 
 extern "C" fn np_exit_probe_child() -> i32 {
+    // NP_Entry runs on a DOS process without Rust startup or TLS ownership.
+    let mut previous = Instant::now();
+    for _ in 0..16 {
+        let current = Instant::now();
+        if current < previous {
+            return 8;
+        }
+        previous = current;
+    }
     9
 }
 

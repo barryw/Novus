@@ -1783,6 +1783,7 @@ impl Dir {
     /// }
     /// ```
     #[unstable(feature = "dirfd", issue = "120426")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: atomic replacement unimplemented.** Renaming to an existing file returns `ErrorKind::Unsupported`; renaming to an absent destination works.")]
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(
         &self,
         from: P,
