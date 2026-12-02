@@ -7,7 +7,22 @@ what the current target builds and tests; it is not full API certification.
 Detailed native results and known limits live in
 [`PRD_COVERAGE.md`](PRD_COVERAGE.md).
 
-Current upstream `std` unit Hunk (SHA-256
+After the LLVM `ADDQ`/`SUBQ` fix, packaged Rust rebuilt `stdcheck` as a
+947,724-byte Amiga Hunk (SHA-256
+`6b4b5943f9bb82653336e8faf29eae9853c2bcbf19873f42acbb84288d47bd0d`).
+Its default eight-group suite passed on FS-UAE 68020. Fresh `threadcheck`
+(SHA-256 `0648fbcc6af9b750e54a1faa121323decb65af39cd4feab06afc89487de85860`)
+passed all 13 checks there. Both passed on Miggy1200 and returned to Shell
+without Guru; see [hardware evidence](../hardware-evidence/2026-12-02/README.md).
+Fresh upstream `std` unit Hunk (SHA-256
+`5fa72510a1859be185a6a958e175073544ef28b5389bd9792d640daab3b7e061`)
+completed all 367 listed cases on FS-UAE 68020: 355 passed, 12 ignored. One
+long boot stalled after case 344 with a black emulator screen, before the
+next test created output. That test passed alone, and all remaining 23 cases
+completed when rebooting after every ten tests. The long-boot stall remains
+unexplained and needs runner/emulator diagnosis.
+
+Prior upstream `std` unit Hunk (SHA-256
 `8c652704e52c98862ad9edd89bafa44e571ff4016e7f0d6b13afdab71b711537`)
 completed on FS-UAE 68020: 355 passed, 12 ignored, and 11 `should_panic`
 cases filtered for panic-abort. Each test ran in a fresh Amiga process; the

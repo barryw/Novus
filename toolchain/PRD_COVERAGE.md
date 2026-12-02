@@ -10,6 +10,7 @@ Source requirements: [`docs/novus-prd.md`](../docs/novus-prd.md). This is a work
 - Local NDK 3.2R4 is available for development. `amiga-sys` currently generates bindings at each build. LLVM build paths provide ELF implementations of `DoMethodA`, `CoerceMethodA`, and `DoSuperMethodA`; other used NDK helper functions still need ELF implementations. NDK-derived redistribution rights remain a release gate.
 - Nine starter types now scaffold and build with LLVM on Mac and Linux. QOI remains an example under the datatype path; complete format decoding still needs validation. The PRD also calls for filesystem, ARexx, and resident templates. Project build scripts now dispatch to LLVM builders. Per-type status: [`PROJECT_TYPES.md`](PROJECT_TYPES.md).
 - CPU acceptance is separate from CPU optimization. Mac and Linux accept 68020/30/40/60/80 for C/assembly and Rust smoke links; all use one generic schedule, and Apollo 68080 lacks AMMX lowering. See [`CPU_PROFILES.md`](CPU_PROFILES.md).
+- M68k `ADDQ`/`SUBQ` instruction selection now saves 22,120 bytes in a freshly built `stdcheck` Hunk; all 175 M68k LLVM tests pass. Fresh `stdcheck` and `threadcheck` Hunks pass FS-UAE 68020 and Miggy1200. Fresh upstream `std` unit Hunk completed 355 tests with 12 ignored across two emulator runs. CPU-specific scheduling remains open.
 - `toolchain/smoke`, crate tests, and hardware evidence are current verification paths. A unified release gate remains to be built.
 
 ### SDK audit findings

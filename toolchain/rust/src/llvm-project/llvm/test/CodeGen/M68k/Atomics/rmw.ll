@@ -23,7 +23,7 @@ define i8 @atomicrmw_add_i8(i8 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_add_i8:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.b (15,%sp), %d1
@@ -46,7 +46,7 @@ define i8 @atomicrmw_add_i8(i8 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB0_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw add ptr %ptr, i8 %val monotonic
   ret i8 %old
@@ -70,7 +70,7 @@ define i16 @atomicrmw_sub_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_sub_i16:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.w (14,%sp), %d1
@@ -93,7 +93,7 @@ define i16 @atomicrmw_sub_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB1_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw sub ptr %ptr, i16 %val acquire
   ret i16 %old
@@ -116,7 +116,7 @@ define i32 @atomicrmw_and_i32(i32 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_and_i32:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (12,%sp), %d1
@@ -139,7 +139,7 @@ define i32 @atomicrmw_and_i32(i32 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB2_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw and ptr %ptr, i32 %val seq_cst
   ret i32 %old
@@ -199,7 +199,7 @@ define i8 @atomicrmw_or_i8(i8 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_or_i8:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.b (15,%sp), %d1
@@ -222,7 +222,7 @@ define i8 @atomicrmw_or_i8(i8 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB4_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw or ptr %ptr, i8 %val monotonic
   ret i8 %old
@@ -250,7 +250,7 @@ define i16 @atmoicrmw_nand_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atmoicrmw_nand_i16:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.w (14,%sp), %d0
@@ -274,7 +274,7 @@ define i16 @atmoicrmw_nand_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB5_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw nand ptr %ptr, i16 %val seq_cst
   ret i16 %val
@@ -297,7 +297,7 @@ define i32 @atomicrmw_min_i32(i32 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_min_i32:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (12,%sp), %d1
@@ -331,7 +331,7 @@ define i32 @atomicrmw_min_i32(i32 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    bra .LBB6_3
 ; ATOMIC-NEXT:  .LBB6_4: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw min ptr %ptr, i32 %val acquire
   ret i32 %old
@@ -512,7 +512,7 @@ define i8 @atomicrmw_i8_umin(i8 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_i8_umin:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.b (15,%sp), %d1
@@ -546,7 +546,7 @@ define i8 @atomicrmw_i8_umin(i8 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    bra .LBB8_3
 ; ATOMIC-NEXT:  .LBB8_4: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw umin ptr %ptr, i8 %val release
   ret i8 %old
@@ -570,7 +570,7 @@ define i16 @atomicrmw_umax_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_umax_i16:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0:
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.w (14,%sp), %d1
@@ -604,7 +604,7 @@ define i16 @atomicrmw_umax_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    bra .LBB9_3
 ; ATOMIC-NEXT:  .LBB9_4: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
   %old = atomicrmw umax ptr %ptr, i16 %val seq_cst
   ret i16 %old
@@ -628,7 +628,7 @@ define i16 @atomicrmw_xchg_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_xchg_i16:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0: ; %entry
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.w (14,%sp), %d1
@@ -649,7 +649,7 @@ define i16 @atomicrmw_xchg_i16(i16 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB10_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
 entry:
   %old = atomicrmw xchg ptr %ptr, i16 %val monotonic
@@ -673,7 +673,7 @@ define i32 @atomicrmw_xchg_i32(i32 %val, ptr %ptr) {
 ; ATOMIC-LABEL: atomicrmw_xchg_i32:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0: ; %entry
-; ATOMIC-NEXT:    suba.l #8, %sp
+; ATOMIC-NEXT:    subq.l #8, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -12
 ; ATOMIC-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (12,%sp), %d1
@@ -694,7 +694,7 @@ define i32 @atomicrmw_xchg_i32(i32 %val, ptr %ptr) {
 ; ATOMIC-NEXT:    beq .LBB11_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #8, %sp
+; ATOMIC-NEXT:    addq.l #8, %sp
 ; ATOMIC-NEXT:    rts
 entry:
   %old = atomicrmw xchg ptr %ptr, i32 %val monotonic
@@ -709,7 +709,7 @@ define i8 @atomicrmw_sub_i8_arid(ptr align 2 %self) {
 ; NO-ATOMIC-NEXT:    .cfi_def_cfa_offset -16
 ; NO-ATOMIC-NEXT:    move.l (16,%sp), %a0
 ; NO-ATOMIC-NEXT:    move.l (%a0), %d0
-; NO-ATOMIC-NEXT:    add.l #4, %d0
+; NO-ATOMIC-NEXT:    addq.l #4, %d0
 ; NO-ATOMIC-NEXT:    move.l %d0, (%sp)
 ; NO-ATOMIC-NEXT:    move.l #1, (4,%sp)
 ; NO-ATOMIC-NEXT:    jsr __sync_fetch_and_sub_1
@@ -719,7 +719,7 @@ define i8 @atomicrmw_sub_i8_arid(ptr align 2 %self) {
 ; ATOMIC-LABEL: atomicrmw_sub_i8_arid:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0: ; %start
-; ATOMIC-NEXT:    suba.l #4, %sp
+; ATOMIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -8
 ; ATOMIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (8,%sp), %a0
@@ -729,7 +729,7 @@ define i8 @atomicrmw_sub_i8_arid(ptr align 2 %self) {
 ; ATOMIC-NEXT:  .LBB12_1: ; %atomicrmw.start
 ; ATOMIC-NEXT:    ; =>This Inner Loop Header: Depth=1
 ; ATOMIC-NEXT:    move.b %d1, %d2
-; ATOMIC-NEXT:    add.b #-1, %d2
+; ATOMIC-NEXT:    subq.b #1, %d2
 ; ATOMIC-NEXT:    cas.b %d0, %d2, (4,%a0)
 ; ATOMIC-NEXT:    move.b %d0, %d2
 ; ATOMIC-NEXT:    sub.b %d1, %d2
@@ -742,7 +742,7 @@ define i8 @atomicrmw_sub_i8_arid(ptr align 2 %self) {
 ; ATOMIC-NEXT:    beq .LBB12_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #4, %sp
+; ATOMIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-NEXT:    rts
 start:
   %self1 = load ptr, ptr %self, align 2
@@ -759,7 +759,7 @@ define i16 @atomicrmw_sub_i16_arid(ptr align 2 %self) {
 ; NO-ATOMIC-NEXT:    .cfi_def_cfa_offset -16
 ; NO-ATOMIC-NEXT:    move.l (16,%sp), %a0
 ; NO-ATOMIC-NEXT:    move.l (%a0), %d0
-; NO-ATOMIC-NEXT:    add.l #4, %d0
+; NO-ATOMIC-NEXT:    addq.l #4, %d0
 ; NO-ATOMIC-NEXT:    move.l %d0, (%sp)
 ; NO-ATOMIC-NEXT:    move.l #1, (4,%sp)
 ; NO-ATOMIC-NEXT:    jsr __sync_fetch_and_sub_2
@@ -769,7 +769,7 @@ define i16 @atomicrmw_sub_i16_arid(ptr align 2 %self) {
 ; ATOMIC-LABEL: atomicrmw_sub_i16_arid:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0: ; %start
-; ATOMIC-NEXT:    suba.l #4, %sp
+; ATOMIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -8
 ; ATOMIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (8,%sp), %a0
@@ -779,7 +779,7 @@ define i16 @atomicrmw_sub_i16_arid(ptr align 2 %self) {
 ; ATOMIC-NEXT:  .LBB13_1: ; %atomicrmw.start
 ; ATOMIC-NEXT:    ; =>This Inner Loop Header: Depth=1
 ; ATOMIC-NEXT:    move.w %d1, %d2
-; ATOMIC-NEXT:    add.w #-1, %d2
+; ATOMIC-NEXT:    subq.w #1, %d2
 ; ATOMIC-NEXT:    cas.w %d0, %d2, (4,%a0)
 ; ATOMIC-NEXT:    move.w %d0, %d2
 ; ATOMIC-NEXT:    sub.w %d1, %d2
@@ -792,7 +792,7 @@ define i16 @atomicrmw_sub_i16_arid(ptr align 2 %self) {
 ; ATOMIC-NEXT:    beq .LBB13_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #4, %sp
+; ATOMIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-NEXT:    rts
 start:
   %self1 = load ptr, ptr %self, align 2
@@ -809,7 +809,7 @@ define i32 @atomicrmw_sub_i32_arid(ptr align 2 %self) {
 ; NO-ATOMIC-NEXT:    .cfi_def_cfa_offset -16
 ; NO-ATOMIC-NEXT:    move.l (16,%sp), %a0
 ; NO-ATOMIC-NEXT:    move.l (%a0), %d0
-; NO-ATOMIC-NEXT:    add.l #4, %d0
+; NO-ATOMIC-NEXT:    addq.l #4, %d0
 ; NO-ATOMIC-NEXT:    move.l %d0, (%sp)
 ; NO-ATOMIC-NEXT:    move.l #1, (4,%sp)
 ; NO-ATOMIC-NEXT:    jsr __sync_fetch_and_sub_4
@@ -819,7 +819,7 @@ define i32 @atomicrmw_sub_i32_arid(ptr align 2 %self) {
 ; ATOMIC-LABEL: atomicrmw_sub_i32_arid:
 ; ATOMIC:         .cfi_startproc
 ; ATOMIC-NEXT:  ; %bb.0: ; %start
-; ATOMIC-NEXT:    suba.l #4, %sp
+; ATOMIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-NEXT:    .cfi_def_cfa_offset -8
 ; ATOMIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (8,%sp), %a0
@@ -829,7 +829,7 @@ define i32 @atomicrmw_sub_i32_arid(ptr align 2 %self) {
 ; ATOMIC-NEXT:  .LBB14_1: ; %atomicrmw.start
 ; ATOMIC-NEXT:    ; =>This Inner Loop Header: Depth=1
 ; ATOMIC-NEXT:    move.l %d1, %d2
-; ATOMIC-NEXT:    add.l #-1, %d2
+; ATOMIC-NEXT:    subq.l #1, %d2
 ; ATOMIC-NEXT:    cas.l %d0, %d2, (4,%a0)
 ; ATOMIC-NEXT:    move.l %d0, %d2
 ; ATOMIC-NEXT:    sub.l %d1, %d2
@@ -842,7 +842,7 @@ define i32 @atomicrmw_sub_i32_arid(ptr align 2 %self) {
 ; ATOMIC-NEXT:    beq .LBB14_1
 ; ATOMIC-NEXT:  ; %bb.2: ; %atomicrmw.end
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #4, %sp
+; ATOMIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-NEXT:    rts
 start:
   %self1 = load ptr, ptr %self, align 2

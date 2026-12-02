@@ -430,6 +430,26 @@ def MxImm : AsmOperandClass {
   let ParserMethod = "parseImm";
 }
 
+def MxQuickImm : AsmOperandClass {
+  let Name = "MxQuickImm";
+  let PredicateMethod = "isQuickImm";
+  let RenderMethod = "addImmOperands";
+  let ParserMethod = "parseImm";
+}
+
+class MxQuickOperand<ValueType vt> : Operand<vt> {
+  let OperandType = "OPERAND_IMMEDIATE";
+  let PrintMethod = "printImmediate";
+  let ParserMatchClass = MxQuickImm;
+  let MCOperandPredicate = [{
+    int64_t Imm;
+    return MCOp.evaluateAsConstantImm(Imm) && Imm >= 1 && Imm <= 8;
+  }];
+}
+def Mxquickimm8 : MxQuickOperand<i8>;
+def Mxquickimm16 : MxQuickOperand<i16>;
+def Mxquickimm32 : MxQuickOperand<i32>;
+
 class MxOp<ValueType vt, MxSize size, string letter>
     : Operand<vt>,
       MxOperand<vt, size, letter, ?> {
@@ -576,6 +596,9 @@ def MximmSExt32    : PatLeaf<(imm), [{ return isInt<32>(N->getSExtValue()); }]>;
 def Mximm8_1to8   : ImmLeaf<i8,  [{ return Imm >= 1 && Imm <= 8; }]>;
 def Mximm16_1to8  : ImmLeaf<i16, [{ return Imm >= 1 && Imm <= 8; }]>;
 def Mximm32_1to8  : ImmLeaf<i32, [{ return Imm >= 1 && Imm <= 8; }]>;
+def Mximm8_neg1to8  : ImmLeaf<i8,  [{ return Imm >= -8 && Imm <= -1; }]>;
+def Mximm16_neg1to8 : ImmLeaf<i16, [{ return Imm >= -8 && Imm <= -1; }]>;
+def Mximm32_neg1to8 : ImmLeaf<i32, [{ return Imm >= -8 && Imm <= -1; }]>;
 
 // Helper fragments for loads.
 // It's always safe to treat a anyext i16 load as a i32 load if the i16 is

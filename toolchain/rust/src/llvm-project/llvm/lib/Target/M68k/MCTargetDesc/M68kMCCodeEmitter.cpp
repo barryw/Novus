@@ -72,6 +72,10 @@ class M68kMCCodeEmitter : public MCCodeEmitter {
                    APInt &Value, SmallVectorImpl<MCFixup> &Fixups,
                    const MCSubtargetInfo &STI) const;
 
+  void encodeQuickImm(const MCInst &MI, unsigned OpIdx, unsigned InsertPos,
+                      APInt &Value, SmallVectorImpl<MCFixup> &Fixups,
+                      const MCSubtargetInfo &STI) const;
+
   void encodeIndexSuppress(const MCInst &MI, unsigned OpIdx, unsigned InsertPos,
                            APInt &Value, SmallVectorImpl<MCFixup> &Fixups,
                            const MCSubtargetInfo &STI) const;
@@ -227,6 +231,15 @@ void M68kMCCodeEmitter::encodeScale(const MCInst &MI, unsigned OpIdx,
   assert(ScaleImm >= 1 && ScaleImm <= 8 && isPowerOf2_64(ScaleImm));
   Value.clearAllBits();
   Value |= Log2_64(ScaleImm);
+}
+
+void M68kMCCodeEmitter::encodeQuickImm(const MCInst &MI, unsigned OpIdx,
+                                       unsigned InsertPos, APInt &Value,
+                                       SmallVectorImpl<MCFixup> &Fixups,
+                                       const MCSubtargetInfo &STI) const {
+  int64_t Imm = MI.getOperand(OpIdx).getImm();
+  assert(Imm >= 1 && Imm <= 8);
+  Value = Imm & 7;
 }
 
 void M68kMCCodeEmitter::encodeIndexSuppress(const MCInst &MI, unsigned OpIdx,

@@ -8,7 +8,7 @@ define i32 @foo1() nounwind uwtable {
 ; CHECK-LABEL: foo1:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -8
 ; CHECK-NEXT:    move.l #5, (%sp)
 ; CHECK-NEXT:    moveq #1, %d0
@@ -17,7 +17,7 @@ define i32 @foo1() nounwind uwtable {
 ; CHECK-NEXT:    move.w #4, %a1
 ; CHECK-NEXT:    jsr (bar1@PLT,%pc)
 ; CHECK-NEXT:    moveq #0, %d0
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
   call fastcc void @bar1(i32 1, i32 2, i32 3, i32 4, i32 5) nounwind

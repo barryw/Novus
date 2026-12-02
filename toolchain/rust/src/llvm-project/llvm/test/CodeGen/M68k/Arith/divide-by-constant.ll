@@ -52,7 +52,7 @@ entry:
 define signext i16 @test4(i16 signext %x) nounwind {
 ; CHECK-LABEL: test4:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; CHECK-NEXT:    move.w (10,%sp), %d0
 ; CHECK-NEXT:    muls #1986, %d0
@@ -64,7 +64,7 @@ define signext i16 @test4(i16 signext %x) nounwind {
 ; CHECK-NEXT:    add.w %d2, %d0
 ; CHECK-NEXT:    ext.l %d0
 ; CHECK-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
 	%div = sdiv i16 %x, 33		; <i32> [#uses=1]
@@ -89,7 +89,7 @@ define i32 @test5(i32 %A) nounwind {
 define signext i16 @test6(i16 signext %x) nounwind {
 ; CHECK-LABEL: test6:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; CHECK-NEXT:    move.w (10,%sp), %d0
 ; CHECK-NEXT:    muls #26215, %d0
@@ -102,7 +102,7 @@ define signext i16 @test6(i16 signext %x) nounwind {
 ; CHECK-NEXT:    add.w %d2, %d0
 ; CHECK-NEXT:    ext.l %d0
 ; CHECK-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
   %div = sdiv i16 %x, 10
@@ -156,7 +156,7 @@ define i8 @test9(i8 %x) nounwind {
 define i32 @testsize1(i32 %x) minsize nounwind {
 ; CHECK-LABEL: testsize1:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; CHECK-NEXT:    moveq #31, %d1
 ; CHECK-NEXT:    move.l (8,%sp), %d0
@@ -167,7 +167,7 @@ define i32 @testsize1(i32 %x) minsize nounwind {
 ; CHECK-NEXT:    add.l %d2, %d0
 ; CHECK-NEXT:    asr.l #5, %d0
 ; CHECK-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
 	%div = sdiv i32 %x, 32

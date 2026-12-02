@@ -65,7 +65,7 @@ define {i32, i1} @test7(i32 %v1, i32 %v2) nounwind {
 define fastcc i1 @test10(i32 %x) nounwind {
 ; CHECK-LABEL: test10:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    add.l #1, %d0
+; CHECK-NEXT:    addq.l #1, %d0
 ; CHECK-NEXT:    svs %d0
 ; CHECK-NEXT:    rts
 entry:

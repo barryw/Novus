@@ -95,7 +95,7 @@ define void @register_constraints() {
 ; CHECK-LABEL: register_constraints:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -8
 ; CHECK-NEXT:    ;APP
 ; CHECK-NEXT:    move.l #94, %d0
@@ -109,7 +109,7 @@ define void @register_constraints() {
 ; CHECK-NEXT:    move.l #66, %a0
 ; CHECK-NEXT:    ;NO_APP
 ; CHECK-NEXT:    move.l %a0, (0,%sp)
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
   %out = alloca i32, align 4
@@ -126,7 +126,7 @@ define void @memory_constraints() {
 ; CHECK-LABEL: memory_constraints:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -8
 ; CHECK-NEXT:    ;APP
 ; CHECK-NEXT:    move.l (0,%sp), %d1
@@ -141,7 +141,7 @@ define void @memory_constraints() {
 ; CHECK-NEXT:    ;APP
 ; CHECK-NEXT:    move.l (0,%sp), %d4
 ; CHECK-NEXT:    ;NO_APP
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
   %x = alloca i32, align 4

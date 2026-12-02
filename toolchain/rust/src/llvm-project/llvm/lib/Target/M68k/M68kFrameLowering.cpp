@@ -400,13 +400,15 @@ int M68kFrameLowering::mergeSPUpdates(MachineBasicBlock &MBB,
     return Offset;
   }
 
-  if (Opc == M68k::ADD32ai && PI->getOperand(0).getReg() == StackPtr) {
+  if ((Opc == M68k::ADD32ai || Opc == M68k::ADDQ32ai) &&
+      PI->getOperand(0).getReg() == StackPtr) {
     assert(PI->getOperand(1).getReg() == StackPtr);
     Offset += PI->getOperand(2).getImm();
     MBB.erase(PI);
     if (!MergeWithPrevious)
       MBBI = NI;
-  } else if (Opc == M68k::SUB32ai && PI->getOperand(0).getReg() == StackPtr) {
+  } else if ((Opc == M68k::SUB32ai || Opc == M68k::SUBQ32ai) &&
+             PI->getOperand(0).getReg() == StackPtr) {
     assert(PI->getOperand(1).getReg() == StackPtr);
     Offset -= PI->getOperand(2).getImm();
     MBB.erase(PI);
@@ -426,14 +428,17 @@ MachineInstrBuilder M68kFrameLowering::BuildStackAdjustment(
 
   bool IsSub = Offset < 0;
   uint64_t AbsOffset = IsSub ? -Offset : Offset;
-  unsigned Opc = IsSub ? M68k::SUB32ai : M68k::ADD32ai;
+  bool Quick = AbsOffset <= 8;
+  unsigned Opc = Quick ? (IsSub ? M68k::SUBQ32ai : M68k::ADDQ32ai)
+                       : (IsSub ? M68k::SUB32ai : M68k::ADD32ai);
 
   MachineInstrBuilder MI = BuildMI(MBB, MBBI, DL, TII.get(Opc), StackPtr)
                                .addReg(StackPtr)
                                .addImm(AbsOffset);
   // FIXME Update CCR as well. For now we just
   // conservatively say CCR implicit def is dead
-  MI->getOperand(3).setIsDead();
+  if (!Quick)
+    MI->getOperand(3).setIsDead();
   return MI;
 }
 

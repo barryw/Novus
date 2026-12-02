@@ -28,7 +28,7 @@ define i1 @cmpxchg_i8_monotonic_monotonic(i8 %cmp, i8 %new, ptr %mem) nounwind {
 ;
 ; ATOMIC-LABEL: cmpxchg_i8_monotonic_monotonic:
 ; ATOMIC:       ; %bb.0:
-; ATOMIC-NEXT:    suba.l #4, %sp
+; ATOMIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (16,%sp), %a0
 ; ATOMIC-NEXT:    move.b (15,%sp), %d0
@@ -38,7 +38,7 @@ define i1 @cmpxchg_i8_monotonic_monotonic(i8 %cmp, i8 %new, ptr %mem) nounwind {
 ; ATOMIC-NEXT:    sub.b %d1, %d2
 ; ATOMIC-NEXT:    seq %d0
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #4, %sp
+; ATOMIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-NEXT:    rts
   %res = cmpxchg ptr %mem, i8 %cmp, i8 %new monotonic monotonic
   %val = extractvalue {i8, i1} %res, 1

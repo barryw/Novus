@@ -16,7 +16,7 @@ define i64 @mul4_64(i64 %A) {
 ; CHECK-LABEL: mul4_64:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -8
 ; CHECK-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; CHECK-NEXT:    moveq #30, %d0
@@ -28,7 +28,7 @@ define i64 @mul4_64(i64 %A) {
 ; CHECK-NEXT:    or.l %d2, %d0
 ; CHECK-NEXT:    lsl.l #2, %d1
 ; CHECK-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
     %mul = mul i64 %A, 4
     ret i64 %mul
@@ -50,7 +50,7 @@ define i64 @mul4096_64(i64 %A) {
 ; CHECK-LABEL: mul4096_64:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #8, %sp
+; CHECK-NEXT:    subq.l #8, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -12
 ; CHECK-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; CHECK-NEXT:    moveq #20, %d0
@@ -63,7 +63,7 @@ define i64 @mul4096_64(i64 %A) {
 ; CHECK-NEXT:    or.l %d2, %d0
 ; CHECK-NEXT:    lsl.l %d3, %d1
 ; CHECK-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; CHECK-NEXT:    adda.l #8, %sp
+; CHECK-NEXT:    addq.l #8, %sp
 ; CHECK-NEXT:    rts
     %mul = mul i64 %A, 4096
     ret i64 %mul
@@ -86,7 +86,7 @@ define i64 @mulmin4096_64(i64 %A) {
 ; CHECK-LABEL: mulmin4096_64:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #8, %sp
+; CHECK-NEXT:    subq.l #8, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -12
 ; CHECK-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; CHECK-NEXT:    moveq #20, %d0
@@ -101,7 +101,7 @@ define i64 @mulmin4096_64(i64 %A) {
 ; CHECK-NEXT:    neg.l %d1
 ; CHECK-NEXT:    negx.l %d0
 ; CHECK-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; CHECK-NEXT:    adda.l #8, %sp
+; CHECK-NEXT:    addq.l #8, %sp
 ; CHECK-NEXT:    rts
     %mul = mul i64 %A, -4096
     ret i64 %mul

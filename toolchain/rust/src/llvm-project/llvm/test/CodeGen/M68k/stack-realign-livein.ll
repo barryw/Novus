@@ -9,7 +9,7 @@ define fastcc i32 @preserve_d0(i32 %value) {
 ; CHECK:       and.l #-16, %d0
 ; CHECK:       move.l %d0, %sp
 ; CHECK:       move.l ({{[-0-9]+}},%a6), %d0
-; CHECK:       add.l #7,
+; CHECK:       addq.l #7,
   %buffer = alloca [16 x i8], align 16
   call void @escape(ptr %buffer)
   %result = add i32 %value, 7

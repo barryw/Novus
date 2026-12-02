@@ -132,6 +132,12 @@ static DecodeStatus DecodeScale(MCInst &Inst, uint64_t Imm, uint64_t Address,
   return DecodeStatus::Success;
 }
 
+static DecodeStatus DecodeQuickImm(MCInst &Inst, uint64_t Imm, uint64_t Address,
+                                   const void *Decoder) {
+  Inst.addOperand(MCOperand::createImm(Imm ? Imm : 8));
+  return DecodeStatus::Success;
+}
+
 static DecodeStatus DecodeIndexRegister(MCInst &Inst, uint64_t IndexReg,
                                         uint64_t Address, const void *Decoder) {
   // 4 bits actual RegNo + 1 bit index suppress

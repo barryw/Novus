@@ -6,10 +6,10 @@
 define dso_local ptr @get_addr() nounwind {
 ; CHECK-LABEL: get_addr:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    jsr __m68k_read_tp
 ; CHECK-NEXT:    lea (myvar@TPOFF,%a0), %a0
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
   %0 = call align 4 ptr @llvm.threadlocal.address.p0(ptr align 4 @myvar)

@@ -15,6 +15,18 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
+LLVM M68k now selects two-byte `ADDQ`/`SUBQ` for 1–8 data-register operations
+and small stack adjustments; the latter use address-register forms, which
+leave CCR unchanged. Encoding, decoding, invalid-immediate, carry, and codegen
+checks pass all 175 M68k LLVM tests, including selection under all five CPU
+names. This optimization is common to all 68020+ CPUs, not CPU-specific tuning.
+The freshly built `stdcheck` Hunk shrank from 969,844 to 947,724 bytes in the
+same target build tree, and its ELF contains 5,750 quick instructions versus
+none in the prior ELF. The changed Hunk passed its default eight-group
+`stdcheck` suite on FS-UAE 68020/30/40/60; fresh `threadcheck` passed its 13
+checks on FS-UAE 68020.
+Both changed Hunks also passed on Miggy1200; see
+[`2026-12-02` hardware evidence](../hardware-evidence/2026-12-02/README.md).
 A current M68020-built `coretests` Hunk passed all 2,725 runnable upstream
 core tests on FS-UAE 68030 (5 ignored, 247 panic-abort cases filtered). This
 tests emulator compatibility, not M68030-specific instruction selection.

@@ -6,7 +6,7 @@ define internal void @select_i32(i32 %self, ptr nonnull %value) {
 ; M68000-LABEL: select_i32:
 ; M68000:         .cfi_startproc
 ; M68000-NEXT:  ; %bb.0: ; %start
-; M68000-NEXT:    suba.l #4, %sp
+; M68000-NEXT:    subq.l #4, %sp
 ; M68000-NEXT:    .cfi_def_cfa_offset -8
 ; M68000-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; M68000-NEXT:    cmpi.l #0, (8,%sp)
@@ -25,13 +25,13 @@ define internal void @select_i32(i32 %self, ptr nonnull %value) {
 ; M68000-NEXT:    move.l %d0, (%a0)
 ; M68000-NEXT:  .LBB0_3: ; %exit
 ; M68000-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; M68000-NEXT:    adda.l #4, %sp
+; M68000-NEXT:    addq.l #4, %sp
 ; M68000-NEXT:    rts
 ;
 ; M68020-LABEL: select_i32:
 ; M68020:         .cfi_startproc
 ; M68020-NEXT:  ; %bb.0: ; %start
-; M68020-NEXT:    suba.l #4, %sp
+; M68020-NEXT:    subq.l #4, %sp
 ; M68020-NEXT:    .cfi_def_cfa_offset -8
 ; M68020-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; M68020-NEXT:    cmpi.l #0, (8,%sp)
@@ -50,7 +50,7 @@ define internal void @select_i32(i32 %self, ptr nonnull %value) {
 ; M68020-NEXT:    move.l %d0, (%a0)
 ; M68020-NEXT:  .LBB0_3: ; %exit
 ; M68020-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; M68020-NEXT:    adda.l #4, %sp
+; M68020-NEXT:    addq.l #4, %sp
 ; M68020-NEXT:    rts
 start:
   %2 = icmp eq i32 %self, 0
@@ -76,7 +76,7 @@ define internal void @select_i16(i16 %self, ptr nonnull %value) {
 ; M68000-LABEL: select_i16:
 ; M68000:         .cfi_startproc
 ; M68000-NEXT:  ; %bb.0: ; %start
-; M68000-NEXT:    suba.l #4, %sp
+; M68000-NEXT:    subq.l #4, %sp
 ; M68000-NEXT:    .cfi_def_cfa_offset -8
 ; M68000-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; M68000-NEXT:    cmpi.w #0, (10,%sp)
@@ -95,13 +95,13 @@ define internal void @select_i16(i16 %self, ptr nonnull %value) {
 ; M68000-NEXT:    move.l %d0, (%a0)
 ; M68000-NEXT:  .LBB1_3: ; %exit
 ; M68000-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; M68000-NEXT:    adda.l #4, %sp
+; M68000-NEXT:    addq.l #4, %sp
 ; M68000-NEXT:    rts
 ;
 ; M68020-LABEL: select_i16:
 ; M68020:         .cfi_startproc
 ; M68020-NEXT:  ; %bb.0: ; %start
-; M68020-NEXT:    suba.l #4, %sp
+; M68020-NEXT:    subq.l #4, %sp
 ; M68020-NEXT:    .cfi_def_cfa_offset -8
 ; M68020-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; M68020-NEXT:    cmpi.w #0, (10,%sp)
@@ -120,7 +120,7 @@ define internal void @select_i16(i16 %self, ptr nonnull %value) {
 ; M68020-NEXT:    move.l %d0, (%a0)
 ; M68020-NEXT:  .LBB1_3: ; %exit
 ; M68020-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; M68020-NEXT:    adda.l #4, %sp
+; M68020-NEXT:    addq.l #4, %sp
 ; M68020-NEXT:    rts
 start:
   %2 = icmp eq i16 %self, 0
@@ -146,7 +146,7 @@ define internal void @select_i8(i8 %self, ptr nonnull %value) {
 ; M68000-LABEL: select_i8:
 ; M68000:         .cfi_startproc
 ; M68000-NEXT:  ; %bb.0: ; %start
-; M68000-NEXT:    suba.l #4, %sp
+; M68000-NEXT:    subq.l #4, %sp
 ; M68000-NEXT:    .cfi_def_cfa_offset -8
 ; M68000-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; M68000-NEXT:    cmpi.b #0, (11,%sp)
@@ -164,13 +164,13 @@ define internal void @select_i8(i8 %self, ptr nonnull %value) {
 ; M68000-NEXT:    move.l %d0, (%a0)
 ; M68000-NEXT:  .LBB2_3: ; %exit
 ; M68000-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; M68000-NEXT:    adda.l #4, %sp
+; M68000-NEXT:    addq.l #4, %sp
 ; M68000-NEXT:    rts
 ;
 ; M68020-LABEL: select_i8:
 ; M68020:         .cfi_startproc
 ; M68020-NEXT:  ; %bb.0: ; %start
-; M68020-NEXT:    suba.l #4, %sp
+; M68020-NEXT:    subq.l #4, %sp
 ; M68020-NEXT:    .cfi_def_cfa_offset -8
 ; M68020-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; M68020-NEXT:    cmpi.b #0, (11,%sp)
@@ -188,7 +188,7 @@ define internal void @select_i8(i8 %self, ptr nonnull %value) {
 ; M68020-NEXT:    move.l %d0, (%a0)
 ; M68020-NEXT:  .LBB2_3: ; %exit
 ; M68020-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; M68020-NEXT:    adda.l #4, %sp
+; M68020-NEXT:    addq.l #4, %sp
 ; M68020-NEXT:    rts
 start:
   %2 = icmp eq i8 %self, 0

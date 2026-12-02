@@ -57,7 +57,7 @@ define { i32, i1 } @std_thread_new() {
 ; ATOMIC-PIC-LABEL: std_thread_new:
 ; ATOMIC-PIC:         .cfi_startproc
 ; ATOMIC-PIC-NEXT:  ; %bb.0: ; %start
-; ATOMIC-PIC-NEXT:    suba.l #4, %sp
+; ATOMIC-PIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-PIC-NEXT:    .cfi_def_cfa_offset -8
 ; ATOMIC-PIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-PIC-NEXT:    lea (_GLOBAL_OFFSET_TABLE_@GOTPCREL,%pc), %a0
@@ -68,7 +68,7 @@ define { i32, i1 } @std_thread_new() {
 ; ATOMIC-PIC-NEXT:    cmpi.l #0, %d0
 ; ATOMIC-PIC-NEXT:    seq %d1
 ; ATOMIC-PIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-PIC-NEXT:    adda.l #4, %sp
+; ATOMIC-PIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-PIC-NEXT:    rts
 start:
   %1 = cmpxchg ptr @thread_id, i32 0, i32 1 acquire monotonic, align 4
@@ -118,7 +118,7 @@ define i1 @cmpxchg_i8_monotonic_monotonic(i8 %cmp, i8 %new, ptr %mem) nounwind {
 ;
 ; ATOMIC-LABEL: cmpxchg_i8_monotonic_monotonic:
 ; ATOMIC:       ; %bb.0:
-; ATOMIC-NEXT:    suba.l #4, %sp
+; ATOMIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-NEXT:    move.l (16,%sp), %a0
 ; ATOMIC-NEXT:    move.b (15,%sp), %d0
@@ -128,12 +128,12 @@ define i1 @cmpxchg_i8_monotonic_monotonic(i8 %cmp, i8 %new, ptr %mem) nounwind {
 ; ATOMIC-NEXT:    sub.b %d1, %d2
 ; ATOMIC-NEXT:    seq %d0
 ; ATOMIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-NEXT:    adda.l #4, %sp
+; ATOMIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-NEXT:    rts
 ;
 ; ATOMIC-PIC-LABEL: cmpxchg_i8_monotonic_monotonic:
 ; ATOMIC-PIC:       ; %bb.0:
-; ATOMIC-PIC-NEXT:    suba.l #4, %sp
+; ATOMIC-PIC-NEXT:    subq.l #4, %sp
 ; ATOMIC-PIC-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
 ; ATOMIC-PIC-NEXT:    move.l (16,%sp), %a0
 ; ATOMIC-PIC-NEXT:    move.b (15,%sp), %d0
@@ -143,7 +143,7 @@ define i1 @cmpxchg_i8_monotonic_monotonic(i8 %cmp, i8 %new, ptr %mem) nounwind {
 ; ATOMIC-PIC-NEXT:    sub.b %d1, %d2
 ; ATOMIC-PIC-NEXT:    seq %d0
 ; ATOMIC-PIC-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; ATOMIC-PIC-NEXT:    adda.l #4, %sp
+; ATOMIC-PIC-NEXT:    addq.l #4, %sp
 ; ATOMIC-PIC-NEXT:    rts
   %res = cmpxchg ptr %mem, i8 %cmp, i8 %new monotonic monotonic
   %val = extractvalue {i8, i1} %res, 1

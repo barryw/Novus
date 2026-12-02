@@ -12,11 +12,11 @@
 ///
 ///  Machine:
 ///
-///    ADD       [~]   ADDA      [~]   ADDI        [~]   ADDQ [ ]   ADDX [~]
+///    ADD       [~]   ADDA      [~]   ADDI        [~]   ADDQ [~]   ADDX [~]
 ///    CLR       [ ]   CMP       [~]   CMPA        [~]   CMPI [~]   CMPM [ ]
 ///    CMP2      [ ]   DIVS/DIVU [~]   DIVSL/DIVUL [~]   EXT  [~]   EXTB [ ]
 ///    MULS/MULU [~]   NEG       [~]   NEGX        [~]   NOT  [~]   SUB  [~]
-///    SUBA      [~]   SUBI      [~]   SUBQ        [ ]   SUBX [~]
+///    SUBA      [~]   SUBI      [~]   SUBQ        [~]   SUBX [~]
 ///
 ///  Map:
 ///
@@ -311,6 +311,44 @@ defm ADD : MxBiArOp_DF<"add",  MxAdd, 1, 0xD, 0x6>;
 defm ADD : MxBiArOp_AF<"adda", MxAdd, 0xD>;
 defm SUB : MxBiArOp_DF<"sub",  MxSub, 0, 0x9, 0x4>;
 defm SUB : MxBiArOp_AF<"suba", MxSub, 0x9>;
+
+// ADDQ/SUBQ encode 8 as zero in the three-bit immediate field.
+let Defs = [CCR], Constraints = "$src = $dst" in {
+class MxQuickOp<string MN, MxType TYPE, SDNode NODE, bit SUB>
+    : MxInst<(outs TYPE.ROp:$dst),
+             (ins TYPE.ROp:$src, !cast<Operand>("Mxquickimm"#TYPE.Size):$opd),
+             MN#"."#TYPE.Prefix#"\t$opd, $dst",
+             [(set TYPE.VT:$dst, CCR,
+                   (NODE TYPE.VT:$src,
+                         !cast<ImmLeaf>("Mximm"#TYPE.Size#"_1to8"):$opd))]> {
+  let Inst = (descend 0b0101,
+    (operand "$opd", 3, (encoder "encodeQuickImm"),
+                        (decoder "DecodeQuickImm")),
+    SUB, !cast<MxEncSize>("MxEncSize"#TYPE.Size).Value,
+    0b000, (operand "$dst", 3));
+}
+}
+
+foreach SZ = [8, 16, 32] in {
+  def !cast<string>("ADDQ"#SZ#"di") : MxQuickOp<"addq", !cast<MxType>("MxType"#SZ#"d"), MxAdd, 0>;
+  def !cast<string>("SUBQ"#SZ#"di") : MxQuickOp<"subq", !cast<MxType>("MxType"#SZ#"d"), MxSub, 1>;
+}
+
+// Address-register quick operations leave CCR untouched.
+let Constraints = "$src = $dst" in {
+class MxQuickOp_A<string MN, bit SUB>
+    : MxInst<(outs MxARD32:$dst),
+             (ins MxARD32:$src, Mxquickimm32:$opd),
+             MN#".l\t$opd, $dst", []> {
+  let Inst = (descend 0b0101,
+    (operand "$opd", 3, (encoder "encodeQuickImm"),
+                        (decoder "DecodeQuickImm")),
+    SUB, MxEncSize32.Value, 0b001, (operand "$dst", 3));
+}
+}
+
+def ADDQ32ai : MxQuickOp_A<"addq", 0>;
+def SUBQ32ai : MxQuickOp_A<"subq", 1>;
 
 // This pattern is used to enable the instruction selector to select ADD32ab
 // for global values that are allocated in thread-local storage, i.e.:
@@ -902,6 +940,15 @@ def : Pat<(sext_inreg i32:$src, i1), (NEG32d (AND32di MxDRD32:$src, 1))>;
 /// is designed later
 foreach N = ["add", "addc"] in {
 
+  let AddedComplexity = 30 in {
+    def : Pat<(!cast<SDNode>(N) i8:$src, Mximm8_1to8:$opd),
+              (ADDQ8di MxDRD8:$src, imm:$opd)>;
+    def : Pat<(!cast<SDNode>(N) i16:$src, Mximm16_1to8:$opd),
+              (ADDQ16di MxDRD16:$src, imm:$opd)>;
+    def : Pat<(!cast<SDNode>(N) i32:$src, Mximm32_1to8:$opd),
+              (ADDQ32di MxDRD32:$src, imm:$opd)>;
+  }
+
   // add reg, reg
   def : Pat<(!cast<SDNode>(N) i8 :$src, i8 :$opd),
             (ADD8dd  MxDRD8 :$src, MxDRD8 :$opd)>;
@@ -960,6 +1007,22 @@ foreach N = ["add", "addc"] in {
             (ADD32ji MxType32.JOp:$dst, imm:$opd)>;
 
 } // foreach add, addc
+
+def negate_quick_imm : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(-N->getSExtValue(), SDLoc(N),
+                                   N->getValueType(0));
+}]>;
+
+// SelectionDAG canonicalizes ordinary subtraction by a constant to addition
+// by its negation. Match only plain add: addc must retain addition carry flags.
+let AddedComplexity = 30 in {
+  def : Pat<(add i8:$src, Mximm8_neg1to8:$opd),
+            (SUBQ8di MxDRD8:$src, (negate_quick_imm $opd))>;
+  def : Pat<(add i16:$src, Mximm16_neg1to8:$opd),
+            (SUBQ16di MxDRD16:$src, (negate_quick_imm $opd))>;
+  def : Pat<(add i32:$src, Mximm32_neg1to8:$opd),
+            (SUBQ32di MxDRD32:$src, (negate_quick_imm $opd))>;
+}
 
 def : Pat<(adde i8 :$src, i8 :$opd), (ADDX8dd  MxDRD8 :$src, MxDRD8 :$opd)>;
 def : Pat<(adde i16:$src, i16:$opd), (ADDX16dd MxDRD16:$src, MxDRD16:$opd)>;

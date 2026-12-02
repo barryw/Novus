@@ -12,7 +12,7 @@ define { i32, i32, i32, i32 } @test0() {
 ; CHECK-NEXT:    move.l #13, (%a0)
 ; CHECK-NEXT:    move.l %a0, %d0
 ; CHECK-NEXT:    move.l (%sp), %a1
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    move.l %a1, (%sp)
 ; CHECK-NEXT:    rts
 start:
@@ -41,7 +41,7 @@ define void @test1(ptr sret({ i32, i32, i32, i32 }) %ret_val) {
 ; CHECK-NEXT:  ; %bb.0: ; %start
 ; CHECK-NEXT:    move.l (4,%sp), %d0
 ; CHECK-NEXT:    move.l (%sp), %a1
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    move.l %a1, (%sp)
 ; CHECK-NEXT:    rts
 start:
@@ -79,10 +79,10 @@ define void @call_test2() {
 ; CHECK-LABEL: call_test2:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #4, %sp
+; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset -8
 ; CHECK-NEXT:    jsr test2
-; CHECK-NEXT:    adda.l #4, %sp
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 start:
   %0 = call i32 @test2()

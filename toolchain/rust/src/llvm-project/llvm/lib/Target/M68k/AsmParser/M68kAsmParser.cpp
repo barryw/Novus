@@ -171,6 +171,7 @@ public:
 
   // Imm
   bool isImm() const override;
+  bool isQuickImm() const;
   void addImmOperands(MCInst &Inst, unsigned N) const;
 
   static std::unique_ptr<M68kOperand> createImm(const MCExpr *Expr, SMLoc Start,
@@ -354,6 +355,11 @@ std::unique_ptr<M68kOperand> M68kOperand::createToken(StringRef Token,
 
 // Imm
 bool M68kOperand::isImm() const { return Kind == KindTy::Imm; }
+bool M68kOperand::isQuickImm() const {
+  int64_t Value;
+  return isImm() && Expr->evaluateAsAbsolute(Value) && Value >= 1 &&
+         Value <= 8;
+}
 void M68kOperand::addImmOperands(MCInst &Inst, unsigned N) const {
   assert(isImm() && "wrong operand kind");
   assert((N == 1) && "can only handle one register operand");

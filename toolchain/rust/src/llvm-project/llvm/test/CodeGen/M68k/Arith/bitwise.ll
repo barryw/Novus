@@ -274,7 +274,7 @@ define i64 @lshr64(i64 %a, i64 %b) nounwind {
 define i64 @ashr64(i64 %a, i64 %b) nounwind {
 ; CHECK-LABEL: ashr64:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    suba.l #8, %sp
+; CHECK-NEXT:    subq.l #8, %sp
 ; CHECK-NEXT:    movem.l %d2-%d3, (0,%sp) ; 12-byte Folded Spill
 ; CHECK-NEXT:    move.l (24,%sp), %d2
 ; CHECK-NEXT:    move.l (12,%sp), %d0
@@ -305,7 +305,7 @@ define i64 @ashr64(i64 %a, i64 %b) nounwind {
 ; CHECK-NEXT:  .LBB19_5:
 ; CHECK-NEXT:    asr.l %d2, %d0
 ; CHECK-NEXT:    movem.l (0,%sp), %d2-%d3 ; 12-byte Folded Reload
-; CHECK-NEXT:    adda.l #8, %sp
+; CHECK-NEXT:    addq.l #8, %sp
 ; CHECK-NEXT:    rts
   %1 = ashr i64 %a, %b
   ret i64 %1
