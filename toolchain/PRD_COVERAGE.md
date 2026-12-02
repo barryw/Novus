@@ -83,6 +83,10 @@ plus special-value checks on CPU-selected FS-UAE 68020/30/40/60.
 Rust `atanh` now handles inputs adjacent to `-1` consistently in `f16`,
 `f32`, `f64`, and `f128`. Three binary128 reference values and special cases
 pass FS-UAE 68020/30/40/60.
+Negative integer `powi` now preserves representable subnormal results where
+intermediate positive powers overflow. Four-precision regression cases pass
+CPU-selected FS-UAE 68020/30/40/60.
+Fork-toolchain compiler-builtins `float_pow` host tests pass for f32/f64.
 Other `f128` transcendental functions remain unqualified.
 LLVM M68k now emits wide `mulu.l`/`muls.l` for 64-bit multiplication on
 68020/30/40 and Apollo 68080. The 68000/68060 profiles retain `__muldi3`

@@ -2,8 +2,7 @@ use crate::support::{Float, Int};
 
 /// Returns `a` raised to the power `b`
 fn pow<F: Float>(a: F, b: i32) -> F {
-    let mut a = a;
-    let recip = b < 0;
+    let mut a = if b < 0 { F::ONE / a } else { a };
     let mut pow = Int::abs_diff(b, 0);
     let mut mul = F::ONE;
     loop {
@@ -17,7 +16,7 @@ fn pow<F: Float>(a: F, b: i32) -> F {
         a *= a;
     }
 
-    if recip { F::ONE / mul } else { mul }
+    mul
 }
 
 intrinsics! {

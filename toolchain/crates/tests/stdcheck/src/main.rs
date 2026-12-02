@@ -151,6 +151,8 @@ fn collections_and_sync() -> Check {
     ensure!(((half * 54.0).cbrt() - 3.0).abs() < 1e-10);
     ensure!(((half * 6.0).mul_add(4.0, 5.0) - 17.0).abs() < 1e-10);
     ensure!((half * 6.0).powi(3) == 27.0 && half.powi(-1) == 2.0);
+    let large64 = std::hint::black_box(f64::from_bits((1023 + 96) << 52));
+    ensure!(large64.powi(-11).to_bits() == 1 << 18);
     ensure!((half * 5.0).round() == 3.0 && (half * -5.0).round() == -3.0);
     ensure!((-half).ceil().to_bits() == (-0.0f64).to_bits());
     ensure!((-half).trunc().to_bits() == (-0.0f64).to_bits());
@@ -203,6 +205,8 @@ fn collections_and_sync() -> Check {
     ensure!((f64::from(cos32) - half.cos()).abs() < 2e-5);
     ensure!((-0.0f32).is_sign_negative() && f32::NAN.is_nan() && f32::INFINITY.is_infinite());
     ensure!(x.powi(-1) == 2.0 && (x * 5.0).round() == 3.0 && (x * -5.0).round() == -3.0);
+    let large32 = std::hint::black_box(f32::from_bits((127 + 32) << 23));
+    ensure!(large32.powi(-4).to_bits() == 1 << 21);
     ensure!((-x).ceil().to_bits() == (-0.0f32).to_bits());
     ensure!((-x).trunc().to_bits() == (-0.0f32).to_bits());
     let zero32 = x - x;
@@ -222,6 +226,8 @@ fn collections_and_sync() -> Check {
     ensure!(((small.sqrt() as f32) - x.sqrt()).abs() < 0.002);
     ensure!(f16::NAN.is_nan() && f16::INFINITY.is_infinite());
     ensure!((-0.0f16).is_sign_negative());
+    let large16 = std::hint::black_box(f16::from_bits((15 + 8) << 10));
+    ensure!(large16.powi(-2).to_bits() == 1 << 8);
     let near_negative_one16 = std::hint::black_box(f16::from_bits((-1.0f16).to_bits() - 1));
     ensure!(near_negative_one16.atanh().is_finite());
     ensure!(near_negative_one16.atanh() == -(-near_negative_one16).atanh());
@@ -246,6 +252,8 @@ fn collections_and_sync() -> Check {
     ensure!((wide / wide_zero).is_infinite());
     ensure!((wide_zero / wide_zero).is_nan());
     ensure!((-0.0f128).is_sign_negative());
+    let large128 = std::hint::black_box(f128::from_bits(((0x3fff + 1024) as u128) << 112));
+    ensure!(large128.powi(-16).to_bits() == 1u128 << 110);
     let near_negative_one128 = std::hint::black_box(f128::from_bits((-1.0f128).to_bits() - 1));
     ensure!(near_negative_one128.atanh().is_finite());
     ensure!(near_negative_one128.atanh() == -(-near_negative_one128).atanh());

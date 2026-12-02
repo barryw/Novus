@@ -76,6 +76,10 @@ subnormal and near-overflow inputs.
 `f128`, preserving finite results one representable value above `-1`.
 Three binary128 mpmath references, signed zero, domain, and infinity cases
 pass on FS-UAE 68020/30/40/60.
+Shared `powi` now forms the reciprocal before exponentiation for negative
+integer powers, retaining representable subnormal results after the positive
+power would overflow. Regression checks cover `f16`, `f32`, `f64`, and `f128`
+on CPU-selected FS-UAE 68020/30/40/60.
 Other `f128` transcendental functions still need implementations and native
 qualification.
 
