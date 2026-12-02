@@ -131,6 +131,14 @@ or their module with `AmigaOS: unimplemented`.
 | `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. |
 | `simd`, `arch`, `autodiff`, `offload` | Four-lane SIMD operations; CPU-specific intrinsics; compiler-backed modules | Unverified | Only named SIMD probes have native evidence. Other lane types, AMMX, autodiff, and offload lack target qualification. |
 
+The 2026-12-02 status probe checks IPv6 TCP bind/connect and UDP bind return
+`Unsupported` with an IPv6 message, and `thread::available_parallelism()`
+returns one logical CPU. The changed `stdcheck` Hunk passed FS-UAE 68020
+`network`, `network-absent`, and the full suite. Miggy1200 passed the network,
+time, and full eight-group checks; each returned to Shell without Guru.
+Screenshots and Hunk hashes are in
+[`hardware-evidence/2026-12-02/README.md`](../hardware-evidence/2026-12-02/README.md).
+
 Current regression: the 1,821,064-byte upstream `std` unit Hunk (SHA-256
 `6e99ebe3303daa654e88d5ab205b4b59791044da0cc1b49f3e264157bee557ed`)
 passed 240 selected FS-UAE 68020 tests before `net::tcp::tests::bind_error`

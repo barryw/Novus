@@ -24,3 +24,10 @@ Test ISO `NovusQuick-20261202.iso` was uploaded and read back with matching SHA-
 - [`CD0:stdcheck --novus-check time-worker-first`](eclock-worker-first.png) reported `PASS time worker first` and returned to Shell without Guru. Forty successive workers opened and closed their own timer handles before the main thread read the clock. This checks per-task ownership and signal-bit cleanup.
 - `NovusThreadClockFinal-20261202.iso` upload/readback SHA-256 matched `59eb6101c56971e94e3e5e3f67e1bab76fa001f01a2ed092a884789bde0b7a32`. CD0 was ejected and the test ISO removed afterward.
 - The Hunk is 3,696 bytes larger than the preceding 935,780-byte build. This includes the new clock tests, so it is not an isolated runtime size measurement. Clock-read latency has not yet been measured. The foreign Exec-task fallback has not been tested on a true foreign task.
+
+## Standard library support-status checks
+
+- Fresh M68020 [`stdcheck`](stdlib-status-network.png) returned `PASS network present` on Miggy1200 after checking IPv6 TCP bind/connect and UDP bind produce `Unsupported` errors with an IPv6 message. Its IPv4 TCP, UDP, and DNS checks also passed.
+- [`CD0:stdcheck --novus-check time`](stdlib-status-time.png) returned `PASS time`, including `thread::available_parallelism() == 1`.
+- [`CD0:stdcheck one "two words"`](stdlib-status-default.png) returned `PASS 8 runtime checks` and a Shell prompt without Guru. Hunk: 942,204 bytes; SHA-256 `3dd1c9c4c01826ae10ff99a1eef5dd85b5a5814e7cd305f15197a3359bb81852`.
+- The same Hunk passed FS-UAE 68020 `network`, `network-absent`, and full default smoke runs. ISO upload/readback SHA-256 matched `2ef5561856bf2038ab3697339878c5f780d5ecc68793b01f16b56efc8d5fc0bf`; CD0 was ejected and the test ISO removed afterward.

@@ -1639,6 +1639,15 @@ fn instant_clock_correction() -> Check {
 }
 
 fn network() -> Result<&'static str, String> {
+    for result in [
+        TcpListener::bind("[::1]:0").map(|_| ()),
+        UdpSocket::bind("[::1]:0").map(|_| ()),
+        TcpStream::connect("[::1]:1").map(|_| ()),
+    ] {
+        let error = result.err().ok_or("IPv6 unexpectedly available")?;
+        ensure!(error.kind() == ErrorKind::Unsupported);
+        ensure!(error.to_string().contains("IPv6"));
+    }
     println!("network: opening stack");
     if Library::open(c"bsdsocket.library", 3).is_none() {
         ensure!(std::net::hostname().err().map(|e| e.kind()) == Some(ErrorKind::Unsupported));
@@ -2077,6 +2086,7 @@ fn filesystem() -> Check {
 }
 
 fn time() -> Check {
+    ensure!(thread::available_parallelism().map_err(text)?.get() == 1);
     let before_epoch = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).ok_or("pre-epoch time unavailable")?;
     ensure!(UNIX_EPOCH.duration_since(before_epoch).map_err(text)? == Duration::from_secs(1));
     let start = Instant::now();
