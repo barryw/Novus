@@ -254,3 +254,18 @@ pub fn expm1f128(x: f128) -> f128 {
     }
     x + x * x * polynomial
 }
+
+pub fn exp2f128(x: f128) -> f128 {
+    if x.is_nan() {
+        return x + x;
+    }
+    if x >= 16384.0f128 {
+        return f128::INFINITY;
+    }
+    if x <= -16495.0f128 {
+        return 0.0;
+    }
+    let exponent = x as i32;
+    let fraction = x - exponent as f128;
+    scalbnf128(expf128(fraction * core::f128::consts::LN_2), exponent)
+}

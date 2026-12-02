@@ -42,3 +42,9 @@ muls.l	%d1, %d0
 ; CHECK:      mulu.l  %d1, %d0
 ; CHECK-SAME: encoding: [0x4c,0x01,0x00,0x00]
 mulu.l	%d1, %d0
+; CHECK:      mulu.l  %d0, %d1:%d2
+; CHECK-SAME: encoding: [0x4c,0x00,0x24,0x01]
+mulu.l %d0, %d1:%d2
+; CHECK:      muls.l  %d3, %d4:%d5
+; CHECK-SAME: encoding: [0x4c,0x03,0x5c,0x04]
+muls.l %d3, %d4:%d5

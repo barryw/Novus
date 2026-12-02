@@ -50,6 +50,15 @@ fn arguments() -> Check {
 }
 
 fn collections_and_sync() -> Check {
+    let left = std::hint::black_box(0xffff_ffffu64);
+    let right = std::hint::black_box(0xffff_fffeu64);
+    ensure!(left.wrapping_mul(right) == 0xffff_fffd_0000_0002);
+    let left = std::hint::black_box(0x1234_5678_9abc_def0u64);
+    let right = std::hint::black_box(0xfedc_ba98_7654_3210u64);
+    ensure!(left.wrapping_mul(right) == 0x236d_88fe_5618_cf00);
+    let left = std::hint::black_box(-0x1234_5678i64);
+    let right = std::hint::black_box(0x1020_3040i64);
+    ensure!(left.wrapping_mul(right) == -0x0125_8f60_ac4c_1e00i64);
     let mut map = HashMap::new();
     for value in 0..200u32 {
         map.insert(value, value * value);
@@ -316,6 +325,29 @@ fn collections_and_sync() -> Check {
     ensure!((-0.0f128).exp_m1().to_bits() == (-0.0f128).to_bits());
     ensure!(f128::INFINITY.exp_m1().is_infinite()
         && f128::NEG_INFINITY.exp_m1() == -1.0f128 && f128::NAN.exp_m1().is_nan());
+    for (argument, expected_bits) in [
+        (-100.25f128, 0x3f9aae89f995ad3ad5e8734d1773205au128),
+        (-3.75f128, 0x3ffb306fe0a31b7152de8d5a46305c86u128),
+        (-0.75f128, 0x3ffe306fe0a31b7152de8d5a46305c86u128),
+        (-0.5f128, 0x3ffe6a09e667f3bcc908b2fb1366ea95u128),
+        (0.25f128, 0x3fff306fe0a31b7152de8d5a46305c86u128),
+        (0.5f128, 0x3fff6a09e667f3bcc908b2fb1366ea95u128),
+        (10.5f128, 0x40096a09e667f3bcc908b2fb1366ea95u128),
+        (100.25f128, 0x4063306fe0a31b7152de8d5a46305c86u128),
+        (16383.5f128, 0x7ffe6a09e667f3bcc908b2fb1366ea95u128),
+        (-16494.5f128, 1u128),
+    ] {
+        let actual = std::hint::black_box(argument).exp2();
+        let error = actual.to_bits().abs_diff(expected_bits);
+        if error > 4 {
+            return Err(format!("f128 exp2({:032x}) = {:032x}, expected {:032x} ({error} ulp)",
+                argument.to_bits(), actual.to_bits(), expected_bits));
+        }
+    }
+    ensure!(f128::from_bits(1).log2().exp2() == f128::from_bits(1));
+    ensure!(16384.0f128.exp2() == f128::INFINITY && (-16495.0f128).exp2() == 0.0);
+    ensure!(f128::INFINITY.exp2() == f128::INFINITY
+        && f128::NEG_INFINITY.exp2() == 0.0 && f128::NAN.exp2().is_nan());
     let one = 1.0f128;
     let near_one = f128::from_bits(one.to_bits() + (1u128 << 12));
     let below_one = one - f128::from_bits(((0x3fff - 100) as u128) << 112);

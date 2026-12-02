@@ -114,6 +114,14 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
     setOperationAction(OP, MVT::i16, Legal);
     setOperationAction(OP, MVT::i32, LibCall);
   }
+  // MC68060 traps on the 64-bit product; Apollo 68080 implements it again.
+  if (Subtarget.atLeastM68020() &&
+      (!Subtarget.atLeastM68060() || Subtarget.isApollo68080())) {
+    setOperationAction(ISD::UMUL_LOHI, MVT::i32, Legal);
+    setOperationAction(ISD::SMUL_LOHI, MVT::i32, Legal);
+    setOperationAction(ISD::MULHU, MVT::i32, Expand);
+    setOperationAction(ISD::MULHS, MVT::i32, Expand);
+  }
 
   for (auto OP : {ISD::UMUL_LOHI, ISD::SMUL_LOHI}) {
     setOperationAction(OP, MVT::i8, Expand);

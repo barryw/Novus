@@ -349,6 +349,7 @@ cfg_select_nofmt! {
         pub use self::copysign::copysignf128;
         pub use self::sin_cosf128::cosf128;
         pub use self::expf128::expf128;
+        pub use self::expf128::exp2f128;
         pub use self::expf128::expm1f128;
         pub use self::fabs::fabsf128;
         pub use self::fdim::fdimf128;

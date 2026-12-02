@@ -734,6 +734,24 @@ defm MUL : MxDiMuOp<"mul", 0xC>;
 def SMULd32d32 : MxDiMuOp_DD_Long<"muls.l", MxSMul, 0x130, /*SIGNED*/true>;
 def UMULd32d32 : MxDiMuOp_DD_Long<"mulu.l", MxUMul, 0x130, /*SIGNED*/false>;
 
+// 68020+ writes the full 32x32 product into two data registers.
+let Defs = [CCR], Constraints = "$lhs = $lo" in {
+class MxMulWide_DD<string MN, SDNode NODE, bit SIGNED>
+    : MxInst<(outs MxDRD32:$lo, MxDRD32:$hi),
+             (ins MxDRD32:$lhs, MxDRD32:$rhs),
+             MN#"\t$rhs, ${hi}:${lo}",
+             [(set i32:$lo, i32:$hi, (NODE i32:$lhs, i32:$rhs))]> {
+  let Inst = (ascend
+    (descend 0b0100110000, 0b000, (operand "$rhs", 3)),
+    (descend 0b0, (operand "$lo", 3), SIGNED, 0b1,
+             0b0000000, (operand "$hi", 3))
+  );
+}
+}
+
+def SMUL64d32d32 : MxMulWide_DD<"muls.l", smullohi, /*SIGNED*/true>;
+def UMUL64d32d32 : MxMulWide_DD<"mulu.l", umullohi, /*SIGNED*/false>;
+
 // RR
 def : Pat<(mul i16:$dst, i16:$opd),
           (EXTRACT_SUBREG

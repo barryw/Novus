@@ -6,11 +6,11 @@ through `M68080`. Keep one ABI and one SDK across profiles.
 
 | CPU | LLVM/Clang and Rust acceptance | Generated code validation | CPU tuning |
 | --- | --- | --- | --- |
-| 68020 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE and Miggy1200 | Baseline only |
-| 68030 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68030 | No measured codegen gain, scheduling model, or native run |
-| 68040 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68040 | No measured codegen gain, scheduling model, or native run |
-| 68060 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68060 | No measured codegen gain, scheduling model, or native run |
-| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68060 compatibility mode | No measured codegen gain, AMMX, Apollo scheduling, or native run |
+| 68020 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE and Miggy1200 | Hardware 64-bit product selected and checked on FS-UAE; no scheduling model |
+| 68030 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected full `stdcheck` passes FS-UAE 68030 | Hardware 64-bit product selected and checked on FS-UAE; native hardware remains unqualified |
+| 68040 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68040 | Hardware 64-bit product selected and checked on FS-UAE; FPU codegen remains open |
+| 68060 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected full `stdcheck` passes FS-UAE 68060 | 64-bit product uses a libcall: hardware instruction traps on 68060; native hardware and FPU codegen remain unqualified |
+| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected Hunk lacks a native run | Hardware 64-bit product selected; AMMX, scheduling, and native run remain unqualified |
 
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
@@ -20,8 +20,10 @@ core tests on FS-UAE 68030 (5 ignored, 247 panic-abort cases filtered). This
 tests emulator compatibility, not M68030-specific instruction selection.
 An expanded `stdcheck` with `f16` math and `f128` arithmetic, square root, and
 rounding also passed full FS-UAE runs after separate M68020, M68030, M68040,
-and M68060 selections. M68080-selected code passed FS-UAE 68060 compatibility
-mode. These checks do not establish CPU-specific speed or Apollo behavior.
+and M68060 selections. Earlier M68080-selected code passed FS-UAE 68060
+compatibility mode before 68080 wide multiplication was enabled. Current
+M68080-selected code must run on Apollo hardware, not a 68060 compatibility
+profile. These checks do not establish CPU-specific speed or Apollo behavior.
 Clang and Rust also link binary128 calls in both directions on all five CPU
 selections. The 68020 and 68040 Hunks pass under `vamos` with a value beyond `f64`
 precision. This checks one ABI path, not CPU tuning or complete binary128 math.
@@ -58,7 +60,8 @@ The FS-UAE harness loads checked-in
 profiles from [`smoke/fsuae-profiles`](smoke/fsuae-profiles)
 through `NOVUS_CPU=68020|68030|68040|68060`. It adds the disposable drive,
 Kickstart path, and mode-specific settings at runtime. FS-UAE has no 68080
-CPU profile; 68080 compatibility runs use its 68060 profile.
+CPU profile. Earlier 68080 compatibility runs used a 68060 profile; current
+68080 binaries may contain instructions absent from 68060.
 
 Earlier socket-error `stdcheck` builds also used target-specific flags while
 the cache helper set global `RUSTFLAGS`; their identical 631,616-byte Hunks

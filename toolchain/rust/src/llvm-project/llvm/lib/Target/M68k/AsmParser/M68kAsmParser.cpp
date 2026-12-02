@@ -1033,6 +1033,13 @@ bool M68kAsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
       First = false;
     }
 
+    if (Parser.getTok().is(AsmToken::Colon)) {
+      SMLoc Loc = getLexer().getLoc();
+      Operands.push_back(M68kOperand::createToken(":", Loc, Loc));
+      Parser.Lex();
+      continue;
+    }
+
     ParseStatus MatchResult = MatchOperandParserImpl(Operands, Name);
     if (MatchResult.isSuccess())
       continue;
