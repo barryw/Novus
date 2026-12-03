@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory() as directory:
         for start in range(0, len(names), batch_size):
             batch = names[start:start + batch_size]
             commands = "".join(
-                f"testsuite --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic --exact {name} "
+                f"testsuite --test-threads=1 --no-capture -Z unstable-options --report-time --exclude-should-panic --exact {name} "
                 f">SYS:upstream-result-{index}.txt *>SYS:upstream-error-{index}.txt\n"
                 f"Echo finished >SYS:upstream-progress-{index}.txt\n"
                 for index, name in enumerate(batch)
@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory() as directory:
                 print(f"reboot batches: {completed}/{len(names)} tests completed", flush=True)
         print(f"isolated tests: {completed - ignored} passed; {ignored} ignored")
     else:
-        options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
+        options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --report-time --exclude-should-panic"
         if args.list_all:
             options += " -Z unstable-options --exclude-should-panic"
         if args.list_ignored:
