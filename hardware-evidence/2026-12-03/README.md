@@ -424,3 +424,29 @@ from the ISO whose upload/readback matched SHA-256
 CD0 was ejected and the temporary ISO deleted. Settings values
 `[2, 3, 1, 0, 0]`, revision `2079302152`, ROM paths, empty CD0/DF0, and
 existing DF1 `NovusQueue-20261119.adf` matched the pretest snapshot.
+
+## Full upstream core suite and hardware divide check
+
+The M68020 `coretests` Hunk (3,459,492 bytes; SHA-256
+`9a438ea2fa01e87a001c7a7061d7158b4736886c3d06b16dfe81269ada16cb39`)
+ran `CD0:coretest -Z unstable-options --test-threads=1 --exclude-should-panic`
+on Miggy1200. The [final screen](upstream-core-unit-full.png) reports 2,725
+passed, 0 failed, 5 ignored, and 247 panic-abort cases filtered. It returned
+to Shell without Guru. Screenshot SHA-256 is
+`e8f2eda00929ce3a9e81677f1ce2d068cbee582ca65862f65816eae6d12799ba`.
+The ISO upload/readback matched SHA-256
+`9cf5b8e1a94dd9e3ef7114cb78c33a6adc9e85e48df6d1bbeef9c1b66691a309`.
+
+The changed M68020 `stdcheck` Hunk (SHA-256
+`542efc45b18525185c1e2a771faaf6f38be1b0b8d924e30487d8c948cdb919a2`)
+then ran `CD0:stdcheck one "two words"`. The
+[final screen](novus-div-hardware-full.png) reports `PASS 8 runtime checks` and
+shows Shell prompt after the run, without Guru. Screenshot SHA-256 is
+`baea22a69355ec454767c6447183eaa2dbccf5098920ab8c4c3aee22efd9f3e2`.
+Its ISO upload/readback matched SHA-256
+`4c5ef152b72d3a035e3ecb0a31b3e5a5f5756ff79264ddfd9b30048c3b916df4`.
+That Hunk includes runtime-sourced signed and unsigned 64-bit divide vectors.
+Both test ISOs were ejected and deleted; directory listing confirmed neither
+remained on the board. RPC 31 matched the pretest snapshot: settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original Kickstart and disk-boot
+ROM paths, empty CD0/DF0, and DF1 `NovusQueue-20261119.adf`.

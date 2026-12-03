@@ -118,6 +118,10 @@ The identical M68020 Hunk also completed the full selection on FS-UAE 68060
 with `uae_cpu_speed=max` and 64 MiB Zorro III RAM: 2,725 passed, zero failed,
 5 ignored, 247 filtered in 155.93 seconds. This is 68060 runtime compatibility
 evidence, not M68060-selected code generation.
+The same Hunk completed the full selection on Miggy1200: 2,725 passed,
+0 failed, 5 ignored, and 247 filtered. It returned to Shell without Guru.
+The board result and Hunk hash are in
+[hardware evidence](../hardware-evidence/2026-12-03/README.md).
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)
@@ -193,10 +197,10 @@ redundant `TCP_NODELAY` readback; its focused regression passes FS-UAE 68020
 and Miggy1200.
 That final M68020-targeted `stdunit` Hunk (SHA-256
 `f1641892162b43b072fd6329bb0294f49a1e48fdf147bd96eecbaca73773d585`)
-also passed the full selected suite on FS-UAE 68030, 68040, and 68060:
-358 passed, 0 failed, 12 ignored, and 11 panic-abort cases filtered on each
-profile (17.26, 15.46, and 15.16 seconds respectively). These runs check
-runtime compatibility, not CPU-selected code generation.
+also passed the full selected suite on FS-UAE 68020, 68030, 68040, and
+68060: 358 passed, 0 failed, 12 ignored, and 11 panic-abort cases filtered
+on each profile (317.13, 17.26, 15.46, and 15.16 seconds respectively).
+These runs check runtime compatibility, not CPU-selected code generation.
 
 After rebuilding the Rust distribution from current sources, fresh Cargo
 Hunks for ten further upstream `std` integration targets passed all 17 cases
@@ -212,7 +216,7 @@ Miggy1200 from the same fresh Cargo target build.
 
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
-| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, 68040, and 68060, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full `coretests` on Miggy1200, ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
+| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, 68040, and 68060 and Miggy1200, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
 | `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020 and Miggy1200: 289 passed, 21 ignored, 28 filtered on each. Separate integration Hunk passed on FS-UAE 68020 and 68040 and Miggy1200: 1,239 passed, 144 ignored, 120 filtered, zero failed on each. Miggy1200 also passed all 326 runnable `sort` cases in a focused run. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Fresh upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020 and Miggy1200. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. Upstream `alloc::collections::btree::map::tests` passed 117 on Miggy1200, including two million-iteration stress cases; 14 were ignored. | Remaining methods and edge cases, especially other `alloc` collection modules; panic-dependent ignored tests. |
@@ -430,8 +434,9 @@ LLVM rejects the form for M68000 and M68060. Rust exposes `apollo-68080`
 to select the matching compiler-builtins path. The linked `u64_div_rem`
 helper fell from 782 to 276 bytes on M68020; M68060 retains the 782-byte
 software helper. Runtime-sourced signed and unsigned 64-bit quotient and
-remainder cases pass full `stdcheck` on FS-UAE 68020/30/40/60. Apollo runtime
-and changed-binary Miggy1200 checks remain open.
+remainder cases pass full `stdcheck` on FS-UAE 68020/30/40/60. The changed
+M68020 `stdcheck` passed all eight runtime groups on Miggy1200 and returned to
+Shell without Guru. Apollo runtime remains unqualified.
 
 CPU codegen probe: `-mcpu=M68020` and `-mcpu=M68040/M68060/M68080` all lower
 basic `f64` add/multiply to `__adddf3`/`__muldf3` calls. LLVM's M68k target
