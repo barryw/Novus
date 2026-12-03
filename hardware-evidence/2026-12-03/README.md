@@ -378,3 +378,28 @@ case above. The uploaded ISO matched SHA-256
 on readback. CD0 was ejected and the temporary ISO deleted afterward;
 settings values, revision, ROM paths, empty CD0/DF0, and existing DF1 matched
 the pretest snapshot. Remaining integration cases still need hardware runs.
+
+Additional focused integration groups from the same Hunk passed:
+
+| Group | Passed | Ignored | Final screen |
+| --- | ---: | ---: | --- |
+| `fmt` | 8 | 0 | [result](upstream-alloc-fmt.png) |
+| `io` | 127 | 2 | [result](upstream-alloc-io.png) |
+| `collections` | 37 | 3 | [result](upstream-alloc-collections.png) |
+| `linked_list` | 1 | 0 | [result](upstream-alloc-linked-list.png) |
+| `sync` | 41 | 0 | [result](upstream-alloc-sync.png) |
+| `c_str2` | 19 | 0 | [result](upstream-alloc-c-str2.png) |
+| `num` | 12 | 0 | [result](upstream-alloc-num.png) |
+
+All seven groups failed 0 and returned to Shell without Guru. Then
+`CD0:alloctest -Z unstable-options --test-threads=1 --exclude-should-panic --skip sort::`
+ran the complete non-`sort` selection in one process. Its
+[final screen](upstream-alloc-nonsort-full.png) reports 913 passed, 0 failed,
+32 ignored, and 558 filtered. Screenshot SHA-256 is
+`8c7aa34ab551b4409dc7adb35080108d362d7234a67340dc73582f5732c60281`.
+This run returned to Shell without Guru. The 558 filtered include all 438
+`sort` cases and 120 panic-abort cases; `sort` still needs hardware
+qualification. The ISO upload/readback again matched SHA-256
+`c0044685181de16d4f95b73c376b4ac8dbed69ba98ff3f8cbb2a43bd325c3e7c`.
+CD0 was ejected and the temporary ISO deleted; settings values, revision,
+ROM paths, empty CD0/DF0, and existing DF1 matched pretest state.
