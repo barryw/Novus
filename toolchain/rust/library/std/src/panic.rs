@@ -1,6 +1,7 @@
 //! Panic support in the standard library.
 
 #![stable(feature = "std_panic", since = "1.9.0")]
+#![cfg_attr(target_os = "amigaos", doc = "\n## AmigaOS status\n\nPanic unwinding is **unimplemented**. Panics abort the process after diagnostics; `catch_unwind` cannot catch them and `resume_unwind` aborts.")]
 
 use crate::any::Any;
 use crate::sync::atomic::{Atomic, AtomicU8, Ordering};
@@ -349,12 +350,15 @@ pub use core::panic::abort_on_unwind;
 /// });
 /// assert!(result.is_ok());
 ///
+/// #[cfg(not(target_os = "amigaos"))]
 /// let result = panic::catch_unwind(|| {
 ///     panic!("oh no!");
 /// });
+/// #[cfg(not(target_os = "amigaos"))]
 /// assert!(result.is_err());
 /// ```
 #[stable(feature = "catch_unwind", since = "1.9.0")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: panic unwinding unimplemented.** The closure returns `Ok` normally, but a panic aborts the process rather than returning `Err`.")]
 pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> Result<R> {
     unsafe { panicking::catch_unwind(f) }
 }
@@ -387,6 +391,7 @@ pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> Result<R> {
 /// }
 /// ```
 #[stable(feature = "resume_unwind", since = "1.9.0")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: panic unwinding unimplemented.** This function aborts the process.")]
 pub fn resume_unwind(payload: Box<dyn Any + Send>) -> ! {
     panicking::resume_unwind(payload)
 }

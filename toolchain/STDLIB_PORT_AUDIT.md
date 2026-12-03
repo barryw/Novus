@@ -160,7 +160,7 @@ or their module with `AmigaOS: unimplemented`.
 | `thread`, `sync`, `time` | `spawn`, `join`, TLS, locks, channels, `available_parallelism`, `sleep`, `Instant::now`, `SystemTime::now` | Implemented | Native probes and selected upstream suites; foreign Exec-task time path remains unverified. |
 | `thread`, TLS | Multiple linked `std` copies sharing an Amiga task | Implemented | One process-wide TLS registry owns keys and destructors across linked copies. Worker test initializes both copies' TLS and verifies both destructors on FS-UAE 68020 and Miggy1200; both return to Shell. |
 | `random` | `SystemRng` | Conditional | Uses optional `novusrng.library` and Miggy1200 entropy provider; returns a clear error if provider is absent. Entropy quality remains unverified. |
-| `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. |
+| `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. `catch_unwind` cannot catch a panic and `resume_unwind` aborts; AmigaOS rustdoc marks both. |
 | `simd`, `arch`, `autodiff`, `offload` | Four-lane SIMD operations; CPU-specific intrinsics; compiler-backed modules | Unverified | Only named SIMD probes have native evidence. Other lane types, AMMX, autodiff, and offload lack target qualification. |
 
 The 2026-12-02 status probe checks IPv6 TCP bind/connect and UDP bind return
