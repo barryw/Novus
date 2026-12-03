@@ -1,7 +1,7 @@
 //! Exercises the AmigaOS `std` port on a real Kickstart.
 //! Expects the arguments: `one "two words"`.
 
-#![feature(allocator_ext, asm_experimental_arch, core_io_internals, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+#![feature(allocator_ext, asm_experimental_arch, core_io_internals, dirfd, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
 mod gammaf128_reference;
 mod powf128_reference;
@@ -1823,6 +1823,50 @@ fn filesystem() -> Check {
     println!("fs: write");
     fs::write(&file, b"hello").map_err(text)?;
     ensure!(fs::read(&file).map_err(text)? == b"hello");
+
+    println!("fs: directory handle");
+    let wrong_type = fs::Dir::open(&file).err().ok_or("Dir::open accepted a file")?;
+    ensure!(wrong_type.kind() == ErrorKind::NotADirectory);
+    let dir = fs::Dir::open(&root).map_err(text)?;
+    ensure!(dir.self_metadata().map_err(text)?.is_dir());
+    let mut read_options = fs::OpenOptions::new();
+    read_options.read(true);
+    ensure!(fs::Dir::open_with(&root, &read_options).map_err(text)?.self_metadata().map_err(text)?.is_dir());
+    let write_dir = fs::Dir::open_with(&root, fs::OpenOptions::new().write(true))
+        .err().ok_or("directory write mode unexpectedly succeeded")?;
+    ensure!(write_dir.kind() == ErrorKind::Unsupported);
+    ensure!(fs::Dir::open_for_traversal(&root).map_err(text)?.self_metadata().map_err(text)?.is_dir());
+    let clone = dir.try_clone().map_err(text)?;
+    drop(dir);
+    let mut contents = String::new();
+    clone.open_file("data.txt").map_err(text)?.read_to_string(&mut contents).map_err(text)?;
+    ensure!(contents == "hello");
+    ensure!(clone.open_file_with("data.txt", &read_options).map_err(text)?.metadata().map_err(text)?.is_file());
+    ensure!(clone.metadata("data.txt").map_err(text)?.is_file());
+    ensure!(clone.symlink_metadata("data.txt").map_err(text)?.is_file());
+    let cwd = env::current_dir().map_err(text)?;
+    ensure!(clone.open_file("missing.txt").err().map(|error| error.kind()) == Some(ErrorKind::NotFound));
+    ensure!(env::current_dir().map_err(text)? == cwd);
+    let worker_dir = clone.try_clone().map_err(text)?;
+    thread::spawn(move || -> Check {
+        ensure!(worker_dir.open_file("data.txt").map_err(text)?.metadata().map_err(text)?.is_file());
+        Ok(())
+    }).join().map_err(|_| "directory worker panicked".to_owned())??;
+    clone.create_dir("dirfd").map_err(text)?;
+    let child = clone.open_dir("dirfd").map_err(text)?;
+    ensure!(child.self_metadata().map_err(text)?.is_dir());
+    ensure!(clone.open_dir_with("dirfd", &read_options).map_err(text)?.self_metadata().map_err(text)?.is_dir());
+    let mut write_options = fs::OpenOptions::new();
+    write_options.write(true).create(true);
+    let mut temporary = child.open_file_with("temp.txt", &write_options).map_err(text)?;
+    temporary.write_all(b"relative").map_err(text)?;
+    drop(temporary);
+    child.rename("temp.txt", &clone, "relative.txt").map_err(text)?;
+    ensure!(fs::read(root.join("relative.txt")).map_err(text)? == b"relative");
+    clone.remove_file("relative.txt").map_err(text)?;
+    drop(child);
+    clone.remove_dir("dirfd").map_err(text)?;
+    drop(clone);
 
     let buffered = root.join("buffered.txt");
     let mut writer = std::io::BufWriter::with_capacity(3, fs::File::create(&buffered).map_err(text)?);

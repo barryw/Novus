@@ -220,6 +220,15 @@ One AmigaDOS variable-name check now serves `getenv`, `setenv`, `unsetenv`, and 
 
 No separate Novus process or environment API is planned for behavior already covered by `std`.
 
+The unstable `std::fs::Dir` backend now owns an AmigaDOS lock instead of a
+saved path. `Dir::open` rejects a regular file, `try_clone` uses `DupLock`, and
+relative operations temporarily install a duplicate as current directory and
+restore the caller's directory. Directory write, append, create, and truncate
+open modes return `Unsupported` with `AmigaOS: unimplemented` rustdoc; read
+and traversal modes work. An expanded regression passes FS-UAE
+68020/30/40/60 and Miggy1200; concurrent directory moves and alternate
+handlers remain unqualified. Details: [`STDLIB_PORT_AUDIT.md`](STDLIB_PORT_AUDIT.md).
+
 ## Tests run on this snapshot
 
 | Test | Result |

@@ -168,6 +168,18 @@ fixture does not exercise a CPU-specific codegen win for those profiles.
 These runs establish functional compatibility on the listed emulator CPUs;
 they do not establish optimal code or native 68030/40/60/80 hardware behavior.
 
+After replacing the path-based `std::fs::Dir` backend with an AmigaDOS lock,
+the expanded full `stdcheck` suite passed matching FS-UAE 68020/30/40/60
+profiles. The final Hunk passed Miggy1200 68020 as recorded in
+[`hardware-evidence/2026-12-02`](../hardware-evidence/2026-12-02/README.md).
+CPU-selected Hunks are 959,772 bytes for
+M68020/30/40/80 (SHA-256
+`402f3944943990acff280b9d2b78aa0368ee56b46994ac4d426967d4385f690c`)
+and 970,244 bytes for M68060 (SHA-256
+`a65ff3c94717cf094498d09fefbee26abc007f13525313cb8d14a340d86e80c1`).
+M68080 links but has no Apollo runtime result. Byte identity for 020/030/040/080
+and the unchanged 10,472-byte 060 increase preserve the CPU tuning gap.
+
 Explicit Clang `-mhard-float`/`-m68881` now fail: current M68k backend still
 lowers double addition to `__adddf3` even with those flags, so advertising
 hardware FP would be false. Rust's raw FPU target features need the same

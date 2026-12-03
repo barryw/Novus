@@ -1615,6 +1615,7 @@ impl Dir {
     /// }
     /// ```
     #[unstable(feature = "dirfd", issue = "120426")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: directory write mode unimplemented.** `open_with` returns `ErrorKind::Unsupported` for write, append, create, create-new, or truncate options; read and traversal modes work.")]
     pub fn open_with<P: AsRef<Path>>(path: P, opts: &OpenOptions) -> io::Result<Self> {
         fs_imp::Dir::open(path.as_ref(), &opts.0).map(|inner| Self { inner })
     }
@@ -1854,6 +1855,7 @@ impl Dir {
     /// }
     /// ```
     #[unstable(feature = "dirfd", issue = "120426")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: directory write mode unimplemented.** `open_dir_with` returns `ErrorKind::Unsupported` for write, append, create, create-new, or truncate options; read mode works.")]
     pub fn open_dir_with<P: AsRef<Path>>(&self, path: P, opts: &OpenOptions) -> io::Result<Self> {
         self.inner.open_dir(path.as_ref(), &opts.0).map(|inner| Self { inner })
     }

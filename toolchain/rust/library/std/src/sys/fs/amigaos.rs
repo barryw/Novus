@@ -5,7 +5,7 @@ use crate::fs::{self, TryLockError};
 use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
 use crate::path::{Component, Path, PathBuf};
 use crate::sync::{Arc, Mutex, MutexGuard};
-pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, exists, remove_dir_all};
+pub use crate::sys::fs::common::{ExtraHomeDirs, ExtraMediaDirs, exists, remove_dir_all};
 use crate::sys::pal::syscall::{self as sys, FileInfoBlock, addr};
 use crate::sys::pal::{
     ERROR_NO_MORE_ENTRIES, ERROR_OBJECT_EXISTS, ERROR_OBJECT_NOT_FOUND, SHARED_LOCK, from_native,
@@ -756,6 +756,116 @@ impl DirBuilder {
 fn lock_path(path: &Path) -> io::Result<u32> {
     // SAFETY: call_path passes a valid NUL-terminated name.
     call_path(path, true, |name| unsafe { sys::lock(name, SHARED_LOCK) })
+}
+
+pub struct Dir {
+    lock: u32,
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        unsafe { sys::unlock(self.lock) };
+    }
+}
+
+struct CurrentDirGuard(u32);
+
+impl Drop for CurrentDirGuard {
+    fn drop(&mut self) {
+        // CurrentDir returns the owned temporary lock when the original is restored.
+        unsafe { sys::unlock(sys::current_dir(self.0)) };
+    }
+}
+
+impl Dir {
+    pub fn open(path: &Path, options: &OpenOptions) -> io::Result<Self> {
+        if options.append || options.truncate || options.create || options.create_new {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot open a directory with file creation options"));
+        }
+        if options.write {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS directory locks have no writable open mode"));
+        }
+        if !options.read {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "directory open needs read access"));
+        }
+        let dir = Self { lock: lock_path(path)? };
+        if !dir.self_metadata()?.file_type.directory {
+            return Err(io::const_error!(io::ErrorKind::NotADirectory, "not a directory"));
+        }
+        Ok(dir)
+    }
+
+    pub fn open_for_traversal(path: &Path) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        Self::open(path, &options)
+    }
+
+    pub fn duplicate(&self) -> io::Result<Self> {
+        let lock = unsafe { sys::dup_lock(self.lock) };
+        if lock == 0 { Err(io::Error::last_os_error()) } else { Ok(Self { lock }) }
+    }
+
+    fn with_current<T>(&self, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let temporary = unsafe { sys::dup_lock(self.lock) };
+        if temporary == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let guard = CurrentDirGuard(unsafe { sys::current_dir(temporary) });
+        let result = operation();
+        drop(guard);
+        result
+    }
+
+    fn name(&self) -> io::Result<PathBuf> {
+        read_system_name(|buffer, length| unsafe { sys::name_from_lock(self.lock, buffer, length) })
+            .map(PathBuf::from)
+    }
+
+    pub fn self_metadata(&self) -> io::Result<FileAttr> {
+        let mut info = FileInfoBlock::new();
+        check(unsafe { sys::examine(self.lock, addr(&raw mut info)) })?;
+        Ok(FileAttr::from(&info))
+    }
+
+    pub fn open_file(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        self.with_current(|| File::open(path, options))
+    }
+
+    pub fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.with_current(|| fs::remove_file(path))
+    }
+
+    pub fn rename(&self, from: &Path, to_dir: &Self, to: &Path) -> io::Result<()> {
+        let destination = to_dir.name()?.join(to);
+        self.with_current(|| fs::rename(from, &destination))
+    }
+
+    pub fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.with_current(|| fs::create_dir(path))
+    }
+
+    pub fn open_dir(&self, path: &Path, options: &OpenOptions) -> io::Result<Self> {
+        self.with_current(|| Self::open(path, options))
+    }
+
+    pub fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.with_current(|| fs::remove_dir(path))
+    }
+
+    pub fn metadata(&self, path: &Path) -> io::Result<FileAttr> {
+        self.with_current(|| stat(path))
+    }
+
+    pub fn symlink_metadata(&self, path: &Path) -> io::Result<FileAttr> {
+        self.with_current(|| lstat(path))
+    }
+}
+
+impl fmt::Debug for Dir {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dir").field("lock", &self.lock).finish()
+    }
 }
 
 pub fn readdir(path: &Path) -> io::Result<ReadDir> {

@@ -163,6 +163,7 @@ library_functions! { dos_base:
     rename = "-78" (old_name: "d1", new_name: "d2");
     lock = "-84" (name: "d1", mode: "d2");
     unlock = "-90" (lock: "d1");
+    dup_lock = "-96" (lock: "d1");
     examine = "-102" (lock: "d1", info: "d2");
     ex_next = "-108" (lock: "d1", info: "d2");
     create_dir = "-120" (name: "d1");
