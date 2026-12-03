@@ -292,14 +292,18 @@ passed 1, failed 0, filtered 2,976 in 376.16 seconds on Miggy1200. The same
 Hunk passed 1/1 on FS-UAE 68020 in 431.13 seconds. Shell returned without
 Guru. The ISO was ejected and deleted; settings values, revision, ROM paths,
 empty CD0/DF0, and existing DF1 matched the pretest snapshot. This focused
-result does not establish the full 68020 `coretests` suite.
+hardware result does not establish a full Miggy1200 `coretests` run. The same
+Hunk later passed all 2,725 selected cases in one FS-UAE 68020 boot, with
+5 upstream ignored and 247 panic-abort cases filtered; see the
+[stdlib audit](../../toolchain/STDLIB_PORT_AUDIT.md).
 
 The same Hunk's [`unicode::lt`](upstream-core-unicode-lt.png) passed 1/1 on
 Miggy1200 in 79.11 seconds and returned to Shell without Guru. It also passed
 on FS-UAE 68020 in a fresh boot. In a long FS-UAE isolated batch,
 `unicode::lowercase` passed but the subsequent `unicode::lt` command produced
-no result file; a fresh boot launched `lt` normally. This is a shared-boot
-lifecycle defect still under investigation, not a Unicode assertion failure.
+no result file; a fresh boot launched `lt` normally. A later full single-boot
+FS-UAE 68020 run passed both cases. The earlier shared-boot stall remains
+unexplained; it was not a Unicode assertion failure.
 The ISO was reuploaded with the same verified SHA-256, then ejected and
 deleted. Board settings again matched the pretest snapshot.
 

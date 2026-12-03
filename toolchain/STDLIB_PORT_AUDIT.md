@@ -40,14 +40,15 @@ passed 2,725 runnable tests on FS-UAE 68040, with 5 ignored and 247
 panic-abort cases filtered. Its `num::u8` group passed 45/45 on 68020 in one
 boot. Its `num::u16` group passed 45/45 on 68020 across two boots: the first
 Shell stopped launching tests after 43 successes, and both remaining tests
-passed in a fresh boot. Full 68020 `coretests` qualification remains open.
+passed in a fresh boot. Full 68020 `coretests` qualification was still open at
+that point.
 Fresh upstream `coretests` Hunk (3,459,304 bytes, SHA-256
 `36b15d03187be28e58efd6f8538fe24bdd6486f9a409e5ee17994ea2a69e6133`)
 passed all 2,725 runnable tests on FS-UAE 68040 in one boot; 5 were ignored
 and 247 panic-abort cases filtered. Its `num::u32` group passed 45/45 on both
 68020 and 68040 in one boot per CPU. Earlier 68020 runs with shorter waits did
 not complete, but the full group passed with a 600-second per-case timeout.
-Fresh full `coretests` remains unqualified on 68020.
+That Hunk's full `coretests` suite was not yet qualified on 68020.
 With the `BFEXTU` backend, a newly linked upstream `coretests` Hunk
 (3,459,756 bytes, SHA-256
 `f487d9fbe327b9f24eba1b7aecfdec0a76e346684df7310d0efc7908314c3ce3`)
@@ -59,8 +60,8 @@ The current 3,459,964-byte `coretests` Hunk (SHA-256
 `089321ff77b4ebee46cd21e3ad7f4a199345894d2e29dae86491651b4ae31242`)
 ran on FS-UAE 68020 until `num::floats::zero::test_f16`, with no reported
 failures. Output then stopped for 28 minutes and the emulator window went
-black. That exact test passed in 0.06 seconds in a fresh boot. The long-boot
-stall remains an open defect; isolated 68020 continuation is in progress.
+black. That exact test passed in 0.06 seconds in a fresh boot. This run did
+not establish full-suite completion; isolated 68020 continuation followed.
 With 64 MiB Zorro III RAM, the same Hunk passed `test_f16` in a long 68020
 boot but stopped producing output during
 `num::flt2dec::estimator::test_estimate_scaling_factor` for over 11 minutes.
@@ -88,8 +89,8 @@ float-to-integer gap before that checkpoint completed across boots: 45 passed
 and two upstream stress tests were ignored. Its first 40 cases finished in
 four ten-test batches; the next boot never created a first result file, while
 all seven remaining `i128` cases passed in fresh boots. That superseded boot
-was stopped after the independent run completed. The shared-boot lifecycle
-stall remains open, so full single-boot 68020 qualification remains open.
+was stopped after the independent run completed. These isolated runs did not
+establish full single-boot 68020 qualification.
 The slow `num::flt2dec::strategy::dragon::exact_sanity_test` passed the same
 M68020 Hunk on FS-UAE 68020 in 472.19/472.20 seconds, on Miggy1200 in 356.16
 seconds, and under FS-UAE 68040 in 12.71 seconds. That timing contrast is
@@ -102,9 +103,17 @@ completion marker before terminating FS-UAE; the Waker replay still passes
 after this fix. A 39-case `num::i128` replay passed all 39 cases with no
 ignores across four ten-case reboot batches on FS-UAE 68020. The same 39 cases
 also passed across five eight-case reboot batches. An earlier 47-case replay
-stalled on its fifth boot; this run crossed that reboot count. A full
-single-boot replay has not established whether the marker race explains every
-lifecycle stall.
+stalled on its fifth boot; this run crossed that reboot count. These replays
+alone do not establish whether the marker race explains every lifecycle stall.
+The same 3,459,492-byte Hunk then completed the full selected upstream
+`coretests` suite in one FS-UAE 68020 boot with `uae_cpu_speed=max`:
+2,725 passed, 0 failed, 5 upstream ignored, and 247 panic-abort cases filtered
+in 6,924.58 seconds. The runner returned success after the AmigaDOS completion
+marker. This run crossed the earlier long-boot stall points at
+`num::flt2dec::estimator::test_estimate_scaling_factor`,
+`num::floats::zero::test_f16`, and `unicode::lt`. It qualifies this Hunk and
+emulator profile; it does not establish the cause of earlier intermittent
+stalls or certify ignored, filtered, or native-hardware cases.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)
@@ -193,7 +202,7 @@ Miggy1200 from the same fresh Cargo target build.
 
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
-| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68030 and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full 68020 `coretests`, broader async behavior, and architecture-specific intrinsics are not qualified. |
+| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full `coretests` on Miggy1200, ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
 | `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020: 289 passed, 21 ignored, 28 filtered. Separate integration Hunk passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. Full 68020 integration run remains open. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Fresh upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020 and Miggy1200. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. Upstream `alloc::collections::btree::map::tests` passed 117 on Miggy1200, including two million-iteration stress cases; 14 were ignored. | Remaining methods and edge cases, especially other `alloc` collection modules; panic-dependent ignored tests. |
@@ -549,8 +558,8 @@ extension and narrow checked-multiplication overflow; both caused core test
 failures before correction. See
 [`smoke/test-upstream-fsuae.py`](smoke/test-upstream-fsuae.py).
 On FS-UAE 68020, the corrected Unicode range, checked multiplication,
-socket-address parsing, and all 48 pointer tests also pass. A full 68020
-`coretests` run remains open.
+socket-address parsing, and all 48 pointer tests also passed. A full 68020
+`coretests` run was still open for that earlier Hunk.
 A full FS-UAE 68020 attempt with 64 MiB Zorro III RAM timed out after 1,200
 seconds during `iter::range::test_char_range`, with no reported failures up to
 that point. A later run using a stale Hunk exposed the pre-fix narrow checked
@@ -572,5 +581,5 @@ FS-UAE 68030 in 56.73 seconds. Those earlier FS-UAE runs used real speed for
 uncapped clock. These timeouts do not establish test failures or CPU-specific
 code-generation gains. The same current 68020-built Hunk passed a
 complete FS-UAE 68030 run: 2,725 passed, 0 failed, 5 ignored, 247
-panic-abort cases filtered, in 469.00 seconds. A complete true 68020 run
-remains open.
+panic-abort cases filtered, in 469.00 seconds. A complete true 68020 run of
+the later 3,459,492-byte Hunk is documented above.
