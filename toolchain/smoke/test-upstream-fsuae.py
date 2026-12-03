@@ -17,7 +17,9 @@ parser.add_argument("--cpu", choices=("68020", "68030", "68040", "68060"), defau
 parser.add_argument("--cpu-speed", choices=("real", "max"))
 parser.add_argument("--filter")
 parser.add_argument("--from-test", help="resume isolated run at this exact test name")
+parser.add_argument("--through-test", help="end isolated run at this exact test name, inclusive")
 parser.add_argument("--list", action="store_true")
+parser.add_argument("--list-all", action="store_true", help="print all listed target test names")
 parser.add_argument("--list-ignored", action="store_true", help="list tests ignored on this target")
 parser.add_argument("--isolate", action="store_true", help="run each matching unit test in a fresh Amiga process")
 parser.add_argument("--reboot-every", type=int, default=0, metavar="N", help="reboot FS-UAE after every N isolated tests")
@@ -26,12 +28,14 @@ parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
 parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS", help="maximum seconds without test output or isolated-test completion")
 parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()
-if args.list_ignored:
+if args.list_ignored or args.list_all:
     args.list = True
 if args.list and args.isolate:
     parser.error("--list and --isolate cannot be combined")
 if args.from_test and not args.isolate:
     parser.error("--from-test requires --isolate")
+if args.through_test and not args.isolate:
+    parser.error("--through-test requires --isolate")
 if args.reboot_every < 0 or (args.reboot_every and not args.isolate):
     parser.error("--reboot-every requires --isolate and a positive count")
 if args.zorro_iii_memory < 0:
@@ -120,6 +124,16 @@ with tempfile.TemporaryDirectory() as directory:
                             current = names[index] if names else "testsuite"
                             raise RuntimeError(f"{current} panicked:\n{error.read_text(errors='replace')[-3000:]}")
                     if names:
+                        current_index = completed + 1
+                        current_size = sum(
+                            path.stat().st_size for path in (
+                                drive / f"upstream-result-{current_index}.txt",
+                                drive / f"upstream-error-{current_index}.txt",
+                            ) if path.exists()
+                        )
+                        if current_size > last_output_size:
+                            last_output_size = current_size
+                            deadline = time.monotonic() + args.timeout
                         latest = completed
                         for index in range(completed + 1, len(names)):
                             if not (drive / f"upstream-progress-{index}.txt").exists():
@@ -135,6 +149,7 @@ with tempfile.TemporaryDirectory() as directory:
                             latest = index
                         if latest > completed:
                             completed = latest
+                            last_output_size = 0
                             deadline = time.monotonic() + args.timeout
                             if (completed + 1) % 10 == 0 or completed + 1 == len(names):
                                 print(f"isolated {completed + 1}/{len(names)}: {names[completed]}", flush=True)
@@ -175,6 +190,10 @@ with tempfile.TemporaryDirectory() as directory:
             if args.from_test not in names:
                 raise RuntimeError(f"test not listed: {args.from_test}")
             names = names[names.index(args.from_test):]
+        if args.through_test:
+            if args.through_test not in names:
+                raise RuntimeError(f"test not listed after start: {args.through_test}")
+            names = names[:names.index(args.through_test) + 1]
         if not names:
             raise RuntimeError(f"no tests match {args.filter!r}: {listing[-2000:]}")
         completed = ignored = 0
@@ -195,6 +214,8 @@ with tempfile.TemporaryDirectory() as directory:
         print(f"isolated tests: {completed - ignored} passed; {ignored} ignored")
     else:
         options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
+        if args.list_all:
+            options += " -Z unstable-options --exclude-should-panic"
         if args.list_ignored:
             options += " --ignored"
         if args.filter:
@@ -209,9 +230,9 @@ with tempfile.TemporaryDirectory() as directory:
             if not count:
                 raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
             print(f"listed {count} tests")
-            if args.list_ignored:
+            if args.list_ignored or args.list_all:
                 print(output)
         elif "test result: ok" not in output:
             raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
-        if not args.list_ignored:
+        if not (args.list_ignored or args.list_all):
             print("\n".join(output.splitlines()[-12:]))

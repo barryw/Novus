@@ -62,6 +62,9 @@ second `core` crate, which occurs with `cargo test -p std -Z build-std`.
 After changing `toolchain/rust/library`, rebuild the Rust distribution and use
 a fresh `CARGO_TARGET_DIR` for qualification: Cargo does not reliably invalidate
 cached `-Z build-std` artifacts when the installed `rust-src` copy changes.
+For long `coretests` runs, `test-upstream-fsuae.py --list-all` prints selected
+case names; `--isolate --from-test NAME --through-test NAME --reboot-every N`
+replays an exact inclusive range across disposable boots.
 The `pipe_subprocess` test needs AmigaOS Queue-Handler mounted as `PIPE:`.
 Pass `--queue-handler-root=/path/to/AmigaOS-disk` to the FS-UAE runner; it
 copies `C/Mount` and `L/Queue-Handler` into the disposable test drive and

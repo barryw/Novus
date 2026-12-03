@@ -156,6 +156,18 @@ without Guru. `SyncView` includes pinned projection and async forwarding. The
 ISO was ejected and deleted; settings, ROM paths, empty CD0/DF0, and existing
 DF1 matched the pretest snapshot.
 
+## Upstream bare directory creation on Miggy1200
+
+Fresh `create_dir_all_bare` integration Hunk: 709,528 bytes; SHA-256
+`e3e240cf3dfb445508a9e6e2c313e0d8c2b56d592988499c22796a20901b16ee`.
+Its Rock Ridge/Joliet ISO passed upload/readback SHA-256 verification
+(`b06b7113f10a705fb7d5732e9c2c3eecc7efa0b193338ac605799985cfeca1f9`).
+[`CD0:createbare --test-threads=1 --no-capture`](upstream-std-create-dir-bare.png)
+passed 1/1 in 0.26 seconds and returned to Shell without Guru. The same Hunk
+passed 1/1 on FS-UAE 68020 in 0.22 seconds. The test changes current directory,
+creates a bare relative path, then restores current directory. The ISO was
+ejected and deleted; board settings matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
