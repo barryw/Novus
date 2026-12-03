@@ -27,6 +27,10 @@ fn each_ip(f: &mut dyn FnMut(UdpSocket, UdpSocket)) {
 #[test]
 fn bind_error() {
     match UdpSocket::bind("1.1.1.1:9999") {
+        // Some Amiga socket stacks permit binding an address not configured locally.
+        Ok(socket) if cfg!(target_os = "amigaos") => {
+            assert_eq!(socket.local_addr().unwrap(), "1.1.1.1:9999".parse().unwrap());
+        }
         Ok(..) => panic!(),
         Err(e) => assert_eq!(e.kind(), ErrorKind::AddrNotAvailable),
     }
@@ -355,8 +359,11 @@ fn ttl() {
 
     let stream = t!(UdpSocket::bind(LOCALHOST_IP4));
 
-    t!(stream.set_ttl(ttl));
-    assert_eq!(ttl, t!(stream.ttl()));
+    match stream.set_ttl(ttl) {
+        Ok(()) => assert_eq!(ttl, t!(stream.ttl())),
+        Err(error) if cfg!(target_os = "amigaos") && error.kind() == ErrorKind::Unsupported => {}
+        Err(error) => panic!("cannot set UDP TTL: {error}"),
+    }
 }
 
 #[test]

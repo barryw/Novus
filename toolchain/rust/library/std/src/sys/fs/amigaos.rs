@@ -746,6 +746,14 @@ impl DirBuilder {
     }
 
     pub fn mkdir(&self, path: &Path) -> io::Result<()> {
+        // AmigaDOS rejects CreateDir("") although "." names the existing current directory.
+        if !path.as_os_str().is_empty()
+            && path.components().all(|component| component == Component::CurDir)
+        {
+            let lock = lock_path(path)?;
+            unsafe { sys::unlock(lock) };
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         // SAFETY: call_path passes a valid name, and the returned lock is released here.
         let lock = call_path(path, false, |name| unsafe { sys::create_dir(name) })?;
         unsafe { sys::unlock(lock) };

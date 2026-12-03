@@ -88,6 +88,7 @@ fn socket_error(code: i32) -> io::Error {
         4 => ErrorKind::Interrupted,
         32 | 58 => ErrorKind::BrokenPipe,
         35 => ErrorKind::WouldBlock,
+        42 | 45 => ErrorKind::Unsupported,
         48 => ErrorKind::AddrInUse,
         49 => ErrorKind::AddrNotAvailable,
         50 => ErrorKind::NetworkDown,

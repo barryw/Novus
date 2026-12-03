@@ -34,6 +34,10 @@ fn each_ip(f: &mut dyn FnMut(TcpListener)) {
 #[test]
 fn bind_error() {
     match TcpListener::bind("1.1.1.1:9999") {
+        // Some Amiga socket stacks permit binding an address not configured locally.
+        Ok(listener) if cfg!(target_os = "amigaos") => {
+            assert_eq!(listener.local_addr().unwrap(), "1.1.1.1:9999".parse().unwrap());
+        }
         Ok(..) => panic!(),
         Err(e) => assert_eq!(e.kind(), ErrorKind::AddrNotAvailable),
     }
@@ -48,7 +52,8 @@ fn connect_error() {
                 || e.kind() == ErrorKind::InvalidInput
                 || e.kind() == ErrorKind::AddrInUse
                 || e.kind() == ErrorKind::AddrNotAvailable
-                || e.kind() == ErrorKind::NetworkUnreachable,
+                || e.kind() == ErrorKind::NetworkUnreachable
+                || (cfg!(target_os = "amigaos") && e.kind() == ErrorKind::ConnectionAborted),
             "bad error: {} {:?}",
             e,
             e.kind()
@@ -899,7 +904,10 @@ fn nodelay() {
 
     let stream = t!(TcpStream::connect(t!(listener.local_addr())));
 
-    assert_eq!(false, t!(stream.nodelay()));
+    let initially_enabled = t!(stream.nodelay());
+    if !cfg!(target_os = "amigaos") {
+        assert!(!initially_enabled);
+    }
     t!(stream.set_nodelay(true));
     assert_eq!(true, t!(stream.nodelay()));
     t!(stream.set_nodelay(false));
@@ -913,13 +921,19 @@ fn ttl() {
 
     let listener = t!(TcpListener::bind(LOCALHOST_IP4));
 
-    t!(listener.set_ttl(ttl));
-    assert_eq!(ttl, t!(listener.ttl()));
+    match listener.set_ttl(ttl) {
+        Ok(()) => assert_eq!(ttl, t!(listener.ttl())),
+        Err(error) if cfg!(target_os = "amigaos") && error.kind() == ErrorKind::Unsupported => {}
+        Err(error) => panic!("cannot set listener TTL: {error}"),
+    }
 
     let stream = t!(TcpStream::connect(t!(listener.local_addr())));
 
-    t!(stream.set_ttl(ttl));
-    assert_eq!(ttl, t!(stream.ttl()));
+    match stream.set_ttl(ttl) {
+        Ok(()) => assert_eq!(ttl, t!(stream.ttl())),
+        Err(error) if cfg!(target_os = "amigaos") && error.kind() == ErrorKind::Unsupported => {}
+        Err(error) => panic!("cannot set stream TTL: {error}"),
+    }
 }
 
 #[test]

@@ -1487,6 +1487,14 @@ fn recursive_mkdir_slash() {
 )]
 fn recursive_mkdir_dot() {
     check!(fs::create_dir_all(Path::new(".")));
+    #[cfg(target_os = "amigaos")]
+    {
+        check!(fs::create_dir_all(Path::new("./.")));
+        assert_eq!(
+            fs::create_dir(Path::new(".")).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+    }
 }
 
 #[test]

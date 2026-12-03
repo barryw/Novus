@@ -26,6 +26,83 @@ CD0 was empty before the test. Afterward it was ejected and the temporary ISO
 was deleted. Settings values, ROM paths, empty CD0/DF0, and existing DF1
 `NovusQueue-20261119.adf` matched the pretest snapshot.
 
+## Upstream alloc and std tests on Miggy1200
+
+Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
+`806b40510c06e5459ed90310135eae4ca3d724154aa03fad762230db426fee2f`.
+The combined test ISO passed upload/readback SHA-256 verification
+(`bbfbf6aac5f59f04238f2bc61c124fd853c31dd96f6fb12662ab996f54e1aa02`).
+[`collections::btree::map::tests`](upstream-alloc-btree-bfextu.png) passed 117,
+failed 0, ignored 14, filtered 207 in 626.29 seconds, including two
+one-million-iteration stress tests. Shell returned without Guru.
+
+Upstream `fs::tests::recursive_mkdir_dot` first exposed an AmigaDOS path bug:
+`create_dir_all(".")` tried `CreateDir("")`, which returned error 218 on
+Miggy1200. [Before](upstream-std-fs-dot-before.png) and
+[after](upstream-std-fs-dot-fixed.png) show the exact test failing and then
+passing after `DirBuilder::mkdir` checks the existing current directory.
+Fresh fixed `stdunit` Hunk: 1,827,408 bytes; SHA-256
+`8dac54721b61ea83d163b6a440460717239e4d80027c8382a0bd42360d8be12b`.
+With that Hunk, [`fs::tests`](upstream-std-fs-fixed.png) passed 107, failed 0,
+ignored 1, filtered 273 in 152.82 seconds. The same Hunk's
+[`thread::tests`](upstream-std-thread-fixed.png) passed 26, failed 0, ignored 5,
+filtered 350 in 5.28 seconds. Each run returned to Shell without Guru.
+
+Miggy1200's lwIP socket stack accepts a bind to nonlocal `1.1.1.1` and can
+report `ConnectionAborted` for a connect to `0.0.0.0:1`. These valid stack
+outcomes differed from upstream test assumptions. The
+[original `connect_error` run](upstream-std-tcp-connect-before.png) failed its
+assertion and returned to Shell without Guru. The updated tests accept these
+outcomes while checking the bound address and error kind. Fresh network
+`stdunit` Hunk: 1,828,344 bytes; SHA-256
+`56c6e554010a34270a0de3334b63c5955b092a716093c830070b7e713d4307f2`.
+Its test ISO passed upload/readback SHA-256 verification
+(`2f8a1bf92a4dd4748560a716134c856dc6d53f63d85f633a608ebb1cee590416`).
+[`bind_error`](upstream-std-bind-fixed.png) passed both TCP and UDP cases;
+[`connect_error`](upstream-std-connect-fixed.png) passed its TCP case. Both
+returned to Shell without Guru.
+
+Broader TCP and UDP runs exposed a socket default and an unsupported option in
+that lwIP stack.
+[`TCP_NODELAY`](upstream-std-tcp-nodelay-before.png) was enabled immediately
+after connecting, while the upstream test assumed it started disabled. Both
+[`TCP TTL`](upstream-std-tcp-ttl-before.png) and
+[`UDP TTL`](upstream-std-udp-ttl-before.png) setters returned BSD error 42
+(`ENOPROTOOPT`). The Amiga backend maps BSD errors 42 and 45 to `Unsupported`.
+Upstream target tests check
+`TCP_NODELAY` transitions regardless of initial state and accept `Unsupported`
+for TTL on stacks that lack the option.
+
+Verification `stdunit` Hunk: 1,828,788 bytes; SHA-256
+`2601cdf5caebd5789b3b3635730cafd36305841992ade36fc47ed36b20c69bc5`.
+`NovusStdNetVerify-20261202.iso` passed upload/readback SHA-256 verification
+(`42969e0559f545e37c1c0e75de3710713533c97ddbdba7175363f7a047126558`).
+[`nodelay`](upstream-std-nodelay-fixed.png) passed its enable/disable
+transitions, [`net::tcp::tests`](upstream-std-tcp-fixed.png) passed 37/37 in
+36.39 seconds, and [`net::udp::tests`](upstream-std-udp-fixed.png) passed 15/15
+in 3.93 seconds. Each run returned to Shell without Guru. A preceding Hunk
+with the same backend changes passed TCP 37/37 and UDP 15/15 on FS-UAE 68020;
+the final Hunk's focused `nodelay` case passed there too.
+The [full upstream `stdunit` run](upstream-std-full.png) on Miggy1200 passed
+358, failed 0, ignored 12, and filtered 11 `should_panic` tests in 274.43
+seconds. Shell returned without Guru. The same Hunk passed 358/0/12 with 11
+filtered in one FS-UAE 68020 boot (316.47 seconds). Ignored tests require
+panic unwinding or are upstream's 1,000-second filesystem race test.
+
+Final source removes a redundant socket-option readback. Its `stdunit` Hunk is
+1,828,460 bytes; SHA-256
+`f1641892162b43b072fd6329bb0294f49a1e48fdf147bd96eecbaca73773d585`.
+The final test ISO passed upload/readback SHA-256 verification
+(`e967a642c5732f3c42144cda0faa75b371eb6774e49cbefe97950f72b92da970`).
+[`net::tcp::tests::nodelay`](upstream-std-nodelay-final.png) passed 1/1 on
+Miggy1200 in 0.22 seconds and also passed 1/1 on FS-UAE 68020. Shell returned
+without Guru.
+
+CD0 was empty before these tests and after eject. All four temporary network
+test ISOs were deleted. Settings values `[2, 3, 1, 0, 0]`, revision
+`2079302152`, ROM paths, empty CD0/DF0, and existing DF1
+`NovusQueue-20261119.adf` matched the pretest snapshot.
+
 ## BFEXTU code generation
 
 Fresh M68020 `stdcheck` Hunk: 963,492 bytes; SHA-256
