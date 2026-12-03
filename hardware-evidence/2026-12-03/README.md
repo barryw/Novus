@@ -329,3 +329,19 @@ reported 45 passed, 0 failed, 0 ignored, and 2,932 filtered in 36.72 seconds.
 without Guru. CD0 was empty before the run and after eject; the temporary ISO
 was deleted. Settings values, ROM paths, empty DF0, and existing DF1
 `NovusQueue-20261119.adf` matched the pretest snapshot.
+
+## Upstream alloc UTF-8 count on Miggy1200
+
+Fresh M68020 `alloctests` integration Hunk: 2,966,308 bytes; SHA-256
+`05600c3fa2a7eb538974142ce3ef1dd3676e652b7d831ba9d5ce108e80ec8c45`.
+The `NovusAlloc-20261203.iso` upload/readback matched SHA-256
+`c0044685181de16d4f95b73c376b4ac8dbed69ba98ff3f8cbb2a43bd325c3e7c`.
+[`CD0:alloctest --exact str::utf8_char_counts`](upstream-alloc-utf8-count.png)
+passed 1, failed 0, filtered 1,502, and returned to Shell without Guru.
+The screenshot SHA-256 is
+`048b4003718a586940407dab018ced378be48fa6b2f55c958f5d4ac3d6b0b64e`.
+CD0 was empty before and after; the temporary ISO was ejected and deleted.
+Settings values `[2, 3, 1, 0, 0]`, revision `2079302152`, ROM paths, empty
+CD0/DF0, and existing DF1 `NovusQueue-20261119.adf` matched pretest state.
+The board had about 20 MiB Fast RAM, below the 64 MiB used for the full FS-UAE
+integration run. This result qualifies only the focused test on hardware.
