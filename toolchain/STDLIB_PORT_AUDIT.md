@@ -92,6 +92,21 @@ that exact case in fresh boots of ten cases completed the other 95: 90 passed,
 5 ignored. The test itself passed on restart. The long-boot stall remains
 unexplained; these results do not constitute one uninterrupted full run.
 
+A fresh upstream `std` unit Hunk (1,825,876 bytes, SHA-256
+`ffdaf24f1818f9b8b56b8b4bbb5c610be83510f1f600a7c599dc7dffe8a3ec58`)
+lists 379 cases after adding upstream `fs::Dir` tests; 368 are selected after
+excluding 11 `should_panic` cases under the target's panic-abort strategy. Its 108
+filesystem cases passed on FS-UAE 68040: 107 passed, 1 ignored, with each
+case in a fresh Amiga process and ten cases per boot. FS-UAE 68020 covered
+the same 108 across two runs: first completed 60, then timed out at
+`set_get_permissions_nofollows`; rerunning the remaining 48 in fresh boots
+passed 47 with 1 ignored. The timed-out test also passed alone on 68020 and
+in the replayed ten-case batch. This intermittent boot stall remains
+unexplained. The same Hunk then completed all 368 selected cases in one boot
+per CPU on FS-UAE 68020 and 68040: 356 passed, 12 ignored on each. Neither
+emulator run certifies ignored or excluded panic cases, alternate DOS handlers,
+or Miggy1200 hardware.
+
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68030 and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full 68020 `coretests`, broader async behavior, and architecture-specific intrinsics are not qualified. |
@@ -99,7 +114,7 @@ unexplained; these results do not constitute one uninterrupted full run.
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. | Remaining methods and edge cases, especially `alloc` collection modules; panic-dependent ignored tests. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Upstream `std::path` passed 31 tests on FS-UAE 68020/40; one panic case was filtered. Upstream `std::env` passed 6 on 68020 and a 68040-selected build; `env_modify` passed 7 with one platform ignore on 68020. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
-| `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. Upstream filesystem unit suite passed 107 tests with one ignored; upstream `std::io` error/stdio unit suite passed 16 with one ignored on FS-UAE 68020, each in a separate process. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
+| `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. Fresh upstream filesystem unit suite passed 107 tests with one ignored on FS-UAE 68020 and 68040; upstream `std::io` error/stdio unit suite passed 16 with one ignored on FS-UAE 68020, each in a separate process. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
 | `io::pipe` with subprocess | Upstream `pipe_subprocess` passed FS-UAE 68020 and 68040 with AmigaOS Queue-Handler mounted as `PIPE:`. | Queue-Handler availability and behavior on other AmigaOS installations and Miggy1200 remain unqualified. |
 | `net` | IPv4 TCP, UDP, DNS, socket options, and errors pass FS-UAE `bsdsocket.library` emulation and Miggy1200 Wi-Fi stack. Upstream `std::net` unit suite passed 70 tests with none ignored on FS-UAE 68020, each in a fresh Amiga process. TCP `connect_timeout(Duration::MAX)` and uninitialized `read_buf` regressions also pass. `connect_timeout` now sizes its `WaitSelect` bitset for the actual descriptor instead of rejecting descriptors above 255. | IPv6 unavailable on current stack; alternate adapters/stacks, descriptors above 255, and stress tests remain unverified. FS-UAE emulation cannot preserve `SO_LINGER` duration, so the backend reports `Unsupported`. |
 | `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. An explicit `Command::env("PATH", ...)` or inherited `std::env::PATH` now searches semicolon-delimited directories after resident/current-directory lookup; upstream process spawning passed FS-UAE 68020/40 with a missing first path entry. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |

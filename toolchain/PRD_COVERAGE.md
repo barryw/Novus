@@ -76,6 +76,16 @@ passed and 12 ignored across two runs. The first boot completed 273 cases
 before Shell stopped launching the next; resuming that case in ten-test boot
 batches completed the remaining 95. Long-boot stall remains unexplained; see
 [`STDLIB_PORT_AUDIT.md`](STDLIB_PORT_AUDIT.md).
+After the lock-backed `std::fs::Dir` change, a fresh 1,825,876-byte upstream
+`std` unit Hunk (SHA-256
+`ffdaf24f1818f9b8b56b8b4bbb5c610be83510f1f600a7c599dc7dffe8a3ec58`)
+completed all 368 selected tests in one FS-UAE boot per CPU on 68020 and
+68040: 356 passed, 12 ignored on each. Eleven `should_panic` cases remain
+excluded under panic-abort. Its 108 filesystem cases also passed in separate
+ten-test boot batches on both CPUs (107 passed, 1 ignored). An initial 68020
+filesystem batch timed out once at `set_get_permissions_nofollows`; that test
+passed alone, in a replayed batch, and in the full run. The intermittent
+runner or emulator stall remains unexplained.
 An isolated 68020 regression then exposed the same single-hook flaw in worker
 `abort`: a worker from one linked `std` copy could enter another copy's thread
 cleanup. Startup now asks each registered copy whether it owns the current
