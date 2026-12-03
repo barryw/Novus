@@ -1070,10 +1070,46 @@ bool M68kAsmParser::parseInstruction(ParseInstructionInfo &Info, StringRef Name,
       continue;
     }
 
+    if (Name.equals_insensitive("bfextu") &&
+        Parser.getTok().is(AsmToken::LCurly)) {
+      SMLoc Loc = getLexer().getLoc();
+      Operands.push_back(M68kOperand::createToken("{", Loc, Loc));
+      Parser.Lex();
+      Loc = getLexer().getLoc();
+      if (Parser.getTok().isNot(AsmToken::Integer) ||
+          Parser.getTok().getIntVal() > 31)
+        return Error(Loc, "BFEXTU offset must be 0..31");
+      unsigned Offset = Parser.getTok().getIntVal();
+      Operands.push_back(M68kOperand::createImm(
+          MCConstantExpr::create(Offset, Parser.getContext()), Loc, Loc));
+      Parser.Lex();
+      Loc = getLexer().getLoc();
+      if (Parser.getTok().isNot(AsmToken::Colon))
+        return Error(Loc, "BFEXTU requires {offset:width}");
+      Operands.push_back(M68kOperand::createToken(":", Loc, Loc));
+      Parser.Lex();
+      Loc = getLexer().getLoc();
+      if (Parser.getTok().isNot(AsmToken::Integer) ||
+          Parser.getTok().getIntVal() < 1 ||
+          Parser.getTok().getIntVal() > 32)
+        return Error(Loc, "BFEXTU width must be 1..32");
+      unsigned Width = Parser.getTok().getIntVal() & 31;
+      Operands.push_back(M68kOperand::createImm(
+          MCConstantExpr::create(Width, Parser.getContext()), Loc, Loc));
+      Parser.Lex();
+      Loc = getLexer().getLoc();
+      if (Parser.getTok().isNot(AsmToken::RCurly))
+        return Error(Loc, "BFEXTU requires {offset:width}");
+      Operands.push_back(M68kOperand::createToken("}", Loc, Loc));
+      Parser.Lex();
+      continue;
+    }
+
     ParseStatus MatchResult = MatchOperandParserImpl(Operands, Name);
     if (MatchResult.isSuccess())
       continue;
-    if (Name.equals_insensitive("bfffo") &&
+    if ((Name.equals_insensitive("bfffo") ||
+         Name.equals_insensitive("bfextu")) &&
         parseRegOrMoveMask(Operands).isSuccess())
       continue;
 

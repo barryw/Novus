@@ -47,6 +47,22 @@ suite. A freshly rebuilt 935,012-byte M68020 `stdcheck` Hunk passes zero and
 nonzero inputs, the full suite on FS-UAE 68020 and Miggy1200, and focused
 core checks using the same binary on FS-UAE 68030/40/60. This tests shared
 instruction behavior, not distinct CPU tuning or Apollo hardware.
+LLVM also selects `BFEXTU` for a 32-bit logical shift followed by a low,
+contiguous mask when the field fits inside the source word. The middle-12-bit
+fixture shrank from 16 to 10 bytes on M68020. The M68060 selection retains
+shift and mask: [Motorola's M68060 timing tables](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf)
+specify six cycles for register `BFEXTU` but one cycle each for register
+`LSR` and data-register `ANDI`. Encoding, decoding,
+invalid-operand, CPU gating, and codegen checks pass for the new instruction.
+Fresh `stdcheck` builds contain 69 `BFEXTU` instructions for M68020; the
+M68060 build contains none. M68020/30/40/80 Hunks are byte-identical at
+963,492 bytes (SHA-256
+`e79bdd92462204cc8164b340fd44c81d33bb90f1c0e8ddca1808c02683344f75`);
+the M68060 Hunk is 974,380 bytes (SHA-256
+`844c4c54d89f9637d5a0d4a30fbc2d0563a4ea96dbf1b8d9eafdda2737fbb76a`).
+Matching full suites pass FS-UAE 68020/30/40/60; the M68020 Hunk also passes
+focused and full Miggy1200 runs without Guru. M68080 linked but lacks Apollo
+runtime qualification. See [hardware evidence](../hardware-evidence/2026-12-03/README.md).
 For 32-bit `trailing_zeros()`, M68k now computes
 `32 - leading_zeros(~x & (x - 1))`. The mask is all ones when `x` is zero, so
 the result remains 32 without a branch. LLVM's cost hook prevents its generic

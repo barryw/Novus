@@ -25,3 +25,20 @@ Exec attention flags do not distinguish Apollo 68080 from a compatible 68060.
 CD0 was empty before the test. Afterward it was ejected and the temporary ISO
 was deleted. Settings values, ROM paths, empty CD0/DF0, and existing DF1
 `NovusQueue-20261119.adf` matched the pretest snapshot.
+
+## BFEXTU code generation
+
+Fresh M68020 `stdcheck` Hunk: 963,492 bytes; SHA-256
+`e79bdd92462204cc8164b340fd44c81d33bb90f1c0e8ddca1808c02683344f75`.
+Disassembly contains `bfextu %d2{10:12}, %d2` for the runtime-sourced
+shift-and-mask test. The uploaded `NovusBFEXTU-20261202.iso` matched its
+readback SHA-256
+`3ff95611517903fbdb76f7fea0aeec6e5bbbc9bc169a199fbb7b265dfdd8dd61`.
+
+- [`CD0:stdcheck --novus-check core`](bfextu-core.png) reported `PASS core`.
+- [`CD0:stdcheck one "two words"`](bfextu-full.png) reported
+  `PASS 8 runtime checks`.
+
+Both returned to Shell without Guru. CD0 was empty before upload; it was
+ejected afterward, and the test ISO was deleted. ROM paths, empty CD0/DF0,
+and existing DF1 `NovusQueue-20261119.adf` matched the pretest snapshot.

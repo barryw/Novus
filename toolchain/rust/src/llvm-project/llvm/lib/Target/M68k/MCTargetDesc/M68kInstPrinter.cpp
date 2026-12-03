@@ -150,6 +150,12 @@ void M68kInstPrinter::printDisp(const MCInst *MI, unsigned opNum,
   MAI.printExpr(O, *Op.getExpr());
 }
 
+void M68kInstPrinter::printBitFieldWidth(const MCInst *MI, unsigned opNum,
+                                         raw_ostream &O) {
+  int64_t Width = MI->getOperand(opNum).getImm();
+  O << (Width == 0 ? 32 : Width);
+}
+
 void M68kInstPrinter::printScale(const MCInst *MI, unsigned opNum,
                                  raw_ostream &O) {
   const MCOperand &Op = MI->getOperand(opNum);

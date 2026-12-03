@@ -54,6 +54,12 @@ ran on FS-UAE 68020 until `num::floats::zero::test_f16`, with no reported
 failures. Output then stopped for 28 minutes and the emulator window went
 black. That exact test passed in 0.06 seconds in a fresh boot. The long-boot
 stall remains an open defect; isolated 68020 continuation is in progress.
+With 64 MiB Zorro III RAM, the same Hunk passed `test_f16` in a long 68020
+boot but stopped producing output during
+`num::flt2dec::estimator::test_estimate_scaling_factor` for over 11 minutes.
+That test passed in the isolated continuation. A separate isolated boot later
+stopped before `num::i128::test_isolate_lowest_one`; that case passed alone.
+The remaining upstream `core` cases are running in ten-test reboot batches.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)

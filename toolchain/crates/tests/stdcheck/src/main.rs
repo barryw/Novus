@@ -2238,6 +2238,18 @@ fn core_helpers() -> Check {
     ensure!(std::hint::black_box(0x1234_5678_u32).rotate_left(16) == 0x5678_1234);
     ensure!(std::hint::black_box(0x1234_5678_u32).rotate_right(16) == 0x5678_1234);
     for (input, expected) in [
+        (0_u32, 0),
+        (0x0000_0400, 1),
+        (0x003f_fc00, 4095),
+        (0x1234_5678, 3349),
+        (u32::MAX, 4095),
+    ] {
+        let actual = (std::hint::black_box(input) >> 10) & 4095;
+        if actual != expected {
+            return Err(format!("bitfield({input:#010x}) = {actual}, expected {expected}"));
+        }
+    }
+    for (input, expected) in [
         (1, 31),
         (0x8000_0000, 0),
         (0x00f0_0000, 8),

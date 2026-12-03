@@ -37,6 +37,28 @@ def BFFFO32dd : MxInst<(outs MxDRD32:$dst), (ins MxDRD32:$src),
 let Predicates = [AtLeastM68020] in
 def : Pat<(i32 (ctlz_zero_poison i32:$src)), (BFFFO32dd MxDRD32:$src)>;
 
+def MxBitFieldOffset : MxOp<i16, MxSize16, "i"> {
+  let OperandType = "OPERAND_IMMEDIATE";
+  let PrintMethod = "printDisp";
+}
+
+def MxBitFieldWidth : MxOp<i16, MxSize16, "i"> {
+  let OperandType = "OPERAND_IMMEDIATE";
+  let PrintMethod = "printBitFieldWidth";
+}
+
+// Offset counts from the most significant bit; encoded width zero means 32.
+let Defs = [CCR], Predicates = [AtLeastM68020] in
+def BFEXTU32dd : MxInst<(outs MxDRD32:$dst),
+                        (ins MxDRD32:$src, MxBitFieldOffset:$offset,
+                             MxBitFieldWidth:$width),
+                        "bfextu\t$src\\{${offset}:${width}\\}, $dst", []> {
+  let Inst = (ascend
+    (descend 0b1110100111, 0b000, (operand "$src", 3)),
+    (descend 0b0, (operand "$dst", 3), 0b0,
+             (operand "$offset", 5), 0b0, (operand "$width", 5)));
+}
+
 //===----------------------------------------------------------------------===//
 // BTST
 //===----------------------------------------------------------------------===//

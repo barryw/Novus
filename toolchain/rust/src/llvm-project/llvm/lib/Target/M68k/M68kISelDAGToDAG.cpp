@@ -778,6 +778,37 @@ void M68kDAGToDAGISel::Select(SDNode *Node) {
   default:
     break;
 
+  case ISD::AND: {
+    if (!Subtarget->atLeastM68020() || Node->getValueType(0) != MVT::i32)
+      break;
+    // On 68060, BFEXTU costs six cycles versus one each for LSR and ANDI.
+    if (Subtarget->atLeastM68060() && !Subtarget->isApollo68080())
+      break;
+    SDValue Shifted = Node->getOperand(0);
+    auto *Mask = dyn_cast<ConstantSDNode>(Node->getOperand(1));
+    if (!Mask) {
+      Shifted = Node->getOperand(1);
+      Mask = dyn_cast<ConstantSDNode>(Node->getOperand(0));
+    }
+    if (!Mask || Shifted.getOpcode() != ISD::SRL)
+      break;
+    auto *Shift = dyn_cast<ConstantSDNode>(Shifted.getOperand(1));
+    uint32_t MaskBits = Mask->getZExtValue();
+    if (!Shift || !isMask_32(MaskBits))
+      break;
+    unsigned Width = llvm::popcount(MaskBits);
+    uint64_t ShiftCount = Shift->getZExtValue();
+    if (Width == 32 || ShiftCount >= 32 || ShiftCount + Width > 32)
+      break;
+    unsigned Offset = 32 - ShiftCount - Width;
+    MachineSDNode *Extract = CurDAG->getMachineNode(
+        M68k::BFEXTU32dd, DL, MVT::i32, Shifted.getOperand(0),
+        CurDAG->getTargetConstant(Offset, DL, MVT::i16),
+        CurDAG->getTargetConstant(Width, DL, MVT::i16));
+    ReplaceNode(Node, Extract);
+    return;
+  }
+
   case ISD::GLOBAL_OFFSET_TABLE: {
     SDValue GOT = CurDAG->getTargetExternalSymbol(
         "_GLOBAL_OFFSET_TABLE_", MVT::i32, M68kII::MO_GOTPCREL);
