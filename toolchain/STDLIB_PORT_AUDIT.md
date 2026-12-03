@@ -163,6 +163,8 @@ on FS-UAE 68020: `builtin_clone`, `eq_multidispatch`, `istr` (5),
 `sync_view` (4), `type_name_unsized`, and `volatile_fat_ptr`. The separate
 upstream `panic_safety_traits` case passed FS-UAE 68020 and Miggy1200. These
 cover named generic contracts and do not replace API-wide qualification.
+The `istr` and `sync_view` Hunks also passed all nine cases on Miggy1200 and
+returned to Shell without Guru.
 
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |

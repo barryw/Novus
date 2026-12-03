@@ -140,6 +140,22 @@ FS-UAE 68020 in 0.06 seconds. This test checks `UnwindSafe` trait
 bounds; it does not exercise panic unwinding. The ISO was ejected and deleted,
 and board settings matched the pretest snapshot.
 
+## Upstream string and SyncView tests on Miggy1200
+
+Two fresh integration Hunks built against the rebuilt Rust distribution were
+packed into one Rock Ridge/Joliet ISO. Upload/readback matched SHA-256
+`3b3b70954370e9b651163decaa18a20d63c6deac5be463d9394042dd1eeea221`.
+
+| Hunk | Bytes | SHA-256 | Miggy1200 | FS-UAE 68020 |
+| --- | ---: | --- | --- | --- |
+| [`istr`](upstream-std-istr.png) | 702,976 | `c7a4248cef2fda40d80bbb57d15c234801a831960725839fe6e519b970319768` | 5 passed, 0 failed; 0.47 s | 5 passed, 0 failed; 0.23 s |
+| [`syncview`](upstream-std-syncview.png) | 700,280 | `22ee16153cb58bbfb86870a26f8377478b1e6c27b0bdf72333f68e9398ba14e1` | 4 passed, 0 failed; 0.33 s | 4 passed, 0 failed; 0.15 s |
+
+Both board runs used `--test-threads=1 --no-capture` and returned to Shell
+without Guru. `SyncView` includes pinned projection and async forwarding. The
+ISO was ejected and deleted; settings, ROM paths, empty CD0/DF0, and existing
+DF1 matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
