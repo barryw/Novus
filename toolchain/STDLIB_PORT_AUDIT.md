@@ -197,10 +197,12 @@ redundant `TCP_NODELAY` readback; its focused regression passes FS-UAE 68020
 and Miggy1200.
 That final M68020-targeted `stdunit` Hunk (SHA-256
 `f1641892162b43b072fd6329bb0294f49a1e48fdf147bd96eecbaca73773d585`)
-also passed the full selected suite on FS-UAE 68020, 68030, 68040, and
-68060: 358 passed, 0 failed, 12 ignored, and 11 panic-abort cases filtered
-on each profile (317.13, 17.26, 15.46, and 15.16 seconds respectively).
-These runs check runtime compatibility, not CPU-selected code generation.
+passed the full selected suite on FS-UAE 68020, 68030, 68040, and 68060:
+358 passed, 0 failed, 12 ignored, and 11 panic-abort cases filtered on each
+profile (317.13, 17.26, 15.46, and 15.16 seconds respectively). The same
+final Hunk also passed 358/0/12 with 11 filtered on Miggy1200 in one process
+and returned to Shell without Guru. These runs check runtime compatibility,
+not CPU-selected code generation.
 
 After rebuilding the Rust distribution from current sources, fresh Cargo
 Hunks for ten further upstream `std` integration targets passed all 17 cases

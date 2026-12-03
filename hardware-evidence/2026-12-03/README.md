@@ -450,3 +450,19 @@ Both test ISOs were ejected and deleted; directory listing confirmed neither
 remained on the board. RPC 31 matched the pretest snapshot: settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original Kickstart and disk-boot
 ROM paths, empty CD0/DF0, and DF1 `NovusQueue-20261119.adf`.
+
+## Final upstream std unit Hunk on Miggy1200
+
+The final M68020 `stdunit` Hunk (1,828,460 bytes; SHA-256
+`f1641892162b43b072fd6329bb0294f49a1e48fdf147bd96eecbaca73773d585`)
+ran `CD0:stdunit -Z unstable-options --test-threads=1 --no-capture
+--exclude-should-panic` in one process. The
+[final screen](upstream-std-unit-full.png) reports 358 passed, 0 failed,
+12 ignored, and 11 panic-abort cases filtered. Shell returned without Guru.
+Screenshot SHA-256 is
+`9a5cc78d3f85628a6d6d7c3b3035486f9d716ee9294199618e370cd44ca5c096`.
+The Rock Ridge/Joliet ISO upload and readback matched SHA-256
+`c86eda2b06d5d4f238e9c355a307d7d56125b4f7eefe53f415ef33cc6bcd85f7`.
+Afterward CD0 was ejected and the ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`.
