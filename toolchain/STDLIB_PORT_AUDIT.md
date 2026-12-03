@@ -114,6 +114,10 @@ marker. This run crossed the earlier long-boot stall points at
 `num::floats::zero::test_f16`, and `unicode::lt`. It qualifies this Hunk and
 emulator profile; it does not establish the cause of earlier intermittent
 stalls or certify ignored, filtered, or native-hardware cases.
+The identical M68020 Hunk also completed the full selection on FS-UAE 68060
+with `uae_cpu_speed=max` and 64 MiB Zorro III RAM: 2,725 passed, zero failed,
+5 ignored, 247 filtered in 155.93 seconds. This is 68060 runtime compatibility
+evidence, not M68060-selected code generation.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)
@@ -202,7 +206,7 @@ Miggy1200 from the same fresh Cargo target build.
 
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
-| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full `coretests` on Miggy1200, ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
+| `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, 68040, and 68060, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full `coretests` on Miggy1200, ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
 | `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020 and Miggy1200: 289 passed, 21 ignored, 28 filtered on each. Separate integration Hunk passed on FS-UAE 68020 and 68040 and Miggy1200: 1,239 passed, 144 ignored, 120 filtered, zero failed on each. Miggy1200 also passed all 326 runnable `sort` cases in a focused run. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Fresh upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020 and Miggy1200. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. Upstream `alloc::collections::btree::map::tests` passed 117 on Miggy1200, including two million-iteration stress cases; 14 were ignored. | Remaining methods and edge cases, especially other `alloc` collection modules; panic-dependent ignored tests. |
