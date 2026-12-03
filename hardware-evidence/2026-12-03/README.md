@@ -466,3 +466,24 @@ The Rock Ridge/Joliet ISO upload and readback matched SHA-256
 Afterward CD0 was ejected and the ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`.
+
+## Fallible std allocation on Miggy1200
+
+Changed M68020 `stdcheck` Hunk: 965,748 bytes; SHA-256
+`c12cdd73698906c7087b9aec326f1fe11245f7ec20534d4ff79292865577e4d0`.
+The Rock Ridge/Joliet ISO upload and readback matched SHA-256
+`060fc7ad897d2c48f58853dd87a7f172cf2d831fe4f565dc5749c1e979d941ff`.
+
+[`CD0:stdcheck --novus-check memory`](std-oom-memory.png) passed after
+`Vec::try_reserve_exact` rejected a request 64 MiB above reported free memory,
+then a 16-byte reservation and write succeeded. Screenshot SHA-256 is
+`97b4ec5d05022e5711dba04552c4a24d6221b6dce947db20a05e78fcc71987ee`.
+The [full eight-group run](std-oom-full.png) also passed and returned to Shell
+without Guru; screenshot SHA-256 is
+`f23b8a73aebff2686eff0770324af3612fd494a7e476ee7297e53d4a4eb4ad7a`.
+Focused memory passed FS-UAE 68020/30/40/60, and the full suite passed FS-UAE
+68020 using the same M68020 Hunk. The other profiles check runtime
+compatibility, not CPU-specific code generation.
+CD0 was ejected and the ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`.

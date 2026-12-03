@@ -2220,6 +2220,13 @@ fn memory() -> Check {
 
     let aligned = Box::new_in(Aligned([7; 64]), Memory::ANY);
     ensure!((&raw const *aligned).addr() % 64 == 0 && aligned.0[63] == 7);
+
+    let unavailable = Memory::ANY.available_bytes().saturating_add(64 * 1024 * 1024);
+    let mut fallible = Vec::<u8>::new();
+    ensure!(fallible.try_reserve_exact(unavailable).is_err());
+    fallible.try_reserve_exact(16).map_err(text)?;
+    fallible.push(7);
+    ensure!(fallible == [7]);
     Ok(())
 }
 
