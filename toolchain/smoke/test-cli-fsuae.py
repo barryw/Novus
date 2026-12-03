@@ -20,7 +20,7 @@ if cpu not in ("68020", "68030", "68040", "68060"):
     raise ValueError(f"unsupported FS-UAE CPU: {cpu}")
 if package not in ("cli-stub", "stdcheck", "threadcheck"):
     raise ValueError("Shell smoke supports cli-stub, stdcheck, or threadcheck")
-if mode not in ("default", "backtrace", "simd", "core", "command", "command-missing", "output", "pipe-probe", "instant-clock", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
+if mode not in ("default", "backtrace", "simd", "core", "memory", "command", "command-missing", "output", "pipe-probe", "instant-clock", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
     raise ValueError("command, spawn, and network modes require stdcheck")
 program = Path(os.environ.get("NOVUS_PROGRAM", str(
     root / "crates/target/m68020-unknown-amigaos/release" / package)))
@@ -71,6 +71,7 @@ with tempfile.TemporaryDirectory() as directory:
     arguments = {'stdcheck': ' --novus-check backtrace' if mode == 'backtrace' else
                  ' --novus-check simd' if mode == 'simd' else
                  ' --novus-check core' if mode == 'core' else
+                 ' --novus-check memory' if mode == 'memory' else
                  ' --novus-command-check' if mode == 'command' else
                  ' --novus-command-missing-check' if mode == 'command-missing' else
                  ' --novus-output-check' if mode == 'output' else
@@ -113,6 +114,7 @@ with tempfile.TemporaryDirectory() as directory:
             expected = {'stdcheck': 'PASS backtrace' if mode == 'backtrace' else
                         'PASS simd' if mode == 'simd' else
                         'PASS core' if mode == 'core' else
+                        'PASS memory' if mode == 'memory' else
                         'PASS command' if mode == 'command' else
                         'PASS command missing' if mode == 'command-missing' else
                         'PASS command output' if mode == 'output' else
@@ -136,7 +138,7 @@ with tempfile.TemporaryDirectory() as directory:
                         output = result.read_text(errors="replace")
                         if "Stack overflow" in output:
                             raise RuntimeError(output.strip())
-                        if mode == 'backtrace':
+                        if mode in ('backtrace', 'memory'):
                             print((drive / 'cli-result.txt').read_text(errors='replace'))
                         if package == 'stdcheck' and mode in ('default', 'temp-dir-present'):
                             selected = 'T:' if mode == 'temp-dir-present' else 'RAM:'

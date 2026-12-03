@@ -6,7 +6,7 @@
 mod gammaf128_reference;
 mod powf128_reference;
 
-use amiga::prelude::Memory;
+use amiga::prelude::{CpuClass, Memory};
 use amiga::sys::{dos, exec, locale, timer, types as t};
 use amiga::{parse_decimal_u32, Dos, FormatError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN};
 use amiga_core::Library;
@@ -2195,6 +2195,15 @@ fn time_worker_first() -> Check {
 fn memory() -> Check {
     #[repr(align(64))]
     struct Aligned([u8; 64]);
+
+    let system = amiga::Exec::attach().map_err(text)?;
+    ensure!(system.cpu_class() >= CpuClass::M68020);
+    let graphics = amiga::Graphics::open(&system).map_err(text)?;
+    let rtg = graphics.rtg_modes_available();
+    let revisions = unsafe { (*graphics.raw()).ChipRevBits0 };
+    println!("hardware: {:?}, {:?}, {:?} ({revisions:#x}), registered RTG modes: {rtg}", system.cpu_class(), system.fpu_class(), graphics.chipset());
+    ensure!(Memory::CHIP.available_bytes() > 0);
+    ensure!(Memory::CHIP.largest_available_block() > 0);
 
     let base = amiga::sys::exec_base();
     let mut chip: Vec<u16, Memory> = Vec::with_capacity_in(1024, Memory::CHIP);

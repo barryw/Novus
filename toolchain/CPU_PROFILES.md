@@ -4,6 +4,14 @@ Target ABI: `m68020-unknown-amigaos`. Select CPU with Clang `-mcpu=68020`,
 `68030`, `68040`, `68060`, or `68080`; with Rust use `-C target-cpu=M68020`
 through `M68080`. Keep one ABI and one SDK across profiles.
 
+For runtime dispatch, safe `amiga::Exec` queries installed CPU and FPU classes
+from Exec attention flags. They do not change the selected compilation target.
+Apollo 68080 has no distinct standard NDK attention flag, so this API cannot
+identify it separately from a compatible 68060. Exec's reported class may be
+lower than the installed CPU: FS-UAE's 68060 profile reported M68040/None.
+Runtime probes pass FS-UAE 68020/30/40/60 and Miggy1200; see
+[native evidence](../hardware-evidence/2026-12-03/README.md).
+
 | CPU | LLVM/Clang and Rust acceptance | Generated code validation | CPU tuning |
 | --- | --- | --- | --- |
 | 68020 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; full Rust `stdcheck` passes FS-UAE and Miggy1200 | Hardware 64-bit product selected and checked on FS-UAE; no scheduling model |

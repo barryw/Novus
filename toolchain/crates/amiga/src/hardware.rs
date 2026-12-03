@@ -1,0 +1,138 @@
+//! Runtime hardware classes reported by AmigaOS.
+//!
+//! These describe installed hardware. Compiler CPU selection still controls
+//! which instructions an executable may contain.
+
+use amiga_sys::types as t;
+
+/// Highest 68k CPU class reported by Exec's attention flags.
+///
+/// Exec may underreport a CPU. Apollo 68080 has
+/// no distinct standard NDK flag and may report as 68060. This value alone
+/// must not authorize CPU-specific instructions: 68060 lacks some 68040 opcodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CpuClass {
+    /// 68000 or compatible.
+    M68000,
+    /// 68010 or compatible.
+    M68010,
+    /// 68020 or compatible.
+    M68020,
+    /// 68030 or compatible.
+    M68030,
+    /// 68040 or compatible.
+    M68040,
+    /// 68060 or compatible; this does not identify Apollo 68080.
+    M68060,
+}
+
+/// Floating-point unit class reported by Exec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FpuClass {
+    /// No hardware FPU reported.
+    None,
+    /// Motorola 68881.
+    M68881,
+    /// Motorola 68882.
+    M68882,
+    /// Integrated 68040/68060-compatible FPU.
+    Integrated,
+}
+
+/// Native Amiga custom-chip generation reported by graphics.library.
+///
+/// RTG modes are separate from the native chipset and may coexist with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chipset {
+    /// Original Chip Set.
+    Ocs,
+    /// Enhanced Chip Set.
+    Ecs,
+    /// Advanced Graphics Architecture.
+    Aga,
+    /// Mixed or unrecognized chip-revision flags.
+    Unknown,
+}
+
+pub(crate) fn cpu_class(flags: u32) -> CpuClass {
+    if flags & t::AFF_68060 != 0 {
+        CpuClass::M68060
+    } else if flags & t::AFF_68040 != 0 {
+        CpuClass::M68040
+    } else if flags & t::AFF_68030 != 0 {
+        CpuClass::M68030
+    } else if flags & t::AFF_68020 != 0 {
+        CpuClass::M68020
+    } else if flags & t::AFF_68010 != 0 {
+        CpuClass::M68010
+    } else {
+        CpuClass::M68000
+    }
+}
+
+pub(crate) fn fpu_class(flags: u32) -> FpuClass {
+    if flags & t::AFF_FPU40 != 0 {
+        FpuClass::Integrated
+    } else if flags & t::AFF_68882 != 0 {
+        FpuClass::M68882
+    } else if flags & t::AFF_68881 != 0 {
+        FpuClass::M68881
+    } else {
+        FpuClass::None
+    }
+}
+
+pub(crate) fn chipset(bits: u32) -> Chipset {
+    let ecs = t::GFXF_HR_AGNUS | t::GFXF_HR_DENISE;
+    let aga = t::GFXF_AA_ALICE | t::GFXF_AA_LISA;
+    if bits & aga == aga {
+        Chipset::Aga
+    } else if bits & aga != 0 {
+        Chipset::Unknown
+    } else if bits & ecs == ecs {
+        Chipset::Ecs
+    } else if bits & ecs == 0 {
+        Chipset::Ocs
+    } else {
+        Chipset::Unknown
+    }
+}
+
+pub(crate) fn native_monitor(id: u32) -> bool {
+    matches!(
+        id & t::MONITOR_ID_MASK,
+        t::DEFAULT_MONITOR_ID
+            | t::NTSC_MONITOR_ID
+            | t::PAL_MONITOR_ID
+            | t::VGA_MONITOR_ID
+            | t::A2024_MONITOR_ID
+            | t::PROTO_MONITOR_ID
+            | t::EURO72_MONITOR_ID
+            | t::EURO36_MONITOR_ID
+            | t::SUPER72_MONITOR_ID
+            | t::DBLNTSC_MONITOR_ID
+            | t::DBLPAL_MONITOR_ID
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardware_classes() {
+        assert_eq!(cpu_class(t::AFF_68020 | t::AFF_68040), CpuClass::M68040);
+        assert_eq!(cpu_class(t::AFF_68060 | t::AFF_FPGA), CpuClass::M68060);
+        assert_eq!(fpu_class(t::AFF_68040), FpuClass::None);
+        assert_eq!(fpu_class(t::AFF_68882), FpuClass::M68882);
+        assert_eq!(fpu_class(t::AFF_FPU40), FpuClass::Integrated);
+        assert_eq!(chipset(0), Chipset::Ocs);
+        assert_eq!(chipset(t::SETCHIPREV_ECS), Chipset::Ecs);
+        assert_eq!(chipset(t::SETCHIPREV_AA), Chipset::Aga);
+        assert_eq!(chipset(t::SETCHIPREV_ECS | t::GFXF_AA_MLISA), Chipset::Ecs);
+        assert_eq!(chipset(t::GFXF_AA_ALICE), Chipset::Unknown);
+        assert_eq!(chipset(t::GFXF_HR_AGNUS), Chipset::Unknown);
+        assert!(native_monitor(t::PAL_MONITOR_ID));
+        assert!(!native_monitor(0x5004_1000));
+    }
+}

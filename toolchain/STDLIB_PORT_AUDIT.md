@@ -163,6 +163,17 @@ or their module with `AmigaOS: unimplemented`.
 | `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. `catch_unwind` cannot catch a panic and `resume_unwind` aborts; AmigaOS rustdoc marks both. |
 | `simd`, `arch`, `autodiff`, `offload` | Four-lane SIMD operations; CPU-specific intrinsics; compiler-backed modules | Unverified | Only named SIMD probes have native evidence. Other lane types, AMMX, autodiff, and offload lack target qualification. |
 
+The safe `amiga` SDK now exposes runtime Exec CPU/FPU classes, `AvailMem`
+snapshots for chip and fast RAM, and graphics.library native-chipset and
+registered non-native display-mode queries. These are separate from Rust's
+compile-time CPU selection. Focused probes passed FS-UAE 68020/30/40/60 and
+Miggy1200; the same Hunk passed the full suite on FS-UAE 68020 and Miggy1200.
+See [native evidence](../hardware-evidence/2026-12-03/README.md). Apollo 68080
+has no distinct standard NDK CPU flag; Exec reported M68040 under FS-UAE's
+68060 profile. The cause of that underreporting remains unverified.
+Installed RTG hardware without
+registered display modes is not detectable through the mode database alone.
+
 The 2026-12-02 status probe checks IPv6 TCP bind/connect and UDP bind return
 `Unsupported` with an IPv6 message, and `thread::available_parallelism()`
 returns one logical CPU. The changed `stdcheck` Hunk passed FS-UAE 68020

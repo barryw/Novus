@@ -111,6 +111,35 @@ rejects the window. Drop the window before dropping `Graphics` or `Intuition`;
 Rust enforces these borrows. Drawing uses the screen's active pens and font;
 `Canvas::text` takes bytes in that font's encoding, not UTF-8 text.
 
+## Runtime hardware checks
+
+`std::thread::available_parallelism()` reports usable parallelism, not CPU
+model. Query installed Amiga hardware through safe `amiga` handles:
+
+```rust,no_run
+use amiga::prelude::*;
+
+fn run() -> Result<(), AmigaError> {
+    let exec = Exec::attach()?;
+    println!("Exec reports {:?} and {:?}", exec.cpu_class(), exec.fpu_class());
+    let chip_bytes = Memory::CHIP.available_bytes();
+    let largest_chip_block = Memory::CHIP.largest_available_block();
+    let graphics = Graphics::open(&exec)?;
+    let native_chipset = graphics.chipset(); // OCS, ECS, AGA, or unknown
+    let rtg_modes = graphics.rtg_modes_available();
+    println!("{chip_bytes} chip bytes free; largest block {largest_chip_block}; {native_chipset:?}; RTG modes: {rtg_modes}");
+    Ok(())
+}
+```
+
+Exec's CPU class does not distinguish Apollo 68080 from compatible 68060.
+Exec may report a lower CPU class than the installed processor.
+Do not use the reported class alone to enable CPU-specific instructions: a
+68060 can be reported as a 68040, but some 68040 instructions trap on 68060.
+FPU detection does not change compiled floating-point ABI. RTG detection
+queries registered, available display modes; `false` does not rule out a card
+whose driver has not registered modes. These values are runtime snapshots.
+
 ## Library and raw NDK interop
 
 Use `amiga::prelude::*` for common handles, then import raw names from

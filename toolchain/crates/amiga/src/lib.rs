@@ -15,6 +15,7 @@ compile_error!("amiga without std requires the compact feature");
 
 #[cfg(feature = "std")]
 pub mod mem;
+pub mod hardware;
 
 pub use amiga_sys as sys;
 
@@ -82,6 +83,7 @@ pub mod prelude {
     #[cfg(feature = "std")]
     pub use crate::mem::Memory;
     pub use crate::{AmigaError, Canvas, Dos, DosWriter, Event, Exec, FileOps, Graphics, Intuition, Reaction, Window, WindowBuilder};
+    pub use crate::hardware::{Chipset, CpuClass, FpuClass};
     #[cfg(target_arch = "m68k")]
     pub use crate::DosFiles;
 }
@@ -216,6 +218,30 @@ impl Exec {
         self.base
     }
 
+    /// Returns CPU class reported by Exec at runtime; it may be lower than the
+    /// installed CPU.
+    pub fn cpu_class(&self) -> hardware::CpuClass {
+        // SAFETY: ExecBase lives for the operating system's lifetime.
+        let flags = unsafe { (&raw const (*self.base).AttnFlags).read_volatile() };
+        hardware::cpu_class(u32::from(flags))
+    }
+
+    /// Returns the installed FPU class reported by Exec at runtime.
+    ///
+    /// This does not change the executable's software-floating-point ABI.
+    pub fn fpu_class(&self) -> hardware::FpuClass {
+        // SAFETY: ExecBase lives for the operating system's lifetime.
+        let flags = unsafe { (&raw const (*self.base).AttnFlags).read_volatile() };
+        hardware::fpu_class(u32::from(flags))
+    }
+
+    /// Whether Exec reports an FPGA-based CPU; this does not identify Apollo 68080.
+    pub fn fpga_cpu(&self) -> bool {
+        // SAFETY: ExecBase lives for the operating system's lifetime.
+        let flags = unsafe { (&raw const (*self.base).AttnFlags).read_volatile() };
+        u32::from(flags) & t::AFF_FPGA != 0
+    }
+
     fn open_library(&self, name: &'static CStr) -> Result<Library, AmigaError> {
         let library = Library::open(name, MIN_OS_VERSION).ok_or_else(|| {
             let name = name.to_str().unwrap_or("library");
@@ -243,6 +269,52 @@ impl<'e> Graphics<'e> {
     /// Returns the borrowed graphics library base for raw NDK calls.
     pub fn raw(&self) -> graphics::Base {
         self.base
+    }
+
+    /// Returns native custom-chip generation reported by graphics.library.
+    ///
+    /// RTG display modes can coexist with any native chipset.
+    pub fn chipset(&self) -> hardware::Chipset {
+        // SAFETY: this library base remains open for the lifetime of `self`.
+        let bits = unsafe { (&raw const (*self.base).ChipRevBits0).read_volatile() };
+        hardware::chipset(u32::from(bits))
+    }
+
+    /// Whether graphics.library currently lists an available non-native display mode.
+    ///
+    /// This checks the display database for a foreign mode or a non-native
+    /// monitor ID. Custom monitor drivers can also use non-native IDs. A false
+    /// result does not rule out a card whose driver has not registered modes.
+    pub fn rtg_modes_available(&self) -> bool {
+        let mut id = t::INVALID_ID as u32;
+        loop {
+            // SAFETY: this graphics.library base remains open and the previous ID came from its database.
+            id = unsafe { graphics::NextDisplayInfo(self.base, id) };
+            if id == t::INVALID_ID as u32 {
+                return false;
+            }
+            let mut info = core::mem::MaybeUninit::<t::DisplayInfo>::zeroed();
+            // SAFETY: graphics.library writes at most the supplied DisplayInfo size.
+            let copied = unsafe {
+                graphics::GetDisplayInfoData(
+                    self.base,
+                    core::ptr::null_mut(),
+                    info.as_mut_ptr().cast(),
+                    core::mem::size_of::<t::DisplayInfo>() as u32,
+                    t::DTAG_DISP,
+                    id,
+                )
+            };
+            if copied as usize >= core::mem::offset_of!(t::DisplayInfo, PropertyFlags) + core::mem::size_of::<u32>() {
+                // SAFETY: zero initialization makes all DisplayInfo fields valid, including any not filled by the OS.
+                let info = unsafe { info.assume_init() };
+                if info.NotAvailable == 0
+                    && (info.PropertyFlags & t::DIPF_IS_FOREIGN != 0 || !hardware::native_monitor(id))
+                {
+                    return true;
+                }
+            }
+        }
     }
 }
 

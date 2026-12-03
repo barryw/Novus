@@ -12,6 +12,8 @@
 use std::alloc::{AllocError, Allocator, Layout};
 use std::os::amigaos::memory as os;
 use std::ptr::NonNull;
+use amiga_sys::exec;
+use amiga_sys::types as t;
 
 /// An allocator for a specific kind of AmigaOS memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,22 @@ impl Memory {
     /// Returns the raw `MEMF_*` requirement flags.
     pub const fn flags(self) -> u32 {
         self.requirements
+    }
+
+    /// Returns currently free bytes satisfying these memory requirements.
+    ///
+    /// This is a snapshot; other tasks may allocate memory immediately afterward.
+    pub fn available_bytes(self) -> usize {
+        // SAFETY: exec_base returns a valid system library base and flags are NDK memory requirements.
+        unsafe { exec::AvailMem(amiga_sys::exec_base(), self.requirements) as usize }
+    }
+
+    /// Returns size of largest currently free block satisfying these requirements.
+    ///
+    /// This scan is slower than [`available_bytes`](Self::available_bytes).
+    pub fn largest_available_block(self) -> usize {
+        // SAFETY: exec_base returns a valid system library base and flags are NDK memory requirements.
+        unsafe { exec::AvailMem(amiga_sys::exec_base(), self.requirements | t::MEMF_LARGEST) as usize }
     }
 
     fn allocate_with(self, layout: Layout, requirements: u32) -> Result<NonNull<[u8]>, AllocError> {
