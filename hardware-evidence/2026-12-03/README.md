@@ -353,7 +353,8 @@ CD0 was empty before and after; the temporary ISO was ejected and deleted.
 Settings values `[2, 3, 1, 0, 0]`, revision `2079302152`, ROM paths, empty
 CD0/DF0, and existing DF1 `NovusQueue-20261119.adf` matched pretest state.
 The board had about 20 MiB Fast RAM, below the 64 MiB used for the full FS-UAE
-integration run. This result qualifies only the focused test on hardware.
+integration run. This focused result was followed by the full hardware run
+recorded below.
 
 The same verified Hunk and ISO then ran nine integration groups with
 `CD0:alloctest -Z unstable-options --test-threads=1 --exclude-should-panic GROUP::`:
@@ -377,7 +378,7 @@ case above. The uploaded ISO matched SHA-256
 `c0044685181de16d4f95b73c376b4ac8dbed69ba98ff3f8cbb2a43bd325c3e7c`
 on readback. CD0 was ejected and the temporary ISO deleted afterward;
 settings values, revision, ROM paths, empty CD0/DF0, and existing DF1 matched
-the pretest snapshot. Remaining integration cases still need hardware runs.
+the pretest snapshot. Remaining cases were covered by the full run below.
 
 Additional focused integration groups from the same Hunk passed:
 
@@ -398,8 +399,28 @@ ran the complete non-`sort` selection in one process. Its
 32 ignored, and 558 filtered. Screenshot SHA-256 is
 `8c7aa34ab551b4409dc7adb35080108d362d7234a67340dc73582f5732c60281`.
 This run returned to Shell without Guru. The 558 filtered include all 438
-`sort` cases and 120 panic-abort cases; `sort` still needs hardware
-qualification. The ISO upload/readback again matched SHA-256
+`sort` cases and 120 panic-abort cases. The ISO upload/readback again matched SHA-256
 `c0044685181de16d4f95b73c376b4ac8dbed69ba98ff3f8cbb2a43bd325c3e7c`.
 CD0 was ejected and the temporary ISO deleted; settings values, revision,
 ROM paths, empty CD0/DF0, and existing DF1 matched pretest state.
+
+The same Hunk then passed the entire `sort::` group with
+`CD0:alloctest -Z unstable-options --test-threads=1 --exclude-should-panic sort::`.
+The [final screen](upstream-alloc-sort-full.png) shows 326 passed, zero failed,
+112 ignored, and 1,065 filtered. Screenshot SHA-256 is
+`5be84fa10607c9f67d62794cc3b6c5ec446c57275b6ed243fd079cf26abc4994`.
+It returned to Shell without Guru.
+
+The complete integration selection then ran in one process with
+`CD0:alloctest -Z unstable-options --test-threads=1 --exclude-should-panic`.
+The [final screen](upstream-alloc-integration-full.png) shows 1,239 passed,
+zero failed, 144 ignored, and 120 filtered. Screenshot SHA-256 is
+`87df945bc156103db4a03e47ba2411a4e2595cbef1f1a4acf3515bc24181b939`.
+It returned to Shell without Guru. Both runs used the same 2,966,308-byte
+M68020 Hunk (SHA-256
+`05600c3fa2a7eb538974142ce3ef1dd3676e652b7d831ba9d5ce108e80ec8c45`)
+from the ISO whose upload/readback matched SHA-256
+`c0044685181de16d4f95b73c376b4ac8dbed69ba98ff3f8cbb2a43bd325c3e7c`.
+CD0 was ejected and the temporary ISO deleted. Settings values
+`[2, 3, 1, 0, 0]`, revision `2079302152`, ROM paths, empty CD0/DF0, and
+existing DF1 `NovusQueue-20261119.adf` matched the pretest snapshot.

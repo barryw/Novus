@@ -203,7 +203,7 @@ Miggy1200 from the same fresh Cargo target build.
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full `coretests` on Miggy1200, ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
-| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020 and Miggy1200: 289 passed, 21 ignored, 28 filtered on each. Separate integration Hunk passed on FS-UAE 68020 and 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered on each. Its complete non-`sort` selection passed 913 cases in one Miggy1200 process, with 32 ignored and 558 filtered. | Panic-abort exclusions, allocation failure, sort stress and large/fragmented memory cases, and full Miggy1200 integration remain. |
+| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020 and Miggy1200: 289 passed, 21 ignored, 28 filtered on each. Separate integration Hunk passed on FS-UAE 68020 and 68040 and Miggy1200: 1,239 passed, 144 ignored, 120 filtered, zero failed on each. Miggy1200 also passed all 326 runnable `sort` cases in a focused run. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Fresh upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020 and Miggy1200. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. Upstream `alloc::collections::btree::map::tests` passed 117 on Miggy1200, including two million-iteration stress cases; 14 were ignored. | Remaining methods and edge cases, especially other `alloc` collection modules; panic-dependent ignored tests. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Fresh upstream `std::path` passed 31 tests on FS-UAE 68020 and Miggy1200; one panic case was filtered. It previously passed on FS-UAE 68040. Fresh `std::env` passed 6 and `env_modify` passed 7 with one platform ignore on FS-UAE 68020 and Miggy1200. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
@@ -435,7 +435,8 @@ separate from functional compatibility.
 
 Upstream `alloctests` lists 1,503 tests and benchmarks in the release Hunk.
 Amiga-specific sort lengths keep the upstream cases within practical target
-memory; string stress needs 64 MiB Zorro III RAM. The initial full run found
+memory. FS-UAE integration runs used 64 MiB Zorro III RAM; the same full Hunk
+also passed on Miggy1200 with about 20 MiB Fast RAM. The initial full run found
 that AmigaDOS Hunk loading broke 64-byte alignment of a `ThinBox` trait-object
 constant. `llvm-amiga-hunk` now records image relocations, and executable
 startup copies images needing more than 8-byte alignment into aligned Exec
@@ -462,13 +463,11 @@ The same Hunk passed nine focused integration groups on Miggy1200: 661 passed,
 zero failed, 28 ignored across separate `arc`, `rc`, `boxed`, `thin_box`, `vec`,
 `vec_deque`, `string`, `slice`, and `str` runs. The `str` group includes
 `str::utf8_char_counts`, which also passed alone (one passed, 1,502 filtered).
-Each run returned to Shell without Guru. The board had about 20 MiB Fast RAM,
-so these groups do not establish a full hardware integration pass for tests
-that need 64 MiB. See [hardware evidence](../hardware-evidence/2026-12-03/README.md).
-The same Hunk then ran all non-`sort` integration cases together in one
-Miggy1200 process: 913 passed, zero failed, 32 ignored, 558 filtered. The
-filtered total includes `sort` and panic-abort cases. Shell returned without
-Guru. The `sort` group and full 1,239-case hardware run remain unqualified.
+The non-`sort` selection then passed 913 cases in one process. Finally, all
+326 runnable `sort` cases passed in a focused run, and the full integration
+selection passed in one Miggy1200 process: 1,239 passed, zero failed, 144
+ignored, 120 panic-abort cases filtered. Each run returned to Shell without
+Guru. See [hardware evidence](../hardware-evidence/2026-12-03/README.md).
 
 Upstream `std` integration tests run through
 [`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). Fresh
