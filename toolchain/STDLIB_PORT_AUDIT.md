@@ -191,6 +191,12 @@ its own lwIP socket stack. [Hardware evidence](../hardware-evidence/2026-12-03/R
 records the failures that led to these fixes. The final source removes a
 redundant `TCP_NODELAY` readback; its focused regression passes FS-UAE 68020
 and Miggy1200.
+That final M68020-targeted `stdunit` Hunk (SHA-256
+`f1641892162b43b072fd6329bb0294f49a1e48fdf147bd96eecbaca73773d585`)
+also passed the full selected suite on FS-UAE 68030, 68040, and 68060:
+358 passed, 0 failed, 12 ignored, and 11 panic-abort cases filtered on each
+profile (17.26, 15.46, and 15.16 seconds respectively). These runs check
+runtime compatibility, not CPU-selected code generation.
 
 After rebuilding the Rust distribution from current sources, fresh Cargo
 Hunks for ten further upstream `std` integration targets passed all 17 cases
