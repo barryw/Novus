@@ -23,6 +23,12 @@ Runtime probes pass FS-UAE 68020/30/40/60 and Miggy1200; see
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
+Fresh `cli-stub` builds with `-C target-cpu=M68020` and `M68040` put the
+selected CPU flag in the Cargo fingerprints for `core`, `std`, and the app.
+Both 45,956-byte Hunks are byte-identical (SHA-256
+`b2e971f9131cf17753e70d7cca544bcd4447016dad5766fdcdf433ac0cf366ff`)
+and pass their matching FS-UAE CPU profiles. Thus profile selection reaches
+the rebuilt standard library, but this fixture shows no 68040-specific code.
 Current LLVM emits `__addsf3` for scalar `f32` addition and `__muldf3` for
 scalar `f64` multiplication under M68040, M68060, and M68080, exactly as under
 M68020. FPU register allocation, loads/stores, and soft-ABI bridging remain
