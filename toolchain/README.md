@@ -59,6 +59,9 @@ thread, process spawning, pipe subprocess, directory-creation, and generic langu
 the target Rust compiler, linker, `NOVUS_LLVM_BIN`, and `-Z build-std`; run
 resulting Hunks through `smoke/test-upstream-fsuae.py`. It avoids compiling a
 second `core` crate, which occurs with `cargo test -p std -Z build-std`.
+After changing `toolchain/rust/library`, rebuild the Rust distribution and use
+a fresh `CARGO_TARGET_DIR` for qualification: Cargo does not reliably invalidate
+cached `-Z build-std` artifacts when the installed `rust-src` copy changes.
 The `pipe_subprocess` test needs AmigaOS Queue-Handler mounted as `PIPE:`.
 Pass `--queue-handler-root=/path/to/AmigaOS-disk` to the FS-UAE runner; it
 copies `C/Mount` and `L/Queue-Handler` into the disposable test drive and

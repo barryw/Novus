@@ -124,6 +124,22 @@ without Guru. `error` includes report formatting with captured backtraces;
 was ejected and deleted. Settings values, revision, ROM paths, empty CD0/DF0,
 and existing DF1 matched the pretest snapshot.
 
+## Upstream panic trait test on Miggy1200
+
+The Rust distribution was rebuilt from the current fork before compiling this
+integration Hunk: its installed `rust-src` previously lagged five current `std`
+source files. A fresh Cargo target directory forced `-Z build-std` to compile
+the updated sources. The resulting `panic` Hunk is 699,164 bytes, SHA-256
+`1ceb7f2840b9310ce9e15d1910ba46b57cfcc61818ab29f05de040d6a5019834`.
+The Rock Ridge/Joliet ISO passed upload/readback SHA-256 verification
+(`8e56f966c4bc009f47db4c6ca1bb170af189fc777099e80486905c049a6aadc1`).
+[`CD0:paniccheck --test-threads=1 --no-capture`](upstream-std-panic.png)
+passed the upstream `panic_safety_traits` case (1 passed, 0 failed) in 0.13
+seconds and returned to Shell without Guru. The same Hunk passed 1/1 on
+FS-UAE 68020 in 0.06 seconds. This test checks `UnwindSafe` trait
+bounds; it does not exercise panic unwinding. The ISO was ejected and deleted,
+and board settings matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
