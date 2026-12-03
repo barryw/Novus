@@ -235,9 +235,12 @@ Miggy1200 from the same fresh Cargo target build.
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
 
-The same M68020-built allocation-failure probe also passed focused memory
-checks under FS-UAE 68030/40/60 profiles. This checks runtime compatibility,
-not profile-specific code generation.
+The follow-up M68020-built memory probe also checks failed reallocation:
+`Vec::try_reserve_exact` leaves pointer, length, and contents intact, then a
+small growth succeeds. Focused checks passed FS-UAE 68020/30/40/60 and
+Miggy1200; the changed Hunk passed its full suite on FS-UAE 68020 and
+Miggy1200. Other FS-UAE profiles check runtime compatibility, not
+profile-specific code generation.
 
 ## Function status for OS-backed APIs
 

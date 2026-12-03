@@ -487,3 +487,23 @@ compatibility, not CPU-specific code generation.
 CD0 was ejected and the ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`.
+
+## Failed reallocation preserves Vec on Miggy1200
+
+Follow-up M68020 `stdcheck` Hunk: 966,188 bytes; SHA-256
+`63269c62489c80248826c922097f954dbcf0a6e5436ef941a6241c21e92122fc`.
+It checks that failed growth of a nonempty `Vec` preserves pointer, length,
+and contents, then a small growth succeeds. The Rock Ridge/Joliet ISO upload
+and readback matched SHA-256
+`ff48e9bca746a97f6cd35a83bda8463b3c35497a35997dfb787aa5ad734e49a7`.
+
+[`CD0:stdcheck --novus-check memory`](std-realloc-memory.png) passed and
+returned to Shell without Guru; screenshot SHA-256 is
+`24e4bce0afb3a81c31abf2f2daefb5561f200a9536bea06ddefa39d6f5c794c4`.
+The [full eight-group run](std-realloc-full.png) also passed and returned to
+Shell without Guru; screenshot SHA-256 is
+`1784780a11a135a9ca88d3b68d58d343c900b2ff6c63ee53c91b5554dd8a3428`.
+Focused memory passed FS-UAE 68020/30/40/60, and the full suite passed
+FS-UAE 68020, with the same M68020 Hunk. CD0 was ejected and ISO deleted;
+RPC 31 matched pretest settings `[2, 3, 1, 0, 0]`, revision `2079302152`,
+original ROM paths, empty CD0/DF0, and DF1 `NovusQueue-20261119.adf`.

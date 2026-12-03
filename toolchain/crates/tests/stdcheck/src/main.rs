@@ -2227,6 +2227,12 @@ fn memory() -> Check {
     fallible.try_reserve_exact(16).map_err(text)?;
     fallible.push(7);
     ensure!(fallible == [7]);
+    let original = fallible.as_ptr();
+    ensure!(fallible.try_reserve_exact(unavailable).is_err());
+    ensure!(fallible == [7] && fallible.as_ptr() == original);
+    fallible.try_reserve_exact(32).map_err(text)?;
+    fallible.push(9);
+    ensure!(fallible == [7, 9]);
     Ok(())
 }
 
