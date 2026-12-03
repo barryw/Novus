@@ -107,6 +107,23 @@ and checked the child output. Environment writes used process-local variables.
 The ISO was ejected and deleted; settings values, revision, ROM paths, empty
 CD0/DF0, and existing DF1 matched the pretest snapshot.
 
+## Upstream numeric and error tests on Miggy1200
+
+Two fresh upstream integration Hunks linked against current target `std`
+were packed into one Rock Ridge/Joliet ISO. Upload and readback matched
+SHA-256 `88879c800fa583050d71a432c91bee7e67ddbde4d651ce48ce46d882004280ce`.
+
+| Hunk | Bytes | SHA-256 | Miggy1200 result | FS-UAE 68020 result |
+| --- | ---: | --- | --- | --- |
+| [`errortest`](upstream-std-error.png) | 624,820 | `afc3204d21a70483c7b3dd520d9ffd6a28273993ef4013e3f08ad31c7105ff58` | 14 passed, 0 failed; 2.16 s | 14 passed, 0 failed; 0.64 s |
+| [`numtest`](upstream-std-num.png) | 599,456 | `caf5bc86bb55e4de9459248c063ec15fbf62bb95c3005461f71977b360191be0` | 25 passed, 0 failed; 1.73 s | 25 passed, 0 failed; 0.78 s |
+
+Each Miggy1200 run used `--test-threads=1 --no-capture` and returned to Shell
+without Guru. `error` includes report formatting with captured backtraces;
+`num` checks arithmetic, powers, saturation, and integer conversion. The ISO
+was ejected and deleted. Settings values, revision, ROM paths, empty CD0/DF0,
+and existing DF1 matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
