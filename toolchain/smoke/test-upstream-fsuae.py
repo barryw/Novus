@@ -23,7 +23,7 @@ parser.add_argument("--isolate", action="store_true", help="run each matching un
 parser.add_argument("--reboot-every", type=int, default=0, metavar="N", help="reboot FS-UAE after every N isolated tests")
 parser.add_argument("--fail-on-panic", action="store_true", help="stop when a test reports any panic")
 parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
-parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS")
+parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS", help="maximum seconds without test output or isolated-test completion")
 parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()
 if args.list_ignored:
@@ -105,7 +105,14 @@ with tempfile.TemporaryDirectory() as directory:
             ignored = 0
             try:
                 deadline = time.monotonic() + args.timeout
+                last_output_size = 0
+                output_path = drive / ("upstream-list.txt" if args.isolate else "upstream-result.txt")
                 while time.monotonic() < deadline:
+                    if not names and output_path.exists():
+                        output_size = output_path.stat().st_size
+                        if output_size > last_output_size:
+                            last_output_size = output_size
+                            deadline = time.monotonic() + args.timeout
                     if args.fail_on_panic:
                         index = completed + 1
                         error = drive / (f"upstream-error-{index}.txt" if names else "upstream-error.txt")

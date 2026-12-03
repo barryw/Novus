@@ -101,6 +101,9 @@ For long CPU-independent unit suites, `test-upstream-fsuae.py --cpu=68020
 --cpu-speed=max` keeps 68020 instruction selection while uncapping the
 emulated clock. Omit the override to retain FS-UAE's profile default; use
 `--cpu-speed=real` for timing tests.
+The runner's `--timeout` is an idle limit: full-suite output or an isolated
+test completion resets it, so a long active suite does not need a large
+absolute timeout.
 Miggy1200's network ADF installs a 68020 `bsdsocket.library` with its matching
 `miggy1200netdev.device` and stack startup. Installing that library alone in
 FS-UAE leaves its hardware driver unavailable; use FS-UAE's socket provider
