@@ -63,6 +63,30 @@ FS-UAE 68020 in 3.11 seconds. Both hardware runs returned to Shell without
 Guru. Both ISOs were ejected and deleted; settings values, revision, ROM
 paths, empty CD0/DF0, and existing DF1 matched the pretest snapshot.
 
+## Upstream time and path tests on Miggy1200
+
+Fresh upstream `time` Hunk linked against current target `std`: 614,280
+bytes; SHA-256
+`73a7f3acfab3fb0b0361b7939291cb3edcfe922819bfc46c08e28846ede35584`.
+The final test ISO passed upload/readback SHA-256 verification
+(`339f9414cb3ef48c85a16083fc71d57b141f8f0c10ec9e1ee23dd5a27f49bb36`).
+[`CD0:timetest --test-threads=1 --no-capture`](upstream-std-time.png)
+passed 14/14 on Miggy1200 in 5.79 seconds. The same Hunk passed 14/14 on
+FS-UAE 68020 in 4.43 seconds. An initial ISO omitted Rock Ridge naming, so
+AmigaDOS could not find `CD0:timetest`; rebuilding the ISO with Rock Ridge
+fixed the test media. This was an ISO layout error, not a Hunk failure.
+
+Fresh upstream `path` Hunk: 746,348 bytes; SHA-256
+`8ae3bff8bbbc8d5cf5225f2073563a26559931711bb638c32b429ff5753ea1e6`.
+The test ISO passed upload/readback SHA-256 verification
+(`502e25c8565cb43de106133cd783407a8455424d0e93cbce49bb35bb730e8546`).
+[`CD0:pathtest --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic`](upstream-std-path.png)
+passed 31, failed 0, ignored 0, and filtered 1 panic case on Miggy1200 in
+2.48 seconds. The same Hunk passed 31/0/0 with 1 filtered on FS-UAE 68020
+in 1.18 seconds. Both hardware runs returned to Shell without Guru. Both
+ISOs were ejected and deleted; settings values, revision, ROM paths, empty
+CD0/DF0, and existing DF1 matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
