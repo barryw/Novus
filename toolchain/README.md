@@ -95,6 +95,8 @@ stage a real library in the disposable `Libs:` directory. For
 `smoke/test-cli-fsuae.py`, `--mode=network-absent` disables both providers to
 check the missing-library error path. Standalone integration tests and
 `threadcheck` use one runtime.
+Use `test-upstream-fsuae.py --list-ignored` to print tests ignored by the
+fresh target Hunk; the ordinary `--list` reports the total count.
 For long CPU-independent unit suites, `test-upstream-fsuae.py --cpu=68020
 --cpu-speed=max` keeps 68020 instruction selection while uncapping the
 emulated clock. Omit the override to retain FS-UAE's profile default; use

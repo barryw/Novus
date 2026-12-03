@@ -18,6 +18,7 @@ parser.add_argument("--cpu-speed", choices=("real", "max"))
 parser.add_argument("--filter")
 parser.add_argument("--from-test", help="resume isolated run at this exact test name")
 parser.add_argument("--list", action="store_true")
+parser.add_argument("--list-ignored", action="store_true", help="list tests ignored on this target")
 parser.add_argument("--isolate", action="store_true", help="run each matching unit test in a fresh Amiga process")
 parser.add_argument("--reboot-every", type=int, default=0, metavar="N", help="reboot FS-UAE after every N isolated tests")
 parser.add_argument("--fail-on-panic", action="store_true", help="stop when a test reports any panic")
@@ -25,6 +26,8 @@ parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
 parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS")
 parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()
+if args.list_ignored:
+    args.list = True
 if args.list and args.isolate:
     parser.error("--list and --isolate cannot be combined")
 if args.from_test and not args.isolate:
@@ -185,6 +188,8 @@ with tempfile.TemporaryDirectory() as directory:
         print(f"isolated tests: {completed - ignored} passed; {ignored} ignored")
     else:
         options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic"
+        if args.list_ignored:
+            options += " --ignored"
         if args.filter:
             options += f" {args.filter}"
         boot(f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n")
@@ -197,6 +202,9 @@ with tempfile.TemporaryDirectory() as directory:
             if not count:
                 raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
             print(f"listed {count} tests")
+            if args.list_ignored:
+                print(output)
         elif "test result: ok" not in output:
             raise RuntimeError(f"{output[-3000:]}\n{stderr[-3000:]}")
-        print("\n".join(output.splitlines()[-12:]))
+        if not args.list_ignored:
+            print("\n".join(output.splitlines()[-12:]))

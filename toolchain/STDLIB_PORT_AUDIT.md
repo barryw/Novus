@@ -106,6 +106,10 @@ unexplained. The same Hunk then completed all 368 selected cases in one boot
 per CPU on FS-UAE 68020 and 68040: 356 passed, 12 ignored on each. Neither
 emulator run certifies ignored or excluded panic cases, alternate DOS handlers,
 or Miggy1200 hardware.
+`--list-ignored` on the fresh Hunk identifies 11 ignored cases that require
+panic unwinding (five hash collection tests, one stdio test, five thread tests)
+and `fs::tests::recursive_rmdir_toctou`, which upstream ignores because it
+runs for 1,000 seconds. These are not missing filesystem or collection APIs.
 
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
