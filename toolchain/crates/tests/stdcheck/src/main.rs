@@ -2237,6 +2237,31 @@ fn core_helpers() -> Check {
     ensure!(std::hint::black_box(0x1234_5678_u32).swap_bytes() == 0x7856_3412);
     ensure!(std::hint::black_box(0x1234_5678_u32).rotate_left(16) == 0x5678_1234);
     ensure!(std::hint::black_box(0x1234_5678_u32).rotate_right(16) == 0x5678_1234);
+    for (number, divisor, quotient, remainder) in [
+        (0_u64, 1_u64, 0_u64, 0_u64),
+        (0xffff_ffff, 3, 0x5555_5555, 0),
+        (0x1_0000_0000, 0xffff_ffff, 1, 1),
+        (0xffff_fffe_ffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_fffe),
+        (u64::MAX, 0x8000_0000, 0x1_ffff_ffff, 0x7fff_ffff),
+        (0x1234_5678_9abc_def0, 0x1357_9bdf, 0xf0f0_f0ff, 0x0347_8bcf),
+        (u64::MAX, 0x1_0000_0001, 0xffff_ffff, 0),
+        (u64::MAX, 1, u64::MAX, 0),
+    ] {
+        let number = std::hint::black_box(number);
+        let divisor = std::hint::black_box(divisor);
+        ensure!(number / divisor == quotient);
+        ensure!(number % divisor == remainder);
+    }
+    for (number, divisor, quotient, remainder) in [
+        (i64::MIN, 3_i64, -3_074_457_345_618_258_602_i64, -2_i64),
+        (-0x123_4567_89ab_cdef, 0x1357_9bdf, -252_645_135, -307_665_630),
+        (i64::MAX, -0x7fff_ffff, -4_294_967_298, 1),
+    ] {
+        let number = std::hint::black_box(number);
+        let divisor = std::hint::black_box(divisor);
+        ensure!(number / divisor == quotient);
+        ensure!(number % divisor == remainder);
+    }
     for (input, expected) in [
         (0_u32, 0),
         (0x0000_0400, 1),

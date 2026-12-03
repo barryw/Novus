@@ -704,6 +704,25 @@ class MxDivRem_DD<string MN, SDNode NODE, bit SIGNED>
 def SDIVREMd32d32 : MxDivRem_DD<"divsl.l", sdivrem, /*SIGNED*/true>;
 def UDIVREMd32d32 : MxDivRem_DD<"divul.l", udivrem, /*SIGNED*/false>;
 
+// Size one divides Dr:Dq by a 32-bit divisor. Dr and Dq also receive the
+// remainder and quotient. MC68060 traps on this form.
+let Defs = [CCR], Constraints = "$low = $quot, $high = $rem",
+    Predicates = [HasLongDiv] in {
+class MxDivRem64_DD<string MN, bit SIGNED>
+    : MxInst<(outs MxDRD32:$quot, MxDRD32:$rem),
+             (ins MxDRD32:$low, MxDRD32:$high, MxDRD32:$rhs),
+             MN#"\t$rhs, ${rem}:${quot}", []> {
+  let Inst = (ascend
+    (descend 0b0100110001, 0b000, (operand "$rhs", 3)),
+    (descend 0b0, (operand "$quot", 3), SIGNED, 0b1,
+             0b0000000, (operand "$rem", 3))
+  );
+}
+}
+
+def SDIVREM64d32d32 : MxDivRem64_DD<"divs.l", /*SIGNED*/true>;
+def UDIVREM64d32d32 : MxDivRem64_DD<"divu.l", /*SIGNED*/false>;
+
 // This is used to cast immediates to 16-bits for operations which don't
 // support smaller immediate sizes.
 def as_i16imm : SDNodeXForm<imm, [{

@@ -1,4 +1,5 @@
-; RUN: llvm-mc -triple=m68k -show-encoding %s | FileCheck %s
+; RUN: llvm-mc -triple=m68k -mcpu=M68020 -show-encoding %s | FileCheck %s
+; RUN: llvm-mc -triple=m68k -mcpu=M68080 -show-encoding %s | FileCheck %s
 
 ; CHECK:      divs  %d1, %d0
 ; CHECK-SAME: encoding: [0x81,0xc1]
@@ -30,6 +31,12 @@ divsl.l %d1, %d2:%d0
 ; CHECK:      divul.l  %d3, %d4:%d5
 ; CHECK-SAME: encoding: [0x4c,0x43,0x50,0x04]
 divul.l %d3, %d4:%d5
+; CHECK:      divu.l  %d2, %d1:%d0
+; CHECK-SAME: encoding: [0x4c,0x42,0x04,0x01]
+divu.l %d2, %d1:%d0
+; CHECK:      divs.l  %d3, %d4:%d5
+; CHECK-SAME: encoding: [0x4c,0x43,0x5c,0x04]
+divs.l %d3, %d4:%d5
 ; CHECK:      muls  %d1, %d0
 ; CHECK-SAME: encoding: [0xc1,0xc1]
 muls	%d1, %d0

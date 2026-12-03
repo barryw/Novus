@@ -414,6 +414,19 @@ instruction when both are needed. Runtime sourced negative, `i32::MIN`, and
 `u32::MAX` cases pass the full `stdcheck` suite on matching FS-UAE
 68020/30/40/60 profiles. 68080 execution remains unqualified.
 
+The 64-bit divide helper now uses the 64÷32 `DIVU.L` form on M68020/30/40
+and Apollo M68080, with the existing software path on M68060. The
+[M68040 manual](https://www.nxp.com/docs/en/reference-manual/MC68040UM.pdf)
+specifies the instruction; the [M68060 manual](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf)
+lists it as an unimplemented integer instruction, while
+[Apollo lists 68080 support](https://wiki.apollo-computer.com/doku.php?id=apollo_core%3Astart).
+LLVM rejects the form for M68000 and M68060. Rust exposes `apollo-68080`
+to select the matching compiler-builtins path. The linked `u64_div_rem`
+helper fell from 782 to 276 bytes on M68020; M68060 retains the 782-byte
+software helper. Runtime-sourced signed and unsigned 64-bit quotient and
+remainder cases pass full `stdcheck` on FS-UAE 68020/30/40/60. Apollo runtime
+and changed-binary Miggy1200 checks remain open.
+
 CPU codegen probe: `-mcpu=M68020` and `-mcpu=M68040/M68060/M68080` all lower
 basic `f64` add/multiply to `__adddf3`/`__muldf3` calls. LLVM's M68k target
 declares FPU features for 68040 and later but does not register floating-point

@@ -518,6 +518,11 @@ def AtLeastM68881 : Predicate<"Subtarget->atLeastM68881()">,
                     AssemblerPredicate<(all_of FeatureISA881)>;
 def AtLeastM68882 : Predicate<"Subtarget->atLeastM68882()">,
                     AssemblerPredicate<(all_of FeatureISA882)>;
+def HasLongDiv
+    : Predicate<"Subtarget->atLeastM68020() && "
+                "(!Subtarget->atLeastM68060() || Subtarget->isApollo68080())">,
+      AssemblerPredicate<(all_of FeatureISA20,
+                              (any_of (not FeatureISA60), FeatureApollo80))>;
 
 //===----------------------------------------------------------------------===//
 // Condition Codes

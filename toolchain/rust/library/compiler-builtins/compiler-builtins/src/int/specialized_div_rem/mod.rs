@@ -245,6 +245,12 @@ fn u32_by_u32_div_rem(duo: u32, div: u32) -> (u32, u32) {
 // than register size.
 #[cfg(all(
     not(all(feature = "arch", target_arch = "x86")),
+    not(all(
+        feature = "arch",
+        target_arch = "m68k",
+        target_feature = "isa-68020",
+        any(not(target_feature = "isa-68060"), target_feature = "apollo-68080"),
+    )),
     not(target_pointer_width = "64")
 ))]
 impl_delegate!(
@@ -299,6 +305,47 @@ unsafe fn u64_by_u32_div_rem(duo: u64, div: u32) -> (u32, u32) {
     }
     (quo, rem)
 }
+
+/// Uses the 68020–68040 and Apollo 68080 64/32 divide; the 68060 traps on it.
+/// The caller must supply a nonzero divisor and a quotient that fits in 32 bits.
+#[cfg(all(
+    feature = "arch",
+    target_arch = "m68k",
+    target_feature = "isa-68020",
+    any(not(target_feature = "isa-68060"), target_feature = "apollo-68080"),
+))]
+#[inline]
+unsafe fn u64_by_u32_div_rem(duo: u64, div: u32) -> (u32, u32) {
+    let quo: u32;
+    let rem: u32;
+    unsafe {
+        core::arch::asm!(
+            "divu.l {divisor}, %d1:%d0",
+            inlateout("d0") duo as u32 => quo,
+            inlateout("d1") (duo >> 32) as u32 => rem,
+            divisor = in(reg_data) div,
+            options(pure, nomem, nostack),
+        );
+    }
+    (quo, rem)
+}
+
+#[cfg(all(
+    feature = "arch",
+    target_arch = "m68k",
+    target_feature = "isa-68020",
+    any(not(target_feature = "isa-68060"), target_feature = "apollo-68080"),
+))]
+impl_asymmetric!(
+    u64_div_rem,
+    zero_div_fn,
+    u32_by_u32_div_rem,
+    u64_by_u32_div_rem,
+    16,
+    u16,
+    u32,
+    u64
+);
 
 // use `asymmetric` instead of `delegate` on x86
 #[cfg(all(feature = "arch", target_arch = "x86"))]
