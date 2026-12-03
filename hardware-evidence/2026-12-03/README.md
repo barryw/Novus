@@ -250,6 +250,15 @@ Guru. The ISO was ejected and deleted; settings values, revision, ROM paths,
 empty CD0/DF0, and existing DF1 matched the pretest snapshot. This focused
 result does not establish the full 68020 `coretests` suite.
 
+The same Hunk's [`unicode::lt`](upstream-core-unicode-lt.png) passed 1/1 on
+Miggy1200 in 79.11 seconds and returned to Shell without Guru. It also passed
+on FS-UAE 68020 in a fresh boot. In a long FS-UAE isolated batch,
+`unicode::lowercase` passed but the subsequent `unicode::lt` command produced
+no result file; a fresh boot launched `lt` normally. This is a shared-boot
+lifecycle defect still under investigation, not a Unicode assertion failure.
+The ISO was reuploaded with the same verified SHA-256, then ejected and
+deleted. Board settings again matched the pretest snapshot.
+
 Fresh `coretests` Hunk linked with the `BFEXTU` backend: 3,459,756 bytes;
 SHA-256 `f487d9fbe327b9f24eba1b7aecfdec0a76e346684df7310d0efc7908314c3ce3`.
 The 3,512,320-byte test ISO passed upload/readback SHA-256 verification
