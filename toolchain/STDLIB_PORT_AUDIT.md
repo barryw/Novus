@@ -48,6 +48,12 @@ and 247 panic-abort cases filtered. Its `num::u32` group passed 45/45 on both
 68020 and 68040 in one boot per CPU. Earlier 68020 runs with shorter waits did
 not complete, but the full group passed with a 600-second per-case timeout.
 Fresh full `coretests` remains unqualified on 68020.
+The current 3,459,964-byte `coretests` Hunk (SHA-256
+`089321ff77b4ebee46cd21e3ad7f4a199345894d2e29dae86491651b4ae31242`)
+ran on FS-UAE 68020 until `num::floats::zero::test_f16`, with no reported
+failures. Output then stopped for 28 minutes and the emulator window went
+black. That exact test passed in 0.06 seconds in a fresh boot. The long-boot
+stall remains an open defect; isolated 68020 continuation is in progress.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)
