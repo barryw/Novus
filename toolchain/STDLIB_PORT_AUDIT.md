@@ -99,8 +99,12 @@ The isolated-test idle watchdog now resets when stdout or stderr grows;
 running longer than that. The bounded-range runner also passed an exact
 two-case Waker replay. The runner now waits for `finished` content in its
 completion marker before terminating FS-UAE; the Waker replay still passes
-after this fix. A full long-boot replay has not yet established whether this
-race explains every lifecycle stall.
+after this fix. A 39-case `num::i128` replay passed all 39 cases with no
+ignores across four ten-case reboot batches on FS-UAE 68020. The same 39 cases
+also passed across five eight-case reboot batches. An earlier 47-case replay
+stalled on its fifth boot; this run crossed that reboot count. A full
+single-boot replay has not established whether the marker race explains every
+lifecycle stall.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)
