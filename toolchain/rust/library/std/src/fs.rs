@@ -3418,6 +3418,7 @@ pub fn soft_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Re
 /// ```
 #[stable(feature = "rust1", since = "1.0.0")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_read_link")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented on filesystems without ReadLink.** Returns `ErrorKind::Unsupported` when the containing filesystem does not provide that operation.")]
 pub fn read_link<P: AsRef<Path>>(path: P) -> io::Result<PathBuf> {
     fs_imp::read_link(path.as_ref())
 }
