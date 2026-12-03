@@ -87,6 +87,26 @@ in 1.18 seconds. Both hardware runs returned to Shell without Guru. Both
 ISOs were ejected and deleted; settings values, revision, ROM paths, empty
 CD0/DF0, and existing DF1 matched the pretest snapshot.
 
+## Upstream environment, thread, and process tests on Miggy1200
+
+Four fresh upstream integration Hunks linked against current target `std`
+were packed into one Rock Ridge/Joliet ISO. Upload and readback matched
+SHA-256 `0d78ebf724fa03c33e3e0174d1d8f93e7d1a35df8b5f7b151c22577ff6f46569`.
+
+| Hunk | Bytes | SHA-256 | Miggy1200 result | FS-UAE 68020 result |
+| --- | ---: | --- | --- | --- |
+| [`envtest`](upstream-std-env.png) | 604,520 | `53636ead88cb9d5993b262205a7b8ff1873bf338ee9a3331928bad8ff1073df6` | 6 passed, 0 failed; 14.21 s | 6 passed, 0 failed; 0.34 s |
+| [`envmod`](upstream-std-env-modify.png) | 613,412 | `3cc02b5642f0256d626549116552d1ca4536a50de1b6571217715f912b243049` | 7 passed, 0 failed, 1 platform ignore; 3.03 s | 7 passed, 0 failed, 1 ignored; 0.83 s |
+| [`threadtest`](upstream-std-thread-integration.png) | 594,932 | `949e977d095de060d702b0b54f01708091f5c17d038a97802176e06a87ebb9d5` | 5 passed, 0 failed; 0.66 s | 5 passed, 0 failed; 0.42 s |
+| [`processtest`](upstream-std-process-spawning.png) | 611,100 | `87e66874b981d4a05177d609e948c0c6c846edb50fbb464bd50bf3dc9d784437` | 1 passed, 0 failed; 3.15 s | 1 passed, 0 failed; 1.94 s |
+
+Each Miggy1200 run used `--test-threads=1 --no-capture` and returned to Shell
+without Guru. `process_spawning::issue_15149` copied its Hunk into a temporary
+directory, launched it by bare name using both explicit and inherited `PATH`,
+and checked the child output. Environment writes used process-local variables.
+The ISO was ejected and deleted; settings values, revision, ROM paths, empty
+CD0/DF0, and existing DF1 matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
