@@ -48,6 +48,13 @@ and 247 panic-abort cases filtered. Its `num::u32` group passed 45/45 on both
 68020 and 68040 in one boot per CPU. Earlier 68020 runs with shorter waits did
 not complete, but the full group passed with a 600-second per-case timeout.
 Fresh full `coretests` remains unqualified on 68020.
+With the `BFEXTU` backend, a newly linked upstream `coretests` Hunk
+(3,459,756 bytes, SHA-256
+`f487d9fbe327b9f24eba1b7aecfdec0a76e346684df7310d0efc7908314c3ce3`)
+passed all 45 `num::u32` tests on Miggy1200: zero failed or ignored, 2,932
+filtered. The Shell prompt returned without Guru. This is a focused native
+check, not a full upstream suite run; see
+[hardware evidence](../hardware-evidence/2026-12-03/README.md).
 The current 3,459,964-byte `coretests` Hunk (SHA-256
 `089321ff77b4ebee46cd21e3ad7f4a199345894d2e29dae86491651b4ae31242`)
 ran on FS-UAE 68020 until `num::floats::zero::test_f16`, with no reported

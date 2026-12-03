@@ -42,3 +42,17 @@ readback SHA-256
 Both returned to Shell without Guru. CD0 was empty before upload; it was
 ejected afterward, and the test ISO was deleted. ROM paths, empty CD0/DF0,
 and existing DF1 `NovusQueue-20261119.adf` matched the pretest snapshot.
+
+## Upstream core tests on Miggy1200
+
+Fresh `coretests` Hunk linked with the `BFEXTU` backend: 3,459,756 bytes;
+SHA-256 `f487d9fbe327b9f24eba1b7aecfdec0a76e346684df7310d0efc7908314c3ce3`.
+The 3,512,320-byte test ISO passed upload/readback SHA-256 verification
+(`80be00b504a1a662ff46ad534db0a9329ebfb04441b2bdbe7cdecab8000fd201`).
+
+`CD0:coretest num::u32 --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic`
+reported 45 passed, 0 failed, 0 ignored, and 2,932 filtered in 36.72 seconds.
+[Screenshot](upstream-core-u32-bfextu.png) shows the Shell prompt returned
+without Guru. CD0 was empty before the run and after eject; the temporary ISO
+was deleted. Settings values, ROM paths, empty DF0, and existing DF1
+`NovusQueue-20261119.adf` matched the pretest snapshot.
