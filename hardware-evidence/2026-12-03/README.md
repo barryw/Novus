@@ -354,3 +354,27 @@ Settings values `[2, 3, 1, 0, 0]`, revision `2079302152`, ROM paths, empty
 CD0/DF0, and existing DF1 `NovusQueue-20261119.adf` matched pretest state.
 The board had about 20 MiB Fast RAM, below the 64 MiB used for the full FS-UAE
 integration run. This result qualifies only the focused test on hardware.
+
+The same verified Hunk and ISO then ran nine integration groups with
+`CD0:alloctest -Z unstable-options --test-threads=1 --exclude-should-panic GROUP::`:
+
+| Group | Passed | Ignored | Final screen |
+| --- | ---: | ---: | --- |
+| `arc` | 17 | 1 | [result](upstream-alloc-arc.png) |
+| `rc` | 78 | 2 | [result](upstream-alloc-rc.png) |
+| `boxed` | 6 | 1 | [result](upstream-alloc-boxed.png) |
+| `thin_box` | 16 | 0 | [result](upstream-alloc-thin-box.png) |
+| `vec` | 128 | 15 | [result](upstream-alloc-vec.png) |
+| `vec_deque` | 99 | 7 | [result](upstream-alloc-vec-deque.png) |
+| `string` | 46 | 1 | [result](upstream-alloc-string.png) |
+| `slice` | 98 | 1 | [result](upstream-alloc-slice.png) |
+| `str` | 173 | 0 | [result](upstream-alloc-str.png) |
+| **Total** | **661** | **28** | |
+
+All nine groups failed 0 and returned to Shell without Guru. `thin_box`
+includes the 64-byte-aligned case; the `str` group includes the UTF-8 count
+case above. The uploaded ISO matched SHA-256
+`c0044685181de16d4f95b73c376b4ac8dbed69ba98ff3f8cbb2a43bd325c3e7c`
+on readback. CD0 was ejected and the temporary ISO deleted afterward;
+settings values, revision, ROM paths, empty CD0/DF0, and existing DF1 matched
+the pretest snapshot. Remaining integration cases still need hardware runs.
