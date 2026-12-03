@@ -93,7 +93,8 @@ with tempfile.TemporaryDirectory() as directory:
     log = directory / "fsuae.log"
 
     def boot(commands: str, names: list[str] | None = None) -> tuple[int, int]:
-        (drive / "upstream-done.txt").unlink(missing_ok=True)
+        done = drive / "upstream-done.txt"
+        done.unlink(missing_ok=True)
         if names:
             for pattern in ("upstream-progress-*.txt*", "upstream-result-*.txt*", "upstream-error-*.txt*"):
                 for path in drive.glob(pattern):
@@ -153,7 +154,7 @@ with tempfile.TemporaryDirectory() as directory:
                             deadline = time.monotonic() + args.timeout
                             if (completed + 1) % 10 == 0 or completed + 1 == len(names):
                                 print(f"isolated {completed + 1}/{len(names)}: {names[completed]}", flush=True)
-                    if (drive / "upstream-done.txt").exists():
+                    if done.exists() and done.read_text(errors="replace").strip() == "finished":
                         break
                     if process.poll() is not None:
                         raise RuntimeError(f"FS-UAE exited early: {log.read_text(errors='replace')[-2000:]}")

@@ -84,8 +84,23 @@ the next test produced no result file in the same FS-UAE boot. Exact
 `unicode::lt` passed after reboot and on Miggy1200 in 79.11 seconds without
 Guru. A direct `slice::memchr` group run passed 16/16, including six cases
 between the earlier 900-case checkpoint and selection test. The 47-case
-float-to-integer gap before that checkpoint is being replayed. The shared-boot
-lifecycle stall remains open, so full 68020 qualification remains open.
+float-to-integer gap before that checkpoint completed across boots: 45 passed
+and two upstream stress tests were ignored. Its first 40 cases finished in
+four ten-test batches; the next boot never created a first result file, while
+all seven remaining `i128` cases passed in fresh boots. That superseded boot
+was stopped after the independent run completed. The shared-boot lifecycle
+stall remains open, so full single-boot 68020 qualification remains open.
+The slow `num::flt2dec::strategy::dragon::exact_sanity_test` passed the same
+M68020 Hunk on FS-UAE 68020 in 472.19/472.20 seconds, on Miggy1200 in 356.16
+seconds, and under FS-UAE 68040 in 12.71 seconds. That timing contrast is
+emulator-profile behavior, not evidence of CPU-specific compiler tuning.
+The isolated-test idle watchdog now resets when stdout or stderr grows;
+`exact_f64_random_equivalence_test` passed with a 60-second idle limit despite
+running longer than that. The bounded-range runner also passed an exact
+two-case Waker replay. The runner now waits for `finished` content in its
+completion marker before terminating FS-UAE; the Waker replay still passes
+after this fix. A full long-boot replay has not yet established whether this
+race explains every lifecycle stall.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)

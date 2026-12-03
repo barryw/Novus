@@ -303,6 +303,17 @@ lifecycle defect still under investigation, not a Unicode assertion failure.
 The ISO was reuploaded with the same verified SHA-256, then ejected and
 deleted. Board settings again matched the pretest snapshot.
 
+The same Hunk's
+[`num::flt2dec::strategy::dragon::exact_sanity_test`](upstream-core-dragon-exact.png)
+passed 1/1 on Miggy1200 in 356.16 seconds and returned to Shell without Guru.
+Its Rock Ridge/Joliet ISO upload/readback matched SHA-256
+`71e56c6aad63fb95b4bab919726077e9503fc5700e74aee13f2e10a1aca72611`;
+the ISO was ejected and deleted afterward, with board settings restored.
+The identical M68020 Hunk passed this case on FS-UAE 68020 in 472.20 seconds
+in a fresh boot (472.19 seconds in the longer replay), and on FS-UAE 68040 in
+12.71 seconds. Because binary bytes were identical, this comparison measures
+emulator CPU-profile behavior, not M68040 code generation.
+
 Fresh `coretests` Hunk linked with the `BFEXTU` backend: 3,459,756 bytes;
 SHA-256 `f487d9fbe327b9f24eba1b7aecfdec0a76e346684df7310d0efc7908314c3ce3`.
 The 3,512,320-byte test ISO passed upload/readback SHA-256 verification

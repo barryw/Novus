@@ -23,6 +23,11 @@ Runtime probes pass FS-UAE 68020/30/40/60 and Miggy1200; see
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.
+The identical M68020 `coretests` Hunk ran one exact float-formatting case in
+472.20 seconds under FS-UAE 68020, 12.71 seconds under FS-UAE 68040, and
+356.16 seconds on Miggy1200. This compares emulator and hardware execution
+of one binary; it is not a compiler CPU-tuning result. See
+[native evidence](../hardware-evidence/2026-12-03/README.md).
 Fresh `cli-stub` builds with `-C target-cpu=M68020` and `M68040` put the
 selected CPU flag in the Cargo fingerprints for `core`, `std`, and the app.
 Both 45,956-byte Hunks are byte-identical (SHA-256
