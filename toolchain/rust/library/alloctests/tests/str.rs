@@ -2435,9 +2435,21 @@ fn utf8_char_counts() {
         .collect::<Vec<usize>>();
     if cfg!(not(miri)) {
         // Miri is too slow
-        reps.extend([1024, 1 << 16].iter().copied().flat_map(|n| n - spread..=n + spread));
+        reps.extend(1024 - spread..=1024 + spread);
+        if cfg!(target_os = "amigaos") {
+            // One long string covers chunk boundaries without hours of emulator repetition.
+            reps.push(1 << 16);
+        } else {
+            reps.extend((1 << 16) - spread..=(1 << 16) + spread);
+        }
     }
-    let counts = if cfg!(miri) { 0..1 } else { 0..8 };
+    let counts = if cfg!(miri) {
+        0..1
+    } else if cfg!(target_os = "amigaos") {
+        0..4
+    } else {
+        0..8
+    };
     let padding = counts.map(|len| " ".repeat(len)).collect::<Vec<String>>();
 
     for repeat in reps {

@@ -203,7 +203,7 @@ Miggy1200 from the same fresh Cargo target build.
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, and 68040, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Full `coretests` on Miggy1200, ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
-| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020: 289 passed, 21 ignored, 28 filtered. Separate integration Hunk passed on FS-UAE 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered. | Panic-abort exclusions, allocation failure, and large/fragmented memory cases remain. Full 68020 integration run remains open. |
+| `borrow`, `boxed`, `fmt`, `format`, `rc`, `slice`, `str`, `string`, `vec` | Reexported from target-built `alloc`; formatting, allocation, strings, vectors, and collection backing storage run in `stdcheck`. Upstream `alloc` unit Hunk passed on FS-UAE 68020: 289 passed, 21 ignored, 28 filtered. Separate integration Hunk passed on FS-UAE 68020 and 68040 with 64 MiB Fast RAM: 1,239 passed, 144 ignored, 120 filtered on each. | Panic-abort exclusions, allocation failure, large/fragmented memory cases, and full Miggy1200 integration remain. |
 | `ascii`, `byte_str`, `error`, `ffi`, `hash`, `num`, `pat`, `view` | Modules compile as part of Amiga `std`; selected string, error, hash-map, and numeric calls run in `stdcheck`. Fresh upstream `std::error` passed 14 cases and `std::num` passed 25 on FS-UAE 68020 and Miggy1200. `byte_str`, `pat`, and `view` are unstable. | API-wide runtime coverage is missing; unstable modules need explicit decision and tests before certification. |
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. Upstream `alloc::collections::btree::map::tests` passed 117 on Miggy1200, including two million-iteration stress cases; 14 were ignored. | Remaining methods and edge cases, especially other `alloc` collection modules; panic-dependent ignored tests. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Fresh upstream `std::path` passed 31 tests on FS-UAE 68020 and Miggy1200; one panic case was filtered. It previously passed on FS-UAE 68040. Fresh `std::env` passed 6 and `env_modify` passed 7 with one platform ignore on FS-UAE 68020 and Miggy1200. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
@@ -443,6 +443,21 @@ memory. `thin_box::align64zst` passes FS-UAE 68020/30/40/60; the full
 `alloctests` run passed 1,239, failed 0, ignored 144, and filtered 120 on
 FS-UAE 68040 in 168.69 seconds. Rebuilt `coretests`, which stays on the normal
 startup path, passed 55 pointer-filtered tests on FS-UAE 68020.
+
+Upstream `str::utf8_char_counts` originally scanned about 1.47 GB across
+near-identical 65,536-character lengths and eight padding lengths on each side.
+FS-UAE 68020 passed 900 alloc integration cases, then spent over 46
+minutes on this one case without a failure. Disassembly of `Chars::count` shows
+four 32-bit words processed per loop, so this was a test workload limit, not an
+observed byte-by-byte compiler lowering. The Amiga test now keeps one 65,536
+repetition and padding lengths 0–3, covering every 32-bit alignment for all
+five ASCII and multibyte templates. The fresh 2,966,308-byte Hunk (SHA-256
+`05600c3fa2a7eb538974142ce3ef1dd3676e652b7d831ba9d5ce108e80ec8c45`)
+passed this focused case on FS-UAE 68020 in 95.74 seconds. Its full integration
+suite passed on FS-UAE 68040 in 35.73 seconds and FS-UAE 68020 in 1,469.66
+seconds: 1,239 passed, 144 ignored, 120 panic-abort cases filtered, no
+failures on each CPU. The 68020 result is one full Amiga boot, not a stitched
+set of focused runs.
 
 Upstream `std` integration tests run through
 [`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). Fresh
