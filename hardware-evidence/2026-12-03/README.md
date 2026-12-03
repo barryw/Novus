@@ -26,6 +26,43 @@ CD0 was empty before the test. Afterward it was ejected and the temporary ISO
 was deleted. Settings values, ROM paths, empty CD0/DF0, and existing DF1
 `NovusQueue-20261119.adf` matched the pretest snapshot.
 
+## Upstream pipe subprocess on Miggy1200
+
+Fresh upstream `pipe_subprocess` Hunk linked against current target `std`:
+592,468 bytes; SHA-256
+`69c7cf09de8bef28dcca8910e42d3a1a612417be3058d7b4fafa5b06fb69f8ad`.
+The test ISO passed upload/readback SHA-256 verification
+(`0850bce689261df31f3f22f029b63bcade65fc9fd70314f31253ae49a61dfdef`).
+[`CD0:pipetest`](upstream-std-pipe-subprocess.png) passed 1/1 on Miggy1200 in
+0.55 seconds, using the board's existing `PIPE:` service. The same Hunk passed
+1/1 on FS-UAE 68020 in 0.28 seconds with Queue-Handler mounted. Shell
+returned without Guru. CD0 was ejected, the test ISO deleted, and settings
+values, revision, ROM paths, empty CD0/DF0, and existing DF1 matched the
+pretest snapshot.
+
+## Upstream synchronization and thread-local tests on Miggy1200
+
+Fresh upstream `sync` Hunk linked against current target `std`: 1,472,048
+bytes; SHA-256
+`9594268b161227eafaf67ad90499bf433fad264148673312c17ea8ed483a09e7`.
+The test ISO passed upload/readback SHA-256 verification
+(`7f066f2ef772bf84f69cacc34b14214c01132b9e7df388752c28d2c33dac7b7f`).
+[`CD0:synctest --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic`](upstream-std-sync.png)
+passed 287, failed 0, ignored 44, and filtered 3 panic cases in 393.87
+seconds. The same Hunk passed 287/0/44 with 3 filtered on FS-UAE 68020 in
+371.31 seconds. Ignored cases include panic-unwind dependent tests and an
+upstream reader-limit stress test requiring `u32::MAX` iterations.
+
+Fresh upstream `thread_local` Hunk: 646,452 bytes; SHA-256
+`bb2c7915c3e576bad9793bfa4a4e4851981ccfb4c4b27d30843676c3150b6830`.
+The test ISO passed upload/readback SHA-256 verification
+(`30cd683620fb419e2a8280e6881ca06dcff5a0c5c32868019bd42bbe993b8146`).
+[`CD0:threadtest --test-threads=1 --no-capture`](upstream-std-thread-local.png)
+passed 12/12 on Miggy1200 in 3.95 seconds. The same Hunk passed 12/12 on
+FS-UAE 68020 in 3.11 seconds. Both hardware runs returned to Shell without
+Guru. Both ISOs were ejected and deleted; settings values, revision, ROM
+paths, empty CD0/DF0, and existing DF1 matched the pretest snapshot.
+
 ## Upstream alloc and std tests on Miggy1200
 
 Fresh `alloctests` Hunk: 1,696,912 bytes; SHA-256
@@ -97,6 +134,14 @@ The final test ISO passed upload/readback SHA-256 verification
 [`net::tcp::tests::nodelay`](upstream-std-nodelay-final.png) passed 1/1 on
 Miggy1200 in 0.22 seconds and also passed 1/1 on FS-UAE 68020. Shell returned
 without Guru.
+
+The same final Hunk's
+[`abort_worker_uses_owning_runtime`](upstream-std-abort-worker.png) passed
+1/1 on Miggy1200 in 1.54 seconds and on FS-UAE 68020 in 0.80 seconds. It
+spawns itself as a child, aborts a worker owned by one linked `std` copy after
+another linked copy registers its exit handler, and expects process exit code
+20. The parent reported `ok`; Shell returned without Guru. Its ISO was
+uploaded with the same SHA-256 verification, then ejected and deleted.
 
 CD0 was empty before these tests and after eject. All four temporary network
 test ISOs were deleted. Settings values `[2, 3, 1, 0, 0]`, revision

@@ -153,12 +153,12 @@ and Miggy1200.
 | `collections` | Hash and tree maps/sets, deque, heap, and selected iterators pass FS-UAE and Miggy1200. Upstream `std::collections::hash` unit tests passed on FS-UAE 68020: 71 passed, 5 ignored, 0 failed, each in a fresh Amiga process; one `should_panic` case was excluded. Upstream `alloc::collections::btree::map::tests` passed 117 on Miggy1200, including two million-iteration stress cases; 14 were ignored. | Remaining methods and edge cases, especially other `alloc` collection modules; panic-dependent ignored tests. |
 | `env`, `path`, `os::amigaos` | DOS variables, argument/path handling, temp directory, current executable, and Amiga-specific process/memory extensions have selected native probes. Upstream `std::path` passed 31 tests on FS-UAE 68020/40; one panic case was filtered. Upstream `std::env` passed 6 on 68020 and a 68040-selected build; `env_modify` passed 7 with one platform ignore on 68020. | Resident launch, alternate handlers, unusual assigns/volumes, and full path API differential coverage. |
 | `fs`, `io` | DOS files, metadata, links, directories, buffered I/O, pipes, locks, and terminal detection have native probes. Fresh upstream filesystem unit suite passed 107 tests with one ignored on FS-UAE 68020/40 and Miggy1200. Hardware exposed and verified the `create_dir_all(".")` fix. Upstream `std::io` error/stdio unit suite passed 16 with one ignored on FS-UAE 68020, each in a separate process. | Atomic append/replacement/exclusive creation and durable sync cannot currently meet Rust contracts. Other handlers, error paths, and full I/O adapter suite remain. |
-| `io::pipe` with subprocess | Upstream `pipe_subprocess` passed FS-UAE 68020 and 68040 with AmigaOS Queue-Handler mounted as `PIPE:`. | Queue-Handler availability and behavior on other AmigaOS installations and Miggy1200 remain unqualified. |
+| `io::pipe` with subprocess | Fresh upstream `pipe_subprocess` passed FS-UAE 68020 and Miggy1200; earlier Hunk passed FS-UAE 68040. The board used its installed `PIPE:` service; FS-UAE used AmigaOS Queue-Handler. | Availability and behavior on other AmigaOS installations remain unqualified. |
 | `net` | IPv4 TCP, UDP, DNS, socket options, and errors pass FS-UAE `bsdsocket.library` emulation and Miggy1200 Wi-Fi stack. Upstream `std::net` unit suite passed 70 tests with none ignored on FS-UAE 68020, each in a fresh Amiga process. TCP `connect_timeout(Duration::MAX)` and uninitialized `read_buf` regressions also pass. `connect_timeout` sizes its `WaitSelect` bitset for the actual descriptor. Miggy1200 exposed stack-specific bind/connect results and socket-option limits; Amiga tests now check valid results, and the backend maps `ENOPROTOOPT`/`EOPNOTSUPP` to `Unsupported`. Fresh upstream TCP and UDP groups passed 37/37 and 15/15 on Miggy1200 and FS-UAE 68020. | IPv6 unavailable on current stack; alternate adapters/stacks, descriptors above 255, and stress tests remain unverified. FS-UAE emulation cannot preserve `SO_LINGER` duration; Miggy1200's lwIP stack does not support TTL setters and starts TCP sockets with `TCP_NODELAY` enabled. |
 | `process` | Spawn, wait, output, stream redirection, Shell search, resident commands, and child-local `env` pass native probes. An explicit `Command::env("PATH", ...)` or inherited `std::env::PATH` now searches semicolon-delimited directories after resident/current-directory lookup; upstream process spawning passed FS-UAE 68020/40 with a missing first path entry. | Per-child `env_clear`/`env_remove` cannot hide global `ENV:`; running-child force `kill` lacks AmigaDOS equivalent. Long stress and handler variants remain. |
-| `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Upstream `std::sync` passed 287 tests on FS-UAE 68040; thread-local passed all 12; `std::thread` passed all 5 on 68020. Upstream `thread::tests` passed 26 on Miggy1200; 5 unwind-dependent tests were ignored. | Panic-abort exclusions, 68020 full synchronization suite, executor scheduling, and long stress remain. |
+| `sync`, `thread`, `task` | Spawn/join, TLS, mutexes, condition variables, channels, barriers, and parking pass native probes. `task::Context` and an `Arc<Wake>` Waker pass pending-then-ready polling, `wake_by_ref`, clone, and consuming `wake` on FS-UAE 68020/30/40/60 and Miggy1200. Fresh upstream `std::sync` passed 287 tests (44 ignored, 3 panic cases filtered) on FS-UAE 68020 and Miggy1200; it previously passed on FS-UAE 68040. Fresh thread-local suite passed all 12 on FS-UAE 68020 and Miggy1200; `std::thread` passed all 5 on 68020. Upstream `thread::tests` passed 26 on Miggy1200; 5 unwind-dependent tests were ignored. | Panic-abort exclusions, executor scheduling, and longer stress remain. |
 | `time` | `SystemTime`, `Instant`, sleeps, locale offset, and clock-correction probes pass. Upstream `std::time` passed all 14 tests on FS-UAE 68020/40 after reserving representable time before boot for `Instant` arithmetic. `Instant::now()` opens `timer.device` once per Rust thread and closes it through TLS destruction. Foreign DOS `NP_Entry` tasks use a scoped handle per read because they lack Rust TLS cleanup; a 17-read monotonic probe passes FS-UAE 68020 and Miggy1200. A 128-read check and 40 worker-first clock runs also pass both. | Positive GMT offsets, older locale/timer versions, measured clock-read latency, and other foreign Exec-task forms remain unqualified. |
-| `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. A linked-two-`std` worker-abort regression exits with code 20 and returns to Shell on FS-UAE 68020; `Thread::join` observes pending exit before reading the missing worker result. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. The changed abort path still needs a Miggy1200 run. |
+| `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. A linked-two-`std` worker-abort regression exits with code 20 and returns to Shell on FS-UAE 68020 and Miggy1200; `Thread::join` observes pending exit before reading the missing worker result. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
 | `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `hypot`, `powf`, `erf`, `erfc`, `gamma`, and `ln_gamma` pass reference and special-value checks on CPU-selected FS-UAE 68020/30/40/60. | Other values/functions, new math changes on Miggy1200, real hardware beyond 68020, and hardware FPU modes remain. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
@@ -184,7 +184,7 @@ or their module with `AmigaOS: unimplemented`.
 | `fs` | `File::set_times`, `fs::set_times`, `fs::set_times_nofollow`, `fs::set_permissions_nofollow`, `fs::rename`, `fs::hard_link` | Conditional | Modification time and ordinary-file operations work. Access-time updates, symlink metadata updates, atomic replacement of an existing file, and hard-linking a soft link return `Unsupported`. |
 | `fs` | `fs::read_link` | Conditional | Works when the containing filesystem provides `ReadLink`; otherwise returns `Unsupported`. The public method carries an AmigaOS rustdoc status marker. |
 | `fs::Dir` (unstable) | `Dir::open`, `open_with`, `open_for_traversal`, `try_clone`, `self_metadata`, relative open/metadata/create/remove/rename | Conditional | Native AmigaDOS lock owns directory identity; `DupLock` clones it and scoped `CurrentDir` resolves relative operations. Read and traversal modes work; directory write, append, create, and truncate modes return `Unsupported` and have `AmigaOS: unimplemented` rustdoc. `stdcheck` covers wrong-type rejection, options, clone lifetime, worker use, cwd restoration, and relative operations. Concurrent directory moves and alternate handlers remain unverified. |
-| `io::pipe` | `pipe`, child stdin/stdout/stderr capture | Conditional | Works with AmigaOS Queue-Handler mounted as `PIPE:`; FS-UAE 68020/40 probes pass. Other installations remain unverified. |
+| `io::pipe` | `pipe`, child stdin/stdout/stderr capture | Conditional | Upstream parent-child pipe test passes FS-UAE 68020/40 and Miggy1200 with `PIPE:` available. Other installations remain unverified. |
 | `net` | `TcpStream`, `TcpListener`, `UdpSocket` IPv4 I/O and options; DNS and `hostname` | Conditional | Requires compatible `bsdsocket.library`; FS-UAE and Miggy1200 Wi-Fi probes pass. Missing library returns `Unsupported`. |
 | `net` | IPv6 bind/connect and all `*_v6` socket options and multicast methods | Unimplemented | Current Amiga socket backend supports IPv4 only; returns `Unsupported`. IPv6 address values and parsing remain implemented. |
 | `net` | `TcpStream::set_linger`, `linger` | Conditional | `set_linger` returns `Unsupported` for subsecond duration or when socket stack cannot preserve requested linger duration; the public method carries an AmigaOS rustdoc status marker. |
@@ -390,14 +390,15 @@ FS-UAE 68040 in 168.69 seconds. Rebuilt `coretests`, which stays on the normal
 startup path, passed 55 pointer-filtered tests on FS-UAE 68020.
 
 Upstream `std` integration tests run through
-[`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). FS-UAE 68040
-passed 287 synchronization tests (44 ignored, 3 panic cases filtered), all 12
-thread-local tests, all 14 time tests, and 31 path tests (1 panic case
-filtered). Time and path suites also passed on FS-UAE 68020. A 68020 condition
-variable timeout and channel timeout passed against the updated `Instant`
-backend. The synchronization reader-limit test is ignored on Amiga because it
-would require `u32::MAX` iterations; panic-dependent thread tests are ignored
-under panic-abort.
+[`smoke/upstream-std-tests`](smoke/upstream-std-tests/Cargo.toml). Fresh
+68020-targeted synchronization and thread-local Hunks passed FS-UAE 68020 and
+Miggy1200: 287 synchronization tests passed (44 ignored, 3 panic cases
+filtered), and all 12 thread-local tests passed. The synchronization and
+thread-local suites previously passed on FS-UAE 68040. FS-UAE 68040 also
+passed all 14 time tests and 31 path tests (1 panic case filtered); those
+time and path suites passed on FS-UAE 68020 too. The synchronization
+reader-limit test is ignored on Amiga because it would require `u32::MAX`
+iterations; panic-dependent thread tests are ignored under panic-abort.
 
 FS-UAE 68020 also passed upstream `env` (6), `env_modify` (7 passed, one
 platform ignore), `num` (25), `error` (14), `thread` (5), and bare
@@ -427,12 +428,15 @@ neither value, searches still follow the Shell path. The upstream test uses
 a child marker on Amiga so the copied
 libtest executable does not recursively rerun its parent test.
 
-Upstream `pipe_subprocess` passed on FS-UAE 68020 and 68040. The disposable
+Upstream `pipe_subprocess` passed on FS-UAE 68020/40 and Miggy1200. The disposable
 Kickstart-only test drive lacks `PIPE:` by default, so the run used local
 AmigaOS `C/Mount` and `L/Queue-Handler` files with the documented
 Queue-Handler mountlist entry. Without that device, `std::io::pipe()` returns
 AmigaDOS error 205 (`object not found`); this is an OS setup dependency, not
-an executable crash.
+an executable crash. Miggy1200 already had a working `PIPE:` service; a fresh
+Hunk linked against current `std` passed there and on FS-UAE 68020 without
+Guru. [Hardware evidence](../hardware-evidence/2026-12-03/README.md) records
+the exact Hunk and ISO hashes.
 
 Direct `cargo test -p std --lib -Z build-std` still fails with E0464:
 Cargo builds two `core` metadata candidates in both the checkout and packaged
