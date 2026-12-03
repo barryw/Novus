@@ -177,6 +177,15 @@ The combined test ISO passed upload/readback SHA-256 verification
 [`collections::btree::map::tests`](upstream-alloc-btree-bfextu.png) passed 117,
 failed 0, ignored 14, filtered 207 in 626.29 seconds, including two
 one-million-iteration stress tests. Shell returned without Guru.
+The same Hunk's full upstream `alloc` unit suite ran with
+`CD0:ALLOCTST -Z unstable-options --test-threads=1 --exclude-should-panic`.
+[Final screen](upstream-alloc-unit-full.png) shows 289 passed, 0 failed,
+21 ignored, and 28 panic-abort cases filtered; Shell returned without Guru.
+Screenshot SHA-256 is
+`4fcb50a5b936147ae0dc31ed762dc3f04d804a97a20f5f5e47cef085f29371d0`.
+The ISO upload/readback again matched the SHA-256 above. CD0 was empty before
+and after; the temporary ISO was ejected and deleted. Settings values,
+revision, ROM paths, empty DF0, and existing DF1 matched pretest state.
 
 Upstream `fs::tests::recursive_mkdir_dot` first exposed an AmigaDOS path bug:
 `create_dir_all(".")` tried `CreateDir("")`, which returned error 218 on
