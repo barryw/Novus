@@ -70,7 +70,14 @@ The isolated 68020 continuation passed 900 of its remaining 1,140 cases in
 ten-test reboot batches, then `slice::select_nth_unstable` exceeded a
 600-second per-case timeout. That upstream test checks 500-element inputs with
 quadratic validation inside each pivot and repeated random trials; no failure
-was reported before the timeout. Full 68020 qualification remains open.
+was reported before the timeout. An unchanged test also exceeded a 2,400-second
+FS-UAE 68020 inactivity limit without failure. The fork now uses linear
+checks against the pivot, preserving the selection workload and strengthening
+the first-pivot comparator case. Fresh 3,459,492-byte `coretests` Hunk
+(SHA-256 `9a438ea2fa01e87a001c7a7061d7158b4736886c3d06b16dfe81269ada16cb39`)
+passed the exact test on FS-UAE 68020 in 431.13 seconds and Miggy1200 in
+376.16 seconds, with no Guru. The remaining isolated 68020 cases are still
+being checked; full qualification remains open.
 
 Fresh upstream `std` unit Hunk (1,813,648 bytes, SHA-256
 `9c2bd4d9436264aa0d90d23effc7952823eae65248fe14c5a579e6798ce2f2eb`)

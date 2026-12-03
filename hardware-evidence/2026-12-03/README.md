@@ -228,6 +228,28 @@ and existing DF1 `NovusQueue-20261119.adf` matched the pretest snapshot.
 
 ## Upstream core tests on Miggy1200
 
+The upstream `slice::select_nth_unstable` test repeats 500-element randomized
+partitions across every pivot. Its original cross-pair assertions exceeded a
+2,400-second FS-UAE 68020 inactivity limit without reporting failure. The
+fork now checks each side against the selected pivot. For its `i32` total
+order, these assertions imply every cross-pair property; all inputs,
+pivots, and selection calls remain. The first and descending checks were
+equivalent across 42,648 exhaustive small-array cases. The comparator check
+also validates the right side when the pivot is first, which the old nested
+loop skipped; exhaustive small-array comparison found no other difference.
+The modified test passed on host Rust too.
+
+Fresh `coretests` Hunk: 3,459,492 bytes; SHA-256
+`9a438ea2fa01e87a001c7a7061d7158b4736886c3d06b16dfe81269ada16cb39`.
+Its ISO passed upload/readback SHA-256 verification
+(`9cf5b8e1a94dd9e3ef7114cb78c33a6adc9e85e48df6d1bbeef9c1b66691a309`).
+[`CD0:coretest --test-threads=1 --exact slice::select_nth_unstable`](upstream-core-select-nth.png)
+passed 1, failed 0, filtered 2,976 in 376.16 seconds on Miggy1200. The same
+Hunk passed 1/1 on FS-UAE 68020 in 431.13 seconds. Shell returned without
+Guru. The ISO was ejected and deleted; settings values, revision, ROM paths,
+empty CD0/DF0, and existing DF1 matched the pretest snapshot. This focused
+result does not establish the full 68020 `coretests` suite.
+
 Fresh `coretests` Hunk linked with the `BFEXTU` backend: 3,459,756 bytes;
 SHA-256 `f487d9fbe327b9f24eba1b7aecfdec0a76e346684df7310d0efc7908314c3ce3`.
 The 3,512,320-byte test ISO passed upload/readback SHA-256 verification

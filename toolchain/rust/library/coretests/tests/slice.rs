@@ -1710,10 +1710,12 @@ fn select_nth_unstable() {
                     v.select_nth_unstable(pivot);
 
                     assert_eq!(v_sorted[pivot], v[pivot]);
-                    for i in 0..pivot {
-                        for j in pivot..len {
-                            assert!(v[i] <= v[j]);
-                        }
+                    // For i32's total order, both sides of the pivot imply every cross-pair.
+                    for item in &v[..pivot] {
+                        assert!(*item <= v[pivot]);
+                    }
+                    for item in &v[pivot..] {
+                        assert!(v[pivot] <= *item);
                     }
                 }
 
@@ -1726,10 +1728,9 @@ fn select_nth_unstable() {
 
                     for l in left {
                         assert!(l <= pivot);
-                        for r in right.iter_mut() {
-                            assert!(l <= r);
-                            assert!(pivot <= r);
-                        }
+                    }
+                    for r in right {
+                        assert!(pivot <= r);
                     }
                 }
 
@@ -1746,10 +1747,11 @@ fn select_nth_unstable() {
                     v.select_nth_unstable_by(pivot, sort_descending_comparator);
 
                     assert_eq!(v_sorted_descending[pivot], v[pivot]);
-                    for i in 0..pivot {
-                        for j in pivot..len {
-                            assert!(v[j] <= v[i]);
-                        }
+                    for item in &v[..pivot] {
+                        assert!(*item >= v[pivot]);
+                    }
+                    for item in &v[pivot..] {
+                        assert!(v[pivot] >= *item);
                     }
                 }
             }
