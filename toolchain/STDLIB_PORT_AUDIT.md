@@ -256,6 +256,8 @@ on FS-UAE 68020: `builtin_clone`, `eq_multidispatch`, `istr` (5),
 `sync_view` (4), `type_name_unsized`, and `volatile_fat_ptr`. The separate
 upstream `panic_safety_traits` case passed FS-UAE 68020 and Miggy1200. These
 cover named generic contracts and do not replace API-wide qualification.
+The upstream `ambiguous-hash_map` compile-only regression now builds as an
+M68020 Amiga Hunk. It checks macro name resolution and has no runtime assertion.
 The `istr` and `sync_view` Hunks also passed all nine cases on Miggy1200 and
 returned to Shell without Guru.
 The separate upstream `create_dir_all_bare` case passed on FS-UAE 68020 and

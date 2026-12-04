@@ -52,6 +52,11 @@ name = "builtin_clone"
 path = "../../rust/library/std/tests/builtin-clone.rs"
 
 [[test]]
+name = "ambiguous_hash_map"
+path = "../../rust/library/std/tests/ambiguous-hash_map.rs"
+harness = false
+
+[[test]]
 name = "eq_multidispatch"
 path = "../../rust/library/std/tests/eq-multidispatch.rs"
 
