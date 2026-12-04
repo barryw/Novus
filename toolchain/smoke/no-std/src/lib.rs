@@ -17,6 +17,11 @@ pub extern "C" fn novus_rotate_right(value: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn novus_mul64(a: u64, b: u64) -> u64 {
+    a.wrapping_mul(b)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn novus_squareq(value: f128) -> f128 {
     value * value
 }

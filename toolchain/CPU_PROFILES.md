@@ -225,6 +225,21 @@ hardware FP would be false. Rust's raw FPU target features need the same
 codegen audit before they become supported profile options. Do not infer that
 68040/68060/Apollo FPU support is optimized from CPU selection alone.
 
+The M68060 soft-float feature list previously removed the M68060 integer ISA
+feature as a side effect of disabling 68881/68882 support. Clang then emitted
+the two-register `MULU.L` form for a 64-bit product, which traps on M68060.
+The LLVM and Rust CPU ISA feature graphs now keep integer CPU class independent
+of FPU support; wide multiplication and division share an instruction legality
+predicate. The Clang CPU profile smoke test and LLVM IR regression require
+`__muldi3` on soft-float M68060 and retain hardware wide multiplication on
+M68020/30/40/80. Rust smoke checks that disabling 68881/68882 leaves
+`isa-68060` enabled. A fresh M68060 soft-float `stdcheck` Hunk is 11,400 bytes
+larger than M68020, calls `__muldi3` for 64-bit multiplication, and passes its
+full eight-group suite on FS-UAE 68060. The M68020 Hunk passes the full suite
+on FS-UAE 68020 and Miggy1200 without Guru; see
+[hardware evidence](../hardware-evidence/2026-12-03/README.md). Physical
+M68060 and Apollo runtime behavior remain unqualified.
+
 Acceptance gates before calling any profile tuned or certified:
 
 1. Check instruction legality and ABI through differential C/Rust/assembly

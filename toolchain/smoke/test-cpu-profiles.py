@@ -30,6 +30,13 @@ with tempfile.TemporaryDirectory() as directory:
             check=True,
         )
         assert "__adddf3" in assembly.read_text()  # default soft float
+        wide = assembly.read_text().split("wide_product:", 1)[1].split(".Lfunc_end", 1)[0]
+        if cpu == "68060":
+            assert "__muldi3" in wide and not any(
+                ":" in line and "mul" in line for line in wide.splitlines()
+            ), wide
+        else:
+            assert "mulu.l" in wide and "__muldi3" not in wide, wide
         swap = assembly.read_text().split("byte_swap:", 1)[1].split(".Lfunc_end", 1)[0]
         assert swap.count("ror.w\t#8") == 2 and swap.count("swap\t") == 1, swap
         rotate = assembly.read_text().split("rotate_halves:", 1)[1].split(".Lfunc_end", 1)[0]

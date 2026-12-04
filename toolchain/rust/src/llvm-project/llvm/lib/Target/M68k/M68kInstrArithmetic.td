@@ -707,7 +707,7 @@ def UDIVREMd32d32 : MxDivRem_DD<"divul.l", udivrem, /*SIGNED*/false>;
 // Size one divides Dr:Dq by a 32-bit divisor. Dr and Dq also receive the
 // remainder and quotient. MC68060 traps on this form.
 let Defs = [CCR], Constraints = "$low = $quot, $high = $rem",
-    Predicates = [HasLongDiv] in {
+    Predicates = [HasWideMulDiv] in {
 class MxDivRem64_DD<string MN, bit SIGNED>
     : MxInst<(outs MxDRD32:$quot, MxDRD32:$rem),
              (ins MxDRD32:$low, MxDRD32:$high, MxDRD32:$rhs),
@@ -819,8 +819,9 @@ defm MUL : MxDiMuOp<"mul", 0xC>;
 def SMULd32d32 : MxDiMuOp_DD_Long<"muls.l", MxSMul, 0x130, /*SIGNED*/true>;
 def UMULd32d32 : MxDiMuOp_DD_Long<"mulu.l", MxUMul, 0x130, /*SIGNED*/false>;
 
-// 68020+ writes the full 32x32 product into two data registers.
-let Defs = [CCR], Constraints = "$lhs = $lo" in {
+// 68020/30/40 and Apollo 68080 write the 64-bit product; 68060 traps.
+let Defs = [CCR], Constraints = "$lhs = $lo",
+    Predicates = [HasWideMulDiv] in {
 class MxMulWide_DD<string MN, SDNode NODE, bit SIGNED>
     : MxInst<(outs MxDRD32:$lo, MxDRD32:$hi),
              (ins MxDRD32:$lhs, MxDRD32:$rhs),

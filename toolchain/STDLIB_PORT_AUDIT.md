@@ -7,6 +7,14 @@ what the current target builds and tests; it is not full API certification.
 Detailed native results and known limits live in
 [`PRD_COVERAGE.md`](PRD_COVERAGE.md).
 
+With integer CPU features separated from FPU features in LLVM and Rust,
+fresh `stdcheck` Hunks pass all eight runtime groups on FS-UAE 68020 and
+68060. The M68020 Hunk also passes on Miggy1200 without Guru. M68060
+soft-float codegen calls `__muldi3` for 64-bit multiplication instead of
+emitting the trapping two-register `MULU.L`; physical M68060 behavior remains
+unqualified. See [CPU profiles](CPU_PROFILES.md) and
+[hardware evidence](../hardware-evidence/2026-12-03/README.md).
+
 After the LLVM `ADDQ`/`SUBQ` fix, packaged Rust rebuilt `stdcheck` as a
 947,724-byte Amiga Hunk (SHA-256
 `6b4b5943f9bb82653336e8faf29eae9853c2bcbf19873f42acbb84288d47bd0d`).

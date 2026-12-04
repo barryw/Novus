@@ -1030,7 +1030,7 @@ static M68K_FEATURES: &[(&str, Stability, ImpliedFeatures)] = &[
     ("isa-68010", Unstable(sym::m68k_target_feature), &["isa-68000"]),
     ("isa-68020", Unstable(sym::m68k_target_feature), &["isa-68010"]),
     ("isa-68030", Unstable(sym::m68k_target_feature), &["isa-68020"]),
-    ("isa-68040", Unstable(sym::m68k_target_feature), &["isa-68030", "isa-68882"]),
+    ("isa-68040", Unstable(sym::m68k_target_feature), &["isa-68030"]),
     ("isa-68060", Unstable(sym::m68k_target_feature), &["isa-68040"]),
     ("apollo-68080", Unstable(sym::m68k_target_feature), &["isa-68060"]),
     // FPU

@@ -22,17 +22,45 @@ suffix = ".exe" if platform.system() == "Windows" else ""
 project = Path(__file__).with_name("no-std")
 target_dir = project / "target" / cpu.lower()
 env = os.environ.copy()
-env["CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS"] = f"-C target-cpu={cpu}"
+env["CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS"] = (
+    f"-C target-cpu={cpu} -C target-feature=-isa-68881,-isa-68882"
+)
 env["CARGO_TARGET_DIR"] = str(target_dir)
 if (rust_bin / f"cargo{suffix}").exists():
     cargo = [str(rust_bin / f"cargo{suffix}")]
     env["RUSTC"] = str(rust_bin / f"rustc{suffix}")
+    rustc = [env["RUSTC"]]
 else:
     cargo = ["rustup", "run", "nightly-2026-11-20", "cargo"]
+    rustc = ["rustup", "run", "nightly-2026-11-20", "rustc"]
+if cpu in ("M68040", "M68060", "M68080"):
+    features = subprocess.run(
+        [*rustc, "--target", "m68020-unknown-amigaos",
+         "-C", f"target-cpu={cpu}", "-C", "target-feature=-isa-68881,-isa-68882",
+         "--print", "cfg"], check=True, capture_output=True, text=True,
+    ).stdout
+    integer_feature = "apollo-68080" if cpu == "M68080" else f"isa-{cpu[1:]}"
+    assert f'target_feature="{integer_feature}"' in features
+    assert 'target_feature="isa-68881"' not in features
 build = subprocess.run([*cargo, "build", "--release"], cwd=project, env=env,
                        capture_output=True, text=True)
 if build.returncode or "not a recognized processor" in build.stderr:
     raise RuntimeError(build.stderr)
+assembly = subprocess.run([*cargo, "rustc", "--release", "--lib", "--", "--emit=asm"],
+                          cwd=project, env=env, check=True, capture_output=True, text=True)
+assembly_files = list((target_dir / "m68020-unknown-amigaos/release/build/novus-no-std-smoke").glob(
+    "*/out/novus_no_std_smoke-*.s"
+))
+assert assembly_files, assembly.stderr
+wide = max(assembly_files, key=lambda path: path.stat().st_mtime_ns).read_text().split(
+    "novus_mul64:", 1,
+)[1].split(".Lfunc_end", 1)[0]
+if cpu == "M68060":
+    assert "__muldi3" in wide and not any(
+        ":" in line and "mul" in line for line in wide.splitlines()
+    ), wide
+else:
+    assert "mulu.l" in wide and "__muldi3" not in wide, wide
 
 with tempfile.TemporaryDirectory() as temporary:
     temporary = Path(temporary)

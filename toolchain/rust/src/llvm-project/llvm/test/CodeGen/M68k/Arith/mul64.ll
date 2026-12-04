@@ -30,3 +30,14 @@ define i64 @foo(i64 %t, i64 %u) nounwind {
   %k = mul i64 %t, %u
   ret i64 %k
 }
+
+; Soft-float must not remove the CPU's integer ISA features.
+define i64 @soft_float_68060(i64 %t, i64 %u) #0 {
+; M060-LABEL: soft_float_68060:
+; M060-NOT:   mulu.l
+; M060:       jsr __muldi3
+  %k = mul i64 %t, %u
+  ret i64 %k
+}
+
+attributes #0 = { "target-cpu"="M68060" "target-features"="+no-cas,-isa-68881,-isa-68882" }

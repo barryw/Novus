@@ -507,3 +507,24 @@ Focused memory passed FS-UAE 68020/30/40/60, and the full suite passed
 FS-UAE 68020, with the same M68020 Hunk. CD0 was ejected and ISO deleted;
 RPC 31 matched pretest settings `[2, 3, 1, 0, 0]`, revision `2079302152`,
 original ROM paths, empty CD0/DF0, and DF1 `NovusQueue-20261119.adf`.
+
+## CPU and FPU feature separation
+
+After separating integer CPU features from FPU features in LLVM and Rust,
+the fresh M68020 `stdcheck` Hunk (966,188 bytes, SHA-256
+`ba8133837fcdf53149a990a298896bd6b4c7f94409655bd2256eeb1da381b717`)
+ran `CD0:stdcheck one "two words"` on Miggy1200. The
+[final screen](novus-cpu-feature-full.png) shows `PASS 8 runtime checks`,
+Shell prompt, and no Guru. Screenshot SHA-256 is
+`5ef38cd99044188ae4948581c710dc8b650db0ffd7f613eb73168a935cedd351`.
+The uploaded ISO readback matched SHA-256
+`4242561c923ab1397a6d66570bed11bd75ba139e0b52416e021eed1c2de957bb`.
+The same Hunk passed all eight groups on FS-UAE 68020. A separate
+M68060 soft-float Hunk (977,588 bytes, SHA-256
+`a5334c797dae1cc8f124fde9f6e813a94b9f9e3c4bc34ad93af5556d3af8d347`)
+passed all eight groups on FS-UAE 68060. Codegen checks show its 64-bit
+multiply calls `__muldi3` instead of emitting the M68060-trapping wide
+`MULU.L`; no physical M68060 run is available.
+CD0 was ejected and the test ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`.

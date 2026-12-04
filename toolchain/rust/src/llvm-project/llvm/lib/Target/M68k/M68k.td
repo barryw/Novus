@@ -54,7 +54,7 @@ def FeatureISA882
 def FeatureISA40
   : SubtargetFeature<"isa-68040", "SubtargetKind", "M40",
                      "Is M68040 ISA supported",
-                     [ FeatureISA30, FeatureISA882 ]>;
+                     [ FeatureISA30 ]>;
 
 def FeatureISA60
   : SubtargetFeature<"isa-68060", "SubtargetKind", "M60",
@@ -89,10 +89,10 @@ def : Proc<"M68000",  [ FeatureISA00 ]>;
 def : Proc<"M68010",  [ FeatureISA10 ]>;
 def : Proc<"M68020",  [ FeatureISA20 ]>;
 def : Proc<"M68030",  [ FeatureISA30 ]>;
-def : Proc<"M68040",  [ FeatureISA40 ]>;
-def : Proc<"M68060",  [ FeatureISA60 ]>;
+def : Proc<"M68040",  [ FeatureISA40, FeatureISA882 ]>;
+def : Proc<"M68060",  [ FeatureISA60, FeatureISA882 ]>;
 // shortcut: M68080 uses 68060-compatible lowering until AMMX and scheduling validation.
-def : Proc<"M68080",  [ FeatureApollo80 ]>;
+def : Proc<"M68080",  [ FeatureApollo80, FeatureISA882 ]>;
 
 //===----------------------------------------------------------------------===//
 // Register File Description
