@@ -594,3 +594,19 @@ SHA-256 `f14c3b8534377a2ef7cc7f9a40389eb71a8a6c65b18e9af2312b80eb905f070d`.
 CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.
+
+## Upstream std unit suite after foreign-process timed-wait fix
+
+Fresh M68020 upstream `stdunit` Hunk after the `WaitSignal::can_delay` fix:
+1,827,968 bytes, SHA-256
+`a01bffbc583cd8b02d1e990debe0909f49c333335c5d8e19347f605da364269b`.
+The Rock Ridge/Joliet ISO passed upload/readback SHA-256 verification
+(`62e74ce2037d45793f6071f049bf977a14e5d5ddb76b8fc5bc2ea0e9d8cc9c6b`).
+[`CD0:stdunit --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic`](upstream-std-after-wait-fix.png)
+passed 358, failed 0, ignored 12, and filtered 11 panic-abort cases on
+Miggy1200 in one run. Shell returned without Guru. Screenshot SHA-256 is
+`ae725b19e56fda765f201b9bd11ec792da4b6a89c672596e9e9ab17705c4314c`.
+The exact Hunk passed the same selected suite on FS-UAE 68020 in 317.98
+seconds. CD0 was ejected and the test ISO deleted; RPC 31 matched pretest
+settings, revision, ROM paths, empty CD0/DF0, and existing DF1. Media listing
+found no test ISO.

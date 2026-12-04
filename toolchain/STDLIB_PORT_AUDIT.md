@@ -212,6 +212,14 @@ final Hunk also passed 358/0/12 with 11 filtered on Miggy1200 in one process
 and returned to Shell without Guru. These runs check runtime compatibility,
 not CPU-selected code generation.
 
+After fixing timed waits in foreign DOS processes, a fresh upstream `stdunit`
+Hunk (1,827,968 bytes, SHA-256
+`a01bffbc583cd8b02d1e990debe0909f49c333335c5d8e19347f605da364269b`)
+passed 358/0/12 with 11 panic-abort cases filtered on FS-UAE 68020 and
+Miggy1200. The board returned to Shell without Guru; [native evidence](../hardware-evidence/2026-12-03/README.md)
+records the exact Hunk, ISO hash, and screenshot. This qualifies the broader
+`std` suite against the wait fix, not the ignored or filtered cases.
+
 After rebuilding the Rust distribution from current sources, fresh Cargo
 Hunks for ten further upstream `std` integration targets passed all 17 cases
 on FS-UAE 68020: `builtin_clone`, `eq_multidispatch`, `istr` (5),
