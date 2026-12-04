@@ -57,6 +57,12 @@ fn fpu_arithmetic_differential() -> Check {
         if actual != expected {
             return Err(format!("f32 add {:08x} + {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
+        let actual = (std::hint::black_box(a) - std::hint::black_box(b)).to_bits();
+        // SAFETY: subtraction uses addition with the second operand's sign flipped.
+        let expected = unsafe { __novus_addsf3_soft(a, f32::from_bits(b.to_bits() ^ 0x8000_0000)) }.to_bits();
+        if actual != expected {
+            return Err(format!("f32 sub {:08x} - {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
+        }
         let actual = (std::hint::black_box(a) * std::hint::black_box(b)).to_bits();
         // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
         let expected = unsafe { __novus_mulsf3_soft(a, b) }.to_bits();

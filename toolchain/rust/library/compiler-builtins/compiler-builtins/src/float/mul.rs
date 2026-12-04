@@ -184,6 +184,7 @@ intrinsics! {
         mul(a, b)
     }
 
+    #[cfg(not(all(target_arch = "m68k", target_os = "amigaos")))]
     #[arm_aeabi_alias = __aeabi_fmul]
     pub extern "C" fn __mulsf3(a: f32, b: f32) -> f32 {
         mul(a, b)

@@ -45,3 +45,44 @@ and `5f5fed5866c3662bf23404e1ffa810de5fa7fd838865427f9ef2b48b5400a6a6`.
 FS-UAE 68040 reported an integrated FPU; FS-UAE 68060 reported none. A fresh
 `cli-stub` with no floating-point use built and ran on FS-UAE 68020; linked
 ELF contains neither `__addsf3` nor `__mulsf3` nor their software aliases.
+
+## One linked FPU helper per operation
+
+Fresh M68020 `stdcheck` Hunk: 993,116 bytes, SHA-256
+`b0d1ca5627afe302fdf0f134d775a522b85b83bb6ebd30967cfbb78f48c4f108`.
+Fresh upstream `coretests` Hunk: 3,459,932 bytes, SHA-256
+`c4463a189b37c2c0ef1917304fbb0125120d9e944236fcd30843af13baa641c5`.
+The two-Hunk ISO upload/readback matched SHA-256
+`7f2ff737327bc54336e36cae3d9cb80f043b0d8fd5de94df7fa8286fc16b9f71`.
+
+[`CD0:stdcheck one "two words"`](fpu-symbol-stdcheck.png) passed all eight
+runtime groups, including 4,292 operand pairs each for `f32` addition,
+subtraction, and multiplication. Then
+[`CD0:coretests --test-threads=1 --no-capture -Z unstable-options --exclude-should-panic num::floats`](fpu-symbol-coretests.png)
+passed 378, failed 0, ignored 0, filtered 2,599. Both returned to Shell
+without Guru. The same rebuilt `coretests` Hunk passed 378 on FS-UAE 68020
+and 68040. Miggy1200 has no FPU, so its runs verify software fallback and
+that new linker symbols resolve; FS-UAE 68040 exercises installed FPU path.
+The ISO was ejected and deleted, and board settings matched the pretest RPC
+snapshot. `cli-stub` also built and ran on FS-UAE 68020 with this toolchain.
+
+## Final AmigaOS-only symbol selection
+
+The compiler-builtins change is scoped to AmigaOS m68k; other m68k targets
+retain their software `__addsf3` and `__mulsf3` definitions. A fresh M68020
+`stdcheck` Hunk built from that final source is 993,252 bytes, SHA-256
+`19de5e4e36d2d4aa6bc1191ce4b06d45ba085cdb41d8c94a6f870bd64bb84bcc`.
+Its ISO upload/readback matched SHA-256
+`6af5f283488cf8f2d1092a70171d51e87ef1557a6fe3a77ea0081840d42a2ff8`.
+[`CD0:stdcheck one "two words"`](fpu-symbol-final-stdcheck.png) passed all
+eight runtime groups and returned to Shell without Guru. The ISO was ejected,
+deleted, and board settings matched the pretest snapshot. Rebuilt upstream
+`coretests` remained byte-identical to the Hunk qualified above (SHA-256
+`c4463a189b37c2c0ef1917304fbb0125120d9e944236fcd30843af13baa641c5`).
+
+Fresh M68020, M68030, M68040, and M68060 selected `stdcheck` Hunks pass all
+eight runtime groups on matching FS-UAE profiles. Their SHA-256 values are
+`19de5e4e36d2d4aa6bc1191ce4b06d45ba085cdb41d8c94a6f870bd64bb84bcc`,
+`19de5e4e36d2d4aa6bc1191ce4b06d45ba085cdb41d8c94a6f870bd64bb84bcc`,
+`7af89b497cf03fcf67d11c51a2a208c3dc225e3fecc15d08fb9ac90b98e9c602`,
+and `84a4b0307bc8e1da736a29dd25d0bf9662670c246b07bdfca60ab66bdbb7df9a`.

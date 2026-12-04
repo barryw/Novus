@@ -72,17 +72,19 @@ mounts `PIPE:` using the documented Queue-Handler mountlist entry. If the root
 also has `C/Echo` and `C/CD`, the runner copies them for upstream
 `std::process` tests. Full `std` unit runs require these commands in the root.
 For internal `std` unit tests, run this from `toolchain/rust`, replacing the
-host triple for Linux. Build `amiga-link` first if its release binary is absent.
+host triple for Linux. Rebuild the host linker so it matches current source.
 
 ```sh
 NOVUS_ROOT="$(cd .. && pwd)"
 NOVUS_HOST=aarch64-apple-darwin
 export NOVUS_LLVM_BIN="$NOVUS_ROOT/dist/$NOVUS_HOST/llvm/bin"
+"$NOVUS_ROOT/dist/$NOVUS_HOST/rust/bin/cargo" build --release --target "$NOVUS_HOST" \
+  --manifest-path "$NOVUS_ROOT/amiga-link/Cargo.toml"
 python3 x.py --config "$NOVUS_ROOT/build/$NOVUS_HOST/rust-bootstrap.toml" \
   test library/std --stage 1 --target m68020-unknown-amigaos --warnings warn \
   --set "target.m68020-unknown-amigaos.cc=$NOVUS_LLVM_BIN/clang" \
   --set "target.m68020-unknown-amigaos.ar=$NOVUS_LLVM_BIN/llvm-ar" \
-  --set "target.m68020-unknown-amigaos.linker=$NOVUS_ROOT/amiga-link/target/release/amiga-link"
+  --set "target.m68020-unknown-amigaos.linker=$NOVUS_ROOT/amiga-link/target/$NOVUS_HOST/release/amiga-link"
 ```
 
 This produces a test Hunk under `rust/build/<host>/stage1-std/` for

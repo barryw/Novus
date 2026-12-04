@@ -1,5 +1,10 @@
 use crate::support::Float;
 
+#[cfg(all(target_arch = "m68k", target_os = "amigaos"))]
+unsafe extern "C" {
+    fn __addsf3(a: f32, b: f32) -> f32;
+}
+
 intrinsics! {
     #[cfg(f16_enabled)]
     pub extern "C" fn __subhf3(a: f16, b: f16) -> f16 {
@@ -8,6 +13,9 @@ intrinsics! {
 
     #[arm_aeabi_alias = __aeabi_fsub]
     pub extern "C" fn __subsf3(a: f32, b: f32) -> f32 {
+        #[cfg(all(target_arch = "m68k", target_os = "amigaos"))]
+        return unsafe { __addsf3(a, f32::from_bits(b.to_bits() ^ f32::SIGN_MASK)) };
+        #[cfg(not(all(target_arch = "m68k", target_os = "amigaos")))]
         crate::float::add::__addsf3(a, f32::from_bits(b.to_bits() ^ f32::SIGN_MASK))
     }
 

@@ -585,6 +585,20 @@ reports an integrated FPU, while the 68060 profile reports none. This extends
 functional coverage to finite normal `f32` products, not to `f64`, division,
 full LLVM floating-point lowering, or a measured speed gain.
 
+Upstream `coretests` exposed a second compiler issue: its `compiler_builtins`
+archive contributed a local software `__mulsf3` that bypassed the linked FPU
+helper. The AmigaOS m68k archive no longer defines `__addsf3` or `__mulsf3`; it keeps
+distinct software fallbacks, and `__subsf3` calls the linked addition symbol.
+The rebuilt `coretests` ELF has one global 134-byte helper per operation and
+no local `__mulsf3`. Its 378 `num::floats` cases pass FS-UAE 68020 and 68040
+and Miggy1200. `stdcheck` now compares 4,292 pairs each for addition,
+subtraction, and multiplication. The final CPU-selected Hunks pass all eight
+runtime groups on FS-UAE 68020/30/40/60, and the M68020 Hunk passes on
+Miggy1200. The compiler-builtins symbol change is limited to AmigaOS m68k,
+preserving other m68k targets.
+See the [hardware record](../hardware-evidence/2026-12-04/README.md). This
+checks symbol selection and those results; it does not prove a speed gain.
+
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF
 installs its own 68020 library with `miggy1200netdev.device` and stack startup.
