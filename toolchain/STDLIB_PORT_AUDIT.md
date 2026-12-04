@@ -249,6 +249,26 @@ Miggy1200. The board returned to Shell without Guru; [native evidence](../hardwa
 records the exact Hunk, ISO hash, and screenshot. This qualifies the broader
 `std` suite against the wait fix, not the ignored or filtered cases.
 
+Fresh CPU-selected internal `std` unit Hunks built from current source with
+`-C target-cpu` and soft float passed the full selected suite on matching
+FS-UAE profiles. Each run passed 358 cases, failed zero, ignored 12, and
+filtered 11 `should_panic` cases for panic-abort. `x.py test` built each Hunk,
+then failed only when it tried to execute the Amiga binary on the Mac host;
+`test-upstream-fsuae.py` ran that Hunk natively in the emulator.
+
+| Selected CPU | Hunk bytes | SHA-256 | FS-UAE elapsed |
+| --- | ---: | --- | ---: |
+| M68020 | 1,829,884 | `867be2ed4f8fe64d245fdb8ba541f69d0bf66d71c2919b50202e81b5b8c7992c` | 312.22 s |
+| M68030 | 1,829,884 | Same as M68020 | 18.22 s |
+| M68040 | 1,829,956 | `ec2954d055a040a36220587b6f49dbaaafd3f93700f23a80d246f934f9fa79dd` | 16.50 s |
+| M68060 | 1,833,568 | `0953d583a6d135cea42692bdea67090e3e0e827e52751663ec33fee344610810` | 16.54 s |
+
+M68020 and M68030 Hunks are byte-identical. These runs establish selected
+CPU functional behavior under FS-UAE, not CPU-specific performance or physical
+68030/68040/68060 hardware. The exact M68020 Hunk also passed 358/0/12 with
+11 filtered on Miggy1200 in 272.72 seconds and returned to Shell without Guru;
+see [hardware evidence](../hardware-evidence/2026-12-03/README.md).
+
 After rebuilding the Rust distribution from current sources, fresh Cargo
 Hunks for ten further upstream `std` integration targets passed all 17 cases
 on FS-UAE 68020: `builtin_clone`, `eq_multidispatch`, `istr` (5),

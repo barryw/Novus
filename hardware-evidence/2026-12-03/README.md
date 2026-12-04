@@ -608,6 +608,27 @@ CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.
 
+## CPU-selected upstream std unit suite
+
+Fresh M68020 `std` unit Hunk built from current Rust and LLVM source:
+1,829,884 bytes; SHA-256
+`867be2ed4f8fe64d245fdb8ba541f69d0bf66d71c2919b50202e81b5b8c7992c`.
+The Rock Ridge/Joliet ISO upload and readback matched SHA-256
+`95e3abd8c291e7891c22e443928b480bf12b15f0ec16130d4501cc880f713a9c`.
+Miggy1200 ran `CD0:stdunit -Z unstable-options --test-threads=1 --no-capture
+--exclude-should-panic` in one process. [Final screen](stdlib-cpu-selected-unit-full.png)
+reports 358 passed, zero failed, 12 ignored, and 11 filtered in 272.72 seconds;
+Shell prompt returned without Guru. Full-resolution screenshot SHA-256:
+`d1e712c841d1b1683f4697a9f51a8e606a3d8b12cc0da8929a43f7f45b6a6d23`.
+The same Hunk passed the full selected suite on FS-UAE 68020. Fresh M68030,
+M68040, and M68060 CPU-selected Hunks also passed on matching FS-UAE profiles;
+see [stdlib audit](../../toolchain/STDLIB_PORT_AUDIT.md). Ignored and filtered
+cases remain unqualified.
+
+CD0 was ejected and the test ISO deleted. RPC 31 settings matched the pretest
+SHA-256 `6d79659b0e0d0e8e7d291324a17b6d82ebe65ef85686f6beede3666bdf09bdfe`;
+the media listing contains no test ISO.
+
 ## Upstream std unit suite after foreign-process timed-wait fix
 
 Fresh M68020 upstream `stdunit` Hunk after the `WaitSignal::can_delay` fix:
