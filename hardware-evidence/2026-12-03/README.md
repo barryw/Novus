@@ -667,3 +667,20 @@ CPU-specific codegen tests.
 CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.
+
+## AmigaOS `OsStr` byte extension and raw filename
+
+Fresh M68020 `stdcheck` Hunk: 993,452 bytes, SHA-256
+`9c949717b8ee9b97921a55477411222d1dcc9aad61aee5bc0b95845a03020211`.
+The test constructs an invalid UTF-8 `OsString` with byte `0xe9`, checks
+`std::os::amigaos::ffi` byte access, then writes, reads, and removes a real
+AmigaDOS file with that name. The full eight-group suite passed on FS-UAE
+68020 and Miggy1200. The uploaded Rock Ridge/Joliet ISO passed SHA-256
+readback (`12268f5c995332620fb6fecdec37f51ba99312e41e48287d39286f4b78974daa`).
+[`CD0:stdcheck one "two words"`](hardware-ffi-raw-name.png) reported
+`PASS 8 runtime checks` and returned to Shell without Guru; screenshot SHA-256
+`2b0d2b3797719e9e8a2e2bb1a58ab1278b4c339a1f2ea7ce11cba8b55f56481b`.
+
+CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.

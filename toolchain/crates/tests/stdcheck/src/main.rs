@@ -1,7 +1,7 @@
 //! Exercises the AmigaOS `std` port on a real Kickstart.
 //! Expects the arguments: `one "two words"`.
 
-#![feature(allocator_ext, asm_experimental_arch, core_io_internals, dirfd, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+#![feature(allocator_ext, amigaos_ext, asm_experimental_arch, core_io_internals, dirfd, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
 mod gammaf128_reference;
 mod powf128_reference;
@@ -1858,6 +1858,17 @@ fn filesystem() -> Check {
     println!("fs: write");
     fs::write(&file, b"hello").map_err(text)?;
     ensure!(fs::read(&file).map_err(text)? == b"hello");
+
+    use std::os::amigaos::ffi::{OsStrExt, OsStringExt};
+    ensure!(std::ffi::OsStr::from_bytes(b"raw-\xe9.txt").as_bytes() == b"raw-\xe9.txt");
+    let raw_name = std::ffi::OsString::from_vec(b"raw-\xe9.txt".to_vec());
+    ensure!(raw_name.to_str().is_none());
+    ensure!(raw_name.as_os_str().as_bytes() == b"raw-\xe9.txt");
+    let raw_file = root.join(&raw_name);
+    fs::write(&raw_file, b"raw name").map_err(text)?;
+    ensure!(fs::read(&raw_file).map_err(text)? == b"raw name");
+    fs::remove_file(raw_file).map_err(text)?;
+    ensure!(raw_name.into_vec() == b"raw-\xe9.txt");
 
     println!("fs: directory handle");
     let wrong_type = fs::Dir::open(&file).err().ok_or("Dir::open accepted a file")?;
