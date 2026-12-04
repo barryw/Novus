@@ -257,7 +257,11 @@ on FS-UAE 68020: `builtin_clone`, `eq_multidispatch`, `istr` (5),
 upstream `panic_safety_traits` case passed FS-UAE 68020 and Miggy1200. These
 cover named generic contracts and do not replace API-wide qualification.
 The upstream `ambiguous-hash_map` compile-only regression now builds as an
-M68020 Amiga Hunk. It checks macro name resolution and has no runtime assertion.
+M68020 Amiga Hunk and returns to the Shell on FS-UAE 68020. It checks macro
+name resolution and has no runtime assertion. Vamos reports a stack-overflow
+warning for this Hunk even with a larger emulator stack: its `StackSwap`
+implementation leaves the task's `tc_SPLower` stale, while the Novus exit
+guard reads that field. Do not use that Vamos warning as AmigaOS evidence.
 The `istr` and `sync_view` Hunks also passed all nine cases on Miggy1200 and
 returned to Shell without Guru.
 The separate upstream `create_dir_all_bare` case passed on FS-UAE 68020 and
@@ -594,6 +598,22 @@ both FS-UAE 68020 and Miggy1200. Those suites previously passed on FS-UAE
 and Miggy1200. The synchronization reader-limit test is ignored on Amiga
 because it would require `u32::MAX`
 iterations; panic-dependent thread tests are ignored under panic-abort.
+
+Fresh `-C target-cpu=M68060` soft-float builds of the upstream `sync`,
+`thread_local`, and `time` integration targets passed matching FS-UAE 68060
+profiles: 287 passed/44 ignored/3 panic-abort cases filtered, 12 passed, and
+14 passed respectively. Hunk SHA-256 values are
+`12c72cd2c11ec88a63da3ff04f829f117230384146f782ae9979607a44d108d7`,
+`b2cb31b3d08379714a03f6d7c5a85272da0b7f9a65738339671459e8191f5c26`,
+and `463ff697f0d2ba26c9263dbf279e596dcbe56374c258c17a041c08c4711f3a86`.
+The synchronization run took 261.76 seconds, including its long timeout
+stress cases. These runs qualify selected M68060-compiled stdlib behavior in
+the emulator, not physical 68060 hardware or codegen optimality.
+The same upstream `sync` selection, freshly built with `-C target-cpu=M68040`,
+passed on matching FS-UAE 68040: 287 passed, 44 ignored, 3 panic-abort cases
+filtered, zero failed in 261.82 seconds. Its 1,574,356-byte Hunk has SHA-256
+`f41a34e3ec5930faade94fb3cb83a4a7a399580c0423f171d44e2bf54b5f60a3`.
+This is functional evidence for M68040-selected code, not a speed measurement.
 
 Fresh upstream `env` (6) and `env_modify` (7 passed, one platform ignore)
 Hunks passed on FS-UAE 68020 and Miggy1200. Fresh `num` (25) and `error`
