@@ -560,10 +560,21 @@ must be implemented together before enabling hardware FP codegen.
 LLVM's assembler now accepts single-precision `FMOVE` between FPU registers
 and stack-relative or predecrement memory. Encodings for load/add/store match
 GNU m68k assembler byte for byte; an isolated FPU add returns the expected
-value under Vamos 68040. This only establishes instruction encoding and one
-execution case. No `std` operation uses the new forms yet, and floating-point
-register allocation, ABI lowering, exceptional values, and FPU absence remain
-unqualified.
+value under Vamos 68040. The linker now supplies `__addsf3` with a runtime
+Exec FPU check. Normal finite `f32` inputs and results use `FMOVE.S` and
+`FADD.X` on an installed FPU; zero, subnormal, infinity, and NaN cases use
+the original `compiler_builtins` software implementation. The helper saves
+and restores FPCR/FPSR and tail-branches to the software routine so its C ABI
+stack arguments remain intact. `stdcheck` compares 4,292 edge and generated
+additions bit for bit with that software routine. Fresh CPU-selected Hunks
+passed all eight runtime groups on FS-UAE 68020 and 68030 (software), 68040
+(integrated FPU), and 68060 (software: this FS-UAE profile reports no FPU). The 68020
+Hunk (992,468 bytes; SHA-256
+`9c94c8e3ba49edda4428b8f2a16e67fcd861409be4179ff64a202c4726fccbee`)
+also passed on Miggy1200 without Guru; see
+[`hardware-evidence/2026-12-04`](../hardware-evidence/2026-12-04/README.md).
+This qualifies one software-ABI addition helper, not general floating-point
+codegen, speed, 68881/68882 or 68060 FPU behavior, or all IEEE-754 cases.
 
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF

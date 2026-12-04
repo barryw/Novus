@@ -44,6 +44,41 @@ fn text<E: std::fmt::Display>(error: E) -> String {
     format!("{error}")
 }
 
+fn fpu_add_differential() -> Check {
+    unsafe extern "C" {
+        fn __novus_addsf3_soft(a: f32, b: f32) -> f32;
+    }
+    fn check(a: u32, b: u32) -> Check {
+        let (a, b) = (f32::from_bits(a), f32::from_bits(b));
+        let actual = (std::hint::black_box(a) + std::hint::black_box(b)).to_bits();
+        // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
+        let expected = unsafe { __novus_addsf3_soft(a, b) }.to_bits();
+        if actual != expected {
+            return Err(format!("f32 add {:08x} + {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
+        }
+        Ok(())
+    }
+    let edges = [
+        0, 0x8000_0000, 1, 0x007f_ffff, 0x0080_0000, 0x3380_0000,
+        0x3380_0001, 0x3f80_0000, 0x3f80_0001, 0x7f7f_ffff,
+        0x7f80_0000, 0xff80_0000, 0x7fc0_0001, 0x7f80_0001,
+    ];
+    for &a in &edges {
+        for &b in &edges {
+            check(a, b)?;
+        }
+    }
+    let mut seed = 0x6804_0001u32;
+    for _ in 0..4096 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let a = (seed & 0x807f_ffff) | (((seed >> 24) % 60 + 90) << 23);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let b = (seed & 0x807f_ffff) | (((seed >> 24) % 60 + 90) << 23);
+        check(a, b)?;
+    }
+    Ok(())
+}
+
 fn arguments() -> Check {
     let values: Vec<String> = env::args().collect();
     ensure!(values.len() == 3);
@@ -53,6 +88,7 @@ fn arguments() -> Check {
 }
 
 fn collections_and_sync() -> Check {
+    fpu_add_differential()?;
     let left = std::hint::black_box(0xffff_ffffu64);
     let right = std::hint::black_box(0xffff_fffeu64);
     ensure!(left.wrapping_mul(right) == 0xffff_fffd_0000_0002);

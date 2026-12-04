@@ -15,6 +15,7 @@ use std::{env, fs};
 const CRT0: &str = include_str!("crt0-llvm.s");
 const ALIB: &str = include_str!("alib-llvm.s");
 const TLS: &str = include_str!("tls.c");
+const FPU_ADD: &str = include_str!("addsf3-fpu.s");
 const LINKER_SCRIPT: &str = include_str!("../amiga.ld");
 
 #[derive(Debug, Default, PartialEq)]
@@ -91,11 +92,14 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     let alib_object = with_suffix(&output, ".alib.o");
     let tls_source = with_suffix(&output, ".tls.c");
     let tls_object = with_suffix(&output, ".tls.o");
+    let fpu_source = with_suffix(&output, ".addsf3-fpu.s");
+    let fpu_object = with_suffix(&output, ".addsf3-fpu.o");
     let script = with_suffix(&output, ".amiga.ld");
     let elf = with_suffix(&output, ".elf");
     fs::write(&source, CRT0).map_err(|error| format!("{}: {error}", source.display()))?;
     fs::write(&alib_source, ALIB).map_err(|error| format!("{}: {error}", alib_source.display()))?;
     fs::write(&tls_source, TLS).map_err(|error| format!("{}: {error}", tls_source.display()))?;
+    fs::write(&fpu_source, FPU_ADD).map_err(|error| format!("{}: {error}", fpu_source.display()))?;
     fs::write(&script, LINKER_SCRIPT).map_err(|error| format!("{}: {error}", script.display()))?;
 
     let mut assembler_args: Vec<&OsStr> = vec!["-triple=m68k".as_ref(), "-mcpu=M68000".as_ref(), "-filetype=obj".as_ref()];
@@ -113,10 +117,15 @@ fn link(request: &LinkRequest) -> Result<(), String> {
             "-ffunction-sections".as_ref(), "-fdata-sections".as_ref(), "-O2".as_ref(),
             "-c".as_ref(), tls_source.as_os_str(), "-o".as_ref(), tls_object.as_os_str(),
         ])?;
+        run(&llvm.join("llvm-mc"), &[
+            "-triple=m68k".as_ref(), "-mcpu=M68020".as_ref(),
+            "-mattr=+isa-68881".as_ref(), "-filetype=obj".as_ref(),
+            "-o".as_ref(), fpu_object.as_os_str(), fpu_source.as_os_str(),
+        ])?;
         let mut inputs: Vec<OsString> = vec![
             "-m".into(), "m68kelf".into(), "--emit-relocs".into(),
             "--gc-sections".into(), "-T".into(), script.clone().into(),
-            "-o".into(), elf.clone().into(), object.clone().into(), alib_object.clone().into(), tls_object.clone().into(),
+            "-o".into(), elf.clone().into(), object.clone().into(), alib_object.clone().into(), tls_object.clone().into(), fpu_object.clone().into(),
         ];
         inputs.extend(request.search_paths.iter().map(|path| [OsStr::new("-L"), path].concat_os()));
         inputs.push("--start-group".into());
@@ -148,6 +157,8 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     let _ = fs::remove_file(alib_object);
     let _ = fs::remove_file(tls_source);
     let _ = fs::remove_file(tls_object);
+    let _ = fs::remove_file(fpu_source);
+    let _ = fs::remove_file(fpu_object);
     let _ = fs::remove_file(script);
     linked?;
     #[cfg(unix)]

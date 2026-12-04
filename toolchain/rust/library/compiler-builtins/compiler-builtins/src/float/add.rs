@@ -200,6 +200,11 @@ intrinsics! {
         add(a, b)
     }
 
+    #[cfg(target_arch = "m68k")]
+    pub extern "C" fn __novus_addsf3_soft(a: f32, b: f32) -> f32 {
+        add(a, b)
+    }
+
     #[arm_aeabi_alias = __aeabi_dadd]
     pub extern "C" fn __adddf3(a: f64, b: f64) -> f64 {
         add(a, b)
