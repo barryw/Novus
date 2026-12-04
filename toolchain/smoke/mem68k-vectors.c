@@ -6,6 +6,7 @@ extern void *memmove(void *, const void *, size_t);
 extern void *memset(void *, int, size_t);
 
 static unsigned char actual[384], expected[384];
+static unsigned char big_actual[4096], big_expected[4096];
 
 static void reset(void) {
     for (unsigned i = 0; i < sizeof actual; ++i)
@@ -28,6 +29,24 @@ int check_memory(void) {
                     expected[d + i] = expected[s + i];
                 if (memcpy(actual + d, actual + s, length) != actual + d || !same())
                     return 1;
+            }
+        }
+    }
+    const unsigned big_lengths[] = {129, 255, 256, 257, 511, 512, 1024, 1536};
+    for (unsigned length_index = 0; length_index < sizeof big_lengths / sizeof big_lengths[0]; ++length_index) {
+        unsigned length = big_lengths[length_index];
+        for (unsigned offset = 0; offset < 16; ++offset) {
+            for (unsigned mismatch = 0; mismatch < 2; ++mismatch) {
+                for (unsigned i = 0; i < sizeof big_actual; ++i)
+                    big_actual[i] = big_expected[i] = (unsigned char)(i * 57u + 13u);
+                unsigned s = 64 + offset;
+                unsigned d = 2048 + ((offset + mismatch) & 15);
+                for (unsigned i = 0; i < length; ++i)
+                    big_expected[d + i] = big_expected[s + i];
+                if (memcpy(big_actual + d, big_actual + s, length) != big_actual + d)
+                    return 4;
+                for (unsigned i = 0; i < sizeof big_actual; ++i)
+                    if (big_actual[i] != big_expected[i]) return 4;
             }
         }
     }

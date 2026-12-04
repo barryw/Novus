@@ -14,7 +14,7 @@
 ///  Machine:
 ///
 ///     EXG   [ ]     FMOVE [ ]     FSMOVE [ ]     FDMOVE [ ]     FMOVEM [ ]
-///     LEA   [~]     PEA   [ ]     MOVE   [~]     MOVE16 [ ]     MOVEA  [ ]
+///     LEA   [~]     PEA   [ ]     MOVE   [~]     MOVE16 [~]     MOVEA  [ ]
 ///     MOVEM [ ]     MOVEP [ ]     MOVEQ  [ ]     LINK   [~]     UNLK   [~]
 ///
 ///  Pseudo:
@@ -291,6 +291,17 @@ def MOVQ : MxInst<(outs MxDRD32:$dst), (ins Mxi8imm:$imm),
 }
 
 //===----------------------------------------------------------------------===//
+// MOVE16
+// The postincrement form moves one 16-byte cache line on 68040+.
+// Both addresses must be line-aligned when used for an exact byte copy.
+let Predicates = [AtLeastM68040], mayLoad = 1, mayStore = 1 in
+def MOVE16oo : MxInst<(outs), (ins MxARIPI32:$src, MxARIPI32:$dst),
+                       "move16\t$src, $dst", []> {
+  let Inst = (ascend
+    (descend 0b1111011000100, (operand "$src", 3)),
+    (descend 0b1, (operand "$dst", 3), 0b000000000000));
+}
+
 // MOVEM
 //
 // The mask is already pre-processed by the save/restore spill hook

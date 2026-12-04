@@ -5,6 +5,37 @@ memcpy:
     move.l 4(%sp),%a0
     move.l 8(%sp),%a1
     move.l 12(%sp),%d0
+    .if {move16}
+    cmpi.l #64,%d0
+    bcs 10f
+    move.l %a0,%d1
+    move.l %a1,%d0
+    eor.l %d0,%d1
+    move.l 12(%sp),%d0
+    and.l #15,%d1
+    bne 10f
+    move.l %a0,%d1
+    and.l #15,%d1
+    beq 13f
+    neg.l %d1
+    add.l #16,%d1
+    sub.l %d1,%d0
+12:
+    move.b (%a1)+,(%a0)+
+    subq.l #1,%d1
+    bne 12b
+13:
+    move.l %d0,%d1
+    lsr.l #4,%d1
+    beq 15f
+14:
+    move16 (%a1)+,(%a0)+
+    subq.l #1,%d1
+    bne 14b
+15:
+    and.l #15,%d0
+10:
+    .endif
     move.l %d0,%d1
     lsr.l #2,%d1
     beq 2f

@@ -17,9 +17,24 @@ and passed all eight groups on FS-UAE 68020 and Miggy1200. A separately
 M68060-selected Hunk passed all eight groups on FS-UAE 68060. The weak-symbol
 change produced a byte-identical M68020 Hunk after hardware qualification.
 The differential vectors have not run on physical M68060 or Apollo 68080;
-copy throughput across memory types has not been benchmarked. See
+physical copy throughput across memory types has not been benchmarked. See
 [`test-mem68k.py`](smoke/test-mem68k.py) and
 [hardware evidence](../hardware-evidence/2026-12-03/README.md).
+
+M68040, M68060, and M68080 selections now use `MOVE16` for copies of at least
+64 bytes when source and destination have the same 16-byte alignment; a byte
+prefix aligns both, and other copies retain longword moves. LLVM's M68k MC now
+assembles and disassembles this instruction with a 68040 feature gate. The
+expanded differential Hunk passed all five CPU selections under Vamos and
+matching FS-UAE 68020/30/40/60 profiles. Fresh M68040 `stdcheck` (991,644
+bytes, SHA-256 `6fbe27b8d002b370b198232689bfff84225b9dd4597bd6d4483b6f91db932303`)
+and M68060 `stdcheck` (1,003,116 bytes, SHA-256
+`0f7b951c0c461937502753b7acca3a1c5a4158b3f717650f6137410e9b65ab06`)
+passed all eight groups on matching FS-UAE profiles. M68020 rebuilt byte for
+byte as the Miggy1200-qualified Hunk above. An aligned 1,024-byte copy loop
+ran faster under Vamos with `MOVE16`; physical 68040/68060 throughput and
+Apollo behavior remain unmeasured. The [Motorola instruction reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=230)
+specifies aligned 16-byte lines for the original instruction.
 
 With integer CPU features separated from FPU features in LLVM and Rust,
 fresh `stdcheck` Hunks pass all eight runtime groups on FS-UAE 68020 and

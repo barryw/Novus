@@ -11,7 +11,10 @@ mod impls;
 
 // M68020+ supports unaligned longword moves; use compact native memory routines.
 #[cfg(all(target_arch = "m68k", target_feature = "isa-68020"))]
-core::arch::global_asm!(include_str!("m68k.s"));
+core::arch::global_asm!(
+    include_str!("m68k.s"),
+    move16 = const if cfg!(target_feature = "isa-68040") { 1 } else { 0 }
+);
 
 #[cfg(any(windows, target_os = "uefi"))]
 #[expect(non_camel_case_types)]
