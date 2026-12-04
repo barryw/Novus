@@ -557,6 +557,13 @@ A diagnostic attempt to register f32/f64 classes alone failed with
 `unable to allocate function argument #1` and `Cannot select` for f64 memory
 stores. It was reverted; calling convention and FP memory/arithmetic patterns
 must be implemented together before enabling hardware FP codegen.
+LLVM's assembler now accepts single-precision `FMOVE` between FPU registers
+and stack-relative or predecrement memory. Encodings for load/add/store match
+GNU m68k assembler byte for byte; an isolated FPU add returns the expected
+value under Vamos 68040. This only establishes instruction encoding and one
+execution case. No `std` operation uses the new forms yet, and floating-point
+register allocation, ABI lowering, exceptional values, and FPU absence remain
+unqualified.
 
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF
