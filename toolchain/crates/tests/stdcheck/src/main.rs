@@ -1915,6 +1915,16 @@ fn filesystem() -> Check {
     ensure!(reader.read_line(&mut line).map_err(text)? == 5 && line == "beta\n");
     ensure!(reader.read_line(&mut line).map_err(text)? == 0);
     drop(reader);
+
+    let copied = root.join("copied.txt");
+    let source = fs::File::open(&buffered).map_err(text)?;
+    let mut source = source.take(6).chain(std::io::Cursor::new(b"gamma\n"));
+    let mut destination = fs::File::create(&copied).map_err(text)?;
+    ensure!(std::io::copy(&mut source, &mut destination).map_err(text)? == 12);
+    drop(source);
+    drop(destination);
+    ensure!(fs::read(&copied).map_err(text)? == b"alpha\ngamma\n");
+    fs::remove_file(&copied).map_err(text)?;
     fs::remove_file(&buffered).map_err(text)?;
 
     println!("fs: append");
