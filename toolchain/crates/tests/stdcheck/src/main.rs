@@ -48,6 +48,7 @@ fn fpu_arithmetic_differential() -> Check {
     unsafe extern "C" {
         fn __novus_addsf3_soft(a: f32, b: f32) -> f32;
         fn __novus_mulsf3_soft(a: f32, b: f32) -> f32;
+        fn __novus_divsf3_soft(a: f32, b: f32) -> f32;
     }
     fn check(a: u32, b: u32) -> Check {
         let (a, b) = (f32::from_bits(a), f32::from_bits(b));
@@ -69,6 +70,12 @@ fn fpu_arithmetic_differential() -> Check {
         if actual != expected {
             return Err(format!("f32 mul {:08x} * {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
+        let actual = (std::hint::black_box(a) / std::hint::black_box(b)).to_bits();
+        // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
+        let expected = unsafe { __novus_divsf3_soft(a, b) }.to_bits();
+        if actual != expected {
+            return Err(format!("f32 div {:08x} / {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
+        }
         Ok(())
     }
     let edges = [
@@ -87,6 +94,13 @@ fn fpu_arithmetic_differential() -> Check {
         let a = (seed & 0x807f_ffff) | (((seed >> 24) % 60 + 90) << 23);
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let b = (seed & 0x807f_ffff) | (((seed >> 24) % 60 + 90) << 23);
+        check(a, b)?;
+    }
+    for _ in 0..2048 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let a = (seed & 0x807f_ffff) | (((seed >> 24) % 254 + 1) << 23);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let b = (seed & 0x807f_ffff) | (((seed >> 24) % 254 + 1) << 23);
         check(a, b)?;
     }
     Ok(())

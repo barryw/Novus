@@ -27,7 +27,7 @@
     movem.l %d2-%d3,-(%sp)
     fmove.l %fpcr,%d2
     fmove.l %fpsr,%d3
-    moveq #0,%d0
+    moveq #0x40,%d0              ; round operations to single precision
     fmove.l %d0,%fpcr
     fmove.s 12(%sp),%fp0
     fmove.s 16(%sp),%fp1
@@ -52,3 +52,4 @@
 
     f32_binary __addsf3, fadd.x, __novus_addsf3_soft
     f32_binary __mulsf3, fmul.x, __novus_mulsf3_soft
+    f32_binary __divsf3, fdiv.x, __novus_divsf3_soft

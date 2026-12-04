@@ -86,3 +86,25 @@ eight runtime groups on matching FS-UAE profiles. Their SHA-256 values are
 `19de5e4e36d2d4aa6bc1191ce4b06d45ba085cdb41d8c94a6f870bd64bb84bcc`,
 `7af89b497cf03fcf67d11c51a2a208c3dc225e3fecc15d08fb9ac90b98e9c602`,
 and `84a4b0307bc8e1da736a29dd25d0bf9662670c246b07bdfca60ab66bdbb7df9a`.
+
+## Single-precision division and rounding
+
+The AmigaOS `__divsf3` now dispatches through the same FPU assembly helper
+as addition and multiplication. All three operations set FPCR to nearest,
+single-precision rounding, then restore caller FPCR and FPSR. Special operands
+and non-normal results take the software path. The [Motorola instruction
+reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=338)
+states that `FDIV` uses FPCR rounding precision.
+
+Fresh M68020 `stdcheck` Hunk: 993,692 bytes, SHA-256
+`9e1d08043f4fc650a9aef9927225dbc6c2ce7d5a17e3a685f4a2d1dff637e2a3`.
+It compares 6,340 operand pairs each for add/sub/mul/div against software
+result bits. The full eight-group suite passed with this same Hunk on FS-UAE
+68020/30/40/60; FS-UAE 68040 reports an integrated FPU.
+[`CD0:stdcheck one "two words"`](fpu-div-stdcheck.png)
+passed the same suite on Miggy1200 and returned to Shell without Guru.
+Miggy1200 has no FPU, so it qualifies the software fallback and linker
+symbols. Local and staged Hunk hashes matched; ISO upload/readback matched
+SHA-256 `a11f1473f278d2e40a613c28119812d46502a6a2c86603f10f5243c912052a2d`.
+The ISO was ejected and deleted, and board settings matched the pretest
+snapshot. Physical 68881/68882, 68060 FPU, and Apollo runs remain open.
