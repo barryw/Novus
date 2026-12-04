@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory() as directory:
                         'PASS command output' if mode == 'output' else
                         'PASS pipe handler and std pipe' if mode == 'pipe-probe' else
                         'PASS instant clock' if mode == 'instant-clock' else
-                        'PASS bare task sleep and timeout' if mode == 'bare-sleep' else
+                        'PASS bare task sleep, timeout, and notify' if mode == 'bare-sleep' else
                         'PASS time worker first' if mode == 'time-worker-first' else
                         'PASS spawn' if mode == 'spawn' else
                         'PASS spawn detached' if mode == 'spawn-detach' else

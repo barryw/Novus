@@ -640,3 +640,30 @@ CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
 and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO. Native
 evidence for this Hunk covers the focused bare-task and time checks; its full
 eight-group run was checked in FS-UAE 68020.
+
+## Bare Exec-task condition-variable notification
+
+The real `AddTask` probe now covers notification during a timed wait as well
+as the earlier sleep and timeout checks. Main task sets a shared condition and
+calls `Condvar::notify_one` while bare task waits with a 500 ms deadline. The
+bare task must observe the condition before timeout, then finish before Hunk
+unload.
+
+Fresh M68020 `stdcheck` Hunk: 989,796 bytes, SHA-256
+`0df17be8f43e888c4a6066e6fe91caddb3b3b9250c7a76fd3fe94c0b516f1010`.
+Its Rock Ridge/Joliet ISO passed upload/readback SHA-256 verification
+(`b5b8102c07e0992eb19366aeefe98b046ed5c3b2304c202fa40d70b8b4726546`).
+[`CD0:stdcheck --novus-bare-sleep-check`](hardware-bare-task-notify.png)
+reported `PASS bare task sleep, timeout, and notify` on Miggy1200; screenshot
+SHA-256 `e3897b075a75ad4c16eee8dddac49642594021f8353e67a5a21cf76e7308671e`.
+[`CD0:stdcheck --novus-check time`](hardware-bare-task-notify-time.png)
+reported `PASS time`; screenshot SHA-256
+`4e8685770059c0d8ad6d2356ffdba272f9020a234f68468580060c8d1c7a3aac`.
+Both returned to Shell without Guru. The exact Hunk passed focused bare-task
+checks on FS-UAE 68020/30/40/60 and the full eight-group runtime suite on
+FS-UAE 68020. These are compatibility runs of one M68020-selected Hunk, not
+CPU-specific codegen tests.
+
+CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.

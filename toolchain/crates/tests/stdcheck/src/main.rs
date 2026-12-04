@@ -2214,7 +2214,8 @@ fn time() -> Check {
 }
 
 static BARE_SLEEP_RESULT: AtomicI32 = AtomicI32::new(0);
-static BARE_WAIT_MUTEX: Mutex<()> = Mutex::new(());
+static BARE_WAIT_READY: AtomicI32 = AtomicI32::new(0);
+static BARE_WAIT_MUTEX: Mutex<bool> = Mutex::new(false);
 static BARE_WAIT_CONDVAR: Condvar = Condvar::new();
 static mut BARE_TASK: std::mem::MaybeUninit<t::Task> = std::mem::MaybeUninit::zeroed();
 static mut BARE_STACK: [u32; 4096] = [0; 4096];
@@ -2225,10 +2226,15 @@ extern "C" fn bare_sleep_task() {
     let slept = start.elapsed() >= Duration::from_millis(40);
     let guard = BARE_WAIT_MUTEX.lock().unwrap();
     let start = Instant::now();
-    let (_guard, timeout) =
+    let (guard, timeout) =
         BARE_WAIT_CONDVAR.wait_timeout(guard, Duration::from_millis(60)).unwrap();
+    let timed_out = timeout.timed_out() && start.elapsed() >= Duration::from_millis(40);
+    BARE_WAIT_READY.store(1, Ordering::Release);
+    let (guard, timeout) = BARE_WAIT_CONDVAR
+        .wait_timeout_while(guard, Duration::from_millis(500), |ready| !*ready)
+        .unwrap();
     BARE_SLEEP_RESULT.store(
-        i32::from(slept && timeout.timed_out() && start.elapsed() >= Duration::from_millis(40)),
+        i32::from(slept && timed_out && *guard && !timeout.timed_out()),
         Ordering::Release,
     );
 }
@@ -2236,6 +2242,8 @@ extern "C" fn bare_sleep_task() {
 fn bare_task_sleep() -> Check {
     const NAME: &std::ffi::CStr = c"NovusBareSleep";
     BARE_SLEEP_RESULT.store(0, Ordering::Relaxed);
+    BARE_WAIT_READY.store(0, Ordering::Relaxed);
+    *BARE_WAIT_MUTEX.lock().unwrap() = false;
     let base = amiga::sys::exec_base();
     // SAFETY: static task and stack outlive the Exec task; empty MemEntry owns nothing.
     let task = unsafe {
@@ -2259,6 +2267,15 @@ fn bare_task_sleep() -> Check {
         )
     };
     ensure!(!task.is_null());
+    while BARE_WAIT_READY.load(Ordering::Acquire) == 0
+        && unsafe { exec::FindTask(base, NAME.as_ptr().cast()) }.cast() == task
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    if BARE_WAIT_READY.load(Ordering::Acquire) != 0 {
+        *BARE_WAIT_MUTEX.lock().unwrap() = true;
+        BARE_WAIT_CONDVAR.notify_one();
+    }
     // The task's finalizer runs after its result store; do not unload this Hunk before it exits.
     while unsafe { exec::FindTask(base, NAME.as_ptr().cast()) }.cast() == task {
         thread::sleep(Duration::from_millis(20));
@@ -2730,8 +2747,8 @@ fn main() {
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-bare-sleep-check") {
         let line = match bare_task_sleep() {
-            Ok(()) => "PASS bare task sleep and timeout\n".to_owned(),
-            Err(error) => format!("FAIL bare task sleep and timeout: {error}\n"),
+            Ok(()) => "PASS bare task sleep, timeout, and notify\n".to_owned(),
+            Err(error) => format!("FAIL bare task sleep, timeout, and notify: {error}\n"),
         };
         print!("{line}");
         fs::write(RESULT_FILE, line).expect("cannot write result file");
