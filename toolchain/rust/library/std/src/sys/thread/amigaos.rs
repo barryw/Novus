@@ -497,28 +497,39 @@ unsafe impl Sync for Thread {}
 impl Thread {
     // unsafe: see thread::Builder::spawn_unchecked for safety requirements
     pub unsafe fn new(stack: usize, init: Box<ThreadInit>) -> io::Result<Thread> {
-        crate::sys::paths::init_current_exe();
+        let is_process = is_dos_process();
+        if is_process {
+            crate::sys::paths::init_current_exe();
+        }
         // AmigaDOS copies the name, so the pointer only needs to last for this call.
         let name = init.handle.cname().map_or(addr(c"Rust thread".as_ptr()), |name| addr(name.as_ptr()));
         let control = Box::into_raw(Box::new(Control::new()));
-        // SAFETY: `control` is unshared until the start message is sent. Stream
-        // handles stay owned by the main thread because the close tags are false.
+        // SAFETY: `control` is unshared until the start message is sent. Inherited
+        // stream handles stay owned by the caller because the close tags are false.
         unsafe {
             (*control).init = Some(init);
-            let current = sys::find_task(0) as usize;
-            let tags: [[u32; 2]; 11] = [
+            let mut tags: [[u32; 2]; 11] = [
                 [NP_ENTRY, __amiga_thread_entry as unsafe extern "C" fn() as usize as u32],
                 [NP_NAME, name],
                 [NP_STACK_SIZE, stack.max(MIN_STACK_SIZE) as u32],
                 [NP_CLI, 0],
-                [NP_INPUT, sys::input()],
+                [NP_INPUT, 0],
                 [NP_CLOSE_INPUT, 0],
-                [NP_OUTPUT, sys::output()],
+                [NP_OUTPUT, 0],
                 [NP_CLOSE_OUTPUT, 0],
-                [NP_ERROR, read_long(current + PR_CES)],
+                [NP_ERROR, 0],
                 [NP_CLOSE_ERROR, 0],
                 [TAG_DONE, 0],
             ];
+            if is_process {
+                let current = sys::find_task(0) as usize;
+                tags[4][1] = sys::input();
+                tags[6][1] = sys::output();
+                tags[8][1] = read_long(current + PR_CES);
+            } else {
+                // CreateNewProc uses NIL: streams and no inherited DOS locks for Tasks.
+                tags[4] = [TAG_DONE, 0];
+            }
             let process = sys::create_new_proc(addr(tags.as_ptr()));
             if process == 0 {
                 drop(Box::from_raw(control));

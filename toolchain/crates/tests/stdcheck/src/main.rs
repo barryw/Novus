@@ -2375,6 +2375,11 @@ static mut BARE_TASK: std::mem::MaybeUninit<t::Task> = std::mem::MaybeUninit::ze
 static mut BARE_STACK: [u32; 4096] = [0; 4096];
 
 extern "C" fn bare_sleep_task() {
+    let spawned = thread::Builder::new().spawn(|| {
+        env::current_exe().is_ok() && fs::metadata("RAM:").is_ok()
+    }).is_ok_and(|worker| {
+        worker.join().is_ok_and(|current_exe| current_exe)
+    });
     let os_calls = env::var_os("NOVUS_BARE_ENV").as_deref() == Some(std::ffi::OsStr::new("seen"))
         && env::args_os().next().is_some_and(|name| !name.is_empty())
         && env::vars_os().any(|(name, value)| name == "NOVUS_BARE_ENV" && value == "seen")
@@ -2402,7 +2407,7 @@ extern "C" fn bare_sleep_task() {
         .wait_timeout_while(guard, Duration::from_millis(500), |ready| !*ready)
         .unwrap();
     BARE_SLEEP_RESULT.store(
-        i32::from(os_calls && slept && timed_out && *guard && !timeout.timed_out()),
+        i32::from(spawned && os_calls && slept && timed_out && *guard && !timeout.timed_out()),
         Ordering::Release,
     );
 }

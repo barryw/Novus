@@ -220,3 +220,15 @@ build; ISO upload/readback matched SHA-256
 `f94a55fbfe1a103b6fdd641b1480f432073bfa895b0e131dd317d48d9071d713`.
 The board returned to Shell without Guru. ISO was ejected and deleted; board
 settings matched the pretest snapshot.
+
+After making `std::thread::Builder::spawn` work from bare Exec tasks,
+a fresh 1,005,172-byte M68020 `stdcheck` Hunk (SHA-256
+`830fb0cd8741d860c393077ec2ea03b74ee7fdb4c1ec7fc17194f45f19f8028a`)
+passed its full eight-group suite on FS-UAE 68020 and
+[`Miggy1200`](bare-task-spawn-stdcheck.png). The bare task spawned and joined
+a DOS-process Rust worker; that worker resolved `current_exe` and read `RAM:`.
+Focused bare-task checks also passed FS-UAE 68040. The staged Hunk SHA
+matched the local build; ISO upload/readback matched SHA-256
+`7c1c15511cf8e20fa8db0aa3d622e8e24c0345d9729dad0406ddb3f91a63e246`.
+Miggy1200 returned to Shell without Guru. ISO was ejected and deleted, and
+board settings matched the pretest snapshot.
