@@ -2,7 +2,7 @@
 
 ## Stopping point
 
-Branch: `feat/novus-rust-migration`. Latest pushed commit: `69fdd87f52`
+Branch: `feat/novus-rust-migration`. Memory qualification commit: `69fdd87f52`
 (`test: qualify m68k memory primitives across CPU profiles`). No qualification
 process from this pass remains active. Miggy1200 CD0 was ejected,
 test ISO deleted, and board settings matched the pretest snapshot.
