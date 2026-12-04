@@ -41,6 +41,11 @@ hardware path; Miggy1200 exercised fallback. See
 [hardware evidence](../hardware-evidence/2026-12-04/README.md). Physical
 FPU variants and performance remain unverified.
 
+Fresh upstream `coretests` rebuilt from the final square-root source passed
+all 378 selected `num::floats` cases on FS-UAE 68020/40 and Miggy1200; 2,599
+other cases were filtered. Its exact Hunk hash and board screenshot are in
+[hardware evidence](../hardware-evidence/2026-12-04/README.md).
+
 M68020+ `compiler_builtins` now uses native `memcpy`, `memmove`, and `memset`
 with weak symbols, preserving application overrides. A byte-loop differential
 Hunk checks zero lengths, unaligned pointers, overlap, full-buffer guards, and

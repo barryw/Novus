@@ -185,3 +185,14 @@ The remote staged Hunk matched the local SHA-256, and ISO upload/readback
 matched SHA-256
 `9d49fdd24c77ab0c3a3fc561a2dfbb0f0fa70a566d8f0587741e8924ab36a11d`.
 CD0 was ejected, temporary ISO deleted, and board settings restored.
+
+Fresh upstream `coretests` built from the final square-root source linked as a
+3,460,692-byte M68020 Hunk, SHA-256
+`fdd1def16c6765c3d566670cf30ccea91189eec0840e925a602131d8ce47e529`.
+The `num::floats` group passed 378/378 on FS-UAE 68020 (13.87 seconds) and
+68040 (0.40 seconds), with 2,599 other cases filtered. The same Hunk passed
+378/378 on [`Miggy1200`](fpu-sqrt-coretests.png), with no failures or Guru.
+Its remote staged SHA matched the local Hunk; ISO upload/readback matched
+SHA-256 `5c6f9f6230392e88a0b8564fcb08957e472a40cdb56cdfae71124104988d80a1`.
+The ISO was ejected and deleted, and board settings matched the pretest
+snapshot. This focused group does not certify the 2,599 filtered cases.
