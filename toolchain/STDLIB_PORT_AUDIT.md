@@ -7,6 +7,20 @@ what the current target builds and tests; it is not full API certification.
 Detailed native results and known limits live in
 [`PRD_COVERAGE.md`](PRD_COVERAGE.md).
 
+M68020+ `compiler_builtins` now uses native `memcpy`, `memmove`, and `memset`
+with weak symbols, preserving application overrides. A byte-loop differential
+Hunk checks zero lengths, unaligned pointers, overlap, full-buffer guards, and
+return pointers for all five CPU selections under Vamos. Fresh M68020
+`stdcheck` shrank from 993,452 to 991,580 bytes (SHA-256
+`b6c1996cffabf047285925c8cc8a52988027d5c4c8ebbeaff4638e2a741f3af6`)
+and passed all eight groups on FS-UAE 68020 and Miggy1200. A separately
+M68060-selected Hunk passed all eight groups on FS-UAE 68060. The weak-symbol
+change produced a byte-identical M68020 Hunk after hardware qualification.
+The differential vectors have not run on physical M68060 or Apollo 68080;
+copy throughput across memory types has not been benchmarked. See
+[`test-mem68k.py`](smoke/test-mem68k.py) and
+[hardware evidence](../hardware-evidence/2026-12-03/README.md).
+
 With integer CPU features separated from FPU features in LLVM and Rust,
 fresh `stdcheck` Hunks pass all eight runtime groups on FS-UAE 68020 and
 68060. The M68020 Hunk also passes on Miggy1200 without Guru. M68060

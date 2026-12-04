@@ -1,5 +1,18 @@
 # Runtime hardware query, 2026-12-03
 
+## Native memory builtins
+
+Fresh M68020 `stdcheck` with 68k `memcpy`, `memmove`, and `memset`: 991,580
+bytes, SHA-256 `b6c1996cffabf047285925c8cc8a52988027d5c4c8ebbeaff4638e2a741f3af6`.
+The Rock Ridge/Joliet ISO upload and readback matched SHA-256
+`d2e769d43c631627dcc76d94a07e9845eece6ebb76018e266a2b9f702e7fffc8`.
+[`CD0:stdcheck one "two words"`](stdlib-memory-builtins.png) passed all eight
+runtime groups on Miggy1200 and returned to Shell without Guru. The same Hunk
+passed on FS-UAE 68020; separately selected M68060 passed FS-UAE 68060. After
+the run, CD0 was ejected, the ISO deleted, and board settings matched the
+pretest RPC snapshot. Changing the symbols from global to weak linkage left
+the qualified M68020 Hunk byte-identical.
+
 Fresh M68020 `stdcheck` Hunk: 963,716 bytes; SHA-256
 `e0f1e5ce796074ffb6a59eb311a71eebe697f5f3be200d46bc78f8fa233d4250`.
 The test ISO's upload and readback matched SHA-256

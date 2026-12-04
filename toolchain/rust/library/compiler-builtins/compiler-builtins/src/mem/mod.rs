@@ -9,6 +9,10 @@
 #[cfg_attr(all(feature = "arch", target_arch = "x86_64"), path = "x86_64.rs")]
 mod impls;
 
+// M68020+ supports unaligned longword moves; use compact native memory routines.
+#[cfg(all(target_arch = "m68k", target_feature = "isa-68020"))]
+core::arch::global_asm!(include_str!("m68k.s"));
+
 #[cfg(any(windows, target_os = "uefi"))]
 #[expect(non_camel_case_types)]
 pub type wchar_t = u16;
@@ -18,6 +22,7 @@ pub type wchar_t = i32;
 
 intrinsics! {
     #[mem_builtin]
+    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68020")))]
     #[allow(suspicious_runtime_symbol_definitions)]
     pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
         impls::copy_forward(dest, src, n);
@@ -25,6 +30,7 @@ intrinsics! {
     }
 
     #[mem_builtin]
+    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68020")))]
     #[allow(suspicious_runtime_symbol_definitions)]
     pub unsafe extern "C" fn memmove(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
         let delta = (dest as usize).wrapping_sub(src as usize);
@@ -39,6 +45,7 @@ intrinsics! {
     }
 
     #[mem_builtin]
+    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68020")))]
     #[allow(suspicious_runtime_symbol_definitions)]
     pub unsafe extern "C" fn memset(s: *mut u8, c: core::ffi::c_int, n: usize) -> *mut u8 {
         impls::set_bytes(s, c as u8, n);
