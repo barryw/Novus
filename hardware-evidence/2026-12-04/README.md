@@ -22,3 +22,26 @@ A separate `cli-stub` without floating-point use built and ran on FS-UAE 68020;
 its linked ELF contains neither `__addsf3` nor `__novus_addsf3_soft`.
 
 68060, 68881/68882, and Apollo FPU paths remain untested on hardware.
+
+## FPU multiplication helper
+
+Fresh M68020 `stdcheck` Hunk with `__mulsf3`: 992,868 bytes, SHA-256
+`e458ae0a1b78548ac5f08f4c8a2be27fe5854fb75d7d17854fd8f817044864f3`.
+The ISO upload and readback matched SHA-256
+`583bcb4fee144e2e0a8ab13096268949dc490163c3bb6d7c25421c82844909d0`.
+[`CD0:stdcheck one "two words"`](fpu-mul-stdcheck.png) passed all eight
+runtime groups and returned to Shell without Guru. The suite compared 4,292
+operand pairs each for `f32` addition and multiplication against software
+results. Miggy1200 has no FPU, so this checked the runtime fallback. CD0 was
+ejected, the temporary ISO deleted, and board settings matched the pretest
+RPC snapshot.
+
+Fresh M68020, M68030, M68040, and M68060 selected Hunks passed all eight
+runtime groups on their matching FS-UAE profiles. Their SHA-256 values were
+`e458ae0a1b78548ac5f08f4c8a2be27fe5854fb75d7d17854fd8f817044864f3`,
+`e458ae0a1b78548ac5f08f4c8a2be27fe5854fb75d7d17854fd8f817044864f3`,
+`6e6639b3668e4c9cd3241493ffc48915fd9d6d7163db014f0d97dea1b78b9821`,
+and `5f5fed5866c3662bf23404e1ffa810de5fa7fd838865427f9ef2b48b5400a6a6`.
+FS-UAE 68040 reported an integrated FPU; FS-UAE 68060 reported none. A fresh
+`cli-stub` with no floating-point use built and ran on FS-UAE 68020; linked
+ELF contains neither `__addsf3` nor `__mulsf3` nor their software aliases.

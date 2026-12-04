@@ -44,9 +44,10 @@ fn text<E: std::fmt::Display>(error: E) -> String {
     format!("{error}")
 }
 
-fn fpu_add_differential() -> Check {
+fn fpu_arithmetic_differential() -> Check {
     unsafe extern "C" {
         fn __novus_addsf3_soft(a: f32, b: f32) -> f32;
+        fn __novus_mulsf3_soft(a: f32, b: f32) -> f32;
     }
     fn check(a: u32, b: u32) -> Check {
         let (a, b) = (f32::from_bits(a), f32::from_bits(b));
@@ -55,6 +56,12 @@ fn fpu_add_differential() -> Check {
         let expected = unsafe { __novus_addsf3_soft(a, b) }.to_bits();
         if actual != expected {
             return Err(format!("f32 add {:08x} + {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
+        }
+        let actual = (std::hint::black_box(a) * std::hint::black_box(b)).to_bits();
+        // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
+        let expected = unsafe { __novus_mulsf3_soft(a, b) }.to_bits();
+        if actual != expected {
+            return Err(format!("f32 mul {:08x} * {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
         Ok(())
     }
@@ -88,7 +95,7 @@ fn arguments() -> Check {
 }
 
 fn collections_and_sync() -> Check {
-    fpu_add_differential()?;
+    fpu_arithmetic_differential()?;
     let left = std::hint::black_box(0xffff_ffffu64);
     let right = std::hint::black_box(0xffff_fffeu64);
     ensure!(left.wrapping_mul(right) == 0xffff_fffd_0000_0002);

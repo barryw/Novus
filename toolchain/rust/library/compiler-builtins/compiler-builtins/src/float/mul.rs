@@ -189,6 +189,11 @@ intrinsics! {
         mul(a, b)
     }
 
+    #[cfg(target_arch = "m68k")]
+    pub extern "C" fn __novus_mulsf3_soft(a: f32, b: f32) -> f32 {
+        mul(a, b)
+    }
+
     #[arm_aeabi_alias = __aeabi_dmul]
     pub extern "C" fn __muldf3(a: f64, b: f64) -> f64 {
         mul(a, b)

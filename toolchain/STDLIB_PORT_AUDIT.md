@@ -575,6 +575,15 @@ also passed on Miggy1200 without Guru; see
 [`hardware-evidence/2026-12-04`](../hardware-evidence/2026-12-04/README.md).
 This qualifies one software-ABI addition helper, not general floating-point
 codegen, speed, 68881/68882 or 68060 FPU behavior, or all IEEE-754 cases.
+The same runtime-gated assembly path now covers `__mulsf3`. Addition and
+multiplication occupy separate linker sections, so unused operations leave
+no helper in a program: a fresh `cli-stub` ELF has neither symbol. `stdcheck`
+compares 4,292 operand pairs for each operation against compiler-builtins,
+including zero, subnormal, infinity, and NaN cases. Fresh CPU-selected Hunks
+pass all eight runtime groups on FS-UAE 68020/30/40/60; the 68040 profile
+reports an integrated FPU, while the 68060 profile reports none. This extends
+functional coverage to finite normal `f32` products, not to `f64`, division,
+full LLVM floating-point lowering, or a measured speed gain.
 
 Network provider qualification uses the installed system stack. FS-UAE's
 emulated `bsdsocket.library` passes socket tests; the Miggy1200 network ADF
