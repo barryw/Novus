@@ -196,6 +196,9 @@ impl Stdin {
 
 impl io::Read for Stdin {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if !crate::sys::thread::is_dos_process() {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS stdio requires a DOS process"));
+        }
         read_handle(input_handle(), buffer)
     }
 }
@@ -208,6 +211,9 @@ impl Stdout {
 
 impl io::Write for Stdout {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if !crate::sys::thread::is_dos_process() {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS stdio requires a DOS process"));
+        }
         write_handle(output_handle(), buffer)
     }
 
@@ -224,6 +230,9 @@ impl Stderr {
 
 impl io::Write for Stderr {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if !crate::sys::thread::is_dos_process() {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS stdio requires a DOS process"));
+        }
         write_handle(error_handle(), buffer)
     }
 

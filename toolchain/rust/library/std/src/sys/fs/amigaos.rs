@@ -65,6 +65,9 @@ fn resolved_parent_path(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn call_path(path: &Path, follow_final_link: bool, mut call: impl FnMut(u32) -> u32) -> io::Result<u32> {
+    if !crate::sys::thread::is_dos_process() {
+        return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
+    }
     let mut path = Cow::Borrowed(path);
     for _ in 0..15 {
         let name = native_path(&path)?;
@@ -395,6 +398,10 @@ impl File {
         }
         if options.append {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot guarantee atomic append"));
+        }
+
+        if !crate::sys::thread::is_dos_process() {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
         }
 
         if options.create_new {

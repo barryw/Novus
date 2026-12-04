@@ -2380,6 +2380,13 @@ extern "C" fn bare_sleep_task() {
         && env::vars_os().any(|(name, value)| name == "NOVUS_BARE_ENV" && value == "seen")
         && env::current_dir().is_err_and(|error| error.kind() == ErrorKind::Unsupported)
         && env::temp_dir() == Path::new("RAM:")
+        && fs::metadata("RAM:").is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && fs::File::open("RAM:missing").is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && fs::read_dir("RAM:").is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && std::io::stdin().read(&mut [0u8; 1]).is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && std::io::stdout().lock().write_all(b"bare task\n").is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && std::io::stderr().write_all(b"bare task\n").is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && !std::io::stdout().is_terminal()
         && process::Command::new("missing").spawn().is_err_and(|error| error.kind() == ErrorKind::Unsupported)
         && SystemTime::now().duration_since(UNIX_EPOCH).is_ok();
     let start = Instant::now();

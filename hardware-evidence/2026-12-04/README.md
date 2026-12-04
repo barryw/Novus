@@ -208,3 +208,15 @@ The staged Hunk SHA matched the local build, and ISO upload/readback matched
 SHA-256 `458c31abe117386c84e712bba9b73b4b451ff1427e8764c4edda4cc4e6784d1e`.
 Miggy1200 returned to Shell without Guru; ISO was ejected and deleted, and
 board settings matched the pretest snapshot.
+
+After guarding new path-based `std::fs` operations and standard I/O on bare
+Exec tasks, a fresh 1,003,348-byte M68020 `stdcheck` Hunk (SHA-256
+`c7a655784fe13dee785999253f3ba728c73a7ceadd93dd19162fedccab9985c6`)
+passed its full eight-group suite on FS-UAE 68020 and
+[`Miggy1200`](bare-task-fs-stdio-stdcheck.png). Its bare-task check verifies
+`Unsupported` for metadata, file open, directory read, stdin, stdout, and
+stderr, plus false terminal detection. The staged Hunk SHA matched the local
+build; ISO upload/readback matched SHA-256
+`f94a55fbfe1a103b6fdd641b1480f432073bfa895b0e131dd317d48d9071d713`.
+The board returned to Shell without Guru. ISO was ejected and deleted; board
+settings matched the pretest snapshot.

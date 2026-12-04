@@ -37,6 +37,9 @@ impl TerminalHandle for StderrLock<'_> {
 }
 
 pub fn is_terminal(handle: &impl TerminalHandle) -> bool {
+    if !crate::sys::thread::is_dos_process() {
+        return false;
+    }
     let handle = handle.terminal_handle();
     handle != 0 && unsafe { sys::is_interactive(handle) != 0 }
 }
