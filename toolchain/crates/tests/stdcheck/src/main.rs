@@ -2186,6 +2186,7 @@ fn time() -> Check {
     }
     thread::sleep(Duration::from_millis(100));
     ensure!(start.elapsed() >= Duration::from_millis(100));
+    bare_task_sleep()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?;
     ensure!(now.as_secs() >= AMIGA_EPOCH_SECONDS);
     if let Some(library) = Library::open(c"locale.library", 38) {
@@ -2209,6 +2210,60 @@ fn time() -> Check {
             println!("time: Unix {utc}");
         }
     }
+    Ok(())
+}
+
+static BARE_SLEEP_RESULT: AtomicI32 = AtomicI32::new(0);
+static BARE_WAIT_MUTEX: Mutex<()> = Mutex::new(());
+static BARE_WAIT_CONDVAR: Condvar = Condvar::new();
+static mut BARE_TASK: std::mem::MaybeUninit<t::Task> = std::mem::MaybeUninit::zeroed();
+static mut BARE_STACK: [u32; 4096] = [0; 4096];
+
+extern "C" fn bare_sleep_task() {
+    let start = Instant::now();
+    thread::sleep(Duration::from_millis(60));
+    let slept = start.elapsed() >= Duration::from_millis(40);
+    let guard = BARE_WAIT_MUTEX.lock().unwrap();
+    let start = Instant::now();
+    let (_guard, timeout) =
+        BARE_WAIT_CONDVAR.wait_timeout(guard, Duration::from_millis(60)).unwrap();
+    BARE_SLEEP_RESULT.store(
+        i32::from(slept && timeout.timed_out() && start.elapsed() >= Duration::from_millis(40)),
+        Ordering::Release,
+    );
+}
+
+fn bare_task_sleep() -> Check {
+    const NAME: &std::ffi::CStr = c"NovusBareSleep";
+    BARE_SLEEP_RESULT.store(0, Ordering::Relaxed);
+    let base = amiga::sys::exec_base();
+    // SAFETY: static task and stack outlive the Exec task; empty MemEntry owns nothing.
+    let task = unsafe {
+        let task = (&raw mut BARE_TASK).cast::<t::Task>();
+        std::ptr::write_bytes(task, 0, 1);
+        (*task).tc_Node.ln_Type = t::NT_TASK as u8;
+        (*task).tc_Node.ln_Name = NAME.as_ptr().cast_mut();
+        let stack = (&raw mut BARE_STACK).cast::<u32>();
+        let top = stack.add(4096).cast();
+        (*task).tc_SPLower = stack.cast();
+        (*task).tc_SPUpper = top;
+        (*task).tc_SPReg = top;
+        let memory = &raw mut (*task).tc_MemEntry;
+        (*memory).lh_Head = (&raw mut (*memory).lh_Tail).cast();
+        (*memory).lh_TailPred = (&raw mut (*memory).lh_Head).cast();
+        exec::AddTask(
+            base,
+            task,
+            bare_sleep_task as *const () as *mut _,
+            std::ptr::null_mut(),
+        )
+    };
+    ensure!(!task.is_null());
+    // The task's finalizer runs after its result store; do not unload this Hunk before it exits.
+    while unsafe { exec::FindTask(base, NAME.as_ptr().cast()) }.cast() == task {
+        thread::sleep(Duration::from_millis(20));
+    }
+    ensure!(BARE_SLEEP_RESULT.load(Ordering::Acquire) == 1);
     Ok(())
 }
 
@@ -2668,6 +2723,15 @@ fn main() {
         let line = match instant_clock_correction() {
             Ok(()) => "PASS instant clock\n".to_owned(),
             Err(error) => format!("FAIL instant clock: {error}\n"),
+        };
+        print!("{line}");
+        fs::write(RESULT_FILE, line).expect("cannot write result file");
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-bare-sleep-check") {
+        let line = match bare_task_sleep() {
+            Ok(()) => "PASS bare task sleep and timeout\n".to_owned(),
+            Err(error) => format!("FAIL bare task sleep and timeout: {error}\n"),
         };
         print!("{line}");
         fs::write(RESULT_FILE, line).expect("cannot write result file");

@@ -20,7 +20,7 @@ if cpu not in ("68020", "68030", "68040", "68060"):
     raise ValueError(f"unsupported FS-UAE CPU: {cpu}")
 if package not in ("cli-stub", "stdcheck", "threadcheck"):
     raise ValueError("Shell smoke supports cli-stub, stdcheck, or threadcheck")
-if mode not in ("default", "backtrace", "simd", "core", "memory", "command", "command-missing", "output", "pipe-probe", "instant-clock", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
+if mode not in ("default", "backtrace", "simd", "core", "memory", "command", "command-missing", "output", "pipe-probe", "instant-clock", "bare-sleep", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
     raise ValueError("command, spawn, and network modes require stdcheck")
 program = Path(os.environ.get("NOVUS_PROGRAM", str(
     root / "crates/target/m68020-unknown-amigaos/release" / package)))
@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory() as directory:
                  ' --novus-output-check' if mode == 'output' else
                  ' --novus-pipe-probe' if mode == 'pipe-probe' else
                  ' --novus-instant-clock-check' if mode == 'instant-clock' else
+                 ' --novus-bare-sleep-check' if mode == 'bare-sleep' else
                  ' --novus-check time-worker-first' if mode == 'time-worker-first' else
                  ' --novus-spawn-check' if mode == 'spawn' else
                  ' --novus-spawn-detach-check' if mode == 'spawn-detach' else
@@ -120,6 +121,7 @@ with tempfile.TemporaryDirectory() as directory:
                         'PASS command output' if mode == 'output' else
                         'PASS pipe handler and std pipe' if mode == 'pipe-probe' else
                         'PASS instant clock' if mode == 'instant-clock' else
+                        'PASS bare task sleep and timeout' if mode == 'bare-sleep' else
                         'PASS time worker first' if mode == 'time-worker-first' else
                         'PASS spawn' if mode == 'spawn' else
                         'PASS spawn detached' if mode == 'spawn-detach' else

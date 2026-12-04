@@ -47,3 +47,5 @@ cfg_select! {
 }
 
 pub use imp::{Instant, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "amigaos")]
+pub(crate) use imp::{SleepTimer, sleep_without_dos};

@@ -187,10 +187,14 @@ impl WaitSignal {
 
     /// Bare exec tasks cannot call dos.library's `Delay`.
     pub(crate) fn can_delay(&self) -> bool {
-        // SAFETY: FindTask(NULL) returns the current live task; ln_Type is byte 8.
-        let task = unsafe { sys::find_task(0) };
-        unsafe { with_exposed_provenance::<u8>(task as usize + LN_TYPE).read() == NT_PROCESS }
+        is_dos_process()
     }
+}
+
+fn is_dos_process() -> bool {
+    // SAFETY: FindTask(NULL) returns the current live task; ln_Type is byte 8.
+    let task = unsafe { sys::find_task(0) };
+    unsafe { with_exposed_provenance::<u8>(task as usize + LN_TYPE).read() == NT_PROCESS }
 }
 
 impl Drop for WaitSignal {
@@ -628,6 +632,10 @@ pub fn yield_now() {
 pub fn set_name(_name: &CStr) {}
 
 pub fn sleep(duration: Duration) {
+    if !is_dos_process() {
+        crate::sys::time::sleep_without_dos(duration);
+        return;
+    }
     // Round up because `sleep` must not return early.
     let mut ticks = duration.as_nanos().div_ceil(NANOS_PER_TICK);
     while ticks > 0 {

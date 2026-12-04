@@ -107,8 +107,13 @@ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>)
                 sys::wait(signal.mask());
             }
         };
-        // ponytail: 20 ms polling, use timer.device if timed waits need lower latency.
-        let mut ticks = if signal.can_delay() { duration.as_nanos().div_ceil(NANOS_PER_TICK) } else { 0 };
+        // Poll every 20 ms so signal wakes are observed during a timed wait.
+        let mut ticks = duration.as_nanos().div_ceil(NANOS_PER_TICK);
+        let timer = if ticks > 0 && !signal.can_delay() {
+            Some(crate::sys::time::SleepTimer::new())
+        } else {
+            None
+        };
         loop {
             if let Some(result) = wait_result(waiter) {
                 return result;
@@ -122,7 +127,11 @@ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>)
                 sys::permit();
                 return woken;
             }
-            sys::delay(1);
+            if let Some(timer) = &timer {
+                timer.sleep(Duration::from_millis(20));
+            } else {
+                sys::delay(1);
+            }
             ticks -= 1;
         }
     }

@@ -118,6 +118,46 @@ fn open_eclock() -> Option<EClock> {
     Some(EClock { port, request, base })
 }
 
+/// Reuses one timer request across timed waits on a bare Exec task.
+pub(crate) struct SleepTimer(EClock);
+
+impl SleepTimer {
+    pub(crate) fn new() -> SleepTimer {
+        SleepTimer(
+            open_eclock().unwrap_or_else(|| rtabort!("timer.device unavailable for sleep")),
+        )
+    }
+
+    pub(crate) fn sleep(&self, duration: Duration) {
+        let mut microseconds = duration.as_nanos().div_ceil(1_000);
+        const MAX_MICROSECONDS: u128 = u32::MAX as u128 * 1_000_000;
+        while microseconds > 0 {
+            let chunk = microseconds.min(MAX_MICROSECONDS);
+            // TimeRequest: IORequest command at 28, TimeVal seconds/microseconds at 32/36.
+            unsafe {
+                crate::ptr::with_exposed_provenance_mut::<u16>(self.0.request as usize + 28)
+                    .write(9);
+                crate::ptr::with_exposed_provenance_mut::<u32>(self.0.request as usize + 32)
+                    .write((chunk / 1_000_000) as u32);
+                crate::ptr::with_exposed_provenance_mut::<u32>(self.0.request as usize + 36)
+                    .write((chunk % 1_000_000) as u32);
+                let error = sys::do_io(self.0.request) as u8 as i8;
+                if error != 0 {
+                    rtabort!("timer.device sleep failed: {error}");
+                }
+            }
+            microseconds -= chunk;
+        }
+    }
+}
+
+/// Bare Exec tasks must use timer.device; DOS Delay is process-only.
+pub(crate) fn sleep_without_dos(duration: Duration) {
+    if !duration.is_zero() {
+        SleepTimer::new().sleep(duration);
+    }
+}
+
 fn current_eclock() -> Option<Duration> {
     // Foreign Exec tasks have no std TLS destructor; close their handle after each read.
     if !crate::sys::thread_local::key::has_task() {

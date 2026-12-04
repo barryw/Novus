@@ -610,3 +610,33 @@ The exact Hunk passed the same selected suite on FS-UAE 68020 in 317.98
 seconds. CD0 was ejected and the test ISO deleted; RPC 31 matched pretest
 settings, revision, ROM paths, empty CD0/DF0, and existing DF1. Media listing
 found no test ISO.
+
+## Bare Exec-task sleep and timed synchronization
+
+`std::thread::sleep` previously called DOS `Delay` from a bare Exec task. A
+real `AddTask` probe failed to finish within the FS-UAE runner's 90-second
+limit. After sleep used `timer.device`, the probe completed; extending it to
+check a 60 ms `Condvar::wait_timeout` exposed an immediate timeout on FS-UAE.
+The futex wait now polls with one scoped timer request, checking for wakeups
+every 20 ms. Both 60 ms waits must last at least 40 ms in the probe.
+
+Fresh M68020 `stdcheck` Hunk: 988,900 bytes, SHA-256
+`0c120a7f5bbf7b6da4e0650acb7875e3a87d1b6c81ed6aa68ac218f5069444ee`.
+Its Rock Ridge/Joliet ISO passed upload/readback SHA-256 verification
+(`970cfdbbcd3623e37e1ed5b31d4778f50332248b547484c593922622348853c2`).
+[`CD0:stdcheck --novus-bare-sleep-check`](hardware-bare-task-timeout.png)
+reported `PASS bare task sleep and timeout` on Miggy1200; screenshot SHA-256
+`65d954fe2daaf242dfadd83bde882f580f1946cfd87ee6f81fc81fd10e4b87bd`.
+[`CD0:stdcheck --novus-check time`](hardware-bare-task-timeout-time.png)
+reported `PASS time`; screenshot SHA-256
+`45a09e5941e54d2a82f28077f01b10b29bfdd1f7ef96b47f42be7daa2fc3d39a`.
+Both returned to Shell without Guru. The same Hunk passed focused bare-task
+checks on FS-UAE 68020/30/40/60 and the full eight-group runtime suite on
+FS-UAE 68020. CPU profile runs use one M68020-selected Hunk and establish
+runtime compatibility only.
+
+CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO. Native
+evidence for this Hunk covers the focused bare-task and time checks; its full
+eight-group run was checked in FS-UAE 68020.

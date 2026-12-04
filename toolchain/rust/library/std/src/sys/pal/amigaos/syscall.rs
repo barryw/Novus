@@ -63,6 +63,7 @@ library_functions! { exec_base:
     close_library = "-414" (library: "a1");
     open_device = "-444" (name: "a0", unit: "d0", request: "a1", flags: "d1");
     close_device = "-450" (request: "a1");
+    do_io = "-456" (request: "a1");
     create_io_request = "-654" (port: "a0", size: "d0");
     delete_io_request = "-660" (request: "a0");
     create_msg_port = "-666" ();
