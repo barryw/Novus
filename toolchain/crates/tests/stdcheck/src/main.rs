@@ -19,7 +19,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::Path;
 use std::process;
 use std::random::{Rng, SystemRng};
-use std::simd::{Select, Simd, cmp::SimdPartialOrd};
+use std::simd::{Mask, Select, Simd, cmp::SimdPartialOrd};
 use std::sync::{mpsc, Arc, Barrier, Mutex};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
@@ -872,6 +872,19 @@ fn portable_simd_check() -> Check {
         == [base as u8, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     let doubles = Simd::<f64, 2>::from_array([base as f64, 3.0]);
     ensure!((doubles * Simd::splat(0.5)).to_array() == [base as f64 * 0.5, 1.5]);
+    let indices = Simd::from_array([3usize, 99, 1, 0]);
+    let source = [base, base + 10, base + 20, base + 30];
+    ensure!(Simd::<u32, 4>::gather_or_default(&source, indices).to_array()
+        == [base + 30, 0, base + 10, base]);
+    let mask = Mask::<isize, 4>::from_array([true, false, true, true]);
+    ensure!(Simd::<u32, 4>::gather_select(&source, mask, indices, Simd::splat(42)).to_array()
+        == [base + 30, 42, base + 10, base]);
+    let mut target = [0u32; 4];
+    Simd::from_array([base + 1, base + 2, base + 3, base + 4]).scatter(&mut target, indices);
+    ensure!(target == [base + 4, base + 3, 0, base + 1]);
+    Simd::from_array([base + 5, base + 6, base + 7, base + 8])
+        .scatter_select(&mut target, mask, indices);
+    ensure!(target == [base + 8, base + 7, 0, base + 5]);
     Ok(())
 }
 

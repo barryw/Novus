@@ -294,6 +294,17 @@ M68060 soft-float Hunk: 979,492 bytes, SHA-256
 These tests cover scalar fallback behavior for the named SIMD operations;
 they do not establish vector hardware instructions or speedups.
 
+The next `stdcheck` probes safe four-lane gather and scatter, including an
+out-of-bounds index and a disabled lane. Fresh M68020 (968,940 bytes, SHA-256
+`75fc9ab55ba3d5fad3218b05cb9bab2af1cdeb1300a3ba8cf22976cb2ba9e37e`)
+and M68060 soft-float (980,340 bytes, SHA-256
+`b82bd89163dc5b21f1441d891c31ed6f0d4661951a849651a309ff9ec1e3c73f`)
+Hunks passed focused SIMD and full eight-group suites on matching FS-UAE
+profiles. The M68020 Hunk also passed both runs on Miggy1200 and returned to
+Shell without Guru; see [hardware evidence](../hardware-evidence/2026-12-03/README.md).
+This tests named memory-index safety behavior, not all portable SIMD methods
+or CPU-specific vector instructions.
+
 The safe `amiga` SDK now exposes runtime Exec CPU/FPU classes, `AvailMem`
 snapshots for chip and fast RAM, and graphics.library native-chipset and
 registered non-native display-mode queries. These are separate from Rust's

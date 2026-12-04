@@ -550,3 +550,21 @@ Both returned to Shell without Guru. CD0 was ejected and test ISO deleted;
 media listing no longer contains it. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`.
+
+## SIMD gather and scatter on Miggy1200
+
+Fresh M68020 `stdcheck` Hunk: 968,940 bytes, SHA-256
+`75fc9ab55ba3d5fad3218b05cb9bab2af1cdeb1300a3ba8cf22976cb2ba9e37e`.
+Its focused SIMD check exercises safe gather/scatter with valid, out-of-bounds,
+and masked indices. `CD0:stdcheck --novus-check simd` reported `PASS simd`.
+[`CD0:stdcheck one "two words"`](hardware-simd-gather-full.png) reported
+`PASS 8 runtime checks`, returned to Shell without Guru, and yielded screenshot
+SHA-256 `7043b2b99bddcc111a2eb9ddc1265f14b3fad201bbe0fc9d010de437a5ae71ba`.
+The ISO upload/readback matched SHA-256
+`f4f177f7ac833dc36802c635958980575da8ba69877fa806001a6e78736f593f`.
+Matching M68020 and M68060 soft-float Hunks passed focused and full suites on
+FS-UAE 68020 and 68060 respectively; the M68060 Hunk was 980,340 bytes,
+SHA-256 `b82bd89163dc5b21f1441d891c31ed6f0d4661951a849651a309ff9ec1e3c73f`.
+CD0 was ejected and the test ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.
