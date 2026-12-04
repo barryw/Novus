@@ -60,7 +60,6 @@ pub mod full_availability {
         fn fmodf(x: f32, y: f32) -> f32;
         fn rintf(x: f32) -> f32;
         fn roundf(x: f32) -> f32;
-        fn sqrtf(x: f32) -> f32;
         fn truncf(x: f32) -> f32;
 
         /* f64 */
@@ -76,8 +75,23 @@ pub mod full_availability {
         fn fmod(x: f64, y: f64) -> f64;
         fn rint(x: f64) -> f64;
         fn round(x: f64) -> f64;
-        fn sqrt(x: f64) -> f64;
         fn trunc(x: f64) -> f64;
+    }
+
+    #[cfg(all(not(windows), not(target_vendor = "apple"), not(target_os = "amigaos")))]
+    libm_intrinsics! {
+        fn sqrtf(x: f32) -> f32;
+        fn sqrt(x: f64) -> f64;
+    }
+
+    #[cfg(target_os = "amigaos")]
+    intrinsics! {
+        pub extern "C" fn __novus_sqrtf_soft(x: f32) -> f32 {
+            crate::math::libm_math::sqrtf(x)
+        }
+        pub extern "C" fn __novus_sqrt_soft(x: f64) -> f64 {
+            crate::math::libm_math::sqrt(x)
+        }
     }
 
     // Windows and MacOS do not yet expose roundeven and IEEE 754-2019 `maximum` / `minimum`,

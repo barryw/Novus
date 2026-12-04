@@ -1192,6 +1192,7 @@ multiclass MxFUnaryOp<string mnemonic, bits<7> single, bits<7> double,
 
 defm FABS : MxFUnaryOp<"abs", 0b1011000, 0b1011100, 0b0011000>;
 defm FNEG : MxFUnaryOp<"neg", 0b1011010, 0b1011110, 0b0011010>;
+defm FSQRT : MxFUnaryOp<"sqrt", 0b1000001, 0b1000101, 0b0000100>;
 
 //===----------------------------------------------------------------------===//
 // Binary floating point instruction

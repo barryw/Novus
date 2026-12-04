@@ -45,11 +45,12 @@ the rebuilt standard library, but this fixture shows no 68040-specific code.
 Current LLVM emits `__addsf3` for scalar `f32` addition and `__muldf3` for
 scalar `f64` multiplication under M68040, M68060, and M68080, as under
 M68020. The linker supplies software-ABI assembly bridges that use an
-installed FPU for `f32`/`f64` add/sub/mul/div. Direct FPU register allocation
-and CPU-specific floating-point codegen remain unimplemented; selecting a
-CPU alone does not assert an installed FPU. A fresh M68020 Hunk passed the
-full `stdcheck` suite on FS-UAE 68020/30/40/60 and Miggy1200, including
-the FS-UAE 68040 FPU path and Miggy1200 software fallback. Physical FPU
+installed FPU for `f32`/`f64` add/sub/mul/div and positive-normal `sqrt`.
+Direct FPU register allocation and CPU-specific floating-point codegen remain
+unimplemented; selecting a CPU alone does not assert an installed FPU. A fresh
+M68020 Hunk passed the full `stdcheck` suite on FS-UAE 68020/30/40/60 and
+Miggy1200, including the FS-UAE 68040 FPU path and Miggy1200 software
+fallback. Physical FPU
 variants and performance remain unqualified; see
 [hardware evidence](../hardware-evidence/2026-12-04/README.md).
 LLVM M68k now selects two-byte `ADDQ`/`SUBQ` for 1–8 data-register operations

@@ -148,3 +148,40 @@ with 2,599 outside that group filtered. It also passed 378/378 on
 reported zero failures. ISO upload/readback matched SHA-256
 `754505a0681a04f40f63f094ae9dd52b6e6c27860ed0544477beb30ed7716076`.
 The ISO was ejected and deleted; board settings matched the pretest snapshot.
+
+## Square root FPU dispatch
+
+`sqrtf` and `sqrt` now use `FSQRT.X` for positive normal inputs when Exec
+reports an FPU. They set FPCR to nearest single or double precision, restore
+FPCR/FPSR, and use the original libm implementation for negative, zero,
+subnormal, infinity, and NaN inputs. [Motorola's instruction
+reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=142)
+specifies `FSQRT` and its rounding modes.
+
+Fresh M68020 `stdcheck` Hunk: 996,852 bytes, SHA-256
+`0e52cb9bc294d46e52b480dfdfa381ba8599a36f2d1b6a694098003d19946dc0`.
+It compares 6,340 `f32` and 3,241 `f64` square-root calls bitwise against
+the software implementation, alongside the existing arithmetic comparisons.
+The full eight-group suite passed with this same Hunk on FS-UAE
+68020/30/40/60. FS-UAE 68040 exercised the FPU path; other listed profiles
+used the software path.
+[`CD0:stdcheck one "two words"`](fpu-sqrt-stdcheck.png) passed all eight groups
+on Miggy1200 and returned to Shell without Guru. The staged Hunk hash matched
+the local build. ISO upload/readback matched SHA-256
+`58f78ff4e1f5720084b1c0186443d4643a703438df82516ba36ba299e4300fbf`.
+The ISO was ejected and deleted, and board settings matched the pretest
+snapshot. LLVM MC encoding tests passed `llvm-mc`/`FileCheck` for M68040 and
+M68020+68881; full LLVM lit was unavailable in the current tests-off build.
+Physical 68881/68882, 68060 FPU, Apollo, and speed remain unverified.
+Fresh 43,568-byte `cli-stub` linked without either square-root helper and
+passed FS-UAE 68020, so unused helpers do not enter no-float binaries.
+
+After restoring the original Apple compiler-builtins symbol gate, the Rust
+distribution produced a second 996,852-byte Hunk, SHA-256
+`cea8f0cc5d419a131928c5475b943ca215de61676a0eb9a9c89845e431363dd1`.
+This final-source Hunk passed the full eight-group suite on FS-UAE
+68020/30/40/60 and [`Miggy1200`](fpu-sqrt-final-stdcheck.png), with no Guru.
+The remote staged Hunk matched the local SHA-256, and ISO upload/readback
+matched SHA-256
+`9d49fdd24c77ab0c3a3fc561a2dfbb0f0fa70a566d8f0587741e8924ab36a11d`.
+CD0 was ejected, temporary ISO deleted, and board settings restored.

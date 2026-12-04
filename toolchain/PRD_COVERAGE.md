@@ -151,9 +151,9 @@ remainder, sharing one instruction when both are used. Codegen checks cover
 unsigned cases pass FS-UAE 68020, 68030, 68040, and 68060.
 CPU selection currently changes integer instruction support. LLVM codegen
 still calls floating-point helpers on M68040/M68060/M68080, but the Amiga
-linker now dispatches `f32`/`f64` add/sub/mul/div helpers to an installed FPU
-with software fallback for special values. Direct FPU register codegen and
-CPU-specific floating-point lowering remain open.
+linker now dispatches `f32`/`f64` add/sub/mul/div and positive-normal `sqrt`
+to an installed FPU, with software fallback for special values. Direct FPU
+register codegen and CPU-specific floating-point lowering remain open.
 The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
 2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
 True 68020 stress runs remain incomplete. The default emulator profile runs

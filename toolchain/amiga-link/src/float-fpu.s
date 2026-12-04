@@ -107,3 +107,69 @@
     f64_binary __adddf3, fadd.x, __novus_adddf3_soft
     f64_binary __muldf3, fmul.x, __novus_muldf3_soft
     f64_binary __divdf3, fdiv.x, __novus_divdf3_soft
+
+; Keep libm's behavior for negative, zero, subnormal, infinity, and NaN inputs.
+    .section .text.sqrtf,"ax",@progbits
+    .globl sqrtf
+    .type sqrtf,@function
+sqrtf:
+    move.l 4,%a0
+    move.w 296(%a0),%d0
+    and.w #0x70,%d0
+    beq .Lsqrtf_soft
+    move.l 4(%sp),%d0
+    bmi .Lsqrtf_soft
+    and.l #0x7f800000,%d0
+    beq .Lsqrtf_soft
+    cmpi.l #0x7f800000,%d0
+    beq .Lsqrtf_soft
+
+    movem.l %d2-%d3,-(%sp)
+    fmove.l %fpcr,%d2
+    fmove.l %fpsr,%d3
+    moveq #0x40,%d0
+    fmove.l %d0,%fpcr
+    fmove.s 12(%sp),%fp0
+    fsqrt.x %fp0,%fp0
+    fmove.s %fp0,-(%sp)
+    move.l (%sp)+,%d0
+    fmove.l %d3,%fpsr
+    fmove.l %d2,%fpcr
+    movem.l (%sp)+,%d2-%d3
+    rts
+.Lsqrtf_soft:
+    bra __novus_sqrtf_soft
+    .size sqrtf, .-sqrtf
+
+    .section .text.sqrt,"ax",@progbits
+    .globl sqrt
+    .type sqrt,@function
+sqrt:
+    move.l 4,%a0
+    move.w 296(%a0),%d0
+    and.w #0x70,%d0
+    beq .Lsqrt_soft
+    move.l 4(%sp),%d0
+    bmi .Lsqrt_soft
+    and.l #0x7ff00000,%d0
+    beq .Lsqrt_soft
+    cmpi.l #0x7ff00000,%d0
+    beq .Lsqrt_soft
+
+    movem.l %d2-%d3,-(%sp)
+    fmove.l %fpcr,%d2
+    fmove.l %fpsr,%d3
+    move.l #0x80,%d0
+    fmove.l %d0,%fpcr
+    fmove.d 12(%sp),%fp0
+    fsqrt.x %fp0,%fp0
+    fmove.d %fp0,-(%sp)
+    move.l (%sp)+,%d0
+    move.l (%sp)+,%d1
+    fmove.l %d3,%fpsr
+    fmove.l %d2,%fpcr
+    movem.l (%sp)+,%d2-%d3
+    rts
+.Lsqrt_soft:
+    bra __novus_sqrt_soft
+    .size sqrt, .-sqrt

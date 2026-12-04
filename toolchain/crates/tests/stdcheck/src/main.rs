@@ -49,9 +49,15 @@ fn fpu_arithmetic_differential() -> Check {
         fn __novus_addsf3_soft(a: f32, b: f32) -> f32;
         fn __novus_mulsf3_soft(a: f32, b: f32) -> f32;
         fn __novus_divsf3_soft(a: f32, b: f32) -> f32;
+        fn __novus_sqrtf_soft(x: f32) -> f32;
     }
     fn check(a: u32, b: u32) -> Check {
         let (a, b) = (f32::from_bits(a), f32::from_bits(b));
+        let actual = std::hint::black_box(a).sqrt().to_bits();
+        let expected = unsafe { __novus_sqrtf_soft(a) }.to_bits();
+        if actual != expected {
+            return Err(format!("f32 sqrt {:08x}: {:08x} != {:08x}", a.to_bits(), actual, expected));
+        }
         let actual = (std::hint::black_box(a) + std::hint::black_box(b)).to_bits();
         // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
         let expected = unsafe { __novus_addsf3_soft(a, b) }.to_bits();
@@ -111,9 +117,15 @@ fn fpu_f64_arithmetic_differential() -> Check {
         fn __novus_adddf3_soft(a: f64, b: f64) -> f64;
         fn __novus_muldf3_soft(a: f64, b: f64) -> f64;
         fn __novus_divdf3_soft(a: f64, b: f64) -> f64;
+        fn __novus_sqrt_soft(x: f64) -> f64;
     }
     fn check(a: u64, b: u64) -> Check {
         let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+        let actual = std::hint::black_box(a).sqrt().to_bits();
+        let expected = unsafe { __novus_sqrt_soft(a) }.to_bits();
+        if actual != expected {
+            return Err(format!("f64 sqrt {:016x}: {:016x} != {:016x}", a.to_bits(), actual, expected));
+        }
         let operations = [
             ("add", (std::hint::black_box(a) + std::hint::black_box(b)).to_bits(), unsafe { __novus_adddf3_soft(a, b) }.to_bits()),
             ("sub", (std::hint::black_box(a) - std::hint::black_box(b)).to_bits(), unsafe { __novus_adddf3_soft(a, f64::from_bits(b.to_bits() ^ 0x8000_0000_0000_0000)) }.to_bits()),
