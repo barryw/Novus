@@ -20,6 +20,14 @@ Runtime probes pass FS-UAE 68020/30/40/60 and Miggy1200; see
 | 68060 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected full `stdcheck` passes FS-UAE 68060 | 64-bit product uses a libcall: hardware instruction traps on 68060; native hardware and FPU codegen remain unqualified |
 | Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected Hunk lacks a native run | Hardware 64-bit product selected; AMMX, scheduling, and native run remain unqualified |
 
+The M68060 `u64` product still calls `__muldi3`, avoiding its trapping
+32×32→64 instruction. CPU-selected `compiler-builtins` now provides a 94-byte
+assembly helper using legal 16×16 and low-32 products; the previous Rust helper
+was 144 bytes. The [400-product differential smoke](smoke/test-muldi3-68060.py)
+passes under `vamos` 68040, which executes this instruction subset. The linked
+M68060 `stdcheck` Hunk passes focused core and full suites on FS-UAE 68060.
+Native 68060 timing and hardware execution remain unqualified.
+
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.

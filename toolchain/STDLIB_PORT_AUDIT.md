@@ -251,6 +251,12 @@ Miggy1200 from the same fresh Cargo target build.
 | `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. New two-lane `u64` multiply and `f64` multiply, eight-lane `i16` add, and partial 16-lane `u8` load pass fresh CPU-selected FS-UAE 68020/60 Hunks and M68020 Miggy1200 Hunk. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
 
+M68060-selected `compiler-builtins` now supplies a 94-byte `__muldi3` using
+legal 16-bit and low-32 multiply forms. Its 400-product differential smoke
+passes under `vamos` 68040; focused core and full `stdcheck` suites pass
+FS-UAE 68060. This qualifies the tested `u64` and `i64` product cases on the
+emulated target, not native 68060 performance or every integer edge case.
+
 The follow-up M68020-built memory probe also checks failed reallocation:
 `Vec::try_reserve_exact` leaves pointer, length, and contents intact, then a
 small growth succeeds. Focused checks passed FS-UAE 68020/30/40/60 and
