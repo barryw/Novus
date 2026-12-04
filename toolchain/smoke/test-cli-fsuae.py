@@ -109,6 +109,7 @@ with tempfile.TemporaryDirectory() as directory:
         process = subprocess.Popen([fsuae, config], stdout=stream, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 90
+            last_output_size = 0
             result_name = {'stdcheck': 'std-result.txt',
                            'threadcheck': 'thread-result.txt'}.get(package, 'cli-result.txt')
             result = drive / result_name
@@ -133,6 +134,12 @@ with tempfile.TemporaryDirectory() as directory:
                         if mode.startswith('network') else 'PASS 8 runtime checks',
                         'threadcheck': 'PASS 13 thread checks'}.get(package, 'Hello from AmigaOS CLI')
             while time.monotonic() < deadline:
+                shell_output = drive / 'cli-result.txt'
+                if shell_output.exists():
+                    output_size = shell_output.stat().st_size
+                    if output_size > last_output_size:
+                        last_output_size = output_size
+                        deadline = time.monotonic() + 90
                 if result.exists():
                     output = result.read_text(errors="replace")
                     if expected in output:

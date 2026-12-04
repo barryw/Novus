@@ -616,8 +616,14 @@ intrinsics! {
         div(a, b)
     }
 
+    #[cfg(not(all(target_arch = "m68k", target_os = "amigaos")))]
     #[arm_aeabi_alias = __aeabi_ddiv]
     pub extern "C" fn __divdf3(a: f64, b: f64) -> f64 {
+        div(a, b)
+    }
+
+    #[cfg(all(target_arch = "m68k", target_os = "amigaos"))]
+    pub extern "C" fn __novus_divdf3_soft(a: f64, b: f64) -> f64 {
         div(a, b)
     }
 

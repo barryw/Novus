@@ -108,3 +108,43 @@ symbols. Local and staged Hunk hashes matched; ISO upload/readback matched
 SHA-256 `a11f1473f278d2e40a613c28119812d46502a6a2c86603f10f5243c912052a2d`.
 The ISO was ejected and deleted, and board settings matched the pretest
 snapshot. Physical 68881/68882, 68060 FPU, and Apollo runs remain open.
+
+## Double-precision FPU helpers
+
+The forked LLVM assembler now encodes and disassembles `FMOVE.D` between
+memory and FPU registers on 68881/68882 or 68040 targets. The `f64`
+software-ABI helpers dispatch add, multiply, and divide through FPU assembly
+when Exec reports one; subtraction calls the shared add helper with its
+second sign bit flipped. The helpers use FPCR `0x80` for nearest,
+double-precision rounding and restore FPCR/FPSR. [Motorola's FPCR
+table](https://www.nxp.com/docs/en/reference-manual/MC68040UM.pdf#page=247)
+defines that precision setting.
+
+Fresh M68020 `stdcheck` Hunk: 996,164 bytes, SHA-256
+`39b734531c6cddd683ddfd5c574ca36f76ded38894e65b903851318d32b39a3c`.
+It compares 3,241 operand pairs each for `f64` add/sub/mul/div bitwise
+against the original software helpers, alongside the 6,340-pair `f32`
+checks. The full eight-group suite passed with this same Hunk on FS-UAE
+68020/30/40/60; FS-UAE 68040 reports an integrated FPU.
+[`CD0:stdcheck one "two words"`](fpu-f64-stdcheck.png) passed all eight groups
+on Miggy1200 and returned to Shell without Guru. Its software fallback ran
+because Miggy1200 has no FPU. The staged Hunk hash matched the local build;
+ISO upload/readback matched SHA-256
+`b05953ad4782307789444986ececf50b139e97733b5edc7d3938b15b037687bf`.
+The ISO was ejected and deleted, and board settings matched the pretest
+snapshot. A fresh 43,568-byte `cli-stub` with no floating-point use linked
+without any f32/f64 helper symbols and passed FS-UAE 68020.
+
+Physical 68881/68882, 68060 FPU, Apollo, and throughput remain untested.
+LLVM was built with `LLVM_INCLUDE_TESTS=OFF`, so the new MC test was run with
+`llvm-mc`/`FileCheck` for 68040 and 68020+68881 and with
+`llvm-objdump`/`FileCheck` for decoding; full LLVM lit suite was not run.
+
+Fresh upstream `coretests` Hunk: 3,460,500 bytes, SHA-256
+`d17af7ee9e688b016dc3e0ebc92827c2a7e2be89322b47305e21e92a68fb7dfd`.
+The focused `num::floats` group passed 378/378 on FS-UAE 68020 and 68040,
+with 2,599 outside that group filtered. It also passed 378/378 on
+[`Miggy1200`](fpu-f64-coretests.png), returned to Shell without Guru, and
+reported zero failures. ISO upload/readback matched SHA-256
+`754505a0681a04f40f63f094ae9dd52b6e6c27860ed0544477beb30ed7716076`.
+The ISO was ejected and deleted; board settings matched the pretest snapshot.

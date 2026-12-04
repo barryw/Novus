@@ -149,9 +149,11 @@ LLVM M68k now selects 32-bit `DIVSL.L`/`DIVUL.L` for 68020+ quotient and
 remainder, sharing one instruction when both are used. Codegen checks cover
 68020/30/40/60/80 and a 68000 software fallback. Runtime sourced signed and
 unsigned cases pass FS-UAE 68020, 68030, 68040, and 68060.
-CPU selection currently changes integer instruction support, but an LLVM
-codegen probe shows `f64` add/multiply still use software libcalls even on
-M68040/M68060/M68080. M68k FPU lowering remains open.
+CPU selection currently changes integer instruction support. LLVM codegen
+still calls floating-point helpers on M68040/M68060/M68080, but the Amiga
+linker now dispatches `f32`/`f64` add/sub/mul/div helpers to an installed FPU
+with software fallback for special values. Direct FPU register codegen and
+CPU-specific floating-point lowering remain open.
 The rebuilt 68020 Hunk also passed the same complete suite on FS-UAE 68030:
 2,725 passed, 0 failed, 5 ignored, and 247 filtered in 469.00 seconds.
 True 68020 stress runs remain incomplete. The default emulator profile runs

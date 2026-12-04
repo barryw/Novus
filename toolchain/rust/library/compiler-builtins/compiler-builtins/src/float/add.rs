@@ -206,8 +206,14 @@ intrinsics! {
         add(a, b)
     }
 
+    #[cfg(not(all(target_arch = "m68k", target_os = "amigaos")))]
     #[arm_aeabi_alias = __aeabi_dadd]
     pub extern "C" fn __adddf3(a: f64, b: f64) -> f64 {
+        add(a, b)
+    }
+
+    #[cfg(all(target_arch = "m68k", target_os = "amigaos"))]
+    pub extern "C" fn __novus_adddf3_soft(a: f64, b: f64) -> f64 {
         add(a, b)
     }
 

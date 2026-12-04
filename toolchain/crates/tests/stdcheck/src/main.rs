@@ -106,6 +106,63 @@ fn fpu_arithmetic_differential() -> Check {
     Ok(())
 }
 
+fn fpu_f64_arithmetic_differential() -> Check {
+    unsafe extern "C" {
+        fn __novus_adddf3_soft(a: f64, b: f64) -> f64;
+        fn __novus_muldf3_soft(a: f64, b: f64) -> f64;
+        fn __novus_divdf3_soft(a: f64, b: f64) -> f64;
+    }
+    fn check(a: u64, b: u64) -> Check {
+        let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+        let operations = [
+            ("add", (std::hint::black_box(a) + std::hint::black_box(b)).to_bits(), unsafe { __novus_adddf3_soft(a, b) }.to_bits()),
+            ("sub", (std::hint::black_box(a) - std::hint::black_box(b)).to_bits(), unsafe { __novus_adddf3_soft(a, f64::from_bits(b.to_bits() ^ 0x8000_0000_0000_0000)) }.to_bits()),
+            ("mul", (std::hint::black_box(a) * std::hint::black_box(b)).to_bits(), unsafe { __novus_muldf3_soft(a, b) }.to_bits()),
+            ("div", (std::hint::black_box(a) / std::hint::black_box(b)).to_bits(), unsafe { __novus_divdf3_soft(a, b) }.to_bits()),
+        ];
+        for (name, actual, expected) in operations {
+            if actual != expected {
+                return Err(format!("f64 {name} {:016x} {:016x}: {:016x} != {:016x}", a.to_bits(), b.to_bits(), actual, expected));
+            }
+        }
+        Ok(())
+    }
+    let edges = [
+        0, 0x8000_0000_0000_0000, 1, 0x000f_ffff_ffff_ffff,
+        0x0010_0000_0000_0000, 0x3ca0_0000_0000_0000,
+        0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0001,
+        0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000, 0x7ff8_0000_0000_0001,
+        0x7ff0_0000_0000_0001,
+    ];
+    for &a in &edges {
+        for &b in &edges {
+            check(a, b)?;
+        }
+    }
+    let mut seed = 0x6804_0001u32;
+    for (count, base, span) in [(2048, 900u64, 250u64), (1024, 1, 2046)] {
+        for _ in 0..count {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let high = seed;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let a = ((high as u64 & 0x8000_0000) << 32)
+                | ((base + ((high >> 20) as u64 % span)) << 52)
+                | (((high as u64) & 0x000f_ffff) << 32)
+                | seed as u64;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let high = seed;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let b = ((high as u64 & 0x8000_0000) << 32)
+                | ((base + ((high >> 20) as u64 % span)) << 52)
+                | (((high as u64) & 0x000f_ffff) << 32)
+                | seed as u64;
+            check(a, b)?;
+        }
+    }
+    Ok(())
+}
+
 fn arguments() -> Check {
     let values: Vec<String> = env::args().collect();
     ensure!(values.len() == 3);
@@ -116,6 +173,7 @@ fn arguments() -> Check {
 
 fn collections_and_sync() -> Check {
     fpu_arithmetic_differential()?;
+    fpu_f64_arithmetic_differential()?;
     let left = std::hint::black_box(0xffff_ffffu64);
     let right = std::hint::black_box(0xffff_fffeu64);
     ensure!(left.wrapping_mul(right) == 0xffff_fffd_0000_0002);

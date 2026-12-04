@@ -833,6 +833,32 @@ foreach AM = ["p", "e"] in {
   def FMOVE32 # AM # _fp : MxFMove32_EA_FP<AM>;
   def FMOVE32fp_ # AM : MxFMove32_FP_EA<AM>;
 }
+
+// Double-precision memory transfers use the same effective addresses.
+class MxFMove64_EA_FP<string AM,
+                      MxOpBundle Src = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
+                      MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveSrcOpEnc_"#AM)>
+    : MxFMove<"d", (outs MxFPR80:$dst), (ins Src.Op:$src), [(null_frag)]> {
+  let Inst = (ascend
+    (descend 0b1111, 0b001, 0b000, Enc.EA),
+    (descend 0b0, 0b1, 0b0, 0b101, (operand "$dst", 3), 0b0000000),
+    Enc.Supplement);
+}
+
+class MxFMove64_FP_EA<string AM,
+                      MxOpBundle Dst = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
+                      MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveDstOpEnc_"#AM)>
+    : MxFMove<"d", (outs), (ins MxFPR80:$src, Dst.Op:$dst), [(null_frag)]> {
+  let Inst = (ascend
+    (descend 0b1111, 0b001, 0b000, Enc.EA),
+    (descend 0b0, 0b1, 0b1, 0b101, (operand "$src", 3), 0b0000000),
+    Enc.Supplement);
+}
+
+foreach AM = ["p", "e"] in {
+  def FMOVE64 # AM # _fp : MxFMove64_EA_FP<AM>;
+  def FMOVE64fp_ # AM : MxFMove64_FP_EA<AM>;
+}
 // Direction
 defvar MxFMove_FP_EA = false;
 defvar MxFMove_EA_FP = true;

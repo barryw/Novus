@@ -53,3 +53,57 @@
     f32_binary __addsf3, fadd.x, __novus_addsf3_soft
     f32_binary __mulsf3, fmul.x, __novus_mulsf3_soft
     f32_binary __divsf3, fdiv.x, __novus_divsf3_soft
+
+; Software-ABI f64 arithmetic: operands at 4(sp), 12(sp); result in d0:d1.
+    .macro f64_binary symbol, operation, software
+    .section .text.\symbol,"ax",@progbits
+    .globl \symbol
+    .type \symbol,@function
+\symbol:
+    move.l 4,%a0
+    move.w 296(%a0),%d0
+    and.w #0x70,%d0
+    beq .Lsoft\@
+
+    move.l 4(%sp),%d0
+    and.l #0x7ff00000,%d0
+    beq .Lsoft\@
+    cmpi.l #0x7ff00000,%d0
+    beq .Lsoft\@
+    move.l 12(%sp),%d0
+    and.l #0x7ff00000,%d0
+    beq .Lsoft\@
+    cmpi.l #0x7ff00000,%d0
+    beq .Lsoft\@
+
+    movem.l %d2-%d3,-(%sp)
+    fmove.l %fpcr,%d2
+    fmove.l %fpsr,%d3
+    move.l #0x80,%d0             ; nearest, double-precision rounding
+    fmove.l %d0,%fpcr
+    fmove.d 12(%sp),%fp0
+    fmove.d 20(%sp),%fp1
+    \operation %fp1,%fp0
+    fmove.d %fp0,-(%sp)
+    move.l (%sp)+,%d0
+    move.l (%sp)+,%d1
+    fmove.l %d3,%fpsr
+    fmove.l %d2,%fpcr
+
+    move.l %d0,%d3
+    and.l #0x7ff00000,%d3
+    beq .Lrestore_soft\@
+    cmpi.l #0x7ff00000,%d3
+    beq .Lrestore_soft\@
+    movem.l (%sp)+,%d2-%d3
+    rts
+.Lrestore_soft\@:
+    movem.l (%sp)+,%d2-%d3
+.Lsoft\@:
+    bra \software
+    .size \symbol, .-\symbol
+    .endm
+
+    f64_binary __adddf3, fadd.x, __novus_adddf3_soft
+    f64_binary __muldf3, fmul.x, __novus_muldf3_soft
+    f64_binary __divdf3, fdiv.x, __novus_divdf3_soft
