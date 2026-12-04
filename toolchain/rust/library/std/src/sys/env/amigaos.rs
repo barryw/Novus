@@ -57,6 +57,12 @@ impl Iterator for Env {
 
 pub fn env() -> Env {
     let mut values = Vec::new();
+    if !crate::sys::thread::is_dos_process() {
+        values.extend(CHANGES.lock().unwrap().iter().filter_map(|(name, value)| {
+            value.as_ref().map(|value| (name.clone(), value.clone()))
+        }));
+        return Env { values: values.into_iter() };
+    }
     // SAFETY: the current DOS process owns this list. SetVar/DeleteVar are
     // unsafe with concurrent readers, and every live LocalVar has a name.
     unsafe {
@@ -114,6 +120,9 @@ pub fn env() -> Env {
 
 /// A global lookup with no `ENV:` assign would otherwise block on a DOS requester.
 pub(crate) fn without_requesters<T>(call: impl FnOnce() -> T) -> T {
+    if !crate::sys::thread::is_dos_process() {
+        return call();
+    }
     // SAFETY: FindTask(NULL) returns this process, which contains pr_WindowPtr.
     unsafe {
         let process = sys::find_task(0) as usize;
@@ -138,6 +147,9 @@ pub fn getenv(name: &OsStr) -> Option<OsString> {
 }
 
 fn getvar(name: &OsStr, flags: u32) -> Option<OsString> {
+    if !crate::sys::thread::is_dos_process() {
+        return None;
+    }
     let name = native_var_name(name).ok()?;
     let mut buffer = vec![0u8; 256];
     loop {
@@ -166,6 +178,9 @@ fn getvar(name: &OsStr, flags: u32) -> Option<OsString> {
 }
 
 pub unsafe fn setenv(name: &OsStr, value: &OsStr) -> io::Result<()> {
+    if !crate::sys::thread::is_dos_process() {
+        return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS variables require a DOS process"));
+    }
     let native_name = native_var_name(name)?;
     let native_value = to_native(value)?;
     // SAFETY: both strings are valid. The value length excludes its NUL.
@@ -181,6 +196,9 @@ pub unsafe fn setenv(name: &OsStr, value: &OsStr) -> io::Result<()> {
 }
 
 pub unsafe fn unsetenv(name: &OsStr) -> io::Result<()> {
+    if !crate::sys::thread::is_dos_process() {
+        return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS variables require a DOS process"));
+    }
     let native_name = native_var_name(name)?;
     // SAFETY: `name` is a valid NUL-terminated string.
     unsafe {

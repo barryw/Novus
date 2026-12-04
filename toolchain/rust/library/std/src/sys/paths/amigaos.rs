@@ -6,6 +6,9 @@ use crate::sys::pal::syscall::{self as sys, addr};
 use crate::sys::pal::{SHARED_LOCK, native_path, read_system_name, remember_directory};
 
 pub fn getcwd() -> io::Result<PathBuf> {
+    if !crate::sys::thread::is_dos_process() {
+        return Err(io::const_error!(io::ErrorKind::Unsupported, "current directory requires a DOS process"));
+    }
     // SAFETY: the empty string is valid and names the current directory.
     let lock = unsafe { sys::lock(addr(c"".as_ptr()), SHARED_LOCK) };
     if lock == 0 {
@@ -18,6 +21,9 @@ pub fn getcwd() -> io::Result<PathBuf> {
 }
 
 pub fn chdir(path: &Path) -> io::Result<()> {
+    if !crate::sys::thread::is_dos_process() {
+        return Err(io::const_error!(io::ErrorKind::Unsupported, "current directory requires a DOS process"));
+    }
     let name = native_path(path)?;
     // SAFETY: `name` is valid, and ownership of the old lock is transferred.
     unsafe {
@@ -47,6 +53,9 @@ pub fn current_exe() -> io::Result<PathBuf> {
 }
 
 fn current_exe_for_process() -> io::Result<PathBuf> {
+    if !crate::sys::thread::is_dos_process() {
+        return Err(io::const_error!(io::ErrorKind::NotFound, "no current executable for bare Exec task"));
+    }
     let name = crate::sys::args::args().next().ok_or(io::ErrorKind::NotFound)?;
     let dir = unsafe { sys::get_program_dir() };
     if dir == 0 {
@@ -69,6 +78,9 @@ fn current_exe_for_process() -> io::Result<PathBuf> {
 }
 
 pub fn temp_dir() -> PathBuf {
+    if !crate::sys::thread::is_dos_process() {
+        return PathBuf::from("RAM:");
+    }
     const LDF_READ: u32 = 1;
     const LDF_VOLUMES: u32 = 8;
     const LDF_ASSIGNS: u32 = 16;

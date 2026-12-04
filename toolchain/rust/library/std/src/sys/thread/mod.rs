@@ -134,7 +134,7 @@ cfg_select! {
         };
         pub(crate) use amigaos::{
             WaitSignal, abort_owned_worker, after_crash, check_exit,
-            current_name, exit_pending, exit_program, init_main, is_worker, main_task, shutdown_main,
+            current_name, exit_pending, exit_program, init_main, is_dos_process, is_worker, main_task, shutdown_main,
             stop_other_threads,
         };
     }

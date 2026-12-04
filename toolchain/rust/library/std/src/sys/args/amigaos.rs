@@ -4,6 +4,7 @@ use crate::ptr::with_exposed_provenance;
 use crate::slice;
 use crate::sys::pal::syscall::{self as sys, addr};
 use crate::sys::pal::{from_native, read_system_name};
+use crate::sync::OnceLock;
 
 const WB_NUM_ARGS: usize = 28;
 const WB_ARG_LIST: usize = 36;
@@ -17,16 +18,32 @@ unsafe extern "C" {
     static __amiga_wb_message: u32;
 }
 
+static MAIN_ARGS: OnceLock<Vec<OsString>> = OnceLock::new();
+
+pub(crate) fn init_args() {
+    let _ = MAIN_ARGS.set(read_args());
+}
+
 pub fn args() -> Args {
+    if let Some(arguments) = MAIN_ARGS.get() {
+        return Args::new(arguments.clone());
+    }
+    // A bare Exec task has no AmigaDOS process for GetProgramName or NameFromLock.
+    if !crate::sys::thread::is_dos_process() {
+        return Args::new(Vec::new());
+    }
+    Args::new(read_args())
+}
+
+fn read_args() -> Vec<OsString> {
     // SAFETY: the startup object stores these values before Rust code runs.
-    let arguments = unsafe {
+    unsafe {
         if __amiga_wb_message != 0 {
             workbench_arguments(__amiga_wb_message as usize)
         } else {
             cli_arguments()
         }
-    };
-    Args::new(arguments)
+    }
 }
 
 unsafe fn workbench_arguments(message: usize) -> Vec<OsString> {

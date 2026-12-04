@@ -120,6 +120,9 @@ impl Command {
 
     #[cfg(target_os = "amigaos")]
     pub fn spawn(&mut self, default: Stdio, _needs_stdin: bool) -> io::Result<(Process, StdioPipes)> {
+        if !crate::sys::thread::is_dos_process() {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS process launch requires a DOS process"));
+        }
         if self.env.does_clear() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot hide global ENV: variables from one child"));
         }

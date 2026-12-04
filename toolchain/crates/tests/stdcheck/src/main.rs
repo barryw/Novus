@@ -2375,6 +2375,13 @@ static mut BARE_TASK: std::mem::MaybeUninit<t::Task> = std::mem::MaybeUninit::ze
 static mut BARE_STACK: [u32; 4096] = [0; 4096];
 
 extern "C" fn bare_sleep_task() {
+    let os_calls = env::var_os("NOVUS_BARE_ENV").as_deref() == Some(std::ffi::OsStr::new("seen"))
+        && env::args_os().next().is_some_and(|name| !name.is_empty())
+        && env::vars_os().any(|(name, value)| name == "NOVUS_BARE_ENV" && value == "seen")
+        && env::current_dir().is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && env::temp_dir() == Path::new("RAM:")
+        && process::Command::new("missing").spawn().is_err_and(|error| error.kind() == ErrorKind::Unsupported)
+        && SystemTime::now().duration_since(UNIX_EPOCH).is_ok();
     let start = Instant::now();
     thread::sleep(Duration::from_millis(60));
     let slept = start.elapsed() >= Duration::from_millis(40);
@@ -2388,13 +2395,15 @@ extern "C" fn bare_sleep_task() {
         .wait_timeout_while(guard, Duration::from_millis(500), |ready| !*ready)
         .unwrap();
     BARE_SLEEP_RESULT.store(
-        i32::from(slept && timed_out && *guard && !timeout.timed_out()),
+        i32::from(os_calls && slept && timed_out && *guard && !timeout.timed_out()),
         Ordering::Release,
     );
 }
 
 fn bare_task_sleep() -> Check {
     const NAME: &std::ffi::CStr = c"NovusBareSleep";
+    // SAFETY: the test owns this variable until the bare task has exited.
+    unsafe { env::set_var("NOVUS_BARE_ENV", "seen") };
     BARE_SLEEP_RESULT.store(0, Ordering::Relaxed);
     BARE_WAIT_READY.store(0, Ordering::Relaxed);
     *BARE_WAIT_MUTEX.lock().unwrap() = false;
@@ -2434,6 +2443,8 @@ fn bare_task_sleep() -> Check {
     while unsafe { exec::FindTask(base, NAME.as_ptr().cast()) }.cast() == task {
         thread::sleep(Duration::from_millis(20));
     }
+    // SAFETY: the bare task has exited and no longer reads this variable.
+    unsafe { env::remove_var("NOVUS_BARE_ENV") };
     ensure!(BARE_SLEEP_RESULT.load(Ordering::Acquire) == 1);
     Ok(())
 }

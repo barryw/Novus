@@ -196,3 +196,15 @@ Its remote staged SHA matched the local Hunk; ISO upload/readback matched
 SHA-256 `5c6f9f6230392e88a0b8564fcb08957e472a40cdb56cdfae71124104988d80a1`.
 The ISO was ejected and deleted, and board settings matched the pretest
 snapshot. This focused group does not certify the 2,599 filtered cases.
+
+After guarding DOS Process operations in bare Exec tasks, a fresh 1,000,572-byte
+M68020 `stdcheck` Hunk (SHA-256
+`61a159009d8795df5131a1bd9fae9e1d5870772c09c54cd73a5fb11654a343e0`)
+passed its full eight-group suite on FS-UAE 68020 and
+[`Miggy1200`](bare-task-stdcheck.png). The bare-task check also passed FS-UAE
+68040. It exercises cached startup arguments, process environment reads,
+directory and process-launch errors, wall-clock time, sleep, and timed wait.
+The staged Hunk SHA matched the local build, and ISO upload/readback matched
+SHA-256 `458c31abe117386c84e712bba9b73b4b451ff1427e8764c4edda4cc4e6784d1e`.
+Miggy1200 returned to Shell without Guru; ISO was ejected and deleted, and
+board settings matched the pretest snapshot.

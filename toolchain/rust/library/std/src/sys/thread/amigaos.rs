@@ -191,7 +191,7 @@ impl WaitSignal {
     }
 }
 
-fn is_dos_process() -> bool {
+pub(crate) fn is_dos_process() -> bool {
     // SAFETY: FindTask(NULL) returns the current live task; ln_Type is byte 8.
     let task = unsafe { sys::find_task(0) };
     unsafe { with_exposed_provenance::<u8>(task as usize + LN_TYPE).read() == NT_PROCESS }
