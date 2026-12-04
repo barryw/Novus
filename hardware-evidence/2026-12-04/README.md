@@ -232,3 +232,14 @@ matched the local build; ISO upload/readback matched SHA-256
 `7c1c15511cf8e20fa8db0aa3d622e8e24c0345d9729dad0406ddb3f91a63e246`.
 Miggy1200 returned to Shell without Guru. ISO was ejected and deleted, and
 board settings matched the pretest snapshot.
+
+A current-source 2,969,852-byte upstream `alloctests` integration Hunk
+(SHA-256 `8b2ef9df0ce0fa7fad2308ba90707d4ced987dafe4cee3eaffc8edaf8132fd55`)
+passed its `io::` group on FS-UAE 68020 and
+[`Miggy1200`](upstream-alloc-io.png): 127 passed, 2 panic-dependent tests
+ignored, zero failed. The group covers buffered I/O, cursors, copy
+specializations, read limits, and error paths. The staged Hunk SHA matched the
+local build; ISO upload/readback matched SHA-256
+`85fd571ab28e748718ea698e5d7f8a50db2e8fb96d888f1c12a70d7d77644e07`.
+Miggy1200 returned to Shell without Guru. ISO was ejected and deleted, and
+board settings matched the pretest snapshot.
