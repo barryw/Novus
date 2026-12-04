@@ -528,3 +528,25 @@ multiply calls `__muldi3` instead of emitting the M68060-trapping wide
 CD0 was ejected and the test ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`.
+
+## Expanded portable SIMD on Miggy1200
+
+Fresh M68020 `stdcheck` Hunk: 968,092 bytes, SHA-256
+`5f4c43f381dfbb7e0348f909af8cfb3c3e6beffc246a64a5182c514e1cfe5851`.
+Its SIMD check now includes two-lane `u64` and `f64` multiplication, eight-lane
+`i16` addition, and partial 16-lane `u8` load. CPU-selected M68020 and M68060
+Hunks passed focused and full suites on matching FS-UAE profiles; the M68060
+Hunk is not qualified on physical hardware.
+
+The Amiga ISO contained `STDCHECK` and passed upload/readback SHA-256
+`cdebfa93b97632c6e27bfd6142a68a800ab68d6a452a2a38d30e006570d1ef78`.
+[`CD0:stdcheck --novus-check simd`](novus-simd-expanded-focused.png) reported
+`PASS simd`; screenshot SHA-256 is
+`8cc56f87c8128c30b45ec523309a867e3d992ab9a40dacbded969fc7a26d0bb5`.
+[`CD0:stdcheck one "two words"`](novus-simd-expanded-full.png) reported
+`PASS 8 runtime checks`; screenshot SHA-256 is
+`35152ae0bef6247c12260c9224e9640efdb53883182274fba631ec38e692ddd6`.
+Both returned to Shell without Guru. CD0 was ejected and test ISO deleted;
+media listing no longer contains it. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`.

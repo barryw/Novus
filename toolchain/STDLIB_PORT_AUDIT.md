@@ -240,7 +240,7 @@ Miggy1200 from the same fresh Cargo target build.
 | `panic`, `backtrace` | Panic-abort path has native diagnostic probes. Live `Backtrace` captures main/worker stacks and prints Hunk offsets on FS-UAE and Miggy1200. A linked-two-`std` worker-abort regression exits with code 20 and returns to Shell on FS-UAE 68020 and Miggy1200; `Thread::join` observes pending exit before reading the missing worker result. Upstream `panic_safety_traits` passed on FS-UAE 68020 and Miggy1200 from a fresh target build. | Hunk lacks unwind tables and in-process symbols; frame scan is best effort. Panic-unwind behavior is not available with target's abort strategy. |
 | `f32`, `f64`, `f16`, `f128` | Broad `f32`/`f64` math checks pass FS-UAE and Miggy1200. Runtime-sourced `f16` arithmetic, conversion, classification, `sin`, `exp`, `ln`, and `sqrt`, plus `f128` arithmetic, conversion, classification, `sqrt`, rounding, `mul_add`, `sin`, `cos`, `tan`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log2`, and `log10` pass FS-UAE 68020/40. Binary128 `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `asin`, `acos`, `atan`, `atan2`, `cbrt`, `hypot`, `powf`, `erf`, `erfc`, `gamma`, and `ln_gamma` pass reference and special-value checks on CPU-selected FS-UAE 68020/30/40/60. | Other values/functions, new math changes on Miggy1200, real hardware beyond 68020, and hardware FPU modes remain. |
 | `random` | `SystemRng` uses optional `novusrng.library`; hardware entropy provider passed native fills and stress. | Entropy quality and broader RNG APIs remain. `random` module is unstable in this Rust fork. |
-| `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
+| `simd`, `arch` | Four-lane integer add, mask compare/select, and float multiply in unstable portable SIMD pass FS-UAE 68020/30/40/60 and Miggy1200. New two-lane `u64` multiply and `f64` multiply, eight-lane `i16` add, and partial 16-lane `u8` load pass fresh CPU-selected FS-UAE 68020/60 Hunks and M68020 Miggy1200 Hunk. `arch` is reexported from `core`. | Other lane widths/types/operations, CPU-specific intrinsics, AMMX, and performance claims remain unqualified. |
 | `autodiff`, `offload` | Unstable compiler-backed modules are present in the fork. | No Amiga compile or runtime qualification yet; GPU offload needs a target capability decision. |
 
 The follow-up M68020-built memory probe also checks failed reallocation:
@@ -282,6 +282,17 @@ or their module with `AmigaOS: unimplemented`.
 | `random` | `SystemRng` | Conditional | Uses optional `novusrng.library` and Miggy1200 entropy provider; returns a clear error if provider is absent. Entropy quality remains unverified. |
 | `backtrace`, `panic` | Stack capture and panic-abort diagnostics | Conditional | Main/worker probes pass; unwind and complete symbolic resolution are unimplemented for Hunk. `catch_unwind` cannot catch a panic and `resume_unwind` aborts; AmigaOS rustdoc marks both. |
 | `simd`, `arch`, `autodiff`, `offload` | Four-lane SIMD operations; CPU-specific intrinsics; compiler-backed modules | Unverified | Only named SIMD probes have native evidence. Other lane types, AMMX, autodiff, and offload lack target qualification. |
+
+Fresh CPU-selected `stdcheck` Hunks with the expanded portable SIMD check pass
+both focused `simd` and full eight-group suites on matching FS-UAE 68020 and
+68060 profiles. The M68020 Hunk also passes focused `simd` and the full suite
+on Miggy1200, returning to Shell without Guru; see
+[hardware evidence](../hardware-evidence/2026-12-03/README.md). M68020 Hunk: 968,092 bytes, SHA-256
+`5f4c43f381dfbb7e0348f909af8cfb3c3e6beffc246a64a5182c514e1cfe5851`.
+M68060 soft-float Hunk: 979,492 bytes, SHA-256
+`cb38d1e600def8c274d01e26cc1b89b9ae283cbb54d95e510a387d421d616256`.
+These tests cover scalar fallback behavior for the named SIMD operations;
+they do not establish vector hardware instructions or speedups.
 
 The safe `amiga` SDK now exposes runtime Exec CPU/FPU classes, `AvailMem`
 snapshots for chip and fast RAM, and graphics.library native-chipset and

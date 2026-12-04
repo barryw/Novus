@@ -861,6 +861,17 @@ fn portable_simd_check() -> Check {
     ensure!(greater.select(values, Simd::splat(0)).to_array() == [0, 0, base + 2, base + 3]);
     let floats = Simd::from_array([base as f32, 2.0, 3.0, 4.0]);
     ensure!((floats * Simd::splat(0.5)).to_array() == [base as f32 * 0.5, 1.0, 1.5, 2.0]);
+    let wide = Simd::<u64, 2>::from_array([base as u64, (base as u64) << 32]);
+    ensure!((wide * Simd::splat(3)).to_array() == [base as u64 * 3, (base as u64 * 3) << 32]);
+    let narrow = Simd::<i16, 8>::from_array([0, 1, 2, 3, 4, 5, 6, 7]);
+    ensure!((narrow + Simd::splat(base as i16)).to_array()
+        == [base as i16, base as i16 + 1, base as i16 + 2, base as i16 + 3,
+            base as i16 + 4, base as i16 + 5, base as i16 + 6, base as i16 + 7]);
+    let short = [base as u8, 2, 3];
+    ensure!(Simd::<u8, 16>::load_or_default(&short).to_array()
+        == [base as u8, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let doubles = Simd::<f64, 2>::from_array([base as f64, 3.0]);
+    ensure!((doubles * Simd::splat(0.5)).to_array() == [base as f64 * 0.5, 1.5]);
     Ok(())
 }
 
