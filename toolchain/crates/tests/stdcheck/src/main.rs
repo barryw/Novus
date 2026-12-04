@@ -2477,6 +2477,62 @@ fn time_worker_first() -> Check {
 }
 
 fn memory() -> Check {
+    unsafe extern "C" {
+        fn memcpy(destination: *mut std::ffi::c_void, source: *const std::ffi::c_void, length: usize) -> *mut std::ffi::c_void;
+        fn memmove(destination: *mut std::ffi::c_void, source: *const std::ffi::c_void, length: usize) -> *mut std::ffi::c_void;
+        fn memset(destination: *mut std::ffi::c_void, value: i32, length: usize) -> *mut std::ffi::c_void;
+    }
+
+    let pattern: [u8; 128] = std::array::from_fn(|index| (index as u8).wrapping_mul(37).wrapping_add(11));
+    for length in [0, 1, 2, 3, 4, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 80] {
+        for source in 0..16 {
+            for destination in 0..16 {
+                let mut copied = [0xa5; 128];
+                // SAFETY: both ranges fit their distinct 128-byte arrays.
+                let result = unsafe {
+                    memcpy(copied.as_mut_ptr().add(destination).cast(), pattern.as_ptr().add(source).cast(), length)
+                };
+                if result != copied.as_mut_ptr().wrapping_add(destination).cast() ||
+                    copied.iter().enumerate().any(|(index, byte)| *byte != if (destination..destination + length).contains(&index) {
+                        pattern[source + index - destination]
+                    } else {
+                        0xa5
+                    }) {
+                    return Err(format!("memcpy length={length} source={source} destination={destination}"));
+                }
+
+                let mut moved = pattern;
+                // SAFETY: both ranges fit the same array; memmove permits overlap.
+                let result = unsafe {
+                    memmove(moved.as_mut_ptr().add(destination).cast(), moved.as_ptr().add(source).cast(), length)
+                };
+                if result != moved.as_mut_ptr().wrapping_add(destination).cast() ||
+                    moved.iter().enumerate().any(|(index, byte)| *byte != if (destination..destination + length).contains(&index) {
+                        pattern[source + index - destination]
+                    } else {
+                        pattern[index]
+                    }) {
+                    return Err(format!("memmove length={length} source={source} destination={destination}"));
+                }
+            }
+        }
+        for destination in 0..16 {
+            for value in [0, 1, 0x7f, 0x80, 0xff, 0x1234] {
+                let mut filled = pattern;
+                // SAFETY: the destination range fits the 128-byte array.
+                let result = unsafe { memset(filled.as_mut_ptr().add(destination).cast(), value, length) };
+                if result != filled.as_mut_ptr().wrapping_add(destination).cast() ||
+                    filled.iter().enumerate().any(|(index, byte)| *byte != if (destination..destination + length).contains(&index) {
+                        value as u8
+                    } else {
+                        pattern[index]
+                    }) {
+                    return Err(format!("memset length={length} destination={destination} value={value}"));
+                }
+            }
+        }
+    }
+
     #[repr(align(64))]
     struct Aligned([u8; 64]);
 

@@ -254,6 +254,14 @@ on FS-UAE 68020 and Miggy1200 without Guru; see
 [hardware evidence](../hardware-evidence/2026-12-03/README.md). Physical
 M68060 and Apollo runtime behavior remain unqualified.
 
+Fresh `stdcheck` directly exercises `memcpy`, `memmove`, and `memset` with an
+independent byte oracle. CPU-selected Hunks pass that check and all eight
+runtime groups on matching FS-UAE 68020/30/40/60 profiles. The M68020 Hunk
+also passes Miggy1200. Linked M68040/60/80 `memcpy` contains `MOVE16`; M68020
+does not. M68080 links but lacks Apollo execution. FS-UAE's 68060 setting
+reports M68040 inside guest, so physical 68060 instruction behavior and speed
+remain unqualified. See [board evidence](../hardware-evidence/2026-12-04/README.md).
+
 Acceptance gates before calling any profile tuned or certified:
 
 1. Check instruction legality and ABI through differential C/Rust/assembly

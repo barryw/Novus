@@ -1,4 +1,30 @@
-# FPU addition helper, 2026-12-04
+# Miggy1200 qualification, 2026-12-04
+
+## Memory primitives regression
+
+Fresh M68020 `stdcheck` Hunk: 1,007,220 bytes, SHA-256
+`51c002ad3da1f29b890bd22ac10e9e03f3e8fc54e77ec74206055ec61e8fce6b`.
+The test calls `memcpy`, `memmove`, and `memset` directly across lengths 0–80
+and offsets 0–15, checking each byte against an independent oracle. The ISO
+upload and readback matched SHA-256
+`f633f16a7e401cc2d77e5d5b4d3d6298467ecc428806bc9de6cf2bc89221538e`.
+[`CD0:stdcheck one "two words"`](memory-primitives-stdcheck.png) passed all
+eight runtime groups and returned to Shell without Guru. CD0 was ejected,
+temporary ISO deleted, and board settings matched the pretest snapshot.
+
+Fresh M68020/30/40/60 selected Hunks passed the memory check and complete
+eight-group suite on matching FS-UAE profiles. M68030 was byte-identical to
+M68020; M68040 Hunk SHA-256 was
+`141ea3309f9d23b93b0be658f745d613f8687770ac1fca87a535bd569139c842`;
+M68060 was
+`35088b4b9a14c99d8f2c876cc2c1359f4b1f04132f9ec88cf287562ef9752a03`.
+M68080 linked byte-identically to M68040 but has no Apollo hardware run.
+Disassembly confirms `MOVE16` in M68040/60/80 `memcpy` and its absence from
+M68020. FS-UAE's 68060 profile reports M68040 to the guest, so that run is
+an emulator compatibility check, not native 68060 qualification. Speed remains
+unmeasured.
+
+## FPU addition helper
 
 Fresh M68020 `stdcheck` Hunk: 992,468 bytes, SHA-256
 `9c94c8e3ba49edda4428b8f2a16e67fcd861409be4179ff64a202c4726fccbee`.

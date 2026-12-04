@@ -75,6 +75,17 @@ ran faster under Vamos with `MOVE16`; physical 68040/68060 throughput and
 Apollo behavior remain unmeasured. The [Motorola instruction reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=230)
 specifies aligned 16-byte lines for the original instruction.
 
+`stdcheck` now checks `memcpy`, `memmove`, and `memset` directly for 17 lengths
+from zero through 80 bytes, every source and destination offset from 0 to 15,
+overlap in both directions, fill-byte truncation, untouched guards, and return
+pointers. Expected bytes are computed per index so the oracle does not call the
+same memory primitives. Fresh CPU-selected Hunks pass the memory check and all
+eight runtime groups on matching FS-UAE 68020/30/40/60 profiles; the M68020
+Hunk also passes on Miggy1200 without Guru. M68080 links but has no Apollo
+run. The M68040/60/80 linked `memcpy` contains `MOVE16`, while M68020 does
+not. Functional passes do not establish a speed gain; see
+[hardware evidence](../hardware-evidence/2026-12-04/README.md).
+
 With integer CPU features separated from FPU features in LLVM and Rust,
 fresh `stdcheck` Hunks pass all eight runtime groups on FS-UAE 68020 and
 68060. The M68020 Hunk also passes on Miggy1200 without Guru. M68060
