@@ -568,3 +568,29 @@ SHA-256 `b82bd89163dc5b21f1441d891c31ed6f0d4661951a849651a309ff9ec1e3c73f`.
 CD0 was ejected and the test ISO deleted. RPC 31 matched pretest settings
 `[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
 and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.
+
+## Foreign DOS timed wait on Miggy1200
+
+A new `NP_Entry` child regression exposed an immediate `Condvar::wait_timeout`
+result on FS-UAE 68020: the child returned code 7 instead of waiting at least
+40 ms for a requested 60 ms timeout. `WaitSignal::can_delay()` had used signal
+ownership as a proxy for whether DOS `Delay` was legal. It now checks the
+current task's `NT_PROCESS` node type. A foreign DOS process may own a temporary
+signal and still call `Delay`; a bare Exec task may not.
+
+The corrected M68020 `stdcheck` Hunk is 969,452 bytes, SHA-256
+`a99ff25fcb05bfd7224822a671b7681dae721cd43aca02c01997571b783ff2b0`.
+[`CD0:stdcheck --novus-np-exit-check`](hardware-np-timed-wait.png) reported
+`PASS NP_ExitCode` and returned to Shell without Guru; screenshot SHA-256
+`6b9fee32699bb33d63df676df44932c484fc4c2f0090b7ab105c738ca688db9d`.
+[`CD0:stdcheck one "two words"`](hardware-np-timed-wait-full.png) reported
+`PASS 8 runtime checks` and returned to Shell without Guru; screenshot SHA-256
+`7d4adedaf4244288eada75c26540a56e455c44aafb179cf6b954d5e0b38931b8`.
+The ISO upload/readback matched SHA-256
+`083da5c4360168e6b2b1df3b901141e4035a4f027d1f2c462e8435ba7172cbbb`.
+Matching CPU-selected M68020 and M68060 soft-float Hunks passed focused and
+full suites on FS-UAE 68020/68060. The M68060 Hunk is 980,868 bytes,
+SHA-256 `f14c3b8534377a2ef7cc7f9a40389eb71a8a6c65b18e9af2312b80eb905f070d`.
+CD0 was ejected and test ISO deleted. RPC 31 matched pretest settings
+`[2, 3, 1, 0, 0]`, revision `2079302152`, original ROM paths, empty CD0/DF0,
+and DF1 `NovusQueue-20261119.adf`; media listing found no test ISO.

@@ -20,7 +20,7 @@ use std::path::Path;
 use std::process;
 use std::random::{Rng, SystemRng};
 use std::simd::{Mask, Select, Simd, cmp::SimdPartialOrd};
-use std::sync::{mpsc, Arc, Barrier, Mutex};
+use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1547,6 +1547,14 @@ extern "C" fn np_exit_probe_child() -> i32 {
         }
         previous = current;
     }
+    let mutex = Mutex::new(());
+    let condition = Condvar::new();
+    let guard = mutex.lock().unwrap();
+    let start = Instant::now();
+    let (_guard, result) = condition.wait_timeout(guard, Duration::from_millis(60)).unwrap();
+    if !result.timed_out() || start.elapsed() < Duration::from_millis(40) {
+        return 7;
+    }
     9
 }
 
@@ -1567,7 +1575,10 @@ fn np_exit_probe() -> Check {
     while result.load(Ordering::Acquire) == -1 {
         thread::sleep(Duration::from_millis(20));
     }
-    ensure!(result.load(Ordering::Acquire) == 9);
+    let code = result.load(Ordering::Acquire);
+    if code != 9 {
+        return Err(format!("NP_Entry returned {code} (7=timed wait, 8=clock)"));
+    }
     Ok(())
 }
 

@@ -27,8 +27,10 @@ const EXIT_REPORT_TICKS: u32 = 100;
 const MAX_REPORTED_THREADS: usize = 8;
 const REPORTED_NAME_SIZE: usize = 32;
 const SIGBREAKF_CTRL_C: u32 = 1 << 12;
+const LN_TYPE: usize = 8;
 const LN_PRI: usize = 9;
 const LN_NAME: usize = 10;
+const NT_PROCESS: u8 = 13;
 const TC_USER_DATA: usize = 88;
 const PR_MSG_PORT: usize = 92;
 const PR_CES: usize = 224;
@@ -185,7 +187,9 @@ impl WaitSignal {
 
     /// Bare exec tasks cannot call dos.library's `Delay`.
     pub(crate) fn can_delay(&self) -> bool {
-        self.temporary.is_none()
+        // SAFETY: FindTask(NULL) returns the current live task; ln_Type is byte 8.
+        let task = unsafe { sys::find_task(0) };
+        unsafe { with_exposed_provenance::<u8>(task as usize + LN_TYPE).read() == NT_PROCESS }
     }
 }
 
