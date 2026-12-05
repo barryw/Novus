@@ -334,37 +334,45 @@ modes; the unwind Hunk also passed `--mode=unwind` there.
 
 ## Final toolchain, 2026-12-05
 
-Rerun after the last compiler, LLVM, and `std` changes. Miggy1200 has a 68020
-without FPU. Hunks came from CD in two ISOs.
+Rerun after the last compiler, LLVM, and `std` changes, including the LLVM
+tail-call and return-address fixes. Miggy1200 has a 68020 without FPU. Hunks
+came from CD.
 
-`novuscerta.iso` (6,520,832 bytes, SHA-256
-`32f3b0639bb50167147f293075e2e437bf5b3f1736746189cfddc9b6cf4bd2ba`), three
-`stdcheck` builds:
+`novuscertc.iso` (6,533,120 bytes, SHA-256
+`5b1389b389b58ba2e2459472690a165f304e34f87ace5b0c3302358f78c941e3`), three
+`stdcheck` builds, each run under its own name:
 
 | Build | Bytes | SHA-256 | Result |
 |---|---:|---|---|
-| `panic = "abort"` | 1,091,748 | `c4ccc32fa81d0cb5790511ec63831124b7f6bf94e2930254abb145577d654eab` | [eight runtime groups](final-abort-stdcheck.png), [`core`](final-abort-core.png), [`backtrace` with symbol names](final-abort-backtrace.png), [`thread-stress`, 40 rounds](final-thread-stress.png) |
-| `panic = "unwind"` | 1,334,776 | `137bba9ad88df60339c462cad93ef4ad93a9f679c3b63dd26bdbe4b49d3e18d2` | [`unwind`](final-unwind-check.png), [`backtrace`](final-unwind-backtrace.png) |
-| `inline-fpu` | 1,090,356 | `b420d702a1782577e8ab4c21516db971888cb598cb937f97d5e7ec548dc9840e` | [refuses to start without an FPU](final-inline-fpu-refused.png), as designed |
+| `panic = "abort"` | 1,091,628 | `4383476528cd98b567f699868120e644e22a36b274f5fb81837a9dcd3590eabe` | [eight runtime groups](final-abort-stdcheck.png), [`core`](final-abort-core.png), [`backtrace` with symbol names](final-abort-backtrace.png), [`thread-stress`, 40 rounds](final-thread-stress.png) |
+| `panic = "unwind"` | 1,334,824 | `7bc18cb6965db5b2ed8d265a4bf6cd605fc5e3d87857863966583fa369b52768` | [eight runtime groups](final-unwind-stdcheck.png), [`unwind`](final-unwind-check.png), [`backtrace`](final-unwind-backtrace.png) |
+| `inline-fpu` | 1,090,236 | `7dd52959ce0ad6d9f3c67f8cc4b020ab09af0353a3d26e12f09b69c4458a6eb3` | [refuses to start without an FPU](final-inline-fpu-refused.png), as designed |
 
-The first unwind default run in this ISO was invalid: the Hunk had been
-renamed on the CD, so its symbol file did not match. It was repeated from the
-second ISO under its own name.
-
-`novuscertb.iso` (15,269,888 bytes, SHA-256
-`4caa1f1ca9545bfa68c5c470c57924637b120acb8ffbaa9855d416b913588fd9`), the same
-unwind `stdcheck` and four upstream test Hunks:
+`novuscertd.iso` (12,490,752 bytes, SHA-256
+`02146d4e2a81879a92d1ee0197e427239e4cf2b615cd5ee51bc1a6f52db12da9`), four
+upstream test Hunks. The rebuilt compiler produced them byte-identical to the
+previous build:
 
 | Hunk | Bytes | SHA-256 | Result |
 |---|---:|---|---|
-| unwind `stdcheck one "two words"` | 1,334,776 | `137bba9ad88df60339c462cad93ef4ad93a9f679c3b63dd26bdbe4b49d3e18d2` | [eight runtime groups](final-unwind-stdcheck.png) |
 | `std` unit, one process per test | 2,455,448 | `65a0da7e5fc7cc8956c2920261cfb25bde0414f561d6905a50be2df4521644ae` | [381 tests run, no `FAIL` line](final-std-unit.png) |
 | `alloc` unit | 2,138,952 | `4b413ef9d2d0df9dc8e8a3b5cfd648f857c9b36c28ad7eb27e94bc831aa88a80` | [338 passed, 0 failed](final-allocunit.png) |
 | `alloctests` | 3,621,016 | `d72bad04a3b256a41037785ab58d093f606d920125aadf8bb77e3cbf235b8feb` | [1,503 passed, 0 failed](final-alloctests.png) |
-| `coretests` | 3,841,984 | `0e798f8f301909d31a9e8b287ae4be9ac6e03c035bfce2913e80d1a5ac637b4c` | [2,997 passed, 0 failed, 2 ignored, 6,105 s](final-coretests.png) |
+| `coretests` | 3,841,984 | `0e798f8f301909d31a9e8b287ae4be9ac6e03c035bfce2913e80d1a5ac637b4c` | [2,997 passed, 0 failed, 2 ignored](final-coretests.png) |
 
-Every command returned to Shell without Guru. After the second ISO the runner
+Random doctests. The `std::random` and `core::random` doc examples fail on
+FS-UAE only because it has no `novusrng.library`. On the board, which has the
+entropy provider, the three `std::random` example Hunks
+(`novusrng1.iso`, 1,148,928 bytes, SHA-256
+`3b4e9452c7ab66672325a092c6a2e82518f86881df4b836c77da5c3ee5d3a6ce`) each
+[return code 0](final-random-doctests.png), and so does the
+`RangeInclusive::sample` example Hunk shared by the twelve `core::random`
+doctests (`novusrng2.iso`, 624,640 bytes, SHA-256
+`cfe6725f9313de2e08ad154eb45b4b72fc6757e05dc5d8c32b0d17d5f59d8093`,
+[screenshot](final-core-random-doctest.png)).
+
+Every command returned to Shell without Guru. After each ISO the runner
 ejected and deleted it, and board settings matched the pretest snapshot.
 
-Not run on the board: SIMD tests, doctests, the `std::sync` and smaller
+Not run on the board: SIMD tests, the other doctests, the `std::sync` and smaller
 integration Hunks, and `inline-fpu` code on a real FPU (the board has none).

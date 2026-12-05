@@ -494,18 +494,51 @@ concurrent `std` unit runs then passed 380 each, one of them after five
 stalls. A real intermittent hang shorter than two in a row would be hidden
 by this, so the board run above is the check that does not depend on it.
 
-Doctests. `std` doctests run on FS-UAE 68040 through
-`smoke/doctest-fsuae.py` (see [README](README.md)): 1,236
-passed, 3 failed, 35 ignored by rustdoc attributes. The three failures are the
-`std::random` examples; they need the optional `novusrng.library`, which the
-test disk lacks. Three examples were adjusted for the target: the
-`process::Command` example no longer runs `sh`, the `OnceLock` list example
-uses a shorter list so its recursion fits a 32 KiB stack, and one `become`
-example is not built (next item). `core` and `alloc` doctests have not run.
+Doctests. `std`, `core`, and `alloc` doctests run through
+`smoke/doctest-fsuae.py` (see [README](README.md)), one Amiga process per
+example (`--merge-doctests=no`), 6,653 distinct Hunks:
 
-Indirect tail calls. `become` through a function pointer crashes the compiler
-on m68k (`LLVM ERROR: SmallVector unable to grow`). Direct `become` works.
-`explicit_tail_calls` is unstable; the defect is open.
+| Crate | Passed | Failed | Ignored by rustdoc attributes |
+| --- | ---: | ---: | ---: |
+| `std` | 1,237 | 3 | 34 |
+| `core` | 6,301 | 12 | 86 |
+| `alloc` | 992 | 0 | 4 |
+
+Those counts are FS-UAE 68040. On the 68020 profile every Hunk returned the
+same exit code, except one that stalled in the emulator (previous paragraph)
+and returned 0 when run again alone. The fifteen failures are the
+`std::random` and `core::random` examples: they need the optional
+`novusrng.library`, which FS-UAE lacks. Their four Hunks return 0 on
+Miggy1200 ([hardware evidence](../hardware-evidence/2026-12-04/README.md#final-toolchain-2026-12-05)).
+
+Examples adjusted for the target: the `process::Command` example no longer
+runs `sh`; the `OnceLock` list example uses a shorter list so its recursion
+fits a 32 KiB stack; eight `core::mem` and `Layout` examples that assert
+4-byte alignment for 32-bit integers are `ignore-m68020`, because m68k aligns
+them to 2 bytes; the `VaList` example is `ignore-m68020`, because C-variadic
+function definitions are unstable on m68k. The runner gives each example
+`NIL:` as standard input so `BufRead::has_data_left` does not wait on the
+console.
+
+Merged doctests are not used. By default rustdoc compiles most examples of a
+crate into one test binary. That binary runs every example on a libtest
+thread, and the `core` one stops at the `MaybeUninit` array example; the
+cause was not established (the 32 KiB thread stack is the suspect). Its
+content hash also differs between two builds of the same source, so the
+runner cannot replay its result.
+
+Compiler crashes fixed. Two doc examples crashed LLVM on m68k:
+`become` through a function pointer (`LLVM ERROR: SmallVector unable to
+grow`) and `core::arch::return_address!()`. The first was a tail-call
+selection pattern that folded the load of the callee across the stores of
+outgoing arguments and made a cycle in the DAG; the pattern is gone. The
+second was a missing lowering for `ISD::RETURNADDR`; depth 0 now reads the
+return address slot, and greater depths return 0. Tests:
+`llvm/test/CodeGen/M68k/CConv/musttail-indirect.ll` and
+`llvm/test/CodeGen/M68k/returnaddress.ll`. Both doc examples now build and
+pass. After this rebuild the four large upstream test Hunks are byte-identical
+to the table above; the 32-Hunk 68020 sweep and the board runs were repeated
+and pass with the same counts.
 
 MergeFunctions. LLVM merged a function returning a pointer with an
 identical one returning an integer. On m68k pointers return in A0 and
@@ -546,12 +579,12 @@ passed after the change. Given the FS-UAE stalls found later, the emulator
 may have contributed to that hang; the fix stands on the stack evidence
 (workers blocked inside `OpenLibrary` for `LIBS:locale.library`).
 
-`stdcheck` Hunks from this toolchain: abort 1,091,748 bytes, SHA-256
-`c4ccc32fa81d0cb5790511ec63831124b7f6bf94e2930254abb145577d654eab`; unwind
-1,334,776 bytes, SHA-256
-`137bba9ad88df60339c462cad93ef4ad93a9f679c3b63dd26bdbe4b49d3e18d2`;
-`inline-fpu` (M68040) 1,090,356 bytes, SHA-256
-`b420d702a1782577e8ab4c21516db971888cb598cb937f97d5e7ec548dc9840e`. FS-UAE
+`stdcheck` Hunks from this toolchain, rebuilt after the two LLVM crash fixes: abort 1,091,628 bytes, SHA-256
+`4383476528cd98b567f699868120e644e22a36b274f5fb81837a9dcd3590eabe`; unwind
+1,334,824 bytes, SHA-256
+`7bc18cb6965db5b2ed8d265a4bf6cd605fc5e3d87857863966583fa369b52768`;
+`inline-fpu` (M68040) 1,090,236 bytes, SHA-256
+`7dd52959ce0ad6d9f3c67f8cc4b020ab09af0353a3d26e12f09b69c4458a6eb3`. FS-UAE
 68020: abort passes default, core, backtrace, and thread-stress; unwind
 passes those and unwind. Miggy1200 results are in
 [board evidence](../hardware-evidence/2026-12-04/README.md#final-toolchain-2026-12-05).

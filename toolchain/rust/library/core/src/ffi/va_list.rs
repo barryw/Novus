@@ -188,7 +188,7 @@ crate::cfg_select! {
 /// This type is created in c-variadic functions when `...` is desugared. A `VaList`
 /// is automatically initialized (equivalent to calling `va_start` in C).
 ///
-/// ```
+/// ```ignore-m68020 (C-variadic function definitions are unstable on m68k)
 /// use std::ffi::VaList;
 ///
 /// /// # Safety

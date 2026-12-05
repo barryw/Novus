@@ -478,7 +478,7 @@ pub const unsafe fn size_of_val_raw<T: ?Sized>(val: *const T) -> usize {
 ///
 /// # Examples
 ///
-/// ```
+/// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
 /// # #![allow(deprecated)]
 /// use std::mem;
 ///
@@ -501,7 +501,7 @@ pub fn min_align_of<T>() -> usize {
 ///
 /// # Examples
 ///
-/// ```
+/// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
 /// # #![allow(deprecated)]
 /// use std::mem;
 ///
@@ -526,7 +526,7 @@ pub fn min_align_of_val<T: ?Sized>(val: &T) -> usize {
 ///
 /// # Examples
 ///
-/// ```
+/// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
 /// assert_eq!(4, align_of::<i32>());
 /// ```
 ///
@@ -555,7 +555,7 @@ pub const fn align_of<T>() -> usize {
 ///
 /// # Examples
 ///
-/// ```
+/// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
 /// assert_eq!(4, align_of_val(&5i32));
 /// ```
 ///
@@ -623,7 +623,7 @@ pub const fn align_of_val<T: ?Sized>(val: &T) -> usize {
 ///
 /// # Examples
 ///
-/// ```
+/// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
 /// use std::mem;
 ///
 /// assert_eq!(4, unsafe { mem::align_of_val_raw(&5i32) });

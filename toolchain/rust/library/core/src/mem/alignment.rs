@@ -69,7 +69,7 @@ impl Alignment {
     ///
     /// # Examples
     ///
-    /// ```
+    /// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
     /// use std::mem::Alignment;
     ///
     /// assert_eq!(Alignment::of_val(&5i32).as_usize(), 4);
@@ -138,7 +138,7 @@ impl Alignment {
     ///
     /// # Examples
     ///
-    /// ```
+    /// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
     /// use std::mem::Alignment;
     ///
     /// assert_eq!(unsafe { Alignment::of_val_raw(&5i32) }.as_usize(), 4);

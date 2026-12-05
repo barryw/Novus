@@ -122,8 +122,10 @@ Shell; the portable SIMD suite needs `--min-stack 1000000`.
 Doctests run in three passes because rustdoc starts one process per example.
 Set `NOVUS_DOCTEST_DIR` to an empty directory and
 `CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUNNER="python3 $NOVUS_ROOT/smoke/doctest-fsuae.py"`,
-then: run the `x.py` command above with `test library/std --doc` and
-`NOVUS_DOCTEST_MODE=collect`; run `python3 smoke/doctest-fsuae.py run`, which
+and `RUSTDOCFLAGS="-Zunstable-options --merge-doctests=no"` (the runner matches
+Hunks by content, and merged doctest binaries are not reproducible), then: run
+the `x.py` command above with `test library/std library/core library/alloc --doc`
+and `NOVUS_DOCTEST_MODE=collect`; run `python3 smoke/doctest-fsuae.py run`, which
 executes every collected Hunk in FS-UAE, 100 per boot; run `x.py` again with
 `NOVUS_DOCTEST_MODE=replay` to get rustdoc's report from the recorded results.
 To build a program with inline FPU instructions for 68040/68060, add

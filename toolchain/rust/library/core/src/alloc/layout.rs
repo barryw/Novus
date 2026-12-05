@@ -473,7 +473,7 @@ impl Layout {
     /// To calculate the layout of a `#[repr(C)]` structure and the offsets of
     /// the fields from its fields' layouts:
     ///
-    /// ```rust
+    /// ```ignore-m68020 (32-bit integers have 2-byte alignment on m68k)
     /// # use std::alloc::{Layout, LayoutError};
     /// pub fn repr_c(fields: &[Layout]) -> Result<(Layout, Vec<usize>), LayoutError> {
     ///     let mut offsets = Vec::new();

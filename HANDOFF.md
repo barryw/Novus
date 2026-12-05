@@ -57,8 +57,9 @@ the commodity fix passed FS-UAE only. See [board evidence](hardware-evidence/202
   tests need `--queue-handler-root` for `PIPE:`.
 - All 32 upstream `std`, `coretests`, and `alloctests` Hunks pass on FS-UAE
   68020 under warp (5,694 tests, 6 upstream-ignored) and the four large ones
-  ran on Miggy1200; `std` doctests pass except three `std::random` examples
-  that need `novusrng.library`. Counts and hashes are in the audit's
+  ran on Miggy1200; `std`, `core`, and `alloc` doctests pass on FS-UAE 68040
+  and 68020 except fifteen `random` examples that need `novusrng.library`
+  and pass on Miggy1200. Counts and hashes are in the audit's
   "Final toolchain evidence" section.
 - FS-UAE sometimes stalls on its directory drive even with no Novus code
   running. `test-upstream-fsuae.py` boots again from a stalled test and
@@ -108,8 +109,7 @@ the commodity fix passed FS-UAE only. See [board evidence](hardware-evidence/202
    [`PROJECT_TYPES.md`](toolchain/PROJECT_TYPES.md).
 4. Run an `inline-fpu` build on a real 68040 or 68060. Open questions there:
    the `exp(-inf)` result seen on FS-UAE, and 68060 behavior, which FS-UAE
-   cannot show. Fix `become` through a function pointer, which crashes LLVM.
-   Run `core` and `alloc` doctests and the portable SIMD suite on 68020.
+   cannot show. Run the portable SIMD suite on 68020.
 5. Build one installed `novus` distribution that bundles Rust, LLVM, target
    libraries, and lawful NDK bindings. Current builders require checkout and
    local NDK. Windows host build remains deferred.

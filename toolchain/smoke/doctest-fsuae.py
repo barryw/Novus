@@ -8,6 +8,8 @@ slow. Set NOVUS_DOCTEST_DIR and use this script as the target runner twice:
   NOVUS_DOCTEST_MODE=replay   runner returns each Hunk's recorded exit code and output
 
 Hunks are matched by content hash, so both rustdoc passes must build the same source.
+Set RUSTDOCFLAGS="-Zunstable-options --merge-doctests=no": merged doctest binaries
+hash differently on each build.
 """
 
 import hashlib
@@ -49,7 +51,7 @@ def run() -> None:
             # NOVUS_DOCTEST_SETUP: extra Shell lines, for example "Stack 400000".
             setup = os.environ.get("NOVUS_DOCTEST_SETUP", "")
             (drive / "S/Startup-Sequence").write_text("FailAt 200\n" + (setup + "\n" if setup else "") + "".join(
-                f"d{index} >SYS:o{index} *>SYS:e{index}\nEcho >SYS:r{index} $RC\n" for index in range(len(batch))
+                f"d{index} <NIL: >SYS:o{index} *>SYS:e{index}\nEcho >SYS:r{index} $RC\n" for index in range(len(batch))
             ))
             config = directory / "test.fs-uae"
             config.write_text(

@@ -1350,7 +1350,7 @@ const _: () = ();
 ///
 /// It is possible to tail-call a function pointer:
 ///
-/// ```ignore-wasm,ignore-powerpc,ignore-powerpc64,ignore-m68020 (tail-call target feature not enabled by default on wasm, PowerPC tail calls are not implemented in LLVM, M68k cannot tail-call through a pointer)
+/// ```ignore-wasm,ignore-powerpc,ignore-powerpc64 (tail-call target feature not enabled by default on wasm, PowerPC tail calls are not implemented in LLVM)
 /// #![feature(explicit_tail_calls)]
 /// #![expect(incomplete_features)]
 ///
