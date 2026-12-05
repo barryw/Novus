@@ -120,6 +120,22 @@ public:
   InlineAsm::ConstraintCode
   getInlineAsmMemConstraint(StringRef ConstraintCode) const override;
 
+  /// With inline FPU code generation f32/f64 are legal types, but the soft-float
+  /// calling convention is kept: only the C convention sees them natively (and
+  /// passes them in the same stack slots and registers as the integer bit
+  /// patterns); every other convention splits them into i32 parts exactly as
+  /// the soft-float legalization does.
+  MVT getRegisterTypeForCallingConv(LLVMContext &Context, CallingConv::ID CC,
+                                    EVT VT) const override;
+  unsigned getNumRegistersForCallingConv(LLVMContext &Context,
+                                         CallingConv::ID CC,
+                                         EVT VT) const override;
+
+  /// Only +0.0 is cheap: moveq #0 + fmove.l. It also keeps compares against
+  /// zero visible so they can use FTST.
+  bool isFPImmLegal(const APFloat &Imm, EVT VT,
+                    bool ForCodeSize) const override;
+
   // We need this for DAGCombiner to eliminate as many ISD::SELECT as possible.
   // Otherwise we might end up with M68kISD::CMOV.
   bool convertSelectOfConstantsToMath(EVT VT) const override { return true; }
@@ -167,6 +183,10 @@ private:
                       SelectionDAG &DAG) const;
   SDValue LowerSETCC(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerSETCCCARRY(SDValue Op, SelectionDAG &DAG) const;
+  bool useInlineFPCompare(SDValue Cond) const;
+  SDValue LowerFPSelect(const SDLoc &DL, EVT VT, SDValue F, SDValue T,
+                        SDValue Cond, SelectionDAG &DAG) const;
+  SDValue LowerFPBRCOND(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerSELECT(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerBRCOND(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerADDC_ADDE_SUBC_SUBE(SDValue Op, SelectionDAG &DAG) const;
@@ -233,6 +253,8 @@ private:
 
   MachineBasicBlock *EmitLoweredSelect(MachineInstr &I,
                                        MachineBasicBlock *MBB) const;
+  MachineBasicBlock *EmitLoweredFPSelect(MachineInstr &MI,
+                                         MachineBasicBlock *MBB) const;
   MachineBasicBlock *EmitLoweredSegAlloca(MachineInstr &MI,
                                           MachineBasicBlock *BB) const;
 

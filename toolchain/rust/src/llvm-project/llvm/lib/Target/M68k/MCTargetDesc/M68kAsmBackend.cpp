@@ -142,6 +142,28 @@ static unsigned getRelaxedOpcodeBranch(unsigned Op) {
   case M68k::Bvs8:
     return M68k::Bvs16;
 
+  // FBcc has no 8-bit form; 16 -> 32 only.
+#define FBCC_RELAX(CC)                                                         \
+  case M68k::FB##CC##16:                                                       \
+    return M68k::FB##CC##32;
+    FBCC_RELAX(f)
+    FBCC_RELAX(eq)
+    FBCC_RELAX(ogt)
+    FBCC_RELAX(oge)
+    FBCC_RELAX(olt)
+    FBCC_RELAX(ole)
+    FBCC_RELAX(ogl)
+    FBCC_RELAX(or)
+    FBCC_RELAX(un)
+    FBCC_RELAX(ueq)
+    FBCC_RELAX(ugt)
+    FBCC_RELAX(uge)
+    FBCC_RELAX(ult)
+    FBCC_RELAX(ule)
+    FBCC_RELAX(ne)
+    FBCC_RELAX(t)
+#undef FBCC_RELAX
+
   // 16 -> 32
   case M68k::BRA16:
     return M68k::BRA32;

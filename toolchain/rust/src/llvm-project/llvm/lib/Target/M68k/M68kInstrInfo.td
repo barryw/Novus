@@ -156,6 +156,40 @@ def MxCmov    : SDNode<"M68kISD::CMOV",        MxSDT_Cmov>;
 // or TEST instruction.
 def MxBrCond  : SDNode<"M68kISD::BRCOND",      MxSDT_BrCond, [SDNPHasChain]>;
 
+// FPU compare-and-branch / compare-and-select. These carry the compared values
+// instead of an FPSR flag operand: FCMP and FBcc are only glued together after
+// register allocation, so no FPU register copy can clobber the condition codes
+// in between. Condition codes are the 4-bit FBcc IEEE-aware predicates
+// (0x01 = EQ, 0x02 = OGT, ... 0x0e = NE), see M68k::FPCondCode.
+def MxSDT_FBrCond : SDTypeProfile<0, 4, [
+  /* Dest */ SDTCisVT<0, OtherVT>,
+  /* Cond */ SDTCisVT<1, i8>,
+  /*  LHS */ SDTCisFP<2>,
+  /*  RHS */ SDTCisSameAs<2, 3>
+]>;
+def MxSDT_FBrCond0 : SDTypeProfile<0, 3, [
+  /* Dest */ SDTCisVT<0, OtherVT>,
+  /* Cond */ SDTCisVT<1, i8>,
+  /*  LHS */ SDTCisFP<2>
+]>;
+def MxSDT_FCmov : SDTypeProfile<1, 5, [
+  /* False */ SDTCisSameAs<0, 1>,
+  /*  True */ SDTCisSameAs<0, 2>,
+  /*  Cond */ SDTCisVT<3, i8>,
+  /*   LHS */ SDTCisFP<4>,
+  /*   RHS */ SDTCisSameAs<4, 5>
+]>;
+def MxSDT_FCmov0 : SDTypeProfile<1, 4, [
+  /* False */ SDTCisSameAs<0, 1>,
+  /*  True */ SDTCisSameAs<0, 2>,
+  /*  Cond */ SDTCisVT<3, i8>,
+  /*   LHS */ SDTCisFP<4>
+]>;
+def MxFBrCond  : SDNode<"M68kISD::FBRCOND",  MxSDT_FBrCond,  [SDNPHasChain]>;
+def MxFBrCond0 : SDNode<"M68kISD::FBRCOND0", MxSDT_FBrCond0, [SDNPHasChain]>;
+def MxFCmov    : SDNode<"M68kISD::FCMOV",    MxSDT_FCmov>;
+def MxFCmov0   : SDNode<"M68kISD::FCMOV0",   MxSDT_FCmov0>;
+
 // M68k SetCC. Operand 0 is condition code, and operand 1 is the CCR
 // operand, usually produced by a CMP instruction.
 def MxSetCC   : SDNode<"M68kISD::SETCC",       MxSDT_SetCC>;
@@ -518,11 +552,11 @@ def AtLeastM68881 : Predicate<"Subtarget->atLeastM68881()">,
                     AssemblerPredicate<(all_of FeatureISA881)>;
 def AtLeastM68882 : Predicate<"Subtarget->atLeastM68882()">,
                     AssemblerPredicate<(all_of FeatureISA882)>;
+// Inline f32/f64 FPU code (68040/68060 only, opt-in via +inline-fpu).
+def UseInlineFPU : Predicate<"Subtarget->useInlineFPU()">;
 def HasWideMulDiv
-    : Predicate<"Subtarget->atLeastM68020() && "
-                "(!Subtarget->atLeastM68060() || Subtarget->isApollo68080())">,
-      AssemblerPredicate<(all_of FeatureISA20,
-                              (any_of (not FeatureISA60), FeatureApollo80))>;
+    : Predicate<"Subtarget->atLeastM68020() && !Subtarget->atLeastM68060()">,
+      AssemblerPredicate<(all_of FeatureISA20, (not FeatureISA60))>;
 
 //===----------------------------------------------------------------------===//
 // Condition Codes

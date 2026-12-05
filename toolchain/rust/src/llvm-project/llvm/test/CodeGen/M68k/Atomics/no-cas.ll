@@ -9,7 +9,7 @@ define i32 @compare_exchange(ptr %pointer, i32 %expected, i32 %replacement) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -16
+; CHECK-NEXT:    .cfi_def_cfa_offset 16
 ; CHECK-NEXT:    move.l (24,%sp), %d0
 ; CHECK-NEXT:    move.l %d0, (8,%sp)
 ; CHECK-NEXT:    move.l (20,%sp), %d0
@@ -29,7 +29,7 @@ define i32 @fetch_add(ptr %pointer, i32 %value) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -16
+; CHECK-NEXT:    .cfi_def_cfa_offset 16
 ; CHECK-NEXT:    move.l (20,%sp), %d0
 ; CHECK-NEXT:    move.l %d0, (4,%sp)
 ; CHECK-NEXT:    move.l (16,%sp), %d0
@@ -46,7 +46,7 @@ define i8 @swap_byte(ptr %pointer, i8 %value) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -16
+; CHECK-NEXT:    .cfi_def_cfa_offset 16
 ; CHECK-NEXT:    move.b (23,%sp), %d0
 ; CHECK-NEXT:    and.l #255, %d0
 ; CHECK-NEXT:    move.l %d0, (4,%sp)

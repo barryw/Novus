@@ -819,7 +819,7 @@ defm MUL : MxDiMuOp<"mul", 0xC>;
 def SMULd32d32 : MxDiMuOp_DD_Long<"muls.l", MxSMul, 0x130, /*SIGNED*/true>;
 def UMULd32d32 : MxDiMuOp_DD_Long<"mulu.l", MxUMul, 0x130, /*SIGNED*/false>;
 
-// 68020/30/40 and Apollo 68080 write the 64-bit product; 68060 traps.
+// 68020/30/40 write the 64-bit product; 68060 traps.
 let Defs = [CCR], Constraints = "$lhs = $lo",
     Predicates = [HasWideMulDiv] in {
 class MxMulWide_DD<string MN, SDNode NODE, bit SIGNED>
@@ -1219,14 +1219,14 @@ class MxFBinary_FF<MxOpBundle Opnd, string rounding,
 }
 
 multiclass MxFBinaryOp<string mnemonic, bits<7> single, bits<7> double,
-                      bits<7> extended> {
+                      bits<7> extended, bit commutable = 0> {
   foreach rounding = ["", "s", "d"] in {
     defvar opmode = MxFPOpModeSelector<rounding, single, double, extended>.Mode;
 
     def F # !toupper(rounding) # !substr(NAME, 1) # "80fp_fp"
       : MxFBinary_FF<MxOp80AddrMode_fpr, rounding, mnemonic, opmode>;
 
-    let isCodeGenOnly = 1 in
+    let isCodeGenOnly = 1, isCommutable = commutable in
     foreach size = [32, 64] in
       def F # !toupper(rounding) # !substr(NAME, 1) # size # "fp_fp"
         : MxFBinary_FF<!cast<MxOpBundle>("MxOp"#size#"AddrMode_fpr"),
@@ -1234,7 +1234,52 @@ multiclass MxFBinaryOp<string mnemonic, bits<7> single, bits<7> double,
   }
 }
 
-defm FADD : MxFBinaryOp<"add", 0b1100010, 0b1100110, 0b0100010>;
+defm FADD : MxFBinaryOp<"add", 0b1100010, 0b1100110, 0b0100010, 1>;
 defm FSUB : MxFBinaryOp<"sub", 0b1101000, 0b1101100, 0b0101000>;
-defm FMUL : MxFBinaryOp<"mul", 0b1100011, 0b1100111, 0b0100011>;
+defm FMUL : MxFBinaryOp<"mul", 0b1100011, 0b1100111, 0b0100011, 1>;
 defm FDIV : MxFBinaryOp<"div", 0b1100000, 0b1100100, 0b0100000>;
+
+//===----------------------------------------------------------------------===//
+// FCMP / FTST
+//===----------------------------------------------------------------------===//
+//
+// fcmp.x FPm, FPn computes FPn - FPm and sets the FPSR condition codes;
+// ftst.x FPm tests FPm. Both are in hardware on 68040 and 68060.
+
+let Defs = [FPS], Predicates = [AtLeastM68881] in {
+def FCMP80fp_fp : MxInst<(outs), (ins MxFPR80:$src, MxFPR80:$dst),
+                         "fcmp.x\t$src, $dst", []> {
+  let Inst = (ascend
+    (descend 0b1111, 0b001, 0b000, 0b000000),
+    (descend 0b0, 0b0, 0b0, (operand "$src", 3), (operand "$dst", 3),
+             0b0111000));
+}
+
+def FTST80fp : MxInst<(outs), (ins MxFPR80:$src), "ftst.x\t$src", []> {
+  let Inst = (ascend
+    (descend 0b1111, 0b001, 0b000, 0b000000),
+    (descend 0b0, 0b0, 0b0, (operand "$src", 3), 0b000, 0b0111010));
+}
+}
+
+//===----------------------------------------------------------------------===//
+// f32/f64 arithmetic selected to the rounding-exact 68040/68060 instructions
+//===----------------------------------------------------------------------===//
+//
+// FSADD/FSSUB/FSMUL/FSDIV/FSSQRT round the extended result to single, the FD*
+// forms to double, so the result is bit-identical to IEEE single/double
+// arithmetic (round to nearest). Plain FADD would round to extended and a
+// later store would round again.
+
+let Predicates = [UseInlineFPU] in {
+def : Pat<(fadd f32:$a, f32:$b), (FSADD32fp_fp $a, $b)>;
+def : Pat<(fsub f32:$a, f32:$b), (FSSUB32fp_fp $a, $b)>;
+def : Pat<(fmul f32:$a, f32:$b), (FSMUL32fp_fp $a, $b)>;
+def : Pat<(fdiv f32:$a, f32:$b), (FSDIV32fp_fp $a, $b)>;
+def : Pat<(fsqrt f32:$a),        (FSSQRT32fp_fp $a)>;
+def : Pat<(fadd f64:$a, f64:$b), (FDADD64fp_fp $a, $b)>;
+def : Pat<(fsub f64:$a, f64:$b), (FDSUB64fp_fp $a, $b)>;
+def : Pat<(fmul f64:$a, f64:$b), (FDMUL64fp_fp $a, $b)>;
+def : Pat<(fdiv f64:$a, f64:$b), (FDDIV64fp_fp $a, $b)>;
+def : Pat<(fsqrt f64:$a),        (FDSQRT64fp_fp $a)>;
+}

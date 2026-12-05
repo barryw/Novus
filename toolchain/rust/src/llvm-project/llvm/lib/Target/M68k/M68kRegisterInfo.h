@@ -81,6 +81,12 @@ public:
 
   BitVector getReservedRegs(const MachineFunction &MF) const override;
 
+  /// Inline FPU code has only FP0/FP1. Region splitting of FP live ranges
+  /// creates intervals the allocator cannot place (it ran out of registers on
+  /// three FP values live at an FBcc); plain spilling is enough.
+  bool shouldRegionSplitForVirtReg(const MachineFunction &MF,
+                                   const LiveInterval &VirtReg) const override;
+
   bool requiresRegisterScavenging(const MachineFunction &MF) const override;
 
   bool trackLivenessAfterRegAlloc(const MachineFunction &MF) const override;

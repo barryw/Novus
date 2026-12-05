@@ -2,7 +2,6 @@
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68030 -O2 -verify-machineinstrs < %s | FileCheck %s --check-prefix=FAST
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68040 -O2 -verify-machineinstrs < %s | FileCheck %s --check-prefix=FAST
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68060 -O2 -verify-machineinstrs < %s | FileCheck %s --check-prefix=FAST
-; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68080 -O2 -verify-machineinstrs < %s | FileCheck %s --check-prefix=FAST
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68000 -O2 -verify-machineinstrs < %s | FileCheck %s --check-prefix=OLD
 
 declare i32 @llvm.cttz.i32(i32, i1)

@@ -69,9 +69,12 @@ defm A6 : MxAddressRegister<6, "a6", ["fp"]>;
 defm SP : MxAddressRegister<7, "sp", ["usp", "ssp", "isp", "a7"]>;
 
 // Floating Point Registers
+// DWARF numbers follow GCC: FP0-FP7 are 16-23 and PC is 24. The control
+// registers take 25-27.
 class MxFPRegister<int INDEX, string REG_NAME, list<string> ALTNAMES = []>
     : MxReg<REG_NAME, INDEX, /*SUBREGS=*/[], /*SUBIDX=*/[],
-            /*DWREGS=*/[!add(18,INDEX)], ALTNAMES>;
+            /*DWREGS=*/[!if(!lt(INDEX, 8), !add(16,INDEX), !add(17,INDEX))],
+            ALTNAMES>;
 
 foreach i = {0-7} in
   def FP#i : MxFPRegister<i, "fp"#i>;
@@ -83,13 +86,15 @@ def FPS   : MxFPRegister<9,  "fpsr",  ["fps"]>;
 def FPIAR : MxFPRegister<10, "fpiar", ["fpi"]>;
 
 // Pseudo Registers
-class MxPseudoReg<string N, list<Register> SUBREGS = [], list<SubRegIndex> SUBIDX = []>
-    : MxReg<N, 0, SUBREGS, SUBIDX>;
+class MxPseudoReg<string N, list<Register> SUBREGS = [], list<SubRegIndex> SUBIDX = [],
+                  list<int> DWREGS = []>
+    : MxReg<N, 0, SUBREGS, SUBIDX, DWREGS>;
 
 def CCR : MxPseudoReg<"ccr">;
 def SR  : MxPseudoReg<"sr", [CCR], [MxSubRegIndex8Lo]>;
 
-def PC  : MxPseudoReg<"pc">;
+// DWARF column 24 is the return address, matching GCC's m68k numbering.
+def PC  : MxPseudoReg<"pc", [], [], [24]>;
 
 //===----------------------------------------------------------------------===//
 // Register Classes

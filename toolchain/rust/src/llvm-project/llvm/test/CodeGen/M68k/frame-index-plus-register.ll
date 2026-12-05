@@ -10,8 +10,11 @@ define i1 @pointer_argument(i32 %offset, ptr %arg) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    suba.l #36, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -40
+; CHECK-NEXT:    .cfi_def_cfa_offset 40
 ; CHECK-NEXT:    movem.l %d2-%d3/%a2, (24,%sp) ; 16-byte Folded Spill
+; CHECK-NEXT:    .cfi_offset %d2, -16
+; CHECK-NEXT:    .cfi_offset %d3, -12
+; CHECK-NEXT:    .cfi_offset %a2, -8
 ; CHECK-NEXT:    lea (14,%sp), %a2
 ; CHECK-NEXT:    move.l %a2, (%sp)
 ; CHECK-NEXT:    move.l (40,%sp), %d2
@@ -44,8 +47,9 @@ define i32 @load_with_displacement(i32 %index) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    suba.l #44, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -48
+; CHECK-NEXT:    .cfi_def_cfa_offset 48
 ; CHECK-NEXT:    movem.l %a2, (40,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    .cfi_offset %a2, -8
 ; CHECK-NEXT:    lea (8,%sp), %a2
 ; CHECK-NEXT:    move.l %a2, (%sp)
 ; CHECK-NEXT:    jsr use

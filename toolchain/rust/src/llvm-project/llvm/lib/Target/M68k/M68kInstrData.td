@@ -808,57 +808,135 @@ foreach rounding = ["", "s", "d"] in {
     def F # !toupper(rounding) # MOV # size # fp_fp : MxFMove_FF<rounding, size>;
 }
 
-// Single-precision memory transfers needed by software-ABI FPU helpers.
-class MxFMove32_EA_FP<string AM,
-                      MxOpBundle Src = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
-                      MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveSrcOpEnc_"#AM)>
-    : MxFMove<"s", (outs MxFPR80:$dst), (ins Src.Op:$src), [(null_frag)]> {
+// FMOVE between FPn and <ea> / Dn.
+//
+//   fmove.<fmt> <ea>, FPn        0 1 0 | fmt | FPn | opmode
+//   fmove.<fmt> FPn, <ea>        0 1 1 | fmt | FPn | 0000000 (k-factor unused)
+//
+// Source/destination formats: l=000 s=001 w=100 d=101 b=110. The rounding
+// variants FSMOVE/FDMOVE (68040+) round the result to single/double precision.
+class MxFSize<string letter, bits<3> fmt> {
+  string Letter = letter;
+  bits<3> Fmt = fmt;
+}
+def MxFSizeL : MxFSize<"l", 0b000>;
+def MxFSizeS : MxFSize<"s", 0b001>;
+def MxFSizeW : MxFSize<"w", 0b100>;
+def MxFSizeD : MxFSize<"d", 0b101>;
+def MxFSizeB : MxFSize<"b", 0b110>;
+
+// FPn <- <ea>
+class MxFMoveEA_FP<string rounding, MxFSize SZ, string AM,
+                   MxOperand DstOp = MxFPR80,
+                   list<dag> pattern = [(null_frag)],
+                   MxOpBundle Src = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
+                   MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveSrcOpEnc_"#AM)>
+    : MxFMove<SZ.Letter, (outs DstOp:$dst), (ins Src.Op:$src), pattern, rounding> {
+  let mayLoad = !ne(AM, "d");
   let Inst = (ascend
     (descend 0b1111, 0b001, 0b000, Enc.EA),
-    (descend 0b0, 0b1, 0b0, 0b001, (operand "$dst", 3), 0b0000000),
+    (descend 0b0, 0b1, 0b0, SZ.Fmt, (operand "$dst", 3),
+      !cond(!eq(rounding, "s"): 0b1000000,
+            !eq(rounding, "d"): 0b1000100,
+            true: 0b0000000)),
     Enc.Supplement);
 }
 
-class MxFMove32_FP_EA<string AM,
-                      MxOpBundle Dst = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
-                      MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveDstOpEnc_"#AM)>
-    : MxFMove<"s", (outs), (ins MxFPR80:$src, Dst.Op:$dst), [(null_frag)]> {
+// <ea> <- FPn. FMOVE to memory/Dn leaves the FPSR condition codes unchanged.
+class MxFMoveFP_EA<MxFSize SZ, string AM,
+                   MxOperand SrcOp = MxFPR80,
+                   list<dag> pattern = [(null_frag)],
+                   MxOpBundle Dst = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
+                   MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveDstOpEnc_"#AM)>
+    : MxFMove<SZ.Letter,
+              !if(!eq(AM, "d"), (outs Dst.Op:$dst), (outs)),
+              !if(!eq(AM, "d"), (ins SrcOp:$src), (ins SrcOp:$src, Dst.Op:$dst)),
+              pattern> {
+  let mayStore = !ne(AM, "d");
+  let Defs = [];
   let Inst = (ascend
     (descend 0b1111, 0b001, 0b000, Enc.EA),
-    (descend 0b0, 0b1, 0b1, 0b001, (operand "$src", 3), 0b0000000),
+    (descend 0b0, 0b1, 0b1, SZ.Fmt, (operand "$src", 3), 0b0000000),
     Enc.Supplement);
 }
 
-foreach AM = ["p", "e"] in {
-  def FMOVE32 # AM # _fp : MxFMove32_EA_FP<AM>;
-  def FMOVE32fp_ # AM : MxFMove32_FP_EA<AM>;
+defvar MxFMoveSrcAMs = ["j", "o", "e", "p", "f", "b", "q", "k"];
+defvar MxFMoveDstAMs = ["j", "o", "e", "p", "f", "b"];
+
+foreach SZ = [MxFSizeL, MxFSizeS, MxFSizeW, MxFSizeD, MxFSizeB] in {
+  // A data register cannot hold a double.
+  if !ne(SZ.Letter, "d") then {
+    def FMOVE # SZ.Letter # d_fp : MxFMoveEA_FP<"", SZ, "d">;
+    def FMOVE # SZ.Letter # fp_d : MxFMoveFP_EA<SZ, "d">;
+  }
+  foreach AM = MxFMoveSrcAMs in
+    def FMOVE # SZ.Letter # AM # _fp : MxFMoveEA_FP<"", SZ, AM>;
+  foreach AM = MxFMoveDstAMs in
+    def FMOVE # SZ.Letter # fp_ # AM : MxFMoveFP_EA<SZ, AM>;
 }
 
-// Double-precision memory transfers use the same effective addresses.
-class MxFMove64_EA_FP<string AM,
-                      MxOpBundle Src = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
-                      MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveSrcOpEnc_"#AM)>
-    : MxFMove<"d", (outs MxFPR80:$dst), (ins Src.Op:$src), [(null_frag)]> {
+// FSMOVE/FDMOVE from an integer data register (68040+): a single rounding of
+// the exact integer value.
+foreach rounding = ["s", "d"] in
+foreach SZ = [MxFSizeL, MxFSizeW, MxFSizeB] in
+  def F # !toupper(rounding) # MOV # SZ.Letter # d_fp
+    : MxFMoveEA_FP<rounding, SZ, "d">;
+
+// Code generation forms, typed as f32/f64.
+let isCodeGenOnly = 1 in {
+foreach AM = MxFMoveSrcAMs in {
+  defvar Src = !cast<MxOpBundle>("MxOp32AddrMode_"#AM);
+  def FLD32 # AM : MxFMoveEA_FP<"", MxFSizeS, AM, MxFPR32,
+                                [(set f32:$dst, (load Src.Pat:$src))]>;
+  def FLD64 # AM : MxFMoveEA_FP<"", MxFSizeD, AM, MxFPR64,
+                                [(set f64:$dst, (load Src.Pat:$src))]>;
+}
+foreach AM = MxFMoveDstAMs in {
+  defvar Dst = !cast<MxOpBundle>("MxOp32AddrMode_"#AM);
+  def FST32 # AM : MxFMoveFP_EA<MxFSizeS, AM, MxFPR32,
+                                [(store f32:$src, Dst.Pat:$dst)]>;
+  def FST64 # AM : MxFMoveFP_EA<MxFSizeD, AM, MxFPR64,
+                                [(store f64:$src, Dst.Pat:$dst)]>;
+}
+
+// f32 <-> i32 bit moves; fmove.s is exact in both directions.
+def FBITS32_to_fp : MxFMoveEA_FP<"", MxFSizeS, "d", MxFPR32,
+                                 [(set f32:$dst, (bitconvert i32:$src))]>;
+def FBITS32_from_fp : MxFMoveFP_EA<MxFSizeS, "d", MxFPR32,
+                                   [(set i32:$dst, (bitconvert f32:$src))]>;
+
+// i32 -> f32/f64. i32 is exact in f64; for f32 FSMOVE rounds exactly once.
+def FSITOFP32 : MxFMoveEA_FP<"s", MxFSizeL, "d", MxFPR32,
+                             [(set f32:$dst, (sint_to_fp i32:$src))]>;
+def FSITOFP64 : MxFMoveEA_FP<"", MxFSizeL, "d", MxFPR64,
+                             [(set f64:$dst, (sint_to_fp i32:$src))]>;
+} // isCodeGenOnly
+
+// +0.0 (the only FP immediate isFPImmLegal accepts): fmove.l of integer 0.
+def MxFPPosZero : PatLeaf<(fpimm), [{ return N->isExactlyValue(+0.0); }]>;
+let Predicates = [UseInlineFPU] in {
+def : Pat<(f32 MxFPPosZero), (FSITOFP32 (MOVI32ri 0))>;
+def : Pat<(f64 MxFPPosZero), (FSITOFP64 (MOVI32ri 0))>;
+}
+
+// FSMOVE.X FPm,FPn rounding an f64 register value to f32 (fptrunc).
+class MxFMove_FF_Cross<string rounding, MxOperand Dst, MxOperand Src,
+                       list<dag> pattern>
+    : MxFMove<"x", (outs Dst:$dst), (ins Src:$src), pattern, rounding> {
+  let isCodeGenOnly = 1;
   let Inst = (ascend
-    (descend 0b1111, 0b001, 0b000, Enc.EA),
-    (descend 0b0, 0b1, 0b0, 0b101, (operand "$dst", 3), 0b0000000),
-    Enc.Supplement);
+    (descend 0b1111, 0b001, 0b000, 0b000000),
+    (descend 0b0, 0b0, 0b0, (operand "$src", 3), (operand "$dst", 3),
+      !cond(!eq(rounding, "s"): 0b1000000,
+            !eq(rounding, "d"): 0b1000100,
+            true: 0b0000000)));
 }
+def FSMOVE64to32fp_fp : MxFMove_FF_Cross<"s", MxFPR32, MxFPR64,
+                                         [(set f32:$dst, (fpround f64:$src))]>;
 
-class MxFMove64_FP_EA<string AM,
-                      MxOpBundle Dst = !cast<MxOpBundle>("MxOp32AddrMode_"#AM),
-                      MxEncMemOp Enc = !cast<MxEncMemOp>("MxMoveDstOpEnc_"#AM)>
-    : MxFMove<"d", (outs), (ins MxFPR80:$src, Dst.Op:$dst), [(null_frag)]> {
-  let Inst = (ascend
-    (descend 0b1111, 0b001, 0b000, Enc.EA),
-    (descend 0b0, 0b1, 0b1, 0b101, (operand "$src", 3), 0b0000000),
-    Enc.Supplement);
-}
+// f32 -> f64 is exact: the same FP register holds both.
+def : Pat<(f64 (fpextend f32:$src)), (COPY_TO_REGCLASS $src, FPDR64)>;
 
-foreach AM = ["p", "e"] in {
-  def FMOVE64 # AM # _fp : MxFMove64_EA_FP<AM>;
-  def FMOVE64fp_ # AM : MxFMove64_FP_EA<AM>;
-}
 // Direction
 defvar MxFMove_FP_EA = false;
 defvar MxFMove_EA_FP = true;

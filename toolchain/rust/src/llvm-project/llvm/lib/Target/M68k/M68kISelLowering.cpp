@@ -116,9 +116,8 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
     setOperationAction(OP, MVT::i16, Legal);
     setOperationAction(OP, MVT::i32, LibCall);
   }
-  // MC68060 traps on the 64-bit product; Apollo 68080 implements it again.
-  if (Subtarget.atLeastM68020() &&
-      (!Subtarget.atLeastM68060() || Subtarget.isApollo68080())) {
+  // MC68060 traps on the 64-bit product.
+  if (Subtarget.atLeastM68020() && !Subtarget.atLeastM68060()) {
     setOperationAction(ISD::UMUL_LOHI, MVT::i32, Legal);
     setOperationAction(ISD::SMUL_LOHI, MVT::i32, Legal);
     setOperationAction(ISD::MULHU, MVT::i32, Expand);
@@ -209,7 +208,80 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
 
   setOperationAction(ISD::DYNAMIC_STACKALLOC, PtrVT, Custom);
 
+  if (Subtarget.useInlineFPU()) {
+    // f32/f64 live in FP0/FP1 (FP2-FP7 are reserved, see M68kRegisterInfo).
+    addRegisterClass(MVT::f32, &M68k::FPDR32RegClass);
+    addRegisterClass(MVT::f64, &M68k::FPDR64RegClass);
+  }
+
   computeRegisterProperties(STI.getRegisterInfo());
+
+  if (Subtarget.useInlineFPU()) {
+    // Inline: rounding-exact arithmetic (FSADD/FDADD family, hardware on both
+    // 68040 and 68060), loads/stores, exact extension, FSMOVE truncation and
+    // i32 -> float conversion. Everything else keeps the soft-float library
+    // behavior or is a pure integer bit operation.
+    for (MVT VT : {MVT::f32, MVT::f64}) {
+      setOperationAction({ISD::FADD, ISD::FSUB, ISD::FMUL, ISD::FDIV,
+                          ISD::FSQRT},
+                         VT, Legal);
+      setOperationAction(ISD::SETCC, VT, Custom);
+      setOperationAction(ISD::SELECT, VT, Custom);
+      setOperationAction({ISD::SELECT_CC, ISD::BR_CC}, VT, Expand);
+
+      // Bit operations: FNEG/FABS quiet signalling NaNs, so they are done on
+      // the integer bit pattern.
+      setOperationAction({ISD::FNEG, ISD::FABS, ISD::FCOPYSIGN}, VT, Expand);
+
+      // Library calls (or generic expansion into the above).
+      setOperationAction(
+          {ISD::FMA,        ISD::FMAD,        ISD::FPOW,
+           ISD::FPOWI,      ISD::FLDEXP,     ISD::FSIN,        ISD::FCOS,
+           ISD::FSINCOS,    ISD::FTAN,       ISD::FASIN,       ISD::FACOS,
+           ISD::FATAN,      ISD::FATAN2,     ISD::FSINH,       ISD::FCOSH,
+           ISD::FTANH,      ISD::FLOG,       ISD::FLOG2,       ISD::FLOG10,
+           ISD::FEXP,       ISD::FEXP2,      ISD::FEXP10,      ISD::FCEIL,
+           ISD::FTRUNC,     ISD::FRINT,      ISD::FNEARBYINT,  ISD::FROUND,
+           ISD::FROUNDEVEN, ISD::FFLOOR,     ISD::FMINNUM,     ISD::FMAXNUM,
+           ISD::FP_TO_SINT_SAT, ISD::FP_TO_UINT_SAT, ISD::FGETSIGN,
+           ISD::FCANONICALIZE, ISD::IS_FPCLASS},
+          VT, Expand);
+      setOperationAction({ISD::FP16_TO_FP, ISD::FP_TO_FP16, ISD::BF16_TO_FP},
+                         VT, Expand);
+      setOperationAction(ISD::FP_TO_BF16, VT, LibCall);
+      // These stay library calls exactly as in the soft-float configuration
+      // (the generic expansions would emit inline FP code instead).
+      setOperationAction({ISD::FMINIMUM, ISD::FMAXIMUM}, VT, Custom);
+      setOperationAction({ISD::FREM,
+                          ISD::FMINIMUMNUM, ISD::FMAXIMUMNUM, ISD::LROUND,
+                          ISD::LLROUND, ISD::LRINT, ISD::LLRINT},
+                         VT, LibCall);
+      // half/bfloat are soft types: convert through the library helpers.
+      for (MVT SVT : {MVT::f16, MVT::bf16}) {
+        setLoadExtAction(ISD::EXTLOAD, VT, SVT, Expand);
+        setTruncStoreAction(VT, SVT, Expand);
+      }
+      setOperationAction({ISD::STRICT_FSETCC, ISD::STRICT_FSETCCS}, VT, Custom);
+    }
+    // SINT_TO_FP/UINT_TO_FP are keyed on the integer operand type; FP_TO_SINT/
+    // FP_TO_UINT on the integer result type. 8/16-bit integers are widened to
+    // i32. i32 -> FP is fmove.l; FP -> integer and unsigned -> FP stay library
+    // calls (the 68040 traps FINTRZ and Rust needs saturating conversions).
+    setOperationAction({ISD::SINT_TO_FP, ISD::UINT_TO_FP}, {MVT::i8, MVT::i16},
+                       Promote);
+    setOperationAction({ISD::FP_TO_SINT, ISD::FP_TO_UINT},
+                       {MVT::i8, MVT::i16}, Custom);
+    setOperationAction(ISD::SINT_TO_FP, MVT::i32, Legal);
+    setOperationAction({ISD::UINT_TO_FP, ISD::FP_TO_SINT, ISD::FP_TO_UINT},
+                       MVT::i32, LibCall);
+    setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
+    setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
+    // No fmove.s into a double or double store narrowing to single: those are
+    // the explicit FP_EXTEND/FP_ROUND (FSMOVE rounds, a bare store would not
+    // be a conversion at all).
+    setLoadExtAction(ISD::EXTLOAD, MVT::f64, MVT::f32, Expand);
+    setTruncStoreAction(MVT::f64, MVT::f32, Expand);
+  }
 
   // We lower the `atomic-compare-and-swap` to `__sync_val_compare_and_swap`
   // when CAS is unavailable.
@@ -249,6 +321,34 @@ bool M68kTargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
 bool M68kTargetLowering::isCheapToSpeculateCttz(Type *Ty) const {
   return Subtarget.atLeastM68020() &&
          (Ty->isIntegerTy(8) || Ty->isIntegerTy(16) || Ty->isIntegerTy(32));
+}
+
+/// With inline FPU code generation only the C convention sees native f32/f64;
+/// all others get the i32 parts the soft-float legalization produces.
+static bool splitFPForCallingConv(const M68kSubtarget &STI, CallingConv::ID CC,
+                                  EVT VT) {
+  return STI.useInlineFPU() && CC != CallingConv::C && VT.isSimple() &&
+         (VT.getSimpleVT() == MVT::f32 || VT.getSimpleVT() == MVT::f64);
+}
+
+MVT M68kTargetLowering::getRegisterTypeForCallingConv(LLVMContext &Context,
+                                                      CallingConv::ID CC,
+                                                      EVT VT) const {
+  if (splitFPForCallingConv(Subtarget, CC, VT))
+    return MVT::i32;
+  return TargetLowering::getRegisterTypeForCallingConv(Context, CC, VT);
+}
+
+unsigned M68kTargetLowering::getNumRegistersForCallingConv(
+    LLVMContext &Context, CallingConv::ID CC, EVT VT) const {
+  if (splitFPForCallingConv(Subtarget, CC, VT))
+    return VT.getSimpleVT() == MVT::f64 ? 2 : 1;
+  return TargetLowering::getNumRegistersForCallingConv(Context, CC, VT);
+}
+
+bool M68kTargetLowering::isFPImmLegal(const APFloat &Imm, EVT VT,
+                                      bool ForCodeSize) const {
+  return Subtarget.useInlineFPU() && Imm.isPosZero();
 }
 
 TargetLoweringBase::AtomicExpansionKind
@@ -555,9 +655,11 @@ M68kTargetLowering::LowerMemArgument(SDValue Chain, CallingConv::ID CallConv,
     // Adjust SP offset of interrupt parameter.
 
     SDValue FIN = DAG.getFrameIndex(FI, getPointerTy(DAG.getDataLayout()));
+    // Argument slots are only guaranteed to be as aligned as an i32 (2 bytes).
     SDValue Val = DAG.getLoad(
         ValVT, DL, Chain, FIN,
-        MachinePointerInfo::getFixedStack(DAG.getMachineFunction(), FI));
+        MachinePointerInfo::getFixedStack(DAG.getMachineFunction(), FI),
+        ValVT.isFloatingPoint() ? MaybeAlign(Align(2)) : MaybeAlign());
     return VA.isExtInLoc() ? DAG.getNode(ISD::TRUNCATE, DL, VA.getValVT(), Val)
                            : Val;
   }
@@ -577,7 +679,9 @@ SDValue M68kTargetLowering::LowerMemOpCallTo(SDValue Chain, SDValue StackPtr,
 
   return DAG.getStore(
       Chain, DL, Arg, PtrOff,
-      MachinePointerInfo::getStack(DAG.getMachineFunction(), LocMemOffset));
+      MachinePointerInfo::getStack(DAG.getMachineFunction(), LocMemOffset),
+      Arg.getValueType().isFloatingPoint() ? MaybeAlign(Align(2))
+                                           : MaybeAlign());
 }
 
 //===----------------------------------------------------------------------===//
@@ -962,6 +1066,35 @@ SDValue M68kTargetLowering::LowerCallResult(
     CCValAssign &VA = RVLocs[i];
     EVT CopyVT = VA.getLocVT();
 
+    if (VA.needsCustom()) {
+      // f64 returned like the soft-float i64: high word in D0, low in D1.
+      assert(VA.getValVT() == MVT::f64 && i + 1 != e && "Bad custom RVLoc");
+      CCValAssign &VB = RVLocs[++i];
+      Chain = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), MVT::i32, InGlue)
+                  .getValue(1);
+      SDValue Hi = Chain.getValue(0);
+      InGlue = Chain.getValue(2);
+      Chain = DAG.getCopyFromReg(Chain, DL, VB.getLocReg(), MVT::i32, InGlue)
+                  .getValue(1);
+      SDValue Lo = Chain.getValue(0);
+      InGlue = Chain.getValue(2);
+      // This also runs while legalizing libcalls, when i64 no longer exists:
+      // assemble the double in a stack slot (big-endian, high word first).
+      MachineFunction &MF = DAG.getMachineFunction();
+      SDValue Slot = DAG.CreateStackTemporary(TypeSize::getFixed(8), Align(4));
+      int FI = cast<FrameIndexSDNode>(Slot)->getIndex();
+      MachinePointerInfo PtrInfo = MachinePointerInfo::getFixedStack(MF, FI);
+      SDValue StHi = DAG.getStore(Chain, DL, Hi, Slot, PtrInfo, Align(4));
+      SDValue StLo = DAG.getStore(
+          Chain, DL, Lo, DAG.getMemBasePlusOffset(Slot, TypeSize::getFixed(4), DL),
+          PtrInfo.getWithOffset(4), Align(4));
+      Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, StHi, StLo);
+      SDValue Val = DAG.getLoad(MVT::f64, DL, Chain, Slot, PtrInfo, Align(4));
+      Chain = Val.getValue(1);
+      InVals.push_back(Val);
+      continue;
+    }
+
     /// ??? is this correct?
     Chain = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), CopyVT, InGlue)
                 .getValue(1);
@@ -969,6 +1102,8 @@ SDValue M68kTargetLowering::LowerCallResult(
 
     if (VA.isExtInLoc() && VA.getValVT().getScalarType() == MVT::i1)
       Val = DAG.getNode(ISD::TRUNCATE, DL, VA.getValVT(), Val);
+    else if (VA.getLocInfo() == CCValAssign::BCvt)
+      Val = DAG.getBitcast(VA.getValVT(), Val);
 
     InGlue = Chain.getValue(2);
     InVals.push_back(Val);
@@ -1156,11 +1291,29 @@ M68kTargetLowering::LowerReturn(SDValue Chain, CallingConv::ID CCID,
       DAG.getTargetConstant(MFI->getBytesToPopOnReturn(), DL, MVT::i32));
 
   // Copy the result values into the output registers.
-  for (unsigned i = 0, e = RVLocs.size(); i != e; ++i) {
+  for (unsigned i = 0, e = RVLocs.size(), OutIdx = 0; i != e; ++i, ++OutIdx) {
     CCValAssign &VA = RVLocs[i];
     assert(VA.isRegLoc() && "Can only return in registers!");
-    SDValue ValToCopy = OutVals[i];
+    SDValue ValToCopy = OutVals[OutIdx];
     EVT ValVT = ValToCopy.getValueType();
+
+    if (VA.needsCustom()) {
+      // f64 is returned like the soft-float i64: high word in D0, low in D1.
+      assert(ValVT == MVT::f64 && i + 1 != e && "Bad custom RVLoc");
+      CCValAssign &VB = RVLocs[++i];
+      SDValue Bits = DAG.getBitcast(MVT::i64, ValToCopy);
+      SDValue Hi = DAG.getNode(ISD::EXTRACT_ELEMENT, DL, MVT::i32, Bits,
+                               DAG.getIntPtrConstant(1, DL));
+      SDValue Lo = DAG.getNode(ISD::EXTRACT_ELEMENT, DL, MVT::i32, Bits,
+                               DAG.getIntPtrConstant(0, DL));
+      Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), Hi, Glue);
+      Glue = Chain.getValue(1);
+      RetOps.push_back(DAG.getRegister(VA.getLocReg(), MVT::i32));
+      Chain = DAG.getCopyToReg(Chain, DL, VB.getLocReg(), Lo, Glue);
+      Glue = Chain.getValue(1);
+      RetOps.push_back(DAG.getRegister(VB.getLocReg(), MVT::i32));
+      continue;
+    }
 
     // Promote values to the appropriate types.
     if (VA.getLocInfo() == CCValAssign::SExt)
@@ -1444,6 +1597,37 @@ bool M68kTargetLowering::IsEligibleForTailCallOptimization(
 SDValue M68kTargetLowering::LowerOperation(SDValue Op,
                                            SelectionDAG &DAG) const {
   switch (Op.getOpcode()) {
+  case ISD::FP_TO_SINT:
+  case ISD::FP_TO_UINT: {
+    // Result narrower than i32: convert to i32 (library call) and truncate,
+    // like the soft-float legalization.
+    SDLoc DL(Op);
+    SDValue Wide = DAG.getNode(Op.getOpcode(), DL, MVT::i32, Op.getOperand(0));
+    return DAG.getNode(ISD::TRUNCATE, DL, Op.getValueType(), Wide);
+  }
+  case ISD::FMINIMUM:
+  case ISD::FMAXIMUM: {
+    // LegalizeDAG has no libcall conversion for these; the soft-float path
+    // calls fminimum[f]/fmaximum[f], so do the same.
+    SDLoc DL(Op);
+    bool Min = Op.getOpcode() == ISD::FMINIMUM;
+    bool F32 = Op.getValueType() == MVT::f32;
+    RTLIB::Libcall LC = Min ? (F32 ? RTLIB::FMINIMUM_F32 : RTLIB::FMINIMUM_F64)
+                            : (F32 ? RTLIB::FMAXIMUM_F32 : RTLIB::FMAXIMUM_F64);
+    TargetLowering::MakeLibCallOptions CallOptions;
+    return makeLibCall(DAG, LC, Op.getValueType(),
+                       {Op.getOperand(0), Op.getOperand(1)}, CallOptions, DL)
+        .first;
+  }
+  case ISD::STRICT_FSETCC:
+  case ISD::STRICT_FSETCCS: {
+    // No FP exception semantics: same as the soft-float library compare.
+    SDLoc DL(Op);
+    SDValue Res = DAG.getSetCC(DL, Op.getValueType(), Op.getOperand(1),
+                               Op.getOperand(2),
+                               cast<CondCodeSDNode>(Op.getOperand(3))->get());
+    return DAG.getMergeValues({Res, Op.getOperand(0)}, DL);
+  }
   default:
     llvm_unreachable("Should not custom lower this!");
   case ISD::SADDO:
@@ -2231,8 +2415,128 @@ SDValue M68kTargetLowering::LowerToBTST(SDValue Op, ISD::CondCode CC,
   return SDValue();
 }
 
+//===----------------------------------------------------------------------===//
+// Inline FPU compares
+//===----------------------------------------------------------------------===//
+
+/// Map an FP ISD::CondCode to the FBcc predicate. Condition codes without an
+/// ordered/unordered qualifier mean "don't care for NaN" and use the ordered
+/// predicate (NE the unordered one, which is the IEEE meaning of !=). Returns
+/// -1 for SETFALSE/SETTRUE.
+static int getFPUCondCode(ISD::CondCode CC) {
+  switch (CC) {
+  case ISD::SETOEQ:
+  case ISD::SETEQ:
+    return M68k::FCOND_EQ;
+  case ISD::SETOGT:
+  case ISD::SETGT:
+    return M68k::FCOND_OGT;
+  case ISD::SETOGE:
+  case ISD::SETGE:
+    return M68k::FCOND_OGE;
+  case ISD::SETOLT:
+  case ISD::SETLT:
+    return M68k::FCOND_OLT;
+  case ISD::SETOLE:
+  case ISD::SETLE:
+    return M68k::FCOND_OLE;
+  case ISD::SETONE:
+    return M68k::FCOND_OGL;
+  case ISD::SETO:
+    return M68k::FCOND_OR;
+  case ISD::SETUO:
+    return M68k::FCOND_UN;
+  case ISD::SETUEQ:
+    return M68k::FCOND_UEQ;
+  case ISD::SETUGT:
+    return M68k::FCOND_UGT;
+  case ISD::SETUGE:
+    return M68k::FCOND_UGE;
+  case ISD::SETULT:
+    return M68k::FCOND_ULT;
+  case ISD::SETULE:
+    return M68k::FCOND_ULE;
+  case ISD::SETUNE:
+  case ISD::SETNE:
+    return M68k::FCOND_NE;
+  default:
+    return -1;
+  }
+}
+
+static bool isPositiveOrNegativeZeroFP(SDValue V) {
+  auto *C = dyn_cast<ConstantFPSDNode>(V);
+  return C && C->isZero();
+}
+
+/// True if \p Cond is a SETCC of f32/f64 that is compared on the FPU.
+bool M68kTargetLowering::useInlineFPCompare(SDValue Cond) const {
+  if (!Subtarget.useInlineFPU() || Cond.getOpcode() != ISD::SETCC)
+    return false;
+  EVT VT = Cond.getOperand(0).getValueType();
+  return VT == MVT::f32 || VT == MVT::f64;
+}
+
+/// Build (FPU compare of the SETCC \p Cond) ? \p T : \p F as an FCMOV node.
+SDValue M68kTargetLowering::LowerFPSelect(const SDLoc &DL, EVT VT, SDValue F,
+                                          SDValue T, SDValue Cond,
+                                          SelectionDAG &DAG) const {
+  SDValue LHS = Cond.getOperand(0), RHS = Cond.getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Cond.getOperand(2))->get();
+
+  // Compares against zero use FTST, which only takes the left operand.
+  if (isPositiveOrNegativeZeroFP(LHS) && !isPositiveOrNegativeZeroFP(RHS)) {
+    std::swap(LHS, RHS);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+
+  int FCC = getFPUCondCode(CC);
+  if (FCC < 0)
+    return (CC == ISD::SETTRUE || CC == ISD::SETTRUE2) ? T : F;
+
+  SDValue CCV = DAG.getConstant(FCC, DL, MVT::i8);
+  if (isPositiveOrNegativeZeroFP(RHS))
+    return DAG.getNode(M68kISD::FCMOV0, DL, VT, F, T, CCV, LHS);
+  return DAG.getNode(M68kISD::FCMOV, DL, VT, F, T, CCV, LHS, RHS);
+}
+
+SDValue M68kTargetLowering::LowerFPBRCOND(SDValue Op, SelectionDAG &DAG) const {
+  SDValue Chain = Op.getOperand(0);
+  SDValue Cond = Op.getOperand(1);
+  SDValue Dest = Op.getOperand(2);
+  SDLoc DL(Op);
+
+  SDValue LHS = Cond.getOperand(0), RHS = Cond.getOperand(1);
+  ISD::CondCode CC = cast<CondCodeSDNode>(Cond.getOperand(2))->get();
+  if (isPositiveOrNegativeZeroFP(LHS) && !isPositiveOrNegativeZeroFP(RHS)) {
+    std::swap(LHS, RHS);
+    CC = ISD::getSetCCSwappedOperands(CC);
+  }
+
+  int FCC = getFPUCondCode(CC);
+  if (FCC < 0) {
+    if (CC == ISD::SETTRUE || CC == ISD::SETTRUE2)
+      return DAG.getNode(ISD::BR, DL, MVT::Other, Chain, Dest);
+    return Chain;
+  }
+
+  SDValue CCV = DAG.getConstant(FCC, DL, MVT::i8);
+  if (isPositiveOrNegativeZeroFP(RHS))
+    return DAG.getNode(M68kISD::FBRCOND0, DL, MVT::Other, Chain, Dest, CCV,
+                       LHS);
+  return DAG.getNode(M68kISD::FBRCOND, DL, MVT::Other, Chain, Dest, CCV, LHS,
+                     RHS);
+}
+
 SDValue M68kTargetLowering::LowerSETCC(SDValue Op, SelectionDAG &DAG) const {
   MVT VT = Op.getSimpleValueType();
+  if (useInlineFPCompare(Op)) {
+    // Materialize the boolean: -1 if the comparison holds, 0 otherwise.
+    SDLoc DL(Op);
+    return LowerFPSelect(DL, VT, DAG.getConstant(0, DL, VT),
+                         DAG.getAllOnesConstant(DL, VT), Op, DAG);
+  }
+
   assert(VT == MVT::i8 && "SetCC type must be 8-bit integer");
 
   SDValue Op0 = Op.getOperand(0);
@@ -2356,6 +2660,12 @@ SDValue M68kTargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
   SDValue Op2 = Op.getOperand(2);
   SDLoc DL(Op);
   SDValue CC;
+
+  // FP values selected on an FP compare would need four live FP registers
+  // (both operands plus both values) and only FP0/FP1 exist: compare into an
+  // integer boolean first and select the FP values on that.
+  if (useInlineFPCompare(Cond) && !Op.getValueType().isFloatingPoint())
+    return LowerFPSelect(DL, Op.getValueType(), Op2, Op1, Cond, DAG);
 
   if (Cond.getOpcode() == ISD::SETCC) {
     if (SDValue NewCond = LowerSETCC(Cond, DAG))
@@ -2551,6 +2861,9 @@ SDValue M68kTargetLowering::LowerBRCOND(SDValue Op, SelectionDAG &DAG) const {
   SDLoc DL(Op);
   SDValue CC;
   bool Inverted = false;
+
+  if (useInlineFPCompare(Cond))
+    return LowerFPBRCOND(Op, DAG);
 
   if (Cond.getOpcode() == ISD::SETCC) {
     // Check for setcc([su]{add,sub}o == 0).
@@ -3151,6 +3464,8 @@ static bool isCMOVPseudo(MachineInstr &MI) {
   case M68k::CMOV8d:
   case M68k::CMOV16d:
   case M68k::CMOV32r:
+  case M68k::CMOV32f:
+  case M68k::CMOV64f:
     return true;
 
   default:
@@ -3409,6 +3724,90 @@ M68kTargetLowering::EmitLoweredSelect(MachineInstr &MI,
   return SinkMBB;
 }
 
+/// Lower FCMOV* pseudos: compare on the FPU and select with a diamond. The
+/// compare and branch stay one terminator pseudo until after register
+/// allocation, so copies inserted for the PHI never separate FCMP from FBcc.
+MachineBasicBlock *
+M68kTargetLowering::EmitLoweredFPSelect(MachineInstr &MI,
+                                        MachineBasicBlock *MBB) const {
+  const TargetInstrInfo *TII = Subtarget.getInstrInfo();
+  DebugLoc DL = MI.getDebugLoc();
+
+  bool Is64 = false, IsZero = false;
+  switch (MI.getOpcode()) {
+#define FCMOV_CASE(R, C64, Z)                                                  \
+  case M68k::FCMOV##R##_##C64##Z:                                              \
+    Is64 = (#C64)[0] == '6';                                                   \
+    IsZero = (#Z)[0] == 'Z';                                                   \
+    break;
+#define FCMOV_ALL(R)                                                           \
+  FCMOV_CASE(R, 32, )                                                          \
+  FCMOV_CASE(R, 32, Z)                                                         \
+  FCMOV_CASE(R, 64, )                                                          \
+  FCMOV_CASE(R, 64, Z)
+    FCMOV_ALL(8)
+    FCMOV_ALL(16)
+    FCMOV_ALL(32)
+    FCMOV_ALL(F32)
+    FCMOV_ALL(F64)
+#undef FCMOV_ALL
+#undef FCMOV_CASE
+  default:
+    llvm_unreachable("Not an FCMOV pseudo");
+  }
+
+  Register Dst = MI.getOperand(0).getReg();
+  Register FalseReg = MI.getOperand(1).getReg();
+  Register TrueReg = MI.getOperand(2).getReg();
+  int64_t CC = MI.getOperand(3).getImm();
+  Register LHS = MI.getOperand(4).getReg();
+  Register RHS = IsZero ? Register() : MI.getOperand(5).getReg();
+
+  const BasicBlock *BB = MBB->getBasicBlock();
+  MachineFunction *F = MBB->getParent();
+  MachineFunction::iterator It = ++MBB->getIterator();
+
+  //  ThisMBB:
+  //   fbcc-pseudo lhs, rhs, cc, SinkMBB
+  //   fallthrough --> Copy0MBB
+  //  Copy0MBB:
+  //   fallthrough --> SinkMBB
+  //  SinkMBB:
+  //   %dst = phi [ %false, Copy0MBB ], [ %true, ThisMBB ]
+  MachineBasicBlock *Copy0MBB = F->CreateMachineBasicBlock(BB);
+  MachineBasicBlock *SinkMBB = F->CreateMachineBasicBlock(BB);
+  F->insert(It, Copy0MBB);
+  F->insert(It, SinkMBB);
+
+  unsigned CallFrameSize = TII->getCallFrameSizeAt(MI);
+  Copy0MBB->setCallFrameSize(CallFrameSize);
+  SinkMBB->setCallFrameSize(CallFrameSize);
+
+  SinkMBB->splice(SinkMBB->begin(), MBB,
+                  std::next(MachineBasicBlock::iterator(MI)), MBB->end());
+  SinkMBB->transferSuccessorsAndUpdatePHIs(MBB);
+
+  MBB->addSuccessor(Copy0MBB);
+  MBB->addSuccessor(SinkMBB);
+  Copy0MBB->addSuccessor(SinkMBB);
+
+  unsigned Opc = IsZero ? (Is64 ? M68k::FBRCC64Z : M68k::FBRCC32Z)
+                        : (Is64 ? M68k::FBRCC64 : M68k::FBRCC32);
+  MachineInstrBuilder MIB = BuildMI(MBB, DL, TII->get(Opc)).addReg(LHS);
+  if (!IsZero)
+    MIB.addReg(RHS);
+  MIB.addImm(CC).addMBB(SinkMBB);
+
+  BuildMI(*SinkMBB, SinkMBB->begin(), DL, TII->get(M68k::PHI), Dst)
+      .addReg(FalseReg)
+      .addMBB(Copy0MBB)
+      .addReg(TrueReg)
+      .addMBB(MBB);
+
+  MI.eraseFromParent();
+  return SinkMBB;
+}
+
 MachineBasicBlock *
 M68kTargetLowering::EmitLoweredSegAlloca(MachineInstr &MI,
                                          MachineBasicBlock *BB) const {
@@ -3424,7 +3823,21 @@ M68kTargetLowering::EmitInstrWithCustomInserter(MachineInstr &MI,
   case M68k::CMOV8d:
   case M68k::CMOV16d:
   case M68k::CMOV32r:
+  case M68k::CMOV32f:
+  case M68k::CMOV64f:
     return EmitLoweredSelect(MI, BB);
+#define FCMOV_ALL(R)                                                           \
+  case M68k::FCMOV##R##_32:                                                    \
+  case M68k::FCMOV##R##_32Z:                                                   \
+  case M68k::FCMOV##R##_64:                                                    \
+  case M68k::FCMOV##R##_64Z:
+  FCMOV_ALL(8)
+  FCMOV_ALL(16)
+  FCMOV_ALL(32)
+  FCMOV_ALL(F32)
+  FCMOV_ALL(F64)
+#undef FCMOV_ALL
+    return EmitLoweredFPSelect(MI, BB);
   case M68k::SALLOCA:
     return EmitLoweredSegAlloca(MI, BB);
   }

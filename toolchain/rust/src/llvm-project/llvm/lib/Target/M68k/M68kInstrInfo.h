@@ -52,6 +52,36 @@ enum CondCode {
   COND_INVALID
 };
 
+/// FBcc predicates (IEEE-aware subset, 6-bit field 00xxxx). These are the
+/// encodings used in the instruction, see M68kInstrControl.td.
+enum FPCondCode {
+  FCOND_F = 0x00,
+  FCOND_EQ = 0x01,
+  FCOND_OGT = 0x02,
+  FCOND_OGE = 0x03,
+  FCOND_OLT = 0x04,
+  FCOND_OLE = 0x05,
+  FCOND_OGL = 0x06,
+  FCOND_OR = 0x07,
+  FCOND_UN = 0x08,
+  FCOND_UEQ = 0x09,
+  FCOND_UGT = 0x0a,
+  FCOND_UGE = 0x0b,
+  FCOND_ULT = 0x0c,
+  FCOND_ULE = 0x0d,
+  FCOND_NE = 0x0e,
+  FCOND_T = 0x0f,
+};
+
+/// The 16-bit displacement FBcc opcode for an FPCondCode.
+static inline unsigned GetFBccFromFPCond(unsigned FCC) {
+  static const unsigned Opcodes[16] = {
+      FBf16,   FBeq16,  FBogt16, FBoge16, FBolt16, FBole16, FBogl16, FBor16,
+      FBun16,  FBueq16, FBugt16, FBuge16, FBult16, FBule16, FBne16,  FBt16};
+  assert(FCC < 16 && "Illegal FPU condition code!");
+  return Opcodes[FCC];
+}
+
 // FIXME would be nice tablegen to generate these predicates and converters
 // mb tag based
 

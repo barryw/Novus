@@ -96,7 +96,7 @@ define void @register_constraints() {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %entry
 ; CHECK-NEXT:    subq.l #4, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -8
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
 ; CHECK-NEXT:    ;APP
 ; CHECK-NEXT:    move.l #94, %d0
 ; CHECK-NEXT:    ;NO_APP
@@ -127,7 +127,7 @@ define void @memory_constraints() {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %entry
 ; CHECK-NEXT:    subq.l #4, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -8
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
 ; CHECK-NEXT:    ;APP
 ; CHECK-NEXT:    move.l (0,%sp), %d1
 ; CHECK-NEXT:    ;NO_APP

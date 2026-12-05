@@ -72,6 +72,23 @@ inline bool CC_M68k_Any_AssignToReg(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
   return false;
 }
 
+/// f64 return value (C convention): high word in D0, low word in D1, the same
+/// registers the soft-float ABI uses for the i64 bit pattern. Recorded as two
+/// custom locations for one value, see M68kTargetLowering::LowerReturn.
+inline bool RetCC_M68k_F64(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
+                           CCValAssign::LocInfo &LocInfo,
+                           ISD::ArgFlagsTy &ArgFlags, CCState &State) {
+  if (State.isAllocated(M68k::D0) || State.isAllocated(M68k::D1))
+    return false;
+  State.AllocateReg(M68k::D0);
+  State.AllocateReg(M68k::D1);
+  State.addLoc(CCValAssign::getCustomReg(ValNo, ValVT, M68k::D0, MVT::i32,
+                                         CCValAssign::BCvt));
+  State.addLoc(CCValAssign::getCustomReg(ValNo, ValVT, M68k::D1, MVT::i32,
+                                         CCValAssign::BCvt));
+  return true;
+}
+
 } // namespace llvm
 
 #endif // LLVM_LIB_TARGET_M68K_M68KCALLINGCONV_H

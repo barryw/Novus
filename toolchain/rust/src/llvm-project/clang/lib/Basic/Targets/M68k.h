@@ -34,8 +34,7 @@ class LLVM_LIBRARY_VISIBILITY M68kTargetInfo : public TargetInfo {
     CK_68020,
     CK_68030,
     CK_68040,
-    CK_68060,
-    CK_68080
+    CK_68060
   } CPU = CK_Unknown;
 
   const TargetOptions &TargetOpts;

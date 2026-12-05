@@ -782,7 +782,7 @@ void M68kDAGToDAGISel::Select(SDNode *Node) {
     if (!Subtarget->atLeastM68020() || Node->getValueType(0) != MVT::i32)
       break;
     // On 68060, BFEXTU costs six cycles versus one each for LSR and ANDI.
-    if (Subtarget->atLeastM68060() && !Subtarget->isApollo68080())
+    if (Subtarget->atLeastM68060())
       break;
     SDValue Shifted = Node->getOperand(0);
     auto *Mask = dyn_cast<ConstantSDNode>(Node->getOperand(1));

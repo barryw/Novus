@@ -19,6 +19,8 @@
 #include "M68kSubtarget.h"
 
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -28,6 +30,8 @@
 #include "llvm/IR/Function.h"
 #include "llvm/Support/Alignment.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/LEB128.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
 
@@ -464,14 +468,54 @@ void M68kFrameLowering::emitPrologueCalleeSavedFrameMoves(
   if (CSI.empty())
     return;
 
-  // Calculate offsets.
+  // spillCalleeSavedRegisters stores every register with one MOVEM addressed
+  // through the highest frame index. MOVEM writes registers in mask order at
+  // ascending addresses, so a register's location is its rank in that order,
+  // not its own slot.
+  int FI = 0;
+  SmallVector<std::pair<unsigned, MCRegister>, 16> Order;
   for (const auto &I : CSI) {
-    int64_t Offset = MFI.getObjectOffset(I.getFrameIdx());
-    MCRegister Reg = I.getReg();
+    FI = std::max(FI, I.getFrameIdx());
+    Order.emplace_back(TRI->getSpillRegisterOrder(I.getReg()), I.getReg());
+  }
+  llvm::sort(Order);
 
-    unsigned DwarfReg = MRI->getDwarfRegNum(Reg, true);
+  // Locate the block exactly as eliminateFrameIndex will address it.
+  Register Base;
+  int64_t Offset = getFrameIndexReference(MF, FI, Base).getFixed();
+  bool FromCFA = true;
+  if (Base == TRI->getFrameRegister(MF) && hasFP(MF)) {
+    // CFA is the frame pointer plus its saved copy and the return address.
+    Offset -= 2 * SlotSize;
+  } else if (Base == StackPtr && !TRI->hasStackRealignment(MF)) {
+    Offset -= MFI.getStackSize() + SlotSize;
+  } else {
+    // The stack was realigned, so the distance to the CFA is not a constant.
+    // Call frames are reserved, which keeps the base register fixed for the
+    // whole body: describe the slots relative to it.
+    FromCFA = false;
+  }
+
+  for (unsigned Rank = 0; Rank != Order.size(); ++Rank) {
+    unsigned DwarfReg = MRI->getDwarfRegNum(Order[Rank].second, true);
+    int64_t Slot = Offset + Rank * SlotSize;
+    if (FromCFA) {
+      BuildCFI(MBB, MBBI, DL,
+               MCCFIInstruction::createOffset(nullptr, DwarfReg, Slot));
+      continue;
+    }
+    SmallString<8> Location;
+    raw_svector_ostream LocationOS(Location);
+    LocationOS << uint8_t(dwarf::DW_OP_breg0 + MRI->getDwarfRegNum(Base, true));
+    encodeSLEB128(Slot, LocationOS);
+    SmallString<16> Escape;
+    raw_svector_ostream EscapeOS(Escape);
+    EscapeOS << uint8_t(dwarf::DW_CFA_expression);
+    encodeULEB128(DwarfReg, EscapeOS);
+    encodeULEB128(Location.size(), EscapeOS);
+    EscapeOS << Location;
     BuildCFI(MBB, MBBI, DL,
-             MCCFIInstruction::createOffset(nullptr, DwarfReg, Offset));
+             MCCFIInstruction::createEscape(nullptr, Escape.str()));
   }
 }
 
@@ -558,7 +602,7 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
       // Define the current CFA rule to use the provided offset.
       assert(StackSize);
       BuildCFI(MBB, MBBI, DL,
-               MCCFIInstruction::cfiDefCfaOffset(nullptr, 2 * stackGrowth));
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, -2 * stackGrowth));
 
       // Change the rule for the FramePtr to be an "offset" rule.
       int DwarfFramePtr = TRI->getDwarfRegNum(MachineFramePtr, true);
@@ -587,7 +631,7 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
   // Skip the callee-saved push instructions.
   bool PushedRegs = false;
   unsigned PushedBytes = 0;
-  int StackOffset = 2 * stackGrowth;
+  int StackOffset = -2 * stackGrowth;
 
   while (MBBI != MBB.end() && MBBI->getFlag(MachineInstr::FrameSetup) &&
          MBBI->getOpcode() == M68k::PUSH32r) {
@@ -601,7 +645,7 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
       assert(StackSize);
       BuildCFI(MBB, MBBI, DL,
                MCCFIInstruction::cfiDefCfaOffset(nullptr, StackOffset));
-      StackOffset += stackGrowth;
+      StackOffset -= stackGrowth;
     }
   }
 
@@ -664,12 +708,17 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
       assert(StackSize);
       BuildCFI(
           MBB, MBBI, DL,
-          MCCFIInstruction::cfiDefCfaOffset(nullptr, -StackSize + stackGrowth));
+          MCCFIInstruction::cfiDefCfaOffset(nullptr, StackSize - stackGrowth));
     }
+  }
 
-    // Emit DWARF info specifying the offsets of the callee-saved registers.
-    if (PushedRegs)
-      emitPrologueCalleeSavedFrameMoves(MBB, MBBI, DL);
+  // Callee-saved registers are stored with MOVEM after the stack adjustment.
+  // Describe them once those stores have run so an unwinder can restore them.
+  if (NeedsDwarfCFI) {
+    while (MBBI != MBB.end() && MBBI->getFlag(MachineInstr::FrameSetup) &&
+           !MBBI->isCFIInstruction())
+      ++MBBI;
+    emitPrologueCalleeSavedFrameMoves(MBB, MBBI, DL);
   }
 
   // TODO Interrupt handlers

@@ -2,7 +2,6 @@
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68030 -verify-machineinstrs < %s | FileCheck %s
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68040 -verify-machineinstrs < %s | FileCheck %s
 ; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68060 -verify-machineinstrs < %s | FileCheck %s
-; RUN: llc -mtriple=m68k-unknown-amigaos -mcpu=M68080 -verify-machineinstrs < %s | FileCheck %s
 
 define fastcc i32 @add_one(i32 %x) {
 ; CHECK-LABEL: add_one:

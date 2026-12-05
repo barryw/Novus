@@ -19,6 +19,7 @@
 
 #include "MCTargetDesc/M68kMCTargetDesc.h"
 
+#include "llvm/CodeGen/LiveInterval.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/Function.h"
@@ -116,6 +117,17 @@ int M68kRegisterInfo::getSpillRegisterOrder(unsigned Reg) const {
   return Result;
 }
 
+bool M68kRegisterInfo::shouldRegionSplitForVirtReg(
+    const MachineFunction &MF, const LiveInterval &VirtReg) const {
+  const TargetRegisterClass *RC =
+      MF.getRegInfo().getRegClass(VirtReg.reg());
+  if (RC->hasSuperClassEq(&M68k::FPDR80RegClass) ||
+      RC->hasSuperClassEq(&M68k::FPDR32RegClass) ||
+      RC->hasSuperClassEq(&M68k::FPDR64RegClass))
+    return false;
+  return TargetRegisterInfo::shouldRegionSplitForVirtReg(MF, VirtReg);
+}
+
 BitVector M68kRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   const M68kFrameLowering *TFI = getFrameLowering(MF);
 
@@ -139,6 +151,13 @@ BitVector M68kRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
 
   setBitVector(M68k::PC);
   setBitVector(M68k::SP);
+
+  // Inline FPU code only uses FP0 and FP1, both call-clobbered. AmigaOS code
+  // expects FP2-FP7 preserved, so they are never allocated; the control and
+  // status registers are not allocatable either.
+  for (unsigned Reg : {M68k::FP2, M68k::FP3, M68k::FP4, M68k::FP5, M68k::FP6,
+                       M68k::FP7, M68k::FPC, M68k::FPS, M68k::FPIAR})
+    setBitVector(Reg);
 
   if (TFI->hasFP(MF)) {
     setBitVector(FramePtr);

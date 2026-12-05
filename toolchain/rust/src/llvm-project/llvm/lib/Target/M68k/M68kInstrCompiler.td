@@ -65,6 +65,65 @@ def CMOV16d : MxCMove<MxType16d>;
 def CMOV32r : MxCMove<MxType32r>;
 
 
+// Selects of f32/f64 values on an integer condition.
+let usesCustomInserter = 1, Uses = [CCR] in
+class MxCMoveFP<ValueType vt, MxOperand rop>
+    : MxPseudo<(outs rop:$dst), (ins rop:$t, rop:$f, i8imm:$cond),
+               [(set vt:$dst, (vt (MxCmov vt:$t, vt:$f, imm:$cond, CCR)))]>;
+
+def CMOV32f : MxCMoveFP<f32, MxFPR32>;
+def CMOV64f : MxCMoveFP<f64, MxFPR64>;
+
+//===----------------------------------------------------------------------===//
+// FPU compare and branch / select pseudos
+//
+// These keep the compared values as operands. FCMP and FBcc are emitted
+// together by expandPostRAPseudo, so nothing register allocation inserts can
+// clobber the FPSR condition codes between them. FBRCC* are terminators.
+//===----------------------------------------------------------------------===//
+
+let isBranch = 1, isTerminator = 1, Defs = [FPS] in {
+class MxFBrCC<MxOperand op, ValueType vt>
+    : MxPseudo<(outs), (ins op:$lhs, op:$rhs, i8imm:$cc, MxBrTarget16:$dst),
+               [(MxFBrCond bb:$dst, imm:$cc, vt:$lhs, vt:$rhs)]>;
+// Compare against zero (FTST).
+class MxFBrCC0<MxOperand op, ValueType vt>
+    : MxPseudo<(outs), (ins op:$lhs, i8imm:$cc, MxBrTarget16:$dst),
+               [(MxFBrCond0 bb:$dst, imm:$cc, vt:$lhs)]>;
+}
+def FBRCC32  : MxFBrCC<MxFPR32, f32>;
+def FBRCC64  : MxFBrCC<MxFPR64, f64>;
+def FBRCC32Z : MxFBrCC0<MxFPR32, f32>;
+def FBRCC64Z : MxFBrCC0<MxFPR64, f64>;
+
+// (cc ? t : f) where cc is an FPU comparison. Operand order matches CMOV:
+// f is the value if the condition is false, t if it is true.
+// Defs CCR (conservatively): the custom inserter splits the block, so the
+// scheduler must not place the pseudo between an integer compare and its user.
+let usesCustomInserter = 1, Defs = [CCR] in {
+class MxFCMov<MxOperand rop, ValueType vt, MxOperand cop, ValueType cvt>
+    : MxPseudo<(outs rop:$dst),
+               (ins rop:$f, rop:$t, i8imm:$cc, cop:$lhs, cop:$rhs),
+               [(set vt:$dst, (vt (MxFCmov vt:$f, vt:$t, imm:$cc,
+                                           cvt:$lhs, cvt:$rhs)))]>;
+class MxFCMov0<MxOperand rop, ValueType vt, MxOperand cop, ValueType cvt>
+    : MxPseudo<(outs rop:$dst),
+               (ins rop:$f, rop:$t, i8imm:$cc, cop:$lhs),
+               [(set vt:$dst, (vt (MxFCmov0 vt:$f, vt:$t, imm:$cc, cvt:$lhs)))]>;
+}
+
+multiclass MxFCMovFor<MxOperand rop, ValueType vt> {
+  def _32  : MxFCMov<rop, vt, MxFPR32, f32>;
+  def _32Z : MxFCMov0<rop, vt, MxFPR32, f32>;
+  def _64  : MxFCMov<rop, vt, MxFPR64, f64>;
+  def _64Z : MxFCMov0<rop, vt, MxFPR64, f64>;
+}
+defm FCMOV8   : MxFCMovFor<MxDRD8,  i8>;
+defm FCMOV16  : MxFCMovFor<MxDRD16, i16>;
+defm FCMOV32  : MxFCMovFor<MxXRD32, i32>;
+defm FCMOVF32 : MxFCMovFor<MxFPR32, f32>;
+defm FCMOVF64 : MxFCMovFor<MxFPR64, f64>;
+
 //===----------------------------------------------------------------------===//
 // Calls
 //===----------------------------------------------------------------------===//

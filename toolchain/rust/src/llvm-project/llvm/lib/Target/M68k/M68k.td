@@ -61,10 +61,13 @@ def FeatureISA60
                      "Is M68060 ISA supported",
                      [ FeatureISA40 ]>;
 
-def FeatureApollo80
-  : SubtargetFeature<"apollo-68080", "IsApollo68080", "true",
-                     "Apollo 68080 compatibility profile",
-                     [ FeatureISA60 ]>;
+// Opt-in: emit inline 68040/68060 FPU code for f32/f64 arithmetic while keeping
+// the soft-float calling convention. Only effective for 68040 and later with an
+// FPU (isa-68882); needs the rounding-exact FSADD/FDADD family.
+def FeatureInlineFPU
+  : SubtargetFeature<"inline-fpu", "InlineFPU", "true",
+                     "Use inline 68040/68060 FPU instructions for f32/f64 "
+                     "(soft-float ABI, FP0/FP1 only)">;
 
 foreach i = {0-6} in
   def FeatureReserveA#i :
@@ -91,8 +94,6 @@ def : Proc<"M68020",  [ FeatureISA20 ]>;
 def : Proc<"M68030",  [ FeatureISA30 ]>;
 def : Proc<"M68040",  [ FeatureISA40, FeatureISA882 ]>;
 def : Proc<"M68060",  [ FeatureISA60, FeatureISA882 ]>;
-// shortcut: M68080 uses 68060-compatible lowering until AMMX and scheduling validation.
-def : Proc<"M68080",  [ FeatureApollo80, FeatureISA882 ]>;
 
 //===----------------------------------------------------------------------===//
 // Register File Description

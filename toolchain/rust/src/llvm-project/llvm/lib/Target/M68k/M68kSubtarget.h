@@ -53,7 +53,9 @@ protected:
 
   /// The system bus cannot perform CAS read-modify-write cycles.
   bool NoCAS = false;
-  bool IsApollo68080 = false;
+
+  /// Opt-in inline FPU code generation for f32/f64 (see useInlineFPU()).
+  bool InlineFPU = false;
 
   std::bitset<M68k::NUM_TARGET_REGS> UserReservedRegister;
 
@@ -93,12 +95,18 @@ public:
   bool atLeastM68040() const { return SubtargetKind >= M40; }
   bool atLeastM68060() const { return SubtargetKind >= M60; }
   bool hasCAS() const { return atLeastM68020() && !NoCAS; }
-  bool isApollo68080() const { return IsApollo68080; }
 
   /// Floating point support
   bool hasFPU() const { return FPUKind.has_value(); }
   bool atLeastM68881() const { return hasFPU() && *FPUKind >= M881; }
   bool atLeastM68882() const { return hasFPU() && *FPUKind >= M882; }
+
+  /// Inline f32/f64 FPU code. The feature is ignored below 68040: only the
+  /// 68040/68060 have the rounding-exact FSADD/FDADD family, plain FADD would
+  /// double-round through extended precision.
+  bool useInlineFPU() const {
+    return InlineFPU && atLeastM68040() && atLeastM68882();
+  }
 
   bool useSmallSection() const { return UseSmallSection; }
 

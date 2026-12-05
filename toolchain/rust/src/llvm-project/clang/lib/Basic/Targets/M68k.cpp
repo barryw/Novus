@@ -45,7 +45,6 @@ bool M68kTargetInfo::setCPU(StringRef Name) {
             .Case("M68030", CK_68030)
             .Case("M68040", CK_68040)
             .Case("M68060", CK_68060)
-            .Case("M68080", CK_68080)
             .Default(CK_Unknown);
   return CPU != CK_Unknown;
 }
@@ -74,9 +73,6 @@ void M68kTargetInfo::getTargetDefines(const LangOptions &Opts,
     break;
   case CK_68060:
     DefineStd(Builder, "mc68060", Opts);
-    break;
-  case CK_68080:
-    DefineStd(Builder, "mc68080", Opts);
     break;
   default:
     break;

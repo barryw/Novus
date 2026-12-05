@@ -553,10 +553,14 @@ int FunctionComparator::cmpTypes(Type *TyL, Type *TyR) const {
   PointerType *PTyR = dyn_cast<PointerType>(TyR);
 
   const DataLayout &DL = FnL->getDataLayout();
-  if (PTyL && PTyL->getAddressSpace() == 0)
-    TyL = DL.getIntPtrType(TyL);
-  if (PTyR && PTyR->getAddressSpace() == 0)
-    TyR = DL.getIntPtrType(TyR);
+  // M68k passes pointers in address registers and integers in data registers,
+  // so a pointer and a pointer-sized integer are not interchangeable there.
+  if (FnL->getParent()->getTargetTriple().getArch() != Triple::m68k) {
+    if (PTyL && PTyL->getAddressSpace() == 0)
+      TyL = DL.getIntPtrType(TyL);
+    if (PTyR && PTyR->getAddressSpace() == 0)
+      TyR = DL.getIntPtrType(TyR);
+  }
 
   if (TyL == TyR)
     return 0;

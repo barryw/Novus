@@ -2,9 +2,8 @@
 ; RUN: llc < %s -mtriple=m68k-linux -verify-machineinstrs | FileCheck %s
 ; RUN: llc < %s -mtriple=m68k-linux -mcpu=M68020 -verify-machineinstrs | FileCheck %s --check-prefix=M020
 ; RUN: llc < %s -mtriple=m68k-linux -mcpu=M68060 -verify-machineinstrs | FileCheck %s --check-prefix=M060
-; RUN: llc < %s -mtriple=m68k-linux -mcpu=M68080 -verify-machineinstrs | FileCheck %s --check-prefix=M020
 
-; M68000/68060 call __muldi3; M68020/30/40 and Apollo 68080 use 32x32->64.
+; M68000/68060 call __muldi3; M68020/30/40 use 32x32->64.
 define i64 @foo(i64 %t, i64 %u) nounwind {
 ; M020-LABEL: foo:
 ; M020:       mulu.l

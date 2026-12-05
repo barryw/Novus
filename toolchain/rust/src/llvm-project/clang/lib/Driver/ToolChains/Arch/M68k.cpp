@@ -43,7 +43,6 @@ std::string m68k::getM68kTargetCPU(const ArgList &Args) {
         .Cases({"m68030", "68030"}, "M68030")
         .Cases({"m68040", "68040"}, "M68040")
         .Cases({"m68060", "68060"}, "M68060")
-        .Cases({"m68080", "68080"}, "M68080")
         .Default(CPUName.str());
   }
   // FIXME: Throw error when multiple sub-architecture flag exist
@@ -82,8 +81,7 @@ static void addFloatABIFeatures(const llvm::Triple &Triple,
       // Otherwise, by default we assume newer CPUs have M68881/2.
       CPU == "M68020")
     Features.push_back("+isa-68881");
-  else if (CPU == "M68030" || CPU == "M68040" || CPU == "M68060" ||
-           CPU == "M68080")
+  else if (CPU == "M68030" || CPU == "M68040" || CPU == "M68060")
     // Note that although CPU >= M68040 imply M68882, we still add `isa-68882`
     // anyway so that it's easier to add or not add the corresponding macro
     // definitions later, in case we want to disable 68881/2 in newer CPUs

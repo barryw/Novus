@@ -9,7 +9,7 @@ define i32 @test(i32 %X, ...) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    subq.l #8, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset -12
+; CHECK-NEXT:    .cfi_def_cfa_offset 12
 ; CHECK-NEXT:    lea (16,%sp), %a0
 ; CHECK-NEXT:    move.l %a0, %d0
 ; CHECK-NEXT:    addq.l #4, %d0

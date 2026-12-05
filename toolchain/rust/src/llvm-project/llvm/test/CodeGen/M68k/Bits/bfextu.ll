@@ -2,7 +2,6 @@
 ; RUN: llc -mtriple=m68k -mcpu=M68030 -verify-machineinstrs < %s | FileCheck %s --check-prefix=BF
 ; RUN: llc -mtriple=m68k -mcpu=M68040 -verify-machineinstrs < %s | FileCheck %s --check-prefix=BF
 ; RUN: llc -mtriple=m68k -mcpu=M68060 -verify-machineinstrs < %s | FileCheck %s --check-prefix=BASE
-; RUN: llc -mtriple=m68k -mcpu=M68080 -verify-machineinstrs < %s | FileCheck %s --check-prefix=BF
 ; RUN: llc -mtriple=m68k -mcpu=M68000 -verify-machineinstrs < %s | FileCheck %s --check-prefix=BASE
 
 define i32 @middle_twelve(i32 %x) {

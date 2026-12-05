@@ -2,7 +2,6 @@
 ; RUN: llc -mtriple=m68k -mcpu=M68030 %s -o - | FileCheck %s --check-prefix=HW
 ; RUN: llc -mtriple=m68k -mcpu=M68040 %s -o - | FileCheck %s --check-prefix=HW
 ; RUN: llc -mtriple=m68k -mcpu=M68060 %s -o - | FileCheck %s --check-prefix=HW
-; RUN: llc -mtriple=m68k -mcpu=M68080 %s -o - | FileCheck %s --check-prefix=HW
 ; RUN: llc -mtriple=m68k -mcpu=M68000 %s -o - | FileCheck %s --check-prefix=SOFT
 
 define i32 @signed_rem(i32 %a, i32 %b) {

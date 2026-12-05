@@ -648,6 +648,35 @@ bool M68kInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
   case M68k::POP32r:
     return ExpandPUSH_POP(MIB, get(M68k::MOV32ro), false);
 
+  case M68k::FBRCC32:
+  case M68k::FBRCC64:
+  case M68k::FBRCC32Z:
+  case M68k::FBRCC64Z: {
+    // fcmp.x rhs, lhs ; fbcc target. Split here, after register allocation, so
+    // nothing can come between the compare and the branch.
+    bool IsZero = MI.getOpcode() == M68k::FBRCC32Z ||
+                  MI.getOpcode() == M68k::FBRCC64Z;
+    MachineBasicBlock &MBB = *MI.getParent();
+    DebugLoc DL = MI.getDebugLoc();
+    MachineOperand &LHS = MI.getOperand(0);
+    if (IsZero) {
+      BuildMI(MBB, MI, DL, get(M68k::FTST80fp))
+          .addReg(LHS.getReg(), getKillRegState(LHS.isKill()));
+    } else {
+      MachineOperand &RHS = MI.getOperand(1);
+      bool Same = LHS.getReg() == RHS.getReg();
+      BuildMI(MBB, MI, DL, get(M68k::FCMP80fp_fp))
+          .addReg(RHS.getReg(), getKillRegState(RHS.isKill() && !Same))
+          .addReg(LHS.getReg(), getKillRegState(LHS.isKill()));
+    }
+    unsigned CCIdx = IsZero ? 1 : 2;
+    BuildMI(MBB, MI, DL,
+            get(M68k::GetFBccFromFPCond(MI.getOperand(CCIdx).getImm())))
+        .add(MI.getOperand(CCIdx + 1));
+    MI.eraseFromParent();
+    return true;
+  }
+
   case M68k::SETCS_C8d:
     return Expand2AddrUndef(MIB, get(M68k::SUBX8dd));
   case M68k::SETCS_C16d:
@@ -720,6 +749,13 @@ void M68kInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
           .addReg(M68k::SP, RegState::ImplicitDefine);
     }
   };
+
+  // FP register to FP register. FMOVE.X keeps any f32/f64 value exact.
+  if (M68k::FPDR80RegClass.contains(DstReg, SrcReg)) {
+    BuildMI(MBB, MI, DL, get(M68k::FMOV80fp_fp), DstReg)
+        .addReg(SrcReg, getKillRegState(KillSrc));
+    return;
+  }
 
   // First deal with the normal symmetric copies.
   if (M68k::XR32RegClass.contains(DstReg, SrcReg))
@@ -818,9 +854,15 @@ unsigned getLoadStoreRegOpcode(unsigned Reg, const TargetRegisterClass *RC,
       return load ? M68k::MOVM16mp_P : M68k::MOVM16pm_P;
     llvm_unreachable("Unknown 2-byte regclass");
   case 4:
+    if (M68k::FPDR32RegClass.hasSubClassEq(RC))
+      return load ? M68k::FLD32p : M68k::FST32p;
     if (M68k::XR32RegClass.hasSubClassEq(RC))
       return load ? M68k::MOVM32mp_P : M68k::MOVM32pm_P;
     llvm_unreachable("Unknown 4-byte regclass");
+  case 8:
+    if (M68k::FPDR64RegClass.hasSubClassEq(RC))
+      return load ? M68k::FLD64p : M68k::FST64p;
+    llvm_unreachable("Unknown 8-byte regclass");
   }
 }
 
@@ -858,6 +900,14 @@ void M68kInstrInfo::storeRegToStackSlot(
 
   unsigned Opc = getStoreRegOpcode(SrcReg, RC, &TRI, Subtarget);
   DebugLoc DL = MBB.findDebugLoc(MI);
+  // FMOVE stores take the register first, like the assembly syntax.
+  if (M68k::FPDR32RegClass.hasSubClassEq(RC) ||
+      M68k::FPDR64RegClass.hasSubClassEq(RC)) {
+    M68k::addFrameReference(
+        BuildMI(MBB, MI, DL, get(Opc)).addReg(SrcReg, getKillRegState(IsKill)),
+        FrameIndex);
+    return;
+  }
   // (0,FrameIndex) <- $reg
   M68k::addFrameReference(BuildMI(MBB, MI, DL, get(Opc)), FrameIndex)
       .addReg(SrcReg, getKillRegState(IsKill));

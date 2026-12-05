@@ -1,5 +1,4 @@
 ; RUN: llvm-mc -triple=m68k -mcpu=M68020 -show-encoding %s | FileCheck %s
-; RUN: llvm-mc -triple=m68k -mcpu=M68080 -show-encoding %s | FileCheck %s
 
 ; CHECK:      divs  %d1, %d0
 ; CHECK-SAME: encoding: [0x81,0xc1]

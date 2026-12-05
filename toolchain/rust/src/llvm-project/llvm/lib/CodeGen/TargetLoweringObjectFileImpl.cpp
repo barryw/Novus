@@ -198,6 +198,14 @@ void TargetLoweringObjectFileELF::Initialize(MCContext &Ctx,
     PersonalityEncoding = LSDAEncoding | dwarf::DW_EH_PE_indirect;
     TTypeEncoding = LSDAEncoding | dwarf::DW_EH_PE_indirect;
     break;
+  case Triple::m68k:
+    // Novus links one static AmigaOS load image. PC-relative references need
+    // no load-time relocation, and Hunk relocations cannot patch the unaligned
+    // pointers that absolute encodings put into .eh_frame.
+    PersonalityEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
+    LSDAEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
+    TTypeEncoding = dwarf::DW_EH_PE_pcrel | dwarf::DW_EH_PE_sdata4;
+    break;
   case Triple::lanai:
     LSDAEncoding = dwarf::DW_EH_PE_absptr;
     PersonalityEncoding = dwarf::DW_EH_PE_absptr;
@@ -396,7 +404,10 @@ MCSymbol *TargetLoweringObjectFileELF::getCFIPersonalitySymbol(
   if ((Encoding & 0x80) == DW_EH_PE_indirect)
     return getContext().getOrCreateSymbol(StringRef("DW.ref.") +
                                           TM.getSymbol(GV)->getName());
-  if ((Encoding & 0x70) == DW_EH_PE_absptr)
+  // A direct PC-relative reference is formed from the symbol by the CIE
+  // emitter, exactly like an absolute one.
+  if ((Encoding & 0x70) == DW_EH_PE_absptr ||
+      (Encoding & 0x70) == DW_EH_PE_pcrel)
     return TM.getSymbol(GV);
   report_fatal_error("We do not support this DWARF encoding yet!");
 }

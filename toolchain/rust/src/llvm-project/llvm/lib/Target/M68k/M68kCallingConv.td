@@ -23,7 +23,14 @@ class CCIfSubtarget<string F, CCAction A>
 //===----------------------------------------------------------------------===//
 
 /// M68k C return convention.
+///
+/// f32/f64 only reach this convention when FPU code generation is enabled
+/// (see M68kTargetLowering::getRegisterTypeForCallingConv). They are returned
+/// exactly like the soft-float ABI does: f32 in D0, f64 in D0:D1 (high word in
+/// D0).
 def RetCC_M68k_C : CallingConv<[
+  CCIfType<[f32], CCBitConvertToType<i32>>,
+  CCIfType<[f64], CCCustom<"RetCC_M68k_F64">>,
   CCIfPtr<CCAssignToReg<[A0]>>,
   CCIfType<[i1],   CCPromoteToType<i8>>,
   CCIfType<[i8],   CCAssignToReg<[BD0, BD1]>>,
@@ -61,7 +68,13 @@ def CC_M68k_Common : CallingConv<[
 
   /// Integer values get stored in stack slots that are 4 bytes in
   /// size and 4-byte aligned.
-  CCIfType<[i32],  CCAssignToStack<4, 4>>
+  CCIfType<[i32],  CCAssignToStack<4, 4>>,
+
+  /// Floating-point values (only seen with inline FPU code generation) use the
+  /// same stack layout the soft-float ABI gives their integer bit patterns:
+  /// f32 like an i32, f64 like an i64 (two 4-byte slots, high word first).
+  CCIfType<[f32],  CCAssignToStack<4, 4>>,
+  CCIfType<[f64],  CCAssignToStack<8, 4>>
 ]>;
 
 def CC_M68k_Fast : CallingConv<[

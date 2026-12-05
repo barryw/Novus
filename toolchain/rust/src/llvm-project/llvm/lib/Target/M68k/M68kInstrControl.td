@@ -12,8 +12,8 @@
 ///
 ///  Machine:
 ///
-///       BRA   [x]     BSR  [~]     Bcc [~]     DBcc [ ]     FBcc [ ]
-///       FDBcc [ ]     FNOP [ ]     FPn [ ]     FScc [ ]     FTST [ ]
+///       BRA   [x]     BSR  [~]     Bcc [~]     DBcc [ ]     FBcc [x]
+///       FDBcc [ ]     FNOP [ ]     FPn [ ]     FScc [ ]     FTST [x]
 ///       JMP   [~]     JSR  [x]     NOP [x]     RTD  [!]     RTR  [ ]
 ///       RTS   [x]     Scc  [~]     TST [ ]
 ///
@@ -202,6 +202,43 @@ foreach cc = [ "cc", "ls", "lt", "eq", "mi", "ne", "ge",
                "cs", "pl", "gt", "hi", "vc", "le", "vs"] in {
 def : Pat<(MxBrCond bb:$target, !cast<PatLeaf>("MxCOND"#cc), CCR),
           (!cast<Instruction>("B"#cc#"8") MxBrTarget8:$target)>;
+}
+
+//===----------------------------------------------------------------------===//
+// FBcc
+//===----------------------------------------------------------------------===//
+
+/// ------------------------------------------------------------
+///  F  E  D  C | B  A  9 | 8  7 | 6 | 5  4  3  2  1  0
+/// ------------------------------------------------------------
+///  1  1  1  1 | 0  0  1 | 0  1 | S |  PREDICATE (IEEE aware: 00xxxx)
+/// ------------------------------------------------------------
+///  16-BIT DISPLACEMENT (S = 0) / 32-BIT DISPLACEMENT (S = 1)
+///
+/// The displacement is relative to the address of the opcode word plus two.
+/// Only the 16 IEEE-aware predicates are defined: the signalling forms raise
+/// BSUN on an unordered compare.
+defvar MxFCCNames = ["f", "eq", "ogt", "oge", "olt", "ole", "ogl", "or",
+                     "un", "ueq", "ugt", "uge", "ult", "ule", "ne", "t"];
+
+let isBranch = 1, isTerminator = 1, Uses = [FPS], Predicates = [AtLeastM68881] in
+class MxFBcc<string cc, bits<4> cond4, Operand TARGET, bit isLong,
+             dag disp>
+    : MxInst<(outs), (ins TARGET:$dst), "fb"#cc#"\t$dst", []> {
+  let Inst = (ascend
+    (descend 0b1111, 0b001, 0b01, isLong, 0b00, cond4),
+    disp);
+}
+
+foreach i = 0...15 in {
+  defvar cc = MxFCCNames[i];
+  def FB # cc # "16"
+    : MxFBcc<cc, i, MxBrTarget16, 0,
+             (operand "$dst", 16, (encoder "encodePCRelImm<16>"))>;
+  def FB # cc # "32"
+    : MxFBcc<cc, i, MxBrTarget32, 1,
+             (operand "$dst", 32, (encoder "encodePCRelImm<32>"),
+                                  (decoder "DecodeImm32"))>;
 }
 
 /// -------------------------------------------------
