@@ -1,7 +1,7 @@
 use rustc_abi::Endian;
 
 use crate::spec::{
-    Arch, Cc, CodeModel, LinkerFlavor, Lld, Os, PanicStrategy, RelocModel, Target, TargetMetadata,
+    Arch, Cc, CodeModel, LinkerFlavor, Lld, Os, RelocModel, Target, TargetMetadata,
     TargetOptions,
 };
 
@@ -17,7 +17,6 @@ pub(crate) fn target() -> Target {
         // The LLVM-backed linker driver produces Amiga Hunk executables.
         linker: Some("amiga-link".into()),
         linker_flavor: LinkerFlavor::Gnu(Cc::No, Lld::No),
-        panic_strategy: PanicStrategy::Abort,
         // Hunk relocations are 32-bit absolute. The small model's 16-bit
         // PC-relative references overflow in ordinary programs.
         code_model: Some(CodeModel::Large),
