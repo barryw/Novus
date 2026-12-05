@@ -197,6 +197,7 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
   setOperationAction(ISD::GlobalTLSAddress, MVT::i32, Custom);
   setOperationAction(ISD::ExternalSymbol, MVT::i32, Custom);
   setOperationAction(ISD::BlockAddress, MVT::i32, Custom);
+  setOperationAction(ISD::RETURNADDR, MVT::i32, Custom);
 
   setOperationAction(ISD::VASTART, MVT::Other, Custom);
   setOperationAction(ISD::VAEND, MVT::Other, Expand);
@@ -1677,6 +1678,15 @@ SDValue M68kTargetLowering::LowerOperation(SDValue Op,
   case ISD::SUBC:
   case ISD::SUBE:
     return LowerADDC_ADDE_SUBC_SUBE(Op, DAG);
+  case ISD::RETURNADDR: {
+    SDLoc DL(Op);
+    DAG.getMachineFunction().getFrameInfo().setReturnAddressIsTaken(true);
+    // Only the caller of this function is known without walking frames.
+    if (Op.getConstantOperandVal(0) != 0)
+      return DAG.getConstant(0, DL, MVT::i32);
+    return DAG.getLoad(MVT::i32, DL, DAG.getEntryNode(),
+                       getReturnAddressFrameIndex(DAG), MachinePointerInfo());
+  }
   case ISD::ConstantPool:
     return LowerConstantPool(Op, DAG);
   case ISD::GlobalAddress:

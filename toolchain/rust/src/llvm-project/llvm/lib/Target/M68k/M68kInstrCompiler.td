@@ -156,10 +156,8 @@ let Defs = [SP, CCR], Uses = [SP] in {
 // FIXME TC is disabled for PIC mode because the global base
 // register which is part of the address mode may be assigned a
 // callee-saved register.
-def : Pat<(MxTCRet (load MxCP_ARII:$dst), imm:$adj),
-          (TCRETURNj (MOV32af_TC MxARII32:$dst), imm:$adj)>,
-      Requires<[IsNotPIC]>;
-
+// A load of the callee is not folded here: stores of outgoing arguments sit
+// between the load and the TC_RETURN on the chain, so folding makes a cycle.
 def : Pat<(MxTCRet AR32_TC:$dst, imm:$adj),
           (TCRETURNj MxARI32_TC:$dst, imm:$adj)>;
 
