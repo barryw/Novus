@@ -14,7 +14,7 @@ host_spec = run_path(str(root / "build-toolchain.py"))["host_spec"]
 host, _ = host_spec(platform.system(), platform.machine())
 cpu = next((argument.split("=", 1)[1] for argument in sys.argv[1:]
             if argument.startswith("--cpu=")), "M68020")
-if cpu not in ("M68020", "M68030", "M68040", "M68060", "M68080"):
+if cpu not in ("M68020", "M68030", "M68040", "M68060"):
     raise ValueError(f"unsupported M68k CPU: {cpu}")
 llvm_bin = root / "dist" / host / "llvm/bin"
 rust_bin = root / "dist" / host / "rust/bin"
@@ -33,13 +33,13 @@ if (rust_bin / f"cargo{suffix}").exists():
 else:
     cargo = ["rustup", "run", "nightly-2026-11-20", "cargo"]
     rustc = ["rustup", "run", "nightly-2026-11-20", "rustc"]
-if cpu in ("M68040", "M68060", "M68080"):
+if cpu in ("M68040", "M68060"):
     features = subprocess.run(
         [*rustc, "--target", "m68020-unknown-amigaos",
          "-C", f"target-cpu={cpu}", "-C", "target-feature=-isa-68881,-isa-68882",
          "--print", "cfg"], check=True, capture_output=True, text=True,
     ).stdout
-    integer_feature = "apollo-68080" if cpu == "M68080" else f"isa-{cpu[1:]}"
+    integer_feature = f"isa-{cpu[1:]}"
     assert f'target_feature="{integer_feature}"' in features
     assert 'target_feature="isa-68881"' not in features
 build = subprocess.run([*cargo, "build", "--release"], cwd=project, env=env,

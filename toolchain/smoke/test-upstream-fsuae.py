@@ -16,6 +16,7 @@ parser.add_argument("program", type=Path)
 parser.add_argument("--cpu", choices=("68020", "68030", "68040", "68060"), default="68020")
 parser.add_argument("--cpu-speed", choices=("real", "max"))
 parser.add_argument("--filter")
+parser.add_argument("--warp", action="store_true", help="run unthrottled; emulated timing is kept, wall time is not")
 parser.add_argument("--from-test", help="resume isolated run at this exact test name")
 parser.add_argument("--through-test", help="end isolated run at this exact test name, inclusive")
 parser.add_argument("--list", action="store_true")
@@ -23,11 +24,14 @@ parser.add_argument("--list-all", action="store_true", help="print all listed ta
 parser.add_argument("--list-ignored", action="store_true", help="list tests ignored on this target")
 parser.add_argument("--isolate", action="store_true", help="run each matching unit test in a fresh Amiga process")
 parser.add_argument("--reboot-every", type=int, default=0, metavar="N", help="reboot FS-UAE after every N isolated tests")
+parser.add_argument("--should-panic", action="store_true", help="run should_panic tests; needs a panic=unwind test Hunk")
 parser.add_argument("--fail-on-panic", action="store_true", help="stop when a test reports any panic")
 parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
+parser.add_argument("--min-stack", type=int, default=0, metavar="BYTES", help="set RUST_MIN_STACK; AmigaOS threads default to 32 KiB")
 parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS", help="maximum seconds without test output or isolated-test completion")
 parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()
+should_panic = "" if args.should_panic else " --exclude-should-panic"
 if args.list_ignored or args.list_all:
     args.list = True
 if args.list and args.isolate:
@@ -85,6 +89,7 @@ with tempfile.TemporaryDirectory() as directory:
         (Path(__file__).with_name("fsuae-profiles") / f"{args.cpu}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
         + (f"uae_cpu_speed = {args.cpu_speed}\n" if args.cpu_speed else "")
+        + ("warp_mode = 1\n" if args.warp else "")
         + f"bsdsocket_library = {int(not socket_library)}\n"
         + f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
         + (f"zorro_iii_memory = {args.zorro_iii_memory * 1024}\n" if args.zorro_iii_memory else "")
@@ -101,7 +106,10 @@ with tempfile.TemporaryDirectory() as directory:
                     path.unlink()
         (drive / "S/Startup-Sequence").write_text(
             "FailAt 200\n"
-            + ("SYS:C/Mount PIPE: FROM SYS:DEVS/Mountlist\n" if args.queue_handler_root else "")
+            # Kickstart 3.2 already lists PIPE: and only needs L:Queue-Handler;
+            # Mount then reports "already mounted", which is harmless.
+            + ("SYS:C/Mount >NIL: PIPE: FROM SYS:DEVS/Mountlist\n" if args.queue_handler_root else "")
+            + (f"Set RUST_MIN_STACK {args.min_stack}\n" if args.min_stack else "")
             + commands + "Echo finished >SYS:upstream-done.txt\n"
         )
         with log.open("w") as stream:
@@ -166,10 +174,12 @@ with tempfile.TemporaryDirectory() as directory:
                     error = drive / (f"upstream-error-{index}.txt" if names else "upstream-error.txt")
                     output = result.read_text(errors="replace")[-2000:] if result.exists() else "<not created>"
                     stderr = error.read_text(errors="replace")[-2000:] if error.exists() else "<not created>"
-                    raise TimeoutError(
+                    error = TimeoutError(
                         f"{current} did not return to Shell; output: {output}; error: {stderr}; "
                         f"FS-UAE log: {log.read_text(errors='replace')[-2000:]}"
                     )
+                    error.progress = (completed + 1, ignored)
+                    raise error
                 if names and completed + 1 != len(names):
                     raise RuntimeError(f"only {completed + 1}/{len(names)} isolated tests completed")
                 return completed + 1, ignored
@@ -182,7 +192,7 @@ with tempfile.TemporaryDirectory() as directory:
                     process.wait()
 
     if args.isolate:
-        boot("testsuite --list -Z unstable-options --exclude-should-panic >SYS:upstream-list.txt *>SYS:upstream-error.txt\n")
+        boot(f"testsuite --list -Z unstable-options{should_panic} >SYS:upstream-list.txt *>SYS:upstream-error.txt\n")
         listing = (drive / "upstream-list.txt").read_text(errors="replace")
         names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
         if args.filter:
@@ -201,27 +211,44 @@ with tempfile.TemporaryDirectory() as directory:
         batch_size = args.reboot_every or len(names)
         for start in range(0, len(names), batch_size):
             batch = names[start:start + batch_size]
-            commands = "".join(
-                f"testsuite --test-threads=1 --no-capture -Z unstable-options --report-time --exclude-should-panic --exact {name} "
-                f">SYS:upstream-result-{index}.txt *>SYS:upstream-error-{index}.txt\n"
-                f"Echo finished >SYS:upstream-progress-{index}.txt\n"
-                for index, name in enumerate(batch)
-            )
-            count, batch_ignored = boot(commands, batch)
-            completed += count
-            ignored += batch_ignored
+            stalled = None
+            while batch:
+                commands = "".join(
+                    f"testsuite --test-threads=1 --no-capture -Z unstable-options --report-time{should_panic} --exact {name} "
+                    f">SYS:upstream-result-{index}.txt *>SYS:upstream-error-{index}.txt\n"
+                    f"Echo finished >SYS:upstream-progress-{index}.txt\n"
+                    for index, name in enumerate(batch)
+                )
+                try:
+                    count, batch_ignored = boot(commands, batch)
+                except TimeoutError as error:
+                    # FS-UAE's directory drive sometimes stops answering, even for a Startup-Sequence
+                    # of plain Echo redirects. A stalled test gets one more boot; two stalls fail.
+                    count, batch_ignored = error.progress
+                    if batch[count] == stalled:
+                        raise
+                    stalled = batch[count]
+                    print(f"stalled at {stalled}; booting again", flush=True)
+                completed += count
+                ignored += batch_ignored
+                batch = batch[count:]
             if args.reboot_every:
                 print(f"reboot batches: {completed}/{len(names)} tests completed", flush=True)
         print(f"isolated tests: {completed - ignored} passed; {ignored} ignored")
     else:
-        options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --report-time --exclude-should-panic"
+        options = " --list" if args.list else " --test-threads=1 --no-capture -Z unstable-options --report-time" + should_panic
         if args.list_all:
-            options += " -Z unstable-options --exclude-should-panic"
+            options += " -Z unstable-options" + should_panic
         if args.list_ignored:
             options += " --ignored"
         if args.filter:
             options += f" {args.filter}"
-        boot(f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n")
+        try:
+            boot(f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n")
+        except TimeoutError as error:
+            # See the isolated loop: one more boot for an FS-UAE stall.
+            print(f"stalled, booting again: {str(error)[:200]}", flush=True)
+            boot(f"testsuite{options} >SYS:upstream-result.txt *>SYS:upstream-error.txt\n")
         result = drive / "upstream-result.txt"
         output = result.read_text(errors="replace") if result.exists() else "<no test output>"
         error = drive / "upstream-error.txt"

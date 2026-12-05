@@ -44,6 +44,16 @@ fn text<E: std::fmt::Display>(error: E) -> String {
     format!("{error}")
 }
 
+/// Bit-equal, except that two NaNs match: the FPU quiets signalling NaNs and
+/// may alter payloads (accepted limitation of the `inline-fpu` feature).
+fn same32(a: u32, b: u32) -> bool {
+    a == b || (f32::from_bits(a).is_nan() && f32::from_bits(b).is_nan())
+}
+
+fn same64(a: u64, b: u64) -> bool {
+    a == b || (f64::from_bits(a).is_nan() && f64::from_bits(b).is_nan())
+}
+
 fn fpu_arithmetic_differential() -> Check {
     unsafe extern "C" {
         fn __novus_addsf3_soft(a: f32, b: f32) -> f32;
@@ -55,31 +65,31 @@ fn fpu_arithmetic_differential() -> Check {
         let (a, b) = (f32::from_bits(a), f32::from_bits(b));
         let actual = std::hint::black_box(a).sqrt().to_bits();
         let expected = unsafe { __novus_sqrtf_soft(a) }.to_bits();
-        if actual != expected {
+        if !same32(actual, expected) {
             return Err(format!("f32 sqrt {:08x}: {:08x} != {:08x}", a.to_bits(), actual, expected));
         }
         let actual = (std::hint::black_box(a) + std::hint::black_box(b)).to_bits();
         // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
         let expected = unsafe { __novus_addsf3_soft(a, b) }.to_bits();
-        if actual != expected {
+        if !same32(actual, expected) {
             return Err(format!("f32 add {:08x} + {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
         let actual = (std::hint::black_box(a) - std::hint::black_box(b)).to_bits();
         // SAFETY: subtraction uses addition with the second operand's sign flipped.
         let expected = unsafe { __novus_addsf3_soft(a, f32::from_bits(b.to_bits() ^ 0x8000_0000)) }.to_bits();
-        if actual != expected {
+        if !same32(actual, expected) {
             return Err(format!("f32 sub {:08x} - {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
         let actual = (std::hint::black_box(a) * std::hint::black_box(b)).to_bits();
         // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
         let expected = unsafe { __novus_mulsf3_soft(a, b) }.to_bits();
-        if actual != expected {
+        if !same32(actual, expected) {
             return Err(format!("f32 mul {:08x} * {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
         let actual = (std::hint::black_box(a) / std::hint::black_box(b)).to_bits();
         // SAFETY: the symbol is the compiler-builtins implementation with the C ABI.
         let expected = unsafe { __novus_divsf3_soft(a, b) }.to_bits();
-        if actual != expected {
+        if !same32(actual, expected) {
             return Err(format!("f32 div {:08x} / {:08x}: {:08x} != {:08x}", a.to_bits(), b.to_bits(), actual, expected));
         }
         Ok(())
@@ -123,7 +133,7 @@ fn fpu_f64_arithmetic_differential() -> Check {
         let (a, b) = (f64::from_bits(a), f64::from_bits(b));
         let actual = std::hint::black_box(a).sqrt().to_bits();
         let expected = unsafe { __novus_sqrt_soft(a) }.to_bits();
-        if actual != expected {
+        if !same64(actual, expected) {
             return Err(format!("f64 sqrt {:016x}: {:016x} != {:016x}", a.to_bits(), actual, expected));
         }
         let operations = [
@@ -133,7 +143,7 @@ fn fpu_f64_arithmetic_differential() -> Check {
             ("div", (std::hint::black_box(a) / std::hint::black_box(b)).to_bits(), unsafe { __novus_divdf3_soft(a, b) }.to_bits()),
         ];
         for (name, actual, expected) in operations {
-            if actual != expected {
+            if !same64(actual, expected) {
                 return Err(format!("f64 {name} {:016x} {:016x}: {:016x} != {:016x}", a.to_bits(), b.to_bits(), actual, expected));
             }
         }
@@ -173,6 +183,245 @@ fn fpu_f64_arithmetic_differential() -> Check {
         }
     }
     Ok(())
+}
+
+/// Sign-magnitude key: orders every non-NaN float bit pattern as the float order
+/// (-0 == +0 handled by the caller).
+fn key32(x: u32) -> i64 {
+    if x >> 31 == 0 { x as i64 } else { -((x & 0x7fff_ffff) as i64) }
+}
+
+fn key64(x: u64) -> i128 {
+    if x >> 63 == 0 { x as i128 } else { -((x & 0x7fff_ffff_ffff_ffff) as i128) }
+}
+
+fn f32_to_i32_reference(x: u32) -> i32 {
+    let value = f32::from_bits(x);
+    if value.is_nan() {
+        return 0;
+    }
+    let exponent = ((x >> 23) & 0xff) as i32 - 127;
+    if exponent < 0 {
+        return 0;
+    }
+    let negative = x >> 31 != 0;
+    if exponent >= 31 {
+        return if negative { i32::MIN } else { i32::MAX };
+    }
+    let mantissa = (x & 0x7f_ffff) | 0x80_0000;
+    let magnitude = if exponent >= 23 { mantissa << (exponent - 23) } else { mantissa >> (23 - exponent) } as i64;
+    (if negative { -magnitude } else { magnitude }) as i32
+}
+
+/// Inline FPU operations against the library (software) implementations and
+/// integer reference models. NaN results compare as "is NaN" only.
+fn fpu_inline_check() -> Check {
+    unsafe extern "C" {
+        fn __extendsfdf2(a: f32) -> f64;
+        fn __truncdfsf2(a: f64) -> f32;
+        fn __floatsisf(a: i32) -> f32;
+        fn __floatsidf(a: i32) -> f64;
+    }
+    fpu_arithmetic_differential()?;
+    fpu_f64_arithmetic_differential()?;
+    let e32 = [
+        0u32, 0x8000_0000, 1, 0x8000_0001, 0x007f_ffff, 0x0080_0000, 0x3380_0000, 0x3380_0001,
+        0x3f80_0000, 0xbf80_0000, 0x3f80_0001, 0x4b80_0000, 0x4b7f_ffff, 0x4f00_0000, 0xcf00_0000,
+        0x4eff_ffff, 0x7f7f_ffff, 0xff7f_ffff, 0x7f80_0000, 0xff80_0000, 0x7fc0_0000, 0x7f80_0001, 0xffc0_0001,
+    ];
+    let e64 = [
+        0u64, 0x8000_0000_0000_0000, 1, 0x000f_ffff_ffff_ffff, 0x0010_0000_0000_0000,
+        0x36a0_0000_0000_0000, 0x3380_0000_0000_0000, 0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000,
+        0x3ff0_0000_0000_0001, 0x47e0_0000_0000_0000, 0x47ef_ffff_e000_0000, 0x47ef_ffff_e000_0001,
+        0x47f0_0000_0000_0000, 0x3690_0000_0000_0000, 0x7fef_ffff_ffff_ffff, 0xffef_ffff_ffff_ffff,
+        0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x7ff8_0000_0000_0000, 0x7ff0_0000_0000_0001,
+        0x3810_0000_0000_0000, 0x380f_ffff_e000_0000, 0x380f_ffff_f000_0000, 0x3ff0_0000_1000_0000,
+    ];
+    let mut seed = 0x0404_0606u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed
+    };
+    let mut v32: Vec<u32> = e32.to_vec();
+    for _ in 0..1500 {
+        v32.push(next());
+    }
+    let mut v64: Vec<u64> = e64.to_vec();
+    for _ in 0..1500 {
+        let high = next() as u64;
+        let low = next() as u64;
+        v64.push((high << 32) | low);
+    }
+    // Values near the f32 range (and its rounding edges) as f64 for fptrunc.
+    for _ in 0..1500 {
+        let high = next() as u64;
+        let low = next() as u64;
+        let exponent = 0x36a + (high >> 20) % 0x120;
+        v64.push((high & 0x8000_0000) << 32 | exponent << 52 | (high & 0xf_ffff) << 32 | low);
+    }
+    let ints: Vec<i32> = {
+        let mut ints = vec![0, 1, -1, 16_777_216, 16_777_217, 16_777_219, -16_777_217, i32::MAX, i32::MIN, i32::MIN + 1, 0x7fff_ff80, 0x7fff_ffc0];
+        for _ in 0..1500 {
+            let value = next() as i32;
+            ints.push(value >> (next() % 31));
+        }
+        ints
+    };
+    for &a in &v32 {
+        let x = std::hint::black_box(f32::from_bits(a));
+        let wide = (x as f64).to_bits();
+        let expected = unsafe { __extendsfdf2(x) }.to_bits();
+        if !same64(wide, expected) {
+            return Err(format!("fpext {a:08x}: {wide:016x} != {expected:016x}"));
+        }
+        let got = std::hint::black_box(x) as i32;
+        if got != f32_to_i32_reference(a) {
+            return Err(format!("f32 as i32 {a:08x}: {got} != {}", f32_to_i32_reference(a)));
+        }
+        let (neg, abs) = ((-x).to_bits(), x.abs().to_bits());
+        if neg != a ^ 0x8000_0000 && !x.is_nan() || abs != a & 0x7fff_ffff && !x.is_nan() {
+            return Err(format!("f32 neg/abs {a:08x}: {neg:08x} {abs:08x}"));
+        }
+    }
+    for &a in &v64 {
+        let x = std::hint::black_box(f64::from_bits(a));
+        let narrow = (x as f32).to_bits();
+        let expected = unsafe { __truncdfsf2(x) }.to_bits();
+        if !same32(narrow, expected) {
+            return Err(format!("fptrunc {a:016x}: {narrow:08x} != {expected:08x}"));
+        }
+        let (neg, abs) = ((-x).to_bits(), x.abs().to_bits());
+        if neg != a ^ 0x8000_0000_0000_0000 && !x.is_nan() || abs != a & 0x7fff_ffff_ffff_ffff && !x.is_nan() {
+            return Err(format!("f64 neg/abs {a:016x}: {neg:016x} {abs:016x}"));
+        }
+    }
+    for &i in &ints {
+        let i = std::hint::black_box(i);
+        let (single, expected) = ((i as f32).to_bits(), unsafe { __floatsisf(i) }.to_bits());
+        if single != expected {
+            return Err(format!("i32 {i} as f32: {single:08x} != {expected:08x}"));
+        }
+        let (double, expected) = ((i as f64).to_bits(), unsafe { __floatsidf(i) }.to_bits());
+        if double != expected {
+            return Err(format!("i32 {i} as f64: {double:016x} != {expected:016x}"));
+        }
+        let (small, expected) = ((i as i16 as f32).to_bits(), unsafe { __floatsisf(i as i16 as i32) }.to_bits());
+        if small != expected {
+            return Err(format!("i16 {} as f32", i as i16));
+        }
+    }
+    // Every comparison predicate, f32 and f64, against a sign-magnitude model.
+    fn predicates32(a: u32, b: u32) -> Check {
+        let (x, y) = (std::hint::black_box(f32::from_bits(a)), std::hint::black_box(f32::from_bits(b)));
+        let unordered = x.is_nan() || y.is_nan();
+        let (kx, ky) = (key32(a), key32(b));
+        let (eq, lt, gt) = (!unordered && kx == ky, !unordered && kx < ky, !unordered && kx > ky);
+        let got = [x == y, x != y, x < y, x <= y, x > y, x >= y, x.is_nan(), x.partial_cmp(&y).is_some(), if x < y { x == x } else { y == y }];
+        let want = [eq, !eq, lt, lt || eq, gt, gt || eq, f32::from_bits(a).is_nan(), !unordered,
+            if lt { !x.is_nan() } else { !y.is_nan() }];
+        for (index, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            if g != w {
+                return Err(format!("f32 predicate {index} {a:08x} {b:08x}: {g} != {w}"));
+            }
+        }
+        // Select and branch forms of the same compare.
+        let chosen = if x < y { 1 } else if x > y { 2 } else if x == y { 3 } else { 4 };
+        let expected = if lt { 1 } else if gt { 2 } else if eq { 3 } else { 4 };
+        if chosen != expected {
+            return Err(format!("f32 select {a:08x} {b:08x}: {chosen} != {expected}"));
+        }
+        let bits = if !(x >= y) { b } else { a };
+        let want_bits = if !(lt || gt || eq) || lt { b } else { a };
+        if bits != want_bits {
+            return Err(format!("f32 !(x>=y) select {a:08x} {b:08x}"));
+        }
+        Ok(())
+    }
+    fn predicates64(a: u64, b: u64) -> Check {
+        let (x, y) = (std::hint::black_box(f64::from_bits(a)), std::hint::black_box(f64::from_bits(b)));
+        let unordered = x.is_nan() || y.is_nan();
+        let (kx, ky) = (key64(a), key64(b));
+        let (eq, lt, gt) = (!unordered && kx == ky, !unordered && kx < ky, !unordered && kx > ky);
+        let got = [x == y, x != y, x < y, x <= y, x > y, x >= y, x.is_nan()];
+        let want = [eq, !eq, lt, lt || eq, gt, gt || eq, f64::from_bits(a).is_nan()];
+        for (index, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            if g != w {
+                return Err(format!("f64 predicate {index} {a:016x} {b:016x}: {g} != {w}"));
+            }
+        }
+        let chosen = if x < y { 1 } else if x > y { 2 } else if x == y { 3 } else { 4 };
+        let expected = if lt { 1 } else if gt { 2 } else if eq { 3 } else { 4 };
+        if chosen != expected {
+            return Err(format!("f64 select {a:016x} {b:016x}: {chosen} != {expected}"));
+        }
+        Ok(())
+    }
+    for &a in &e32 {
+        for &b in &e32 {
+            predicates32(a, b)?;
+        }
+    }
+    for &a in &e64 {
+        for &b in &e64 {
+            predicates64(a, b)?;
+        }
+    }
+    for i in 0..v32.len() {
+        predicates32(v32[i], v32[(i * 7 + 3) % v32.len()])?;
+        predicates32(v32[i], v32[i])?;
+        predicates64(v64[i], v64[(i * 5 + 1) % v64.len()])?;
+        predicates64(v64[i], v64[i])?;
+    }
+    // libm special cases. exp(-inf) is not checked: FS-UAE FCMP sets NAN (not Z) for
+    // equal infinities, unlike WinUAE/Amiberry fixes and real FPUs.
+    ensure!(std::hint::black_box(-1000.0f64).exp().to_bits() == 0);
+    ensure!(std::hint::black_box(f64::NAN).exp().is_nan());
+    ensure!(std::hint::black_box(0.0f64).exp() == 1.0);
+    // Live across calls, spilled and reloaded with several FP values in flight.
+    let mut sum = 0.0f64;
+    let mut single = 0.0f32;
+    for i in 0..200 {
+        let (a, b) = (std::hint::black_box(i as f64) + 0.5, std::hint::black_box(i as f32) * 0.25);
+        let text = format!("{a}{b}");
+        sum += a * 2.0 + text.len() as f64;
+        single += b + 1.0;
+    }
+    ensure!(sum == 40000.0 + fpu_len_sum());
+    ensure!(single == 5175.0);
+    Ok(())
+}
+
+/// Emulator timing of a float-heavy loop (prints, never fails).
+fn fpu_bench() -> Check {
+    let start = Instant::now();
+    let mut total = 0.0f64;
+    let mut small = 0.0f32;
+    for y in 0..40 {
+        for x in 0..40 {
+            let (cr, ci) = (x as f64 / 20.0 - 1.5, y as f64 / 20.0 - 1.0);
+            let (mut zr, mut zi) = (0.0f64, 0.0f64);
+            let mut n = 0;
+            while n < 50 && zr * zr + zi * zi < 4.0 {
+                let t = zr * zr - zi * zi + cr;
+                zi = 2.0 * zr * zi + ci;
+                zr = t;
+                n += 1;
+            }
+            total += n as f64;
+            small += (n as f32).sqrt() / 3.0;
+        }
+    }
+    let elapsed = start.elapsed();
+    println!("BENCH mandelbrot total={total} small={small} ms={}", elapsed.as_millis());
+    Ok(())
+}
+
+fn fpu_len_sum() -> f64 {
+    let mut total = 0.0;
+    for i in 0..200 {
+        total += format!("{}{}", i as f64 + 0.5, i as f32 * 0.25).len() as f64;
+    }
+    total
 }
 
 fn arguments() -> Check {
@@ -984,6 +1233,126 @@ fn btree_range_regression() -> Check {
     Ok(())
 }
 
+#[cfg(not(panic = "unwind"))]
+fn unwind_check() -> Check {
+    Err("built with panic=abort".into())
+}
+
+/// Unwinds through `depth` frames that each own a heap value and keep a
+/// running total in registers across the call.
+#[cfg(panic = "unwind")]
+#[inline(never)]
+fn unwind_descend(depth: u32, drops: &AtomicI32, limit: &[u32]) -> u32 {
+    struct Count<'a>(&'a AtomicI32, Vec<u32>);
+    impl Drop for Count<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(self.1.len() as i32, Ordering::SeqCst);
+        }
+    }
+    let guard = Count(drops, vec![depth; 3]);
+    if depth == 0 {
+        // Out-of-bounds index: the panic starts inside `core`.
+        return limit[limit.len() + guard.1.len()];
+    }
+    unwind_descend(depth - 1, drops, limit) + guard.1[0]
+}
+
+#[cfg(panic = "unwind")]
+#[repr(align(16))]
+struct UnwindAligned([u8; 32]);
+
+#[cfg(panic = "unwind")]
+#[inline(never)]
+fn unwind_index(limit: &[u32], index: usize) -> u32 {
+    limit[index]
+}
+
+/// The over-aligned local makes the compiler realign this frame, so its saved
+/// registers are not at a fixed distance from the caller's frame.
+#[cfg(panic = "unwind")]
+#[inline(never)]
+fn unwind_realigned(a: u32, b: u32, c: u32, d: u32, limit: &[u32]) -> u32 {
+    let mut block = UnwindAligned([a as u8; 32]);
+    let first = std::hint::black_box(&mut block).0[1] as usize;
+    let value = unwind_index(limit, limit.len() + (first & 1));
+    value + a * 3 + b * 5 + c * 7 + d * 11 + block.0[3] as u32
+}
+
+/// Keeps six values live across a panic that unwinds through a realigned
+/// frame, then folds them so a lost register changes the result.
+#[cfg(panic = "unwind")]
+#[inline(never)]
+fn unwind_through_realigned(seed: u32, limit: &[u32]) -> Option<u32> {
+    use std::hint::black_box;
+    let (a, b, c) = (black_box(seed + 3), black_box(seed * 5), black_box(seed ^ 0x1234));
+    let (d, e, f) = (black_box(seed << 3), black_box(!seed), black_box(seed.rotate_right(5)));
+    let caught = std::panic::catch_unwind(|| unwind_realigned(a, b, c, d, limit));
+    caught.is_err().then(|| a ^ b.rotate_left(1) ^ c.rotate_left(2) ^ d.rotate_left(3) ^ e.rotate_left(4) ^ f.rotate_left(5))
+}
+
+#[cfg(panic = "unwind")]
+fn unwind_check() -> Check {
+    use std::panic::{self, AssertUnwindSafe};
+
+    let hook = panic::take_hook();
+    panic::set_hook(Box::new(|_| {}));
+    let result = (|| -> Check {
+        // Values live across the catch must survive in callee-saved registers.
+        let seed = env::args().count() as u32;
+        let (a, b, c, d) = (seed + 11, seed * 7, seed ^ 0x55aa, seed.rotate_left(9));
+
+        let caught = panic::catch_unwind(|| -> u32 { panic!("static message") });
+        let payload = caught.err().ok_or("static panic was not caught")?;
+        ensure!(payload.downcast_ref::<&str>() == Some(&"static message"));
+
+        let caught = panic::catch_unwind(|| -> u32 { panic!("value {}", seed + 41) });
+        let payload = caught.err().ok_or("formatted panic was not caught")?;
+        ensure!(payload.downcast_ref::<String>() == Some(&format!("value {}", seed + 41)));
+
+        let drops = AtomicI32::new(0);
+        let limit = vec![seed; 2];
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| unwind_descend(40, &drops, &limit)));
+        ensure!(caught.is_err());
+        ensure!(drops.load(Ordering::SeqCst) == 41 * 3);
+
+        ensure!(panic::catch_unwind(|| seed + 1).ok() == Some(seed + 1));
+
+        let folded = (seed + 3)
+            ^ (seed * 5).rotate_left(1)
+            ^ (seed ^ 0x1234).rotate_left(2)
+            ^ (seed << 3).rotate_left(3)
+            ^ (!seed).rotate_left(4)
+            ^ seed.rotate_right(5).rotate_left(5);
+        ensure!(unwind_through_realigned(seed, &limit) == Some(folded));
+
+        // Catch, then continue the same panic into an outer catch.
+        let outer = panic::catch_unwind(|| {
+            let inner = panic::catch_unwind(|| panic!("inner")).unwrap_err();
+            panic::resume_unwind(inner)
+        });
+        let payload = outer.err().ok_or("resumed panic was not caught")?;
+        ensure!(payload.downcast_ref::<&str>() == Some(&"inner"));
+
+        let shared = Arc::new(Mutex::new(seed));
+        let worker = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                let _held = shared.lock().unwrap();
+                panic!("worker");
+            })
+        };
+        let payload = worker.join().err().ok_or("worker panic did not reach join")?;
+        ensure!(payload.downcast_ref::<&str>() == Some(&"worker"));
+        ensure!(shared.is_poisoned());
+        ensure!(thread::spawn(move || seed + 2).join().ok() == Some(seed + 2));
+
+        ensure!((a, b, c, d) == (seed + 11, seed * 7, seed ^ 0x55aa, seed.rotate_left(9)));
+        Ok(())
+    })();
+    panic::set_hook(hook);
+    result
+}
+
 fn portable_simd_check() -> Check {
     let base = env::args().count() as u32;
     let values = Simd::from_array([base, base + 1, base + 2, base + 3]);
@@ -1026,15 +1395,75 @@ fn backtrace_capture() -> Backtrace {
     Backtrace::force_capture()
 }
 
+/// Repeats upstream's concurrent `create_dir_all` race. A watchdog reports the
+/// stage each worker reached if a round stops making progress.
+fn thread_stress() -> Check {
+    use std::sync::atomic::AtomicUsize;
+    static ROUND: AtomicUsize = AtomicUsize::new(0);
+    static MAIN: AtomicUsize = AtomicUsize::new(0);
+    static WORKERS: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+    thread::spawn(|| loop {
+        let before = ROUND.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_secs(30));
+        if ROUND.load(Ordering::Relaxed) == before {
+            let workers: Vec<usize> = WORKERS.iter().map(|w| w.load(Ordering::Relaxed)).collect();
+            let line = format!(
+                "FAIL thread-stress: stalled in round {before}, main stage {}, workers {workers:?}\n",
+                MAIN.load(Ordering::Relaxed)
+            );
+            let _ = fs::write(RESULT_FILE, &line);
+            print!("{line}");
+            process::exit(1);
+        }
+    });
+    let rounds = env::args().nth(3).and_then(|count| count.parse().ok()).unwrap_or(200);
+    for round in 0..rounds {
+        let root = env::temp_dir().join(format!("novus-stress-{round}"));
+        let mut dir = root.clone();
+        for _ in 0..10 {
+            dir.push("a");
+        }
+        for worker in &WORKERS {
+            worker.store(0, Ordering::Relaxed);
+        }
+        MAIN.store(1, Ordering::Relaxed);
+        let workers: Vec<_> = (0..8)
+            .map(|index| {
+                let dir = dir.clone();
+                thread::spawn(move || {
+                    WORKERS[index].store(1, Ordering::Relaxed);
+                    let result = fs::create_dir_all(&dir);
+                    WORKERS[index].store(2, Ordering::Relaxed);
+                    result
+                })
+            })
+            .collect();
+        for (index, worker) in workers.into_iter().enumerate() {
+            MAIN.store(10 + index, Ordering::Relaxed);
+            worker.join().map_err(|_| "stress worker panicked")?.map_err(text)?;
+        }
+        MAIN.store(2, Ordering::Relaxed);
+        fs::remove_dir_all(&root).map_err(text)?;
+        ROUND.store(round + 1, Ordering::Relaxed);
+        if round % 10 == 9 {
+            println!("stress round {}", round + 1);
+        }
+    }
+    Ok(())
+}
+
 fn backtrace_check() -> Check {
     let trace = backtrace_capture();
     ensure!(trace.status() == BacktraceStatus::Captured);
     let rendered = format!("{trace}");
     ensure!(rendered.contains(" hunk 0+$"));
     println!("{rendered}");
+    // Names need `stdcheck.sym` beside the program.
+    ensure!(rendered.contains("stdcheck::backtrace_capture"));
     let worker = thread::spawn(backtrace_capture).join().map_err(|_| "backtrace worker panicked")?;
     ensure!(worker.status() == BacktraceStatus::Captured);
     ensure!(format!("{worker:?}").contains(" hunk 0+$"));
+    ensure!(format!("{worker:?}").contains("stdcheck::backtrace_capture"));
     Ok(())
 }
 
@@ -1290,11 +1719,26 @@ fn child_command() -> Check {
     let large_status = process::Command::new(&program).arg("--novus-child-env-large")
         .env("NOVUS_CHILD_TEST", &large).status().map_err(text)?;
     ensure!(large_status.code() == Some(14) && env::var_os("NOVUS_CHILD_TEST") == before_env);
-    let remove_error = process::Command::new(&program).env_remove("NOVUS_CHILD_TEST").status()
-        .err().ok_or("child env removal unexpectedly succeeded")?;
-    ensure!(remove_error.kind() == ErrorKind::Unsupported && remove_error.to_string().contains("global ENV:"));
-    let clear_error = process::Command::new(&program).env_clear().status().err().ok_or("child env clear unexpectedly succeeded")?;
-    ensure!(clear_error.kind() == ErrorKind::Unsupported && clear_error.to_string().contains("global ENV:"));
+    // Children copy this process's local variables; removal and clearing act on that copy.
+    unsafe { env::set_var("NOVUS_CHILD_TEST", "parent") };
+    unsafe { env::set_var("NOVUS_CHILD_OTHER", "other") };
+    let child_env = |configure: &dyn Fn(&mut process::Command), mode: &str, expected: &str| {
+        let mut command = process::Command::new(&program);
+        command.arg(mode).arg(expected);
+        configure(&mut command);
+        command.status().map(|status| status.code())
+    };
+    let inherited = child_env(&|_| {}, "--novus-child-env", "parent");
+    let removed = child_env(&|command| { command.env_remove("NOVUS_CHILD_TEST"); }, "--novus-child-env-absent", "other");
+    let cleared = child_env(&|command| { command.env_clear(); }, "--novus-child-env-absent", "");
+    let replaced = child_env(&|command| { command.env_clear().env("NOVUS_CHILD_TEST", "only"); }, "--novus-child-env", "only");
+    unsafe { env::remove_var("NOVUS_CHILD_TEST") };
+    unsafe { env::remove_var("NOVUS_CHILD_OTHER") };
+    ensure!(inherited.map_err(text)? == Some(14));
+    ensure!(removed.map_err(text)? == Some(14));
+    ensure!(cleared.map_err(text)? == Some(14));
+    ensure!(replaced.map_err(text)? == Some(14));
+    ensure!(env::var_os("NOVUS_CHILD_TEST") == before_env);
     for name in ["", "A=B", "A//B"] {
         let error = process::Command::new(&program).env(name, "value").status()
             .err().ok_or("invalid child variable name unexpectedly succeeded")?;
@@ -1336,8 +1780,29 @@ fn child_spawn() -> Check {
         .spawn()
         .map_err(text)?;
     ensure!(slow.try_wait().map_err(text)?.is_none());
-    ensure!(slow.kill().is_err_and(|error| error.kind() == ErrorKind::Unsupported));
-    ensure!(slow.wait().map_err(text)?.code() == Some(9));
+    // Kill is a Ctrl-C request. `std` sees it in the child's sleep and exits with 5.
+    thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    slow.kill().map_err(text)?;
+    ensure!(slow.wait().map_err(text)?.code() == Some(5));
+    ensure!(started.elapsed() < Duration::from_secs(5));
+    // Ctrl-C also wakes a main thread blocked in `join`; its worker then stops.
+    let mut joining = process::Command::new(&program).arg("--novus-child-join").spawn().map_err(text)?;
+    thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    joining.kill().map_err(text)?;
+    ensure!(joining.wait().map_err(text)?.code() == Some(5));
+    ensure!(started.elapsed() < Duration::from_secs(5));
+    // This child turns that off, polls for Ctrl-C itself, and would otherwise
+    // run for ten seconds.
+    let started = Instant::now();
+    let mut polite = process::Command::new(&program).arg("--novus-child-break").spawn().map_err(text)?;
+    thread::sleep(Duration::from_millis(200));
+    ensure!(polite.try_wait().map_err(text)?.is_none());
+    polite.kill().map_err(text)?;
+    ensure!(polite.wait().map_err(text)?.code() == Some(21));
+    ensure!(started.elapsed() < Duration::from_secs(5));
+    polite.kill().map_err(text)?;
     let mut concurrent = Vec::new();
     for _ in 0..4 {
         concurrent.push(process::Command::new(&program)
@@ -1350,7 +1815,7 @@ fn child_spawn() -> Check {
     }
     let mut args = process::Command::new(&program)
         .arg("--novus-child")
-        .args(["two words", "quote\"mark", "star*", "dollar$"])
+        .args(["two words", "quote\"mark", "star*", "dollar$", "", "semi;colon", "two  spaces", "héllo", "star*n"])
         .stdout(process::Stdio::null())
         .spawn()
         .map_err(text)?;
@@ -2072,9 +2537,33 @@ fn filesystem() -> Check {
     fs::remove_file(&buffered).map_err(text)?;
 
     println!("fs: append");
-    let append_error = fs::OpenOptions::new().append(true).open(&file).err().ok_or("append unexpectedly succeeded")?;
-    ensure!(append_error.kind() == ErrorKind::Unsupported && append_error.to_string().contains("atomic append"));
     ensure!(fs::read(&file).map_err(text)? == b"hello");
+    let mut appender = fs::OpenOptions::new().read(true).append(true).open(&file).map_err(text)?;
+    appender.seek(SeekFrom::Start(0)).map_err(text)?;
+    appender.write_all(b" wor").map_err(text)?;
+    ensure!(appender.stream_position().map_err(text)? == 9);
+    // Clones share the handle: four threads appending cannot split a record.
+    let workers: Vec<_> = (0..4u8)
+        .map(|id| {
+            let mut clone = appender.try_clone().map_err(text)?;
+            Ok(thread::spawn(move || (0..16).try_for_each(|_| clone.write_all(&[b'a' + id; 8]))))
+        })
+        .collect::<Result<_, String>>()?;
+    for worker in workers {
+        worker.join().map_err(|_| "append worker panicked")?.map_err(text)?;
+    }
+    drop(appender);
+    let appended = fs::read(&file).map_err(text)?;
+    ensure!(appended.len() == 9 + 4 * 16 * 8 && appended.starts_with(b"hello wor"));
+    ensure!(appended[9..].chunks(8).all(|record| record.iter().all(|&byte| byte == record[0])));
+    let mut log = fs::OpenOptions::new().append(true).create(true).open(root.join("append-new.txt")).map_err(text)?;
+    log.write_all(b"one\n").map_err(text)?;
+    drop(log);
+    let mut log = fs::OpenOptions::new().append(true).create(true).open(root.join("append-new.txt")).map_err(text)?;
+    log.write_all(b"two\n").map_err(text)?;
+    drop(log);
+    ensure!(fs::read(root.join("append-new.txt")).map_err(text)? == b"one\ntwo\n");
+    fs::remove_file(root.join("append-new.txt")).map_err(text)?;
     fs::write(&file, b"hello world").map_err(text)?;
 
     println!("fs: readonly preserves delete protection");
@@ -2127,8 +2616,8 @@ fn filesystem() -> Check {
     let creation_error = metadata.created().err().ok_or("creation time unexpectedly available")?;
     ensure!(creation_error.kind() == ErrorKind::Unsupported && creation_error.to_string().contains("creation time"));
     ensure!(fs::symlink_metadata(&file).map_err(text)?.is_file());
-    ensure!(opened.sync_all().err().map(|error| error.kind()) == Some(ErrorKind::Unsupported));
-    ensure!(opened.sync_data().err().map(|error| error.kind()) == Some(ErrorKind::Unsupported));
+    opened.sync_all().map_err(text)?;
+    opened.sync_data().map_err(text)?;
     let times = fs::FileTimes::new().set_accessed(SystemTime::now());
     let file_times_error = opened.set_times(times).err().ok_or("file access-time update unexpectedly succeeded")?;
     ensure!(file_times_error.kind() == ErrorKind::Unsupported && file_times_error.to_string().contains("access time"));
@@ -2229,15 +2718,17 @@ fn filesystem() -> Check {
     ensure!(fs::read(&file).map_err(text)? == b"hello world");
     let replaced = root.join("replaced.txt");
     fs::write(&replaced, b"old").map_err(|e| format!("write replacement: {e}"))?;
-    match fs::rename(&copied, &replaced) {
-        Ok(()) => ensure!(fs::read(&replaced).map_err(text)? == b"hello world"),
-        Err(error) if error.kind() == ErrorKind::Unsupported => {
-            ensure!(fs::read(&replaced).map_err(text)? == b"old");
-            ensure!(fs::read(&copied).map_err(text)? == b"hello world");
-            fs::rename(&copied, root.join("moved.txt")).map_err(text)?;
-        }
-        Err(error) => return Err(format!("rename replacement: {error}")),
-    }
+    let entries = fs::read_dir(&root).map_err(text)?.count();
+    // An open destination is refused before anything changes.
+    let holder = fs::File::open(&replaced).map_err(text)?;
+    let busy = fs::rename(&copied, &replaced).err().ok_or("replaced an open file")?;
+    ensure!(busy.kind() == ErrorKind::ResourceBusy);
+    drop(holder);
+    ensure!(fs::read(&replaced).map_err(text)? == b"old" && fs::read(&copied).map_err(text)? == b"hello world");
+    fs::rename(&copied, &replaced).map_err(|e| format!("rename replacement: {e}"))?;
+    ensure!(fs::read(&replaced).map_err(text)? == b"hello world");
+    // Source gone, no backup left behind.
+    ensure!(fs::read_dir(&root).map_err(text)?.count() == entries - 1);
     ensure!(!copied.exists());
 
     println!("fs: hard link");
@@ -2314,9 +2805,28 @@ fn filesystem() -> Check {
     let created = fs::OpenOptions::new().write(true).create_new(true).open(&file);
     ensure!(created.err().map(|error| error.kind()) == Some(ErrorKind::AlreadyExists));
     let new_file = root.join("new-file.txt");
-    let created = fs::OpenOptions::new().write(true).create_new(true).open(&new_file);
-    ensure!(created.err().map(|error| error.kind()) == Some(ErrorKind::Unsupported));
-    ensure!(!new_file.exists());
+    let entries_before = fs::read_dir(&root).map_err(text)?.count();
+    let mut created = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&new_file).map_err(text)?;
+    ensure!(created.metadata().map_err(text)?.len() == 0);
+    created.write_all(b"new").map_err(text)?;
+    created.sync_all().map_err(text)?;
+    drop(created);
+    ensure!(fs::read(&new_file).map_err(text)? == b"new");
+    // Exactly one name appears: the temporary used for the atomic rename is gone.
+    ensure!(fs::read_dir(&root).map_err(text)?.count() == entries_before + 1);
+    let again = fs::File::create_new(&new_file);
+    ensure!(again.err().map(|error| error.kind()) == Some(ErrorKind::AlreadyExists));
+    ensure!(fs::read(&new_file).map_err(text)? == b"new");
+    // Eight threads race for one name; exactly one may create it.
+    let contested = root.join("contested.txt");
+    let winners: usize = (0..8)
+        .map(|_| { let path = contested.clone(); std::thread::spawn(move || fs::File::create_new(path).is_ok()) })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|worker| worker.join().unwrap_or(false) as usize)
+        .sum();
+    ensure!(winners == 1);
+    ensure!(fs::read_dir(&root).map_err(text)?.count() == entries_before + 2);
     let missing = fs::File::open(root.join("missing")).err().ok_or("missing file opened")?;
     ensure!(missing.kind() == ErrorKind::NotFound);
     ensure!(!missing.to_string().contains('\0'));
@@ -2576,7 +3086,33 @@ fn memory() -> Check {
     Ok(())
 }
 
+/// m68k returns pointers in A0 and integers in D0, so LLVM must not merge two
+/// functions that differ only in returning one or the other.
+#[inline(never)]
+fn store_address(function: &dyn Fn(*const u32) -> usize, input: *const u32, output: &mut usize) {
+    *output = function(input);
+}
+
+#[inline(never)]
+fn store_pointer(function: &dyn Fn(*const u32) -> *mut u32, input: *const u32, output: &mut *mut u32) {
+    *output = function(input);
+}
+
+fn merged_return_registers() -> Check {
+    static TARGET: u32 = 0;
+    // Constant results leave the other return register holding something else.
+    let to_address: &dyn Fn(*const u32) -> usize = &|_| 0x1234_5678;
+    let to_pointer: &dyn Fn(*const u32) -> *mut u32 = &|_| (&raw const TARGET).cast_mut();
+    let (mut address, mut pointer) = (0, std::ptr::null_mut());
+    store_address(std::hint::black_box(to_address), std::ptr::null(), &mut address);
+    store_pointer(std::hint::black_box(to_pointer), std::ptr::null(), &mut pointer);
+    ensure!(address == 0x1234_5678);
+    ensure!(pointer == (&raw const TARGET).cast_mut());
+    Ok(())
+}
+
 fn core_helpers() -> Check {
+    merged_return_registers()?;
     struct CountWake(AtomicI32);
     impl Wake for CountWake {
         fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
@@ -2830,6 +3366,26 @@ fn main() {
                 && value.len() == 70_000);
         process::exit(if valid { 14 } else { 20 });
     }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-env-absent") {
+        // The named other variable, if any, must still have been inherited.
+        let other = args.get(2).map(String::as_str).filter(|expected| !expected.is_empty());
+        let valid = env::var_os("NOVUS_CHILD_TEST").is_none()
+            && env::var("NOVUS_CHILD_OTHER").ok().as_deref() == other;
+        process::exit(if valid { 14 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-break") {
+        if !std::os::amigaos::process::set_break_exit(false) {
+            process::exit(22);
+        }
+        for _ in 0..200 {
+            let signals = unsafe { exec::SetSignal(amiga::sys::exec_base(), 0, t::SIGBREAKF_CTRL_C) };
+            if signals & t::SIGBREAKF_CTRL_C != 0 {
+                process::exit(21);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        process::exit(9);
+    }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-exit") {
         process::exit(9);
     }
@@ -2838,8 +3394,12 @@ fn main() {
             && fs::metadata("PROGDIR:std-path-child").is_ok();
         process::exit(if valid { 9 } else { 20 });
     }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-join") {
+        let _ = thread::spawn(|| thread::sleep(Duration::from_secs(10))).join();
+        process::exit(9);
+    }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-sleep") {
-        thread::sleep(Duration::from_millis(500));
+        thread::sleep(Duration::from_secs(10));
         process::exit(9);
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-detached") {
@@ -3046,6 +3606,10 @@ fn main() {
             Some("time") => ("time", time),
             Some("time-worker-first") => ("time worker first", time_worker_first),
             Some("core") => ("core", core_helpers),
+            Some("fpu") => ("fpu", fpu_inline_check),
+            Some("fpubench") => ("fpubench", fpu_bench),
+            Some("unwind") => ("unwind", unwind_check),
+            Some("thread-stress") => ("thread-stress", thread_stress),
             _ => { println!("FAIL unknown check"); return; }
         };
         println!("checking {name}");

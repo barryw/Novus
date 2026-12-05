@@ -88,15 +88,15 @@ impl Broker {
         Ok(broker)
     }
 
-    /// Waits for a control command or Ctrl-C, replying to every queued message.
+    /// Returns the next queued control command, or waits for one or Ctrl-C.
+    ///
+    /// Queued commands are delivered before a pending Ctrl-C.
     pub fn next_event(&self) -> Event {
         let base = self.library.raw().cast();
         // SAFETY: the live port owns this signal bit.
         let signal = unsafe { 1u32 << (*self.port).mp_SigBit };
         loop {
-            // SAFETY: this process owns the live broker port.
-            let received = unsafe { exec::Wait(exec_base(), signal | t::SIGBREAKF_CTRL_C) };
-            if received & t::SIGBREAKF_CTRL_C != 0 { return Event::CtrlC; }
+            // Drain before waiting: one signal can cover several queued messages.
             loop {
                 // SAFETY: each message stays live until ReplyMsg.
                 let message = unsafe { exec::GetMsg(exec_base(), self.port) };
@@ -113,6 +113,9 @@ impl Broker {
                     return if id == t::CXCMD_KILL as i32 { Event::Kill } else { Event::Command(id) };
                 }
             }
+            // SAFETY: this process owns the live broker port.
+            let received = unsafe { exec::Wait(exec_base(), signal | t::SIGBREAKF_CTRL_C) };
+            if received & t::SIGBREAKF_CTRL_C != 0 { return Event::CtrlC; }
         }
     }
 }

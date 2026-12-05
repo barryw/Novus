@@ -6,5 +6,5 @@ rustc = "../rust/build/host/stage1/bin/rustc"
 linker = "../amiga-link/target/release/amiga-link"
 
 [unstable]
-build-std = ["std", "panic_abort"]
-build-std-features = ["compiler-builtins-mem"]
+build-std = ["std", "panic_abort", "panic_unwind"]
+build-std-features = ["compiler-builtins-mem", "panic-unwind"]

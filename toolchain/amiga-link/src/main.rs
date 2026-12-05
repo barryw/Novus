@@ -124,7 +124,7 @@ fn link(request: &LinkRequest) -> Result<(), String> {
         ])?;
         let mut inputs: Vec<OsString> = vec![
             "-m".into(), "m68kelf".into(), "--emit-relocs".into(),
-            "--gc-sections".into(), "-T".into(), script.clone().into(),
+            "--gc-sections".into(), "--eh-frame-hdr".into(), "-T".into(), script.clone().into(),
             "-o".into(), elf.clone().into(), object.clone().into(), alib_object.clone().into(), tls_object.clone().into(), fpu_object.clone().into(),
         ];
         inputs.extend(request.search_paths.iter().map(|path| [OsStr::new("-L"), path].concat_os()));

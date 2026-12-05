@@ -9,7 +9,7 @@ from pathlib import Path
 llvm_bin = Path(sys.argv[1])
 root = Path(__file__).resolve().parents[1]
 source = Path(__file__).parent
-cpus = ("68020", "68030", "68040", "68060", "68080")
+cpus = ("68020", "68030", "68040", "68060")
 
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)

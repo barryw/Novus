@@ -134,7 +134,9 @@ while [ "$elapsed" -lt "$timeout_seconds" ]; do
     if [ -f "$work/dh0/reaction-done.txt" ]; then
         cat "$work/dh0/reaction-result.txt"
         if [ "$mode" = gui ]; then grep -q '^reactiongui ok$' "$work/dh0/reaction-result.txt"
-        elif [ "$mode" = commodity ]; then grep -q '^PASS .*commodity registration and .*cleanup$' "$work/dh0/reaction-result.txt"
+        elif [ "$mode" = commodity ]; then
+            grep -q '^PASS .*commodity registration and .*cleanup$' "$work/dh0/reaction-result.txt"
+            [ -n "$commodity_name" ] || grep -q '^PASS commodity queued commands$' "$work/dh0/reaction-result.txt"
         elif [ "$mode" = datatype ]; then
             cat "$work/dh0/adddatatypes.txt"
             cat "$work/dh0/datatype-class.txt"

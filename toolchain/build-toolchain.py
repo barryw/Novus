@@ -76,6 +76,10 @@ def main() -> None:
 
     if args.component == "llvm":
         llvm_build = build_root / "llvm"
+        # Pin the macOS major version: the default target is the exact host version,
+        # so a point update would invalidate the build tree's precompiled headers.
+        deployment = ([f"-DCMAKE_OSX_DEPLOYMENT_TARGET={platform.mac_ver()[0].split('.')[0]}.0"]
+                      if platform.system() == "Darwin" else [])
         run([
             "cmake", "-S", str(ROOT / "rust/src/llvm-project/llvm"), "-B", str(llvm_build),
             "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
@@ -84,7 +88,7 @@ def main() -> None:
             "-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=M68k",
             "-DLLVM_ENABLE_PROJECTS=clang;lld",
             "-DLLVM_INSTALL_UTILS=ON", "-DLLVM_INCLUDE_TESTS=OFF",
-            "-DLLVM_ENABLE_ASSERTIONS=OFF", "-DLLVM_ENABLE_ZSTD=OFF",
+            "-DLLVM_ENABLE_ASSERTIONS=OFF", "-DLLVM_ENABLE_ZSTD=OFF", *deployment,
         ])
         command = ["cmake", "--build", str(llvm_build), "--target", "install"]
         if args.jobs:

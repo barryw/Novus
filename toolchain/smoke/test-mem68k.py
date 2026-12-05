@@ -19,10 +19,10 @@ with tempfile.TemporaryDirectory() as temporary:
     start = directory / "start.s"
     start.write_text('.section .text.start,"ax"\n.globl _start\n_start:\n'
                      '    jsr check_memory\n    rts\n')
-    for cpu in ("68020", "68030", "68040", "68060", "68080"):
+    for cpu in ("68020", "68030", "68040", "68060"):
         objects = [directory / f"{cpu}-{name}.o" for name in ("start", "mem", "vectors")]
         selected_assembly = directory / f"{cpu}-mem.s"
-        use_move16 = int(cpu in ("68040", "68060", "68080"))
+        use_move16 = int(cpu in ("68040", "68060"))
         selected_assembly.write_text(assembly.read_text().replace("{move16}", str(use_move16)))
         subprocess.run([llvm_bin / "llvm-mc", "-triple=m68k", f"-mcpu=M{cpu}",
                         "-filetype=obj", "-o", objects[0], start], check=True)
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as temporary:
             # 68040 runs the common instruction subset; FS-UAE checks actual CPU profiles.
             subprocess.run(["vamos", "-C", "68040", "--vols-base-dir",
                             directory / f"volumes-{cpu}", hunk], check=True)
-        if "--fsuae" in sys.argv[2:] and cpu != "68080":
+        if "--fsuae" in sys.argv[2:]:
             drive = directory / f"drive-{cpu}"
             (drive / "S").mkdir(parents=True)
             shutil.copy2(hunk, drive / "memtest")

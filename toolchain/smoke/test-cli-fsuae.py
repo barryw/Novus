@@ -20,7 +20,7 @@ if cpu not in ("68020", "68030", "68040", "68060"):
     raise ValueError(f"unsupported FS-UAE CPU: {cpu}")
 if package not in ("cli-stub", "stdcheck", "threadcheck"):
     raise ValueError("Shell smoke supports cli-stub, stdcheck, or threadcheck")
-if mode not in ("default", "backtrace", "simd", "core", "memory", "command", "command-missing", "output", "pipe-probe", "instant-clock", "bare-sleep", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
+if mode not in ("default", "backtrace", "thread-stress", "simd", "unwind", "core", "memory", "command", "command-missing", "output", "pipe-probe", "instant-clock", "bare-sleep", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
     raise ValueError("command, spawn, and network modes require stdcheck")
 program = Path(os.environ.get("NOVUS_PROGRAM", str(
     root / "crates/target/m68020-unknown-amigaos/release" / package)))
@@ -34,6 +34,9 @@ with tempfile.TemporaryDirectory() as directory:
     drive = directory / "dh0"
     (drive / "S").mkdir(parents=True)
     (drive / package).write_bytes(program.read_bytes())
+    if mode == "backtrace":
+        # Backtrace names come from the linker's symbol file beside the program.
+        (drive / f"{package}.sym").write_bytes(Path(f"{program}.sym").read_bytes())
     if mode == "path-search":
         (drive / "PathBin").mkdir()
         (drive / "PathBin/std-path-child").write_bytes(program.read_bytes())
@@ -69,7 +72,9 @@ with tempfile.TemporaryDirectory() as directory:
         (directory / 'temp').mkdir()
         extra_drive = f"hard_drive_1 = {directory / 'temp'}\nhard_drive_1_label = T\n"
     arguments = {'stdcheck': ' --novus-check backtrace' if mode == 'backtrace' else
+                 ' --novus-check thread-stress' if mode == 'thread-stress' else
                  ' --novus-check simd' if mode == 'simd' else
+                 ' --novus-check unwind' if mode == 'unwind' else
                  ' --novus-check core' if mode == 'core' else
                  ' --novus-check memory' if mode == 'memory' else
                  ' --novus-command-check' if mode == 'command' else
@@ -103,6 +108,7 @@ with tempfile.TemporaryDirectory() as directory:
         f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"
         f"fullscreen = 0\n{extra_drive}"
         "initial_input_grab = 0\nautomatic_input_grab = 0\nvolume = 0\n"
+        + ("warp_mode = 1\n" if os.environ.get("NOVUS_WARP") else "")
     )
     log = directory / "fsuae.log"
     with log.open("w") as stream:
@@ -114,7 +120,9 @@ with tempfile.TemporaryDirectory() as directory:
                            'threadcheck': 'thread-result.txt'}.get(package, 'cli-result.txt')
             result = drive / result_name
             expected = {'stdcheck': 'PASS backtrace' if mode == 'backtrace' else
+                        'PASS thread-stress' if mode == 'thread-stress' else
                         'PASS simd' if mode == 'simd' else
+                        'PASS unwind' if mode == 'unwind' else
                         'PASS core' if mode == 'core' else
                         'PASS memory' if mode == 'memory' else
                         'PASS command' if mode == 'command' else

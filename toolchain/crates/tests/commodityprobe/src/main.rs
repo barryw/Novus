@@ -1,5 +1,6 @@
-use amiga_commodities::{Broker, BrokerError};
-use amiga_core::Dos;
+#![feature(asm_experimental_arch)]
+use amiga_commodities::{Broker, BrokerError, Event};
+use amiga_core::{Dos, Library};
 use amiga_sys::{dos, exec, exec_base, types as t};
 use std::ffi::{CStr, CString};
 
@@ -43,6 +44,54 @@ fn generated(path: &str, name: &str) -> Result<(), String> {
     Err("generated commodity did not clean up after Ctrl-C".into())
 }
 
+/// Exchange's private `BrokerCommand` vector (commodities.library -198):
+/// posts one `CXM_COMMAND` message to the named broker's port.
+fn broker_command(base: *mut t::Library, name: &CStr, id: u32) -> i32 {
+    let result: u32;
+    // SAFETY: base is open commodities.library; name is NUL-terminated.
+    unsafe {
+        core::arch::asm!(
+            "move.l %a6, -(%sp)",
+            "move.l {base}, %a6",
+            "jsr (-198, %a6)",
+            "move.l (%sp)+, %a6",
+            base = in(reg) base as u32,
+            inlateout("d0") id => result,
+            lateout("d1") _,
+            inlateout("a0") name.as_ptr() as u32 => _,
+            lateout("a1") _,
+        );
+    }
+    result as i32
+}
+
+/// Two commands queued before the first `next_event` must both be delivered.
+/// A delayed Ctrl-C turns a lost second command into a failure, not a hang.
+fn queued() -> Result<(), String> {
+    let name = c"RustQueueProbe";
+    let broker = Broker::open(name, c"probe", c"probe").map_err(|error| format!("open: {error}"))?;
+    let library = Library::open(c"commodities.library", 37).ok_or("commodities.library unavailable")?;
+    for id in [t::CXCMD_APPEAR, t::CXCMD_DISAPPEAR] {
+        let code = broker_command(library.raw(), name, id);
+        if code != 0 { return Err(format!("BrokerCommand returned {code}")); }
+    }
+    let task = unsafe { exec::FindTask(exec_base(), core::ptr::null()) } as usize;
+    let dos_base = Dos::startup().ok_or("dos.library unavailable")?.raw() as usize;
+    std::thread::spawn(move || unsafe {
+        dos::Delay(dos_base as dos::Base, 150);
+        exec::Signal(exec_base(), task as *mut t::Task, t::SIGBREAKF_CTRL_C);
+    });
+    let mut events = Vec::new();
+    while events.len() < 3 && events.last() != Some(&Event::CtrlC) {
+        events.push(broker.next_event());
+    }
+    let expected = [Event::Command(t::CXCMD_APPEAR as i32), Event::Command(t::CXCMD_DISAPPEAR as i32), Event::CtrlC];
+    if events != expected {
+        return Err(format!("got {events:?}"));
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     if let [_, path, name] = args.as_slice() {
@@ -58,5 +107,9 @@ fn main() {
             println!("PASS commodity registration and cleanup");
         }
         Err(error) => println!("FAIL commodity: {error}"),
+    }
+    match queued() {
+        Ok(()) => println!("PASS commodity queued commands"),
+        Err(error) => println!("FAIL commodity queued commands: {error}"),
     }
 }
