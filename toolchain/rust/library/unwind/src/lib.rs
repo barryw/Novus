@@ -6,6 +6,7 @@
     target_family = "wasm",
     feature(link_llvm_intrinsics, simd_wasm64, asm_experimental_arch)
 )]
+#![cfg_attr(target_os = "amigaos", feature(asm_experimental_arch, core_intrinsics))]
 #![allow(internal_features)]
 #![allow(unused_features)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -30,10 +31,15 @@ cfg_select! {
         all(target_vendor = "fortanix", target_env = "sgx"),
         all(target_os = "wasi", panic = "unwind"),
         target_os = "xous",
+        target_os = "amigaos",
     ) => {
         mod libunwind;
         pub use libunwind::*;
         mod types;
+        #[cfg(target_os = "amigaos")]
+        mod amigaos;
+        #[cfg(target_os = "amigaos")]
+        pub use amigaos::trace;
     }
     target_family = "wasm" => {
         mod types;

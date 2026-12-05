@@ -49,11 +49,7 @@ macro_rules! error_contains {
 }
 
 fn check_sync(result: io::Result<()>) {
-    if cfg!(target_os = "amigaos") {
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
-    } else {
-        check!(result);
-    }
+    check!(result);
 }
 
 // Several test fail on windows if the user does not have permission to
@@ -1404,12 +1400,20 @@ fn file_create_new_already_exists_error() {
 
 #[cfg(target_os = "amigaos")]
 #[test]
-fn file_create_new_missing_is_unsupported() {
+fn file_create_new_missing_creates_one_empty_file() {
     let tmpdir = tmpdir();
-    let file = tmpdir.join("file_create_new_missing");
-    let error = OpenOptions::new().write(true).create_new(true).open(&file).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Unsupported);
-    assert!(!file.exists());
+    let path = tmpdir.join("file_create_new_missing");
+    let mut file = check!(OpenOptions::new().read(true).write(true).create_new(true).open(&path));
+    assert_eq!(check!(file.metadata()).len(), 0);
+    check!(file.write_all(b"new"));
+    drop(file);
+    assert_eq!(check!(fs::read(&path)), b"new");
+    // The temporary name used for the atomic rename must not remain.
+    let names: Vec<_> = check!(fs::read_dir(tmpdir.path())).map(|entry| check!(entry).file_name()).collect();
+    assert_eq!(names, [crate::ffi::OsString::from("file_create_new_missing")]);
+    let error = OpenOptions::new().write(true).create_new(true).open(&path).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(check!(fs::read(&path)), b"new");
 }
 
 #[test]
@@ -2061,7 +2065,6 @@ fn amiga_seek_past_eof_and_extend() {
 }
 
 #[test]
-#[cfg(not(target_os = "amigaos"))]
 fn open_flavors() {
     use crate::fs::OpenOptions as OO;
     fn c<T: Clone>(t: &T) -> T {
@@ -2208,11 +2211,43 @@ fn open_flavors_amiga() {
     assert_eq!(file.metadata().unwrap().len(), 0);
     drop(file);
 
-    assert_eq!(OpenOptions::new().append(true).open(&path).unwrap_err().kind(), ErrorKind::Unsupported);
-    assert_eq!(
-        OpenOptions::new().write(true).create_new(true).open(tmpdir.join("new")).unwrap_err().kind(),
-        ErrorKind::Unsupported
-    );
+    // Append has no AmigaDOS open mode: every write must still land at the end,
+    // whatever the cursor says, for the handle and its clones.
+    fs::write(&path, b"abc").unwrap();
+    let mut file = OpenOptions::new().read(true).append(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(1)).unwrap();
+    file.write_all(b"de").unwrap();
+    let mut clone = file.try_clone().unwrap();
+    clone.seek(SeekFrom::Start(0)).unwrap();
+    clone.write_all(b"f").unwrap();
+    assert_eq!(file.stream_position().unwrap(), 6);
+    drop((file, clone));
+    assert_eq!(fs::read(&path).unwrap(), b"abcdef");
+}
+
+#[cfg(target_os = "amigaos")]
+#[test]
+fn rename_replaces_closed_file_amiga() {
+    let tmpdir = tmpdir();
+    let source = tmpdir.join("source");
+    let target = tmpdir.join("target");
+    fs::write(&source, b"new").unwrap();
+    fs::write(&target, b"old").unwrap();
+    // Delete protection on the old file must not strand its backup.
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&target, permissions).unwrap();
+    fs::rename(&source, &target).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    let mut names: Vec<_> = fs::read_dir(tmpdir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, [crate::ffi::OsString::from("target")]);
+    // A directory cannot replace a file.
+    let dir = tmpdir.join("dir");
+    fs::create_dir(&dir).unwrap();
+    assert_eq!(fs::rename(&dir, &target).unwrap_err().kind(), ErrorKind::NotADirectory);
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert!(dir.is_dir());
 }
 
 #[test]
@@ -3008,7 +3043,8 @@ fn test_rename_file_over_open_file() {
     // Rename source
     let rename = fs::rename(&source_path, &target_path);
     if cfg!(target_os = "amigaos") {
-        assert_eq!(rename.unwrap_err().kind(), ErrorKind::Unsupported);
+        // The old file cannot be deleted while open, so nothing is changed.
+        assert_eq!(rename.unwrap_err().kind(), ErrorKind::ResourceBusy);
         drop(target_file);
         assert_eq!(fs::read(source_path).unwrap(), b"source hello world");
         assert_eq!(fs::read(target_path).unwrap(), b"target hello world");

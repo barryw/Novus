@@ -165,6 +165,7 @@ fn read_handle(handle: u32, buffer: &mut [u8]) -> io::Result<usize> {
     let length = buffer.len().min(i32::MAX as usize) as u32;
     // SAFETY: the handle comes from DOS and the buffer is writable for `length`.
     let count = unsafe { sys::read(handle, addr(buffer.as_mut_ptr()), length) } as i32;
+    crate::sys::thread::check_break();
     if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
 }
 
@@ -176,6 +177,7 @@ fn write_handle(handle: u32, buffer: &[u8]) -> io::Result<usize> {
     let length = buffer.len().min(i32::MAX as usize) as u32;
     // SAFETY: the handle comes from DOS and the buffer is readable for `length`.
     let count = unsafe { sys::write(handle, addr(buffer.as_ptr()), length) } as i32;
+    crate::sys::thread::check_break();
     if count < 0 { Err(io::Error::last_os_error()) } else { Ok(count as usize) }
 }
 

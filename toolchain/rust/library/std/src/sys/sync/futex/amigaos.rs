@@ -5,7 +5,7 @@
 use crate::ptr::null_mut;
 use crate::sync::atomic::{Atomic, Ordering};
 use crate::sys::pal::syscall as sys;
-use crate::sys::thread::{WaitSignal, check_exit, exit_pending};
+use crate::sys::thread::{WaitSignal, break_mask, check_exit, exit_pending};
 use crate::time::Duration;
 
 /// An atomic for use as a futex that is at least 32-bits but may be larger
@@ -104,7 +104,12 @@ pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>)
                 if let Some(result) = wait_result(waiter) {
                     return result;
                 }
-                sys::wait(signal.mask());
+                // The main thread also wakes for the user's Ctrl-C. Wait takes the
+                // signal, so it is put back for `wait_result` to act on.
+                let breaks = break_mask();
+                if sys::wait(signal.mask() | breaks) & breaks != 0 {
+                    sys::set_signal(breaks, breaks);
+                }
             }
         };
         // Poll every 20 ms so signal wakes are observed during a timed wait.

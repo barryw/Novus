@@ -99,6 +99,10 @@ static EXIT_REQUESTED: Atomic<u32> = AtomicU32::new(0);
 static EXIT_CODE: Atomic<i32> = AtomicI32::new(0);
 static MAIN_EXITING: Atomic<u32> = AtomicU32::new(0);
 static MAIN_SENT_BREAK: Atomic<u32> = AtomicU32::new(0);
+/// Whether Ctrl-C ends the program. See `std::os::amigaos::process::set_break_exit`.
+static BREAK_EXITS: Atomic<u32> = AtomicU32::new(1);
+/// Exit code AmigaDOS commands use after a break.
+const RETURN_WARN: i32 = 5;
 
 unsafe fn read_long(address: usize) -> u32 {
     // SAFETY: the caller passes the address of a live OS structure field.
@@ -288,11 +292,52 @@ fn request_exit(code: i32) {
     wake_threads();
 }
 
+pub(crate) fn set_break_exit(enabled: bool) -> bool {
+    BREAK_EXITS.swap(enabled as u32, Ordering::Relaxed) != 0
+}
+
+/// `SIGBREAKF_CTRL_C` if Ctrl-C would end the program from this thread now, else zero.
+/// AmigaOS delivers a user's Ctrl-C to the main thread only.
+#[inline]
+pub(crate) fn break_mask() -> u32 {
+    let main = main_task();
+    // SAFETY: FindTask(NULL) has no preconditions.
+    if BREAK_EXITS.load(Ordering::Relaxed) != 0
+        && MAIN_EXITING.load(Ordering::Relaxed) == 0
+        && main != 0
+        && unsafe { sys::find_task(0) } == main
+    {
+        SIGBREAKF_CTRL_C
+    } else {
+        0
+    }
+}
+
+/// Whether the user's Ctrl-C is waiting on this thread. AmigaOS cannot interrupt a
+/// program, so `std` looks for the signal wherever it blocks or does DOS I/O.
+#[inline]
+fn break_pending() -> bool {
+    let mask = break_mask();
+    // SAFETY: SetSignal with an empty mask only reads this task's signals.
+    mask != 0 && unsafe { sys::set_signal(0, 0) } & mask != 0
+}
+
+/// Ends the program if the user's Ctrl-C is waiting on this thread.
+#[inline]
+pub(crate) fn check_break() {
+    if EXIT_REQUESTED.load(Ordering::Relaxed) == 0 && break_pending() {
+        leave_for_exit();
+    }
+}
+
 /// Whether this thread must stop. The main thread ignores this once it is exiting.
 #[inline]
 pub(crate) fn exit_pending() -> bool {
-    EXIT_REQUESTED.load(Ordering::Acquire) != 0
-        && (MAIN_EXITING.load(Ordering::Acquire) == 0 || is_worker())
+    if EXIT_REQUESTED.load(Ordering::Acquire) != 0 {
+        MAIN_EXITING.load(Ordering::Acquire) == 0 || is_worker()
+    } else {
+        break_pending()
+    }
 }
 
 /// Ends this thread, or the program on the main thread, if an exit is pending.
@@ -308,6 +353,14 @@ fn leave_for_exit() -> ! {
     if is_worker() {
         // SAFETY: this is a worker, and it holds no reference needed after it ends.
         unsafe { leave_worker() }
+    }
+    if EXIT_REQUESTED.load(Ordering::Acquire) == 0 {
+        // The user's Ctrl-C. Take the signal so the Shell does not see it again.
+        // SAFETY: clearing one of this task's own signals has no preconditions.
+        unsafe { sys::set_signal(0, SIGBREAKF_CTRL_C) };
+        let _ = crate::io::Write::write_all(&mut crate::sys::stdio::Stderr::new(), b"***Break\n");
+        // SAFETY: only the main thread sees a break.
+        unsafe { __amiga_exit(RETURN_WARN) }
     }
     // SAFETY: only the main thread reaches the startup object's exit path.
     unsafe { __amiga_exit(EXIT_CODE.load(Ordering::Acquire)) }

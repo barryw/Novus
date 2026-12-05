@@ -1,7 +1,7 @@
 //! Panic support in the standard library.
 
 #![stable(feature = "std_panic", since = "1.9.0")]
-#![cfg_attr(target_os = "amigaos", doc = "\n## AmigaOS status\n\nPanic unwinding is **unimplemented**. Panics abort the process after diagnostics; `catch_unwind` cannot catch them and `resume_unwind` aborts.")]
+#![cfg_attr(target_os = "amigaos", doc = "\n## AmigaOS status\n\nPanics unwind when the program is built with `panic = \"unwind\"`, the target default. Building with `panic = \"abort\"` gives a smaller program; there a panic ends the process and `catch_unwind` cannot observe it. Unwinding restores integer registers only and stops at frames without unwind tables, such as operating-system callbacks.")]
 
 use crate::any::Any;
 use crate::sync::atomic::{Atomic, AtomicU8, Ordering};
@@ -350,15 +350,13 @@ pub use core::panic::abort_on_unwind;
 /// });
 /// assert!(result.is_ok());
 ///
-/// #[cfg(not(target_os = "amigaos"))]
 /// let result = panic::catch_unwind(|| {
 ///     panic!("oh no!");
 /// });
-/// #[cfg(not(target_os = "amigaos"))]
 /// assert!(result.is_err());
 /// ```
 #[stable(feature = "catch_unwind", since = "1.9.0")]
-#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: panic unwinding unimplemented.** The closure returns `Ok` normally, but a panic aborts the process rather than returning `Err`.")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS:** returns `Err` for a panic only in programs built with `panic = \"unwind\"`; with `panic = \"abort\"` the panic ends the process.")]
 pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> Result<R> {
     unsafe { panicking::catch_unwind(f) }
 }
@@ -391,7 +389,7 @@ pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> Result<R> {
 /// }
 /// ```
 #[stable(feature = "resume_unwind", since = "1.9.0")]
-#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: panic unwinding unimplemented.** This function aborts the process.")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS:** aborts the process in programs built with `panic = \"abort\"`.")]
 pub fn resume_unwind(payload: Box<dyn Any + Send>) -> ! {
     panicking::resume_unwind(payload)
 }

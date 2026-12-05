@@ -721,7 +721,7 @@ impl File {
     /// }
     /// ```
     #[stable(feature = "file_create_new", since = "1.77.0")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** Exclusive creation cannot be guaranteed; a missing path returns `ErrorKind::Unsupported`.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS:** creates an empty file under a temporary name in the same directory and renames it into place; AmigaDOS `Rename` never replaces an existing name.")]
     pub fn create_new<P: AsRef<Path>>(path: P) -> io::Result<File> {
         OpenOptions::new().read(true).write(true).create_new(true).open(path.as_ref())
     }
@@ -790,7 +790,7 @@ impl File {
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
     #[doc(alias = "fsync")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** AmigaDOS cannot guarantee durable synchronization; returns `ErrorKind::Unsupported`.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS:** sends `ACTION_FLUSH` to the file's handler, which replies after writing its buffers. A handler without that packet returns `ErrorKind::Unsupported`.")]
     pub fn sync_all(&self) -> io::Result<()> {
         self.inner.fsync()
     }
@@ -823,7 +823,7 @@ impl File {
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
     #[doc(alias = "fdatasync")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented.** AmigaDOS cannot guarantee durable synchronization; returns `ErrorKind::Unsupported`.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS:** sends `ACTION_FLUSH` to the file's handler, which replies after writing its buffers. A handler without that packet returns `ErrorKind::Unsupported`.")]
     pub fn sync_data(&self) -> io::Result<()> {
         self.inner.datasync()
     }
@@ -1784,7 +1784,7 @@ impl Dir {
     /// }
     /// ```
     #[unstable(feature = "dirfd", issue = "120426")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: atomic replacement unimplemented.** Renaming to an existing file returns `ErrorKind::Unsupported`; renaming to an absent destination works.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: replacement is not atomic.** AmigaDOS `Rename` never overwrites. An existing destination file is first renamed to a backup name in the same directory, then the source is renamed into place and the backup deleted, so the destination name is briefly absent. A destination that is open elsewhere returns `ErrorKind::ResourceBusy` and nothing changes.")]
     pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(
         &self,
         from: P,
@@ -2090,7 +2090,7 @@ impl OpenOptions {
     /// let file = OpenOptions::new().append(true).open("foo.txt");
     /// ```
     #[stable(feature = "rust1", since = "1.0.0")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented when enabled.** `open` returns `ErrorKind::Unsupported` because AmigaDOS cannot guarantee atomic append.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: best effort.** AmigaDOS has no append mode; each write seeks to the end first. Writes through one `File` and its clones cannot interleave, but a separately opened handle or another process can write between the seek and the write.")]
     pub fn append(&mut self, append: bool) -> &mut Self {
         self.0.append(append);
         self
@@ -2174,7 +2174,7 @@ impl OpenOptions {
     ///                              .open("foo.txt");
     /// ```
     #[stable(feature = "expand_open_options2", since = "1.9.0")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented when enabled.** `open` returns `ErrorKind::Unsupported` for a missing path because AmigaDOS lacks exclusive creation.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS:** creates an empty file under a temporary name in the same directory and renames it into place; AmigaDOS `Rename` never replaces an existing name.")]
     pub fn create_new(&mut self, create_new: bool) -> &mut Self {
         self.0.create_new(create_new);
         self
@@ -3163,7 +3163,7 @@ pub fn symlink_metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
 #[doc(alias = "mv", alias = "MoveFile", alias = "MoveFileEx")]
 #[stable(feature = "rust1", since = "1.0.0")]
 #[cfg_attr(not(test), rustc_diagnostic_item = "fs_rename")]
-#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: atomic replacement unimplemented.** Renaming to an absent destination works; replacing an existing file returns `ErrorKind::Unsupported`.")]
+#[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: replacement is not atomic.** AmigaDOS `Rename` never overwrites. An existing destination file is first renamed to a backup name in the same directory, then the source is renamed into place and the backup deleted, so the destination name is briefly absent. A destination that is open elsewhere returns `ErrorKind::ResourceBusy` and nothing changes.")]
 pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
     fs_imp::rename(from.as_ref(), to.as_ref())
 }

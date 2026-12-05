@@ -98,7 +98,7 @@ impl_signed_mulo!(i64_overflowing_mul, i64, u64);
 impl_signed_mulo!(i128_overflowing_mul, i128, u128);
 
 // The 68060 traps on 32x32->64 MULU.L. Use its 16x16 and low-32 forms instead.
-#[cfg(all(target_arch = "m68k", target_feature = "isa-68060", not(target_feature = "apollo-68080"), not(__muldi3 = "optimized-c")))]
+#[cfg(all(target_arch = "m68k", target_feature = "isa-68060", not(__muldi3 = "optimized-c")))]
 core::arch::global_asm!(include_str!("muldi3_68060.s"));
 
 intrinsics! {
@@ -136,7 +136,7 @@ intrinsics! {
         r
     }
 
-    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68060", not(target_feature = "apollo-68080"), not(__muldi3 = "optimized-c"))))]
+    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68060", not(__muldi3 = "optimized-c"))))]
     #[maybe_use_optimized_c_shim]
     #[arm_aeabi_alias = __aeabi_lmul]
     pub extern "C" fn __muldi3(a: u64, b: u64) -> u64 {

@@ -17,7 +17,9 @@ pub mod raw;
 cfg_select! {
     any(
         all(target_family = "wasm", not(target_os = "wasi")),
-        all(target_vendor = "fortanix", target_env = "sgx")
+        all(target_vendor = "fortanix", target_env = "sgx"),
+        // AmigaOS has no libc-style `sys` helpers for these modules to build on.
+        target_os = "amigaos"
     ) => {
         #[unstable(issue = "none", feature = "std_internals")]
         pub mod darwin {}
@@ -73,11 +75,16 @@ cfg_select! {
     target_os = "trusty",
     target_os = "wasi",
     target_os = "motor",
-    doc
+    all(doc, not(target_os = "amigaos"))
 ))]
 pub mod fd;
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "cygwin", doc))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "cygwin",
+    all(doc, not(target_os = "amigaos"))
+))]
 mod net;
 
 // # Ordinary platforms

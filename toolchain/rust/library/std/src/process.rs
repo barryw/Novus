@@ -548,7 +548,8 @@ impl fmt::Debug for ChildStderr {
 /// to be changed (for example, by adding arguments) prior to spawning:
 ///
 /// ```
-/// # if cfg!(not(all(target_vendor = "apple", not(target_os = "macos")))) {
+/// # // AmigaOS has no `sh`.
+/// # if cfg!(not(any(all(target_vendor = "apple", not(target_os = "macos")), target_os = "amigaos"))) {
 /// use std::process::Command;
 ///
 /// let output = if cfg!(target_os = "windows") {
@@ -924,7 +925,7 @@ impl Command {
     /// # std::io::Result::Ok(())
     /// ```
     #[stable(feature = "process", since = "1.0.0")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for child-local removal.** `spawn` returns `ErrorKind::Unsupported` because global `ENV:` values cannot be hidden from one child.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: local variables only.** The child's copy of the local variable is deleted. A global `ENV:` variable of the same name is a file shared by every process and stays visible to the child.")]
     pub fn env_remove<K: AsRef<OsStr>>(&mut self, key: K) -> &mut Command {
         self.inner.env_mut().remove(key.as_ref());
         self
@@ -957,7 +958,7 @@ impl Command {
     /// # std::io::Result::Ok(())
     /// ```
     #[stable(feature = "process", since = "1.0.0")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for child-local clearing.** `spawn` returns `ErrorKind::Unsupported` because global `ENV:` values cannot be hidden from one child.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: local variables only.** The child starts without this process's local variables. Global `ENV:` variables are files shared by every process and stay visible to the child.")]
     pub fn env_clear(&mut self) -> &mut Command {
         self.inner.env_mut().clear();
         self
@@ -2358,7 +2359,7 @@ impl Child {
     /// [`InvalidInput`]: io::ErrorKind::InvalidInput
     #[stable(feature = "process", since = "1.0.0")]
     #[cfg_attr(not(test), rustc_diagnostic_item = "child_kill")]
-    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: unimplemented for a running child.** Forced termination has no AmigaDOS equivalent; returns `ErrorKind::Unsupported`.")]
+    #[cfg_attr(target_os = "amigaos", doc = "**AmigaOS: a request, not forced.** AmigaOS cannot terminate a task. This sends Ctrl-C (`SIGBREAKF_CTRL_C`) and returns `Ok`; a child that never checks for it keeps running, so a following `wait` can block until it exits by itself. A Rust child built with this `std` exits with code 5 at its next sleep, wait, or DOS read or write unless it called `std::os::amigaos::process::set_break_exit(false)`.")]
     pub fn kill(&mut self) -> io::Result<()> {
         self.handle.kill()
     }

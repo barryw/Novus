@@ -1,5 +1,6 @@
 [workspace]
-resolver = "1"
+# Version 2 keeps target-specific features apart; AmigaOS drops `proptest/std`.
+resolver = "2"
 members = [
     "crates/core_simd",
     "crates/std_float",

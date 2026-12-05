@@ -66,7 +66,22 @@ fn since_amiga_epoch(date: &DateStamp) -> Duration {
     )
 }
 
+/// Read once per program. Without locale.library in memory every lookup is a disk
+/// search, and concurrent searches from several threads can stall ramlib.
 fn gmt_offset_minutes() -> i32 {
+    use crate::sync::atomic::{AtomicI32, Ordering};
+    static OFFSET: AtomicI32 = AtomicI32::new(i32::MIN);
+    match OFFSET.load(Ordering::Relaxed) {
+        i32::MIN => {
+            let offset = read_gmt_offset_minutes();
+            OFFSET.store(offset, Ordering::Relaxed);
+            offset
+        }
+        offset => offset,
+    }
+}
+
+fn read_gmt_offset_minutes() -> i32 {
     crate::sys::env::without_requesters(|| {
         // Locale.loc_GMTOffset is a signed LONG at byte 64; Date uses negative offsets west of GMT.
         let base = unsafe { sys::open_library(addr(c"locale.library".as_ptr()), 38) };

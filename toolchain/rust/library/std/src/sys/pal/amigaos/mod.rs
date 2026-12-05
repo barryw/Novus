@@ -8,6 +8,7 @@
 mod crash;
 pub(crate) use crash::capture_callers;
 pub(crate) use crash::locate as locate_hunk;
+pub(crate) use crash::symbol_name;
 pub mod syscall;
 
 pub(crate) use self::crash::{check_stack, prepare_thread};
@@ -119,8 +120,35 @@ pub(crate) unsafe fn remember_directory(previous: u32) {
     }
 }
 
+/// Programs built with `+inline-fpu` use 68040/68060 FPU instructions, which
+/// 68LC040/68EC040 and 68020/68030 (even with a 68881/68882) cannot execute.
+/// Exec sets AFF_FPU40 (bit 6 of AttnFlags) only for an on-chip FPU.
+#[cfg(target_feature = "inline-fpu")]
+fn require_inline_fpu() {
+    const ATTN_FLAGS: usize = 296;
+    const AFF_FPU40: u16 = 1 << 6;
+    // SAFETY: AmigaOS guarantees a valid ExecBase pointer at address 4.
+    let flags = unsafe {
+        let exec = crate::ptr::with_exposed_provenance::<u32>(4).read_volatile();
+        crate::ptr::with_exposed_provenance::<u16>(exec as usize + ATTN_FLAGS).read()
+    };
+    if flags & AFF_FPU40 == 0 {
+        let message = b"This program needs a 68040/68060 with FPU (built with inline-fpu).\n";
+        // SAFETY: dos.library is open (startup object) and the buffer outlives the call.
+        unsafe {
+            let handle = sys::output();
+            if handle != 0 {
+                sys::write(handle, sys::addr(message.as_ptr()), message.len() as u32);
+            }
+        }
+        process_exit(RETURN_FAIL);
+    }
+}
+
 // SAFETY: must be called only once during runtime initialization.
 pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
+    #[cfg(target_feature = "inline-fpu")]
+    require_inline_fpu();
     crash::install();
     // SAFETY: the runtime calls this once, before any other thread exists.
     unsafe { crate::sys::thread::init_main() };

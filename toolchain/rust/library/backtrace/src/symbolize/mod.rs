@@ -445,6 +445,9 @@ cfg_if::cfg_if! {
     ))] {
         mod gimli;
         use gimli as imp;
+    } else if #[cfg(all(target_os = "amigaos", backtrace_in_libstd))] {
+        mod amigaos;
+        use amigaos as imp;
     } else {
         mod noop;
         use noop as imp;

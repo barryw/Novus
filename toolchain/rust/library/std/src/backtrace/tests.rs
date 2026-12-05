@@ -50,7 +50,11 @@ fn test_debug() {
     };
 
     #[cfg(target_os = "amigaos")]
-    let expected = "stack backtrace:\n   0: $00000001\n   1: $00000001\n   2: $00000001\n";
+    #[rustfmt::skip]
+    let expected = "stack backtrace:\
+    \n   0: $00000001  std::backtrace::Backtrace::create\
+    \n   1: $00000001  __rust_maybe_catch_panic\
+    \n   2: $00000001  std::rt::lang_start_internal\n";
     #[cfg(not(target_os = "amigaos"))]
     #[rustfmt::skip]
     let expected = "Backtrace [\

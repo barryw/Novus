@@ -165,6 +165,7 @@ library_functions! { dos_base:
     lock = "-84" (name: "d1", mode: "d2");
     unlock = "-90" (lock: "d1");
     dup_lock = "-96" (lock: "d1");
+    same_lock = "-420" (lock1: "d1", lock2: "d2");
     examine = "-102" (lock: "d1", info: "d2");
     ex_next = "-108" (lock: "d1", info: "d2");
     create_dir = "-120" (name: "d1");
@@ -182,6 +183,7 @@ library_functions! { dos_base:
     set_file_size = "-456" (file: "d1", position: "d2", mode: "d3");
     make_link = "-444" (name: "d1", destination: "d2", soft: "d3");
     flush = "-360" (file: "d1");
+    do_pkt = "-240" (port: "d1", action: "d2", arg1: "d3", arg2: "d4", arg3: "d5", arg4: "d6", arg5: "d7");
     lock_record = "-270" (file: "d1", offset: "d2", length: "d3", mode: "d4", timeout: "d5");
     unlock_record = "-282" (file: "d1", offset: "d2", length: "d3");
     fault = "-468" (code: "d1", header: "d2", buffer: "d3", length: "d4");

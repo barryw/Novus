@@ -123,16 +123,18 @@ impl Command {
         if !crate::sys::thread::is_dos_process() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS process launch requires a DOS process"));
         }
-        if self.env.does_clear() {
-            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot hide global ENV: variables from one child"));
-        }
+        // A child starts with a copy of this process's local variables. Removal
+        // deletes the child's copy; clearing starts it with none. Global `ENV:`
+        // variables are files shared by every process and stay visible.
+        let clear = self.env.does_clear();
         let mut variables = Vec::new();
         for (key, value) in self.env.iter() {
-            let Some(value) = value else {
-                return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot hide a global ENV: variable from one child"));
-            };
             let name = crate::sys::env::native_var_name(key)?;
-            variables.push((name, to_native(value)?));
+            match value {
+                Some(value) => variables.push((name, Some(to_native(value)?))),
+                None if !clear => variables.push((name, None)),
+                None => {}
+            }
         }
         ensure_child_shutdown_hook()?;
 
@@ -169,10 +171,11 @@ impl Command {
                 match load_program(&program) {
                     Ok((segment, home_dir)) => (segment, home_dir, 0),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        let explicit = self.env.iter()
-                            .find(|(key, _)| key.as_encoded_bytes().eq_ignore_ascii_case(b"PATH"))
-                            .and_then(|(_, value)| value);
-                        let inherited = if explicit.is_none() { env::var_os("PATH") } else { None };
+                        let changed = self.env.iter()
+                            .find(|(key, _)| key.as_encoded_bytes().eq_ignore_ascii_case(b"PATH"));
+                        let explicit = changed.and_then(|(_, value)| value);
+                        // A removed or cleared PATH is not searched.
+                        let inherited = if changed.is_none() && !clear { env::var_os("PATH") } else { None };
                         let (segment, home_dir) = if let Some(paths) = explicit.or(inherited.as_deref()) {
                             search_command_override(&self.program, paths, self.cwd.as_deref())?
                         } else {
@@ -200,7 +203,7 @@ impl Command {
     }
 
     #[cfg(target_os = "amigaos")]
-    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, variables: Vec<(Vec<u8>, Vec<u8>)>, child_started: &mut bool) -> io::Result<(Process, StdioPipes)> {
+    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, child_started: &mut bool) -> io::Result<(Process, StdioPipes)> {
         let mut files = Vec::new();
         let mut pipes = StdioPipes { stdin: None, stdout: None, stderr: None };
         let with_environment = !variables.is_empty();
@@ -210,6 +213,9 @@ impl Command {
             0x8000_03fc, addr(command_name.as_ptr()), // NP_CommandName
             0x8000_03f8, home_dir, // NP_HomeDir
         ];
+        if self.env.does_clear() {
+            tags.extend_from_slice(&[0x8000_03f9, 0]); // NP_CopyVars
+        }
         if with_environment {
             tags.extend_from_slice(&[0x8000_03eb, (__rust_amiga_child_entry as *const ()).addr() as u32]); // NP_Entry
         } else {
@@ -741,7 +747,8 @@ struct EnvLaunch {
     segment: u32,
     arguments: Vec<u8>,
     command_name: Vec<u8>,
-    variables: Vec<(Vec<u8>, Vec<u8>)>,
+    // `None` deletes the child's copy of a local variable.
+    variables: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
 #[cfg(target_os = "amigaos")]
@@ -758,6 +765,8 @@ struct ChildState {
     files: Vec<File>,
 }
 
+#[cfg(target_os = "amigaos")]
+const SIGBREAKF_CTRL_C: u32 = 1 << 12;
 #[cfg(target_os = "amigaos")]
 static ACTIVE_CHILDREN: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "amigaos")]
@@ -808,6 +817,11 @@ extern "C" fn __rust_amiga_child_entry() -> i32 {
         return RETURN_FAIL;
     };
     for (name, value) in &launch.variables {
+        let Some(value) = value else {
+            // Absent already is as good as deleted.
+            unsafe { sys::delete_var(addr(name.as_ptr()), 0x200) };
+            continue;
+        };
         if unsafe { sys::set_var(addr(name.as_ptr()), addr(value.as_ptr()), (value.len() - 1) as u32, 0x200) } == 0 {
             return fail_child_launch(state, "set child environment variable");
         }
@@ -918,9 +932,18 @@ impl Process {
     pub fn id(&self) -> u32 { self.task }
 
     pub fn kill(&mut self) -> io::Result<()> {
-        if self.try_wait()?.is_some() { Ok(()) } else {
-            Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot force a child process to exit"))
+        // AmigaOS cannot force a task to exit. Ctrl-C is its request to stop,
+        // which a child may honor late or never.
+        // SAFETY: the exit callback sets `finished` under a Forbid it never
+        // releases, so an unfinished child seen under Forbid is still a task.
+        unsafe {
+            sys::forbid();
+            if (*self.state).finished.load(Ordering::Acquire) == 0 {
+                sys::signal(self.task, SIGBREAKF_CTRL_C);
+            }
+            sys::permit();
         }
+        Ok(())
     }
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {

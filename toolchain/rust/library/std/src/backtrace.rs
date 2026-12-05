@@ -454,6 +454,9 @@ impl fmt::Display for Backtrace {
             if let Some((hunk, offset)) = crate::sys::locate_hunk(address) {
                 write!(fmt, " hunk {hunk}+${offset:08X}")?;
             }
+            if let Some(name) = frame.symbols.first().and_then(|symbol| symbol.name.as_ref()) {
+                write!(fmt, "  {:#}", backtrace_rs::SymbolName::new(name))?;
+            }
             writeln!(fmt)?;
         }
         Ok(())

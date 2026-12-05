@@ -3,7 +3,8 @@
 //! The startup object captures the machine state and calls [`report`] on a clean stack.
 //! Addresses are printed as hunk offsets because AmigaDOS loads hunks anywhere.
 
-use crate::io::{self, Write};
+use crate::fs::File;
+use crate::io::{self, BufReader, Read, Write};
 use crate::iter;
 use crate::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use crate::sync::atomic::{Atomic, AtomicU32, Ordering};
@@ -36,6 +37,9 @@ pub struct CrashInfo {
 
 unsafe extern "C" {
     fn _start();
+    /// Startup metadata: `[0]` is the image alignment when the startup code runs an
+    /// aligned copy of the image, else zero; `[1]` is that copy's size in bytes.
+    static __amiga_rebase_metadata: [u32; 7];
     static mut __amiga_crash_hook: Option<unsafe extern "C" fn(*const CrashInfo)>;
     fn __amiga_trap_handler();
 }
@@ -90,14 +94,23 @@ pub(super) fn install() {
 struct Hunk {
     start: u32,
     size: u32,
+    /// Size in the program file, which identifies the build.
+    file_size: u32,
 }
 
 /// Walks this program's segment list, whose first segment begins just before `_start`.
 fn hunks() -> impl Iterator<Item = Hunk> {
-    let mut segment = _start as unsafe extern "C" fn() as usize as u32 - 4;
+    let start = _start as unsafe extern "C" fn() as usize as u32;
+    // SAFETY: the Hunk converter writes the first two words; nothing changes them later.
+    let [alignment, size, _, relocations, ..] = unsafe { __amiga_rebase_metadata };
+    // An over-aligned image runs from one relocated copy that has no segment header.
+    // Its file hunk also carries the relocation table, which is not copied.
+    let mut copy =
+        (alignment != 0).then_some(Hunk { start, size, file_size: size + relocations * 4 });
+    let mut segment = if alignment != 0 { 0 } else { start - 4 };
     iter::from_fn(move || {
         if segment == 0 {
-            return None;
+            return copy.take();
         }
         // SAFETY: AmigaDOS stores the allocation size and next-segment BPTR at these offsets.
         let (size, next) = unsafe {
@@ -106,7 +119,8 @@ fn hunks() -> impl Iterator<Item = Hunk> {
                 with_exposed_provenance::<u32>(segment as usize).read(),
             )
         };
-        let hunk = Hunk { start: segment + 4, size: size.saturating_sub(8) };
+        let size = size.saturating_sub(8);
+        let hunk = Hunk { start: segment + 4, size, file_size: size };
         segment = next << 2;
         Some(hunk)
     })
@@ -118,6 +132,137 @@ pub(crate) fn locate(address: u32) -> Option<(usize, u32)> {
         let offset = address.wrapping_sub(hunk.start);
         (offset < hunk.size).then_some((index, offset))
     })
+}
+
+/// Reads big-endian values from a Hunk file and skips the blocks nobody needs.
+struct HunkFile(BufReader<File>);
+
+impl HunkFile {
+    fn long(&mut self) -> Option<u32> {
+        let mut bytes = [0; 4];
+        self.0.read_exact(&mut bytes).ok()?;
+        Some(u32::from_be_bytes(bytes))
+    }
+
+    fn skip_longs(&mut self, count: u32) -> Option<()> {
+        self.0.seek_relative(i64::from(count) * 4).ok()
+    }
+
+    /// Skips `HUNK_RELOC32SHORT`-style word tables, which pad to a longword.
+    fn skip_short_relocations(&mut self) -> Option<()> {
+        let mut words = 0u32;
+        loop {
+            let mut bytes = [0; 2];
+            self.0.read_exact(&mut bytes).ok()?;
+            let count = u32::from(u16::from_be_bytes(bytes));
+            words += 1;
+            if count == 0 {
+                break;
+            }
+            self.0.seek_relative(i64::from(count + 1) * 2).ok()?;
+            words += count + 1;
+        }
+        self.0.seek_relative(i64::from(words % 2) * 2).ok()
+    }
+}
+
+/// Scans one Hunk file for the last symbol at or below `offset` in hunk `target`.
+fn search(path: &crate::path::Path, target: usize, offset: u32) -> Option<(Vec<u8>, u32)> {
+    const TYPE_MASK: u32 = 0x3FFF_FFFF;
+    let mut file = HunkFile(BufReader::new(File::open(path).ok()?));
+    if file.long()? != 0x3F3 {
+        return None;
+    }
+    loop {
+        let length = file.long()?;
+        if length == 0 {
+            break;
+        }
+        file.skip_longs(length)?;
+    }
+    file.long()?;
+    let (first, last) = (file.long()?, file.long()?);
+    // Offsets from another build would resolve to plausible but wrong names.
+    let mut loaded = hunks();
+    for _ in first..=last {
+        let entry = file.long()?;
+        if entry >> 30 == 3 {
+            file.long()?;
+        }
+        if loaded.next()?.file_size != (entry & TYPE_MASK).checked_mul(4)? {
+            return None;
+        }
+    }
+
+    let mut index = 0;
+    let mut best: Option<(Vec<u8>, u32)> = None;
+    let mut name = Vec::new();
+    while let Some(kind) = file.long() {
+        match kind & TYPE_MASK {
+            // HUNK_CODE, HUNK_DATA, HUNK_DEBUG
+            0x3E9 | 0x3EA | 0x3F1 => {
+                let length = file.long()?;
+                file.skip_longs(length)?;
+            }
+            // HUNK_BSS
+            0x3EB => {
+                file.long()?;
+            }
+            // HUNK_RELOC32, HUNK_RELOC16, HUNK_RELOC8
+            0x3EC | 0x3ED | 0x3EE => loop {
+                let count = file.long()?;
+                if count == 0 {
+                    break;
+                }
+                file.skip_longs(count.checked_add(1)?)?;
+            },
+            // HUNK_DREL32, HUNK_RELOC32SHORT, HUNK_RELRELOC32
+            0x3F7 | 0x3FC | 0x3FD => file.skip_short_relocations()?,
+            // HUNK_SYMBOL
+            0x3F0 => loop {
+                let length = file.long()? & 0x00FF_FFFF;
+                if length == 0 {
+                    break;
+                }
+                if index != target {
+                    file.skip_longs(length + 1)?;
+                    continue;
+                }
+                name.resize(length as usize * 4, 0);
+                file.0.read_exact(&mut name).ok()?;
+                let value = file.long()?;
+                if value <= offset && best.as_ref().is_none_or(|(_, start)| *start <= value) {
+                    let end = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+                    best = Some((name[..end].to_vec(), value));
+                }
+            },
+            // HUNK_END
+            0x3F2 => {
+                if index == target {
+                    break;
+                }
+                index += 1;
+            }
+            _ => return None,
+        }
+    }
+    best
+}
+
+/// Names the linker symbol that contains `address`, with that symbol's address.
+///
+/// `amiga-link` writes symbols to `<program>.sym`; a program installed
+/// unstripped carries them itself. Nothing is read until a backtrace is
+/// printed, and nothing stays in memory afterwards.
+pub(crate) fn symbol_name(address: u32) -> Option<(Vec<u8>, u32)> {
+    let (hunk, offset) = locate(address)?;
+    let program = crate::env::current_exe().ok()?;
+    let mut symbols = program.clone().into_os_string();
+    symbols.push(".sym");
+    [symbols.into(), program]
+        .iter()
+        .find_map(|path: &crate::path::PathBuf| search(path, hunk, offset))
+        .map(|(name, start)| (name, address - offset + start))
 }
 
 /// A saved value is a likely return address only if a call instruction precedes it.
@@ -141,7 +286,9 @@ fn follows_call(address: u32, code: &Hunk) -> bool {
 /// Only return addresses preceded by a call in this program's code hunk qualify.
 pub(crate) fn capture_callers(mut callback: impl FnMut(u32, usize) -> bool) {
     let marker = 0u32;
-    let start = ((&marker as *const u32).addr() + 3) & !3;
+    // The 68k stack is word aligned: a return address can sit at any even
+    // address, so every word boundary is a candidate slot.
+    let start = ((&marker as *const u32).addr() + 1) & !1;
     let task = unsafe { sys::find_task(0) } as usize;
     // SAFETY: FindTask(NULL) returns the running task and Exec maintains its stack bounds.
     let (lower, upper) = unsafe {
@@ -156,8 +303,8 @@ pub(crate) fn capture_callers(mut callback: impl FnMut(u32, usize) -> bool) {
     let Some(code) = hunks().next() else { return };
     let end = upper.saturating_sub(3).min(start.saturating_add(32 * 1024));
     let mut count = 0;
-    for slot in (start..end).step_by(4) {
-        // SAFETY: the aligned slot is inside the current task's live stack.
+    for slot in (start..end).step_by(2) {
+        // SAFETY: the even slot is inside the current task's live stack.
         let address = unsafe { with_exposed_provenance::<u32>(slot).read() };
         if follows_call(address, &code) {
             count += 1;
@@ -226,7 +373,7 @@ fn write_report(out: &mut impl Write, info: &CrashInfo) -> io::Result<()> {
 
     write!(out, "Hunks:")?;
     for (index, hunk) in hunks().enumerate() {
-        write!(out, " {index}=${:08X}", hunk.size)?;
+        write!(out, " {index}=${:08X}", hunk.file_size)?;
     }
     writeln!(out)
 }

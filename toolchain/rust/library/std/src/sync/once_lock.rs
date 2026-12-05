@@ -86,7 +86,8 @@ use crate::sync::Once;
 /// static LIST: OnceList<u32> = OnceList::new();
 /// static COUNTER: AtomicU32 = AtomicU32::new(0);
 ///
-/// # const LEN: u32 = if cfg!(miri) { 50 } else { 1000 };
+/// # // AmigaOS threads default to a 32 KiB stack; unoptimized, this recursion needs more at 1000.
+/// # const LEN: u32 = if cfg!(any(miri, target_os = "amigaos")) { 50 } else { 1000 };
 /// # /*
 /// const LEN: u32 = 1000;
 /// # */

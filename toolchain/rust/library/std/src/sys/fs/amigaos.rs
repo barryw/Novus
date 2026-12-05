@@ -18,6 +18,7 @@ const MODE_OLDFILE: u32 = 1005;
 const MODE_NEWFILE: u32 = 1006;
 const OFFSET_BEGINNING: i32 = -1;
 const OFFSET_CURRENT: i32 = 0;
+const OFFSET_END: i32 = 1;
 const ST_SOFTLINK: i32 = 3;
 const ERROR_IS_SOFT_LINK: i32 = 233;
 // Protection bits are active-low: a set bit denies the operation.
@@ -29,6 +30,11 @@ const REC_SHARED: u32 = 2;
 const REC_SHARED_IMMED: u32 = 3;
 const ERROR_LOCK_COLLISION: i32 = 241;
 const ERROR_LOCK_TIMEOUT: i32 = 242;
+const ERROR_OBJECT_IN_USE: i32 = 202;
+const ACTION_FLUSH: u32 = 27;
+const ERROR_DELETE_PROTECTED: i32 = 222;
+const EXCLUSIVE_LOCK: u32 = -1i32 as u32;
+const LOCK_SAME: u32 = 0;
 
 const FILE_TOO_LARGE: io::Error =
     io::const_error!(io::ErrorKind::InvalidInput, "AmigaDOS file offsets are limited to 2 GiB");
@@ -148,6 +154,8 @@ pub struct File {
     handle: Arc<Handle>,
     readable: bool,
     writable: bool,
+    // Each write first moves to the end of the file.
+    append: bool,
 }
 
 struct Handle(u32, Mutex<Option<u64>>);
@@ -396,10 +404,6 @@ impl File {
         if !options.read && !writable {
             return Err(io::const_error!(io::ErrorKind::InvalidInput, "must specify at least one of read, write, or append access"));
         }
-        if options.append {
-            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS cannot guarantee atomic append"));
-        }
-
         if !crate::sys::thread::is_dos_process() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
         }
@@ -417,7 +421,8 @@ impl File {
                     return Err(io::Error::last_os_error());
                 }
             }
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "AmigaDOS cannot create files exclusively"));
+            let file = File { handle: Arc::new(Handle(create_exclusive(path)?, Mutex::new(None))), readable: options.read, writable, append: options.append };
+            return Ok(file);
         }
 
         let mode = if options.create && options.truncate {
@@ -430,7 +435,7 @@ impl File {
         // SAFETY: call_path passes a valid NUL-terminated name.
         let handle = call_path(path, true, |name| unsafe { sys::open(name, mode) })?;
 
-        let file = File { handle: Arc::new(Handle(handle, Mutex::new(None))), readable: options.read, writable };
+        let file = File { handle: Arc::new(Handle(handle, Mutex::new(None))), readable: options.read, writable, append: options.append };
         if options.truncate && mode == MODE_OLDFILE {
             file.truncate(0)?;
         }
@@ -445,7 +450,16 @@ impl File {
     }
 
     pub fn fsync(&self) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "AmigaDOS cannot guarantee durable file sync"))
+        self.flush()?;
+        // SAFETY: the handle is open; `fh_Type` is its handler port, or null for NIL:.
+        let port = unsafe { crate::ptr::with_exposed_provenance::<u32>(((self.handle.0 as usize) << 2) + 8).read() };
+        if port == 0 {
+            return Ok(());
+        }
+        // The handler replies once its buffers reach the device. A handler
+        // without this packet fails with ERROR_ACTION_NOT_KNOWN (`Unsupported`).
+        // SAFETY: the port belongs to the handler of this open file.
+        check(unsafe { sys::do_pkt(port, ACTION_FLUSH, 0, 0, 0, 0, 0) })
     }
 
     pub fn datasync(&self) -> io::Result<()> {
@@ -583,6 +597,7 @@ impl File {
         let length = buffer.len().min(i32::MAX as usize) as u32;
         // SAFETY: the handle is open and the buffer is writable for `length`.
         let count = unsafe { sys::read(self.handle.0, addr(buffer.as_mut_ptr()), length) } as i32;
+        crate::sys::thread::check_break();
         if count < 0 {
             Err(io::Error::last_os_error())
         } else if count as u32 > length {
@@ -635,7 +650,16 @@ impl File {
         if buffer.is_empty() {
             return Ok(0);
         }
-        if let Some(position) = *cursor {
+        if self.append {
+            // AmigaDOS has no append mode. The cursor lock makes this seek and
+            // the write one step for every clone of this handle; a separately
+            // opened handle or another process can still write in between.
+            // SAFETY: the handle is open.
+            if unsafe { sys::seek(self.handle.0, 0, OFFSET_END as u32) } as i32 == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            *cursor = None;
+        } else if let Some(position) = *cursor {
             let size = self.file_attr()?.size;
             if position > size {
                 self.write_zeros(size, position)?;
@@ -647,6 +671,7 @@ impl File {
         let length = buffer.len().min(i32::MAX as usize) as u32;
         // SAFETY: the handle is open and the buffer is readable for `length`.
         let count = unsafe { sys::write(self.handle.0, addr(buffer.as_ptr()), length) } as i32;
+        crate::sys::thread::check_break();
         if count < 0 {
             Err(io::Error::last_os_error())
         } else if count as u32 > length {
@@ -704,6 +729,7 @@ impl File {
             handle: Arc::clone(&self.handle),
             readable: self.readable,
             writable: self.writable,
+            append: self.append,
         })
     }
 
@@ -721,6 +747,55 @@ impl File {
 
     pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
         set_native_times(&self.system_name()?, times)
+    }
+}
+
+static NEXT_TEMPORARY: crate::sync::atomic::AtomicU32 = crate::sync::atomic::AtomicU32::new(0);
+
+/// A name unique to this task and call, for a short-lived sibling file.
+fn temporary_name(extension: &str) -> String {
+    // SAFETY: FindTask(NULL) returns the running task.
+    let task = unsafe { sys::find_task(0) };
+    let serial = NEXT_TEMPORARY.fetch_add(1, crate::sync::atomic::Ordering::Relaxed);
+    // 22 characters: within the 30-character limit of older filesystems.
+    format!("rs{task:08x}{serial:08x}.{extension}")
+}
+
+/// Creates `path` only if nothing has that name, and opens it.
+///
+/// `Open` cannot refuse an existing name, but `Rename` can, and a handler
+/// processes each rename as one packet. An empty file is therefore created
+/// under a temporary name in the same directory and renamed into place.
+fn create_exclusive(path: &Path) -> io::Result<u32> {
+    let target = rename_path(path)?;
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = canonicalize(parent)?;
+    let mut attempts = 0;
+    let temporary = loop {
+        let temporary = native_path(&parent.join(temporary_name("new")))?;
+        // SAFETY: `temporary` is a valid NUL-terminated string.
+        let handle = unsafe { sys::open(addr(temporary.as_ptr()), MODE_NEWFILE) };
+        if handle != 0 {
+            // SAFETY: the handle was just opened.
+            unsafe { sys::close(handle) };
+            break temporary;
+        }
+        let error = io::Error::last_os_error();
+        attempts += 1;
+        // Another holder of a stale temporary name: try the next name.
+        if error.raw_os_error() != Some(ERROR_OBJECT_IN_USE) || attempts == 8 {
+            return Err(error);
+        }
+    };
+    // SAFETY: both names are valid. AmigaDOS refuses to overwrite the target.
+    unsafe {
+        if sys::rename(addr(temporary.as_ptr()), addr(target.as_ptr())) == 0 {
+            let error = io::Error::last_os_error();
+            sys::delete_file(addr(temporary.as_ptr()));
+            return Err(error);
+        }
+        let handle = sys::open(addr(target.as_ptr()), MODE_OLDFILE);
+        if handle == 0 { Err(io::Error::last_os_error()) } else { Ok(handle) }
     }
 }
 
@@ -911,16 +986,65 @@ pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
     let from = rename_path(old)?;
     let to = rename_path(new)?;
     // SAFETY: both names are valid NUL-terminated strings.
+    if unsafe { sys::rename(addr(from.as_ptr()), addr(to.as_ptr())) } != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_OBJECT_EXISTS as i32) {
+        return Err(error);
+    }
+    let target = lstat(new)?.file_type;
+    if target.directory {
+        return Err(error);
+    }
+    if lstat(old)?.file_type.directory {
+        return Err(io::const_error!(io::ErrorKind::NotADirectory, "cannot replace a file with a directory"));
+    }
+    replace_file(&from, &to, new, target.soft_link)
+}
+
+/// Replaces existing file `to` with `from`.
+///
+/// AmigaDOS `Rename` never overwrites, so this takes three renames/deletes and
+/// is not atomic: the target name is briefly absent. Its old contents stay
+/// under a backup name in the same directory until the new file is in place,
+/// and are restored if that step fails.
+fn replace_file(from: &[u8], to: &[u8], new: &Path, target_is_link: bool) -> io::Result<()> {
+    // SAFETY: all names are valid NUL-terminated strings; each lock is released.
     unsafe {
-        if sys::rename(addr(from.as_ptr()), addr(to.as_ptr())) != 0 {
-            return Ok(());
+        if !target_is_link {
+            // Two names for one file: POSIX leaves both untouched.
+            let source = sys::lock(addr(from.as_ptr()), SHARED_LOCK);
+            let shared = sys::lock(addr(to.as_ptr()), SHARED_LOCK);
+            let same = source != 0 && shared != 0 && sys::same_lock(source, shared) == LOCK_SAME;
+            if source != 0 { sys::unlock(source); }
+            if shared != 0 { sys::unlock(shared); }
+            if same {
+                return Ok(());
+            }
+            // The old file could not be deleted while something holds it open,
+            // so refuse before changing anything.
+            let target = sys::lock(addr(to.as_ptr()), EXCLUSIVE_LOCK);
+            if target == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            sys::unlock(target);
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_OBJECT_EXISTS as i32) || stat(new)?.file_type.directory {
+        let parent = new.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let backup = native_path(&canonicalize(parent)?.join(temporary_name("old")))?;
+        check(sys::rename(addr(to.as_ptr()), addr(backup.as_ptr())))?;
+        if sys::rename(addr(from.as_ptr()), addr(to.as_ptr())) == 0 {
+            let error = io::Error::last_os_error();
+            sys::rename(addr(backup.as_ptr()), addr(to.as_ptr()));
             return Err(error);
         }
-        Err(io::Error::new(io::ErrorKind::Unsupported, "AmigaDOS cannot atomically replace an existing file"))
+        // The replacement succeeded; a backup that cannot be removed is left behind.
+        if sys::delete_file(addr(backup.as_ptr())) == 0 && sys::io_err() as i32 == ERROR_DELETE_PROTECTED {
+            sys::set_protection(addr(backup.as_ptr()), 0);
+            sys::delete_file(addr(backup.as_ptr()));
+        }
     }
+    Ok(())
 }
 
 fn rename_path(path: &Path) -> io::Result<Vec<u8>> {
