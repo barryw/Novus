@@ -66,7 +66,7 @@ Application / extension authored by user
                   |
         Layer 3: amiga facade
                   |
-        Layer 2: amiga-core + subsystem crates
+        Layer 2: amiga-exec + subsystem crates
                   |
         Layer 1: amiga-sys (raw NDK)
                   |
@@ -74,21 +74,28 @@ Application / extension authored by user
 ```
 
 The layers are logical boundaries, not a requirement to create exactly three crates. Pure-format and host tooling crates may exist outside this dependency graph.
+The [Amiga-specific SDK crate map](amiga-sdk-crate-map.md) proposes concrete
+L2 homes and L3 modules for the required subsystems; it is design scope, not
+implementation evidence.
+The [Exec foundation API proposal](exec-api-design.md) gives ports, signals,
+tasks, memory, libraries, and devices one canonical L2 owner. Existing
+`amiga-core` remains a compatibility path during migration.
 
 ### L1 — Raw bindings (`amiga-sys`)
 
 - Faithful NDK names, constants, layouts, LVOs, base pointers, register conventions, library and device calls.
+- Preserve the NDK's C-level capabilities and native behavior through raw Rust bindings, including tag lists, callbacks and calling conventions. Rust syntax may differ, but using L1 must not require an L2/L3 wrapper or hide an NDK operation.
 - Preserve explicit `unsafe` boundaries for native calls with caller obligations. No high-level ownership or application policy.
 - Deterministic generation from supported NDK inputs; fail clearly on unsupported or conflicting definitions rather than guessing.
 - Verify target ABI sizes, alignment, offsets, BPTR/BSTR conventions, callback ABI and register preservation against C/assembly fixtures.
 - Keep a documented raw access path even as safe coverage grows.
 
-### L2 — Resource and subsystem abstractions (`amiga-core`, `amiga-reaction`, `amiga-commodities`, etc.)
+### L2 — Resource and subsystem abstractions (`amiga-exec`, `amiga-reaction`, `amiga-commodities`, etc.)
 
 - Canonical library, Exec, task-affinity, message port, signal, I/O request, device, memory and handle ownership abstractions.
 - Safe operations enforce lifetimes, ownership, state transitions, parent/child relationships and OS version requirements. Raw escape hatches remain explicitly unsafe where needed.
 - Centralize lifecycle and cleanup mechanisms; avoid independently implemented library guards and wait/reply loops.
-- Keep subsystem-specific abstractions in modular crates. Do not turn `amiga-core` into a monolith.
+- Keep subsystem-specific abstractions in modular crates. Do not turn `amiga-exec` into a home for unrelated OS services.
 - Support borrowed native handles and explicit adoption/ownership transfer, with documented invariants. Raw pointer exposure does not grant permission to use or free it.
 - Preserve `no_std`/compact use where practical; use allocation only when justified. Avoid forcing the standard runtime into every extension.
 
@@ -108,7 +115,86 @@ The layers are logical boundaries, not a requirement to create exactly three cra
 4. Model task-affine resources as non-Send/non-Sync when appropriate; handle the lifetime of pending I/O, shutdown, signal ownership, message reply and cancellation. Do not free a resource from the wrong task in abnormal-exit cleanup.
 5. Poll queued messages before sleeping; Exec signal bits are not message counts. Never lose pending messages when returning a single event. Use type-specific message guards and documented reply ownership rather than treating every port message identically.
 6. Preserve existing crash cleanup behavior; explicitly document what can be recovered safely and what cannot. Do not unwind across foreign ABI boundaries. Shared-address-space corruption, external native code and hardware faults remain outside Rust's guarantees.
-7. Prefer zero-cost abstractions where possible. Measure code size, memory use and representative execution time against equivalent C/raw Rust on target hardware or a controlled emulator. Document meaningful overhead rather than promising literally zero overhead.
+7. Push statically provable Amiga rules into types, constant evaluation, and compiler diagnostics. Validate remaining facts when resources are created, lists installed, or DMA ownership changes. Keep repeated frame, scanline, audio, and blitter paths free of redundant validation, allocation, copies, locks, and implicit synchronization. Pay unavoidable DMA completion costs at actual access or ownership boundaries. Measure code size, memory use, and representative execution time against equivalent C/raw Rust on target hardware or a controlled emulator; document meaningful overhead rather than promising literally zero overhead.
+
+### Amiga-specific compiler assistance (planned)
+
+Use Novus compiler diagnostics for Amiga rules that can be checked at compile
+time. Warn about likely mistakes, reject provably invalid operations, and
+explain the hardware or OS behavior and a useful fix. For example, a Copper
+`WAIT` for line 50 after a `WAIT` for line 100 normally completes immediately;
+warn when a static list makes that sequence look accidental, while allowing
+intentional ordering. Consider similar checks for chip-memory DMA use, blitter
+synchronization, and resident or interrupt context when the compiler has enough
+information. Preserve Rust semantics and exact instruction order.
+
+Diagnostics must also reach developers who use L2 directly or call the NDK
+through L1. Recognize statically visible L1 calls, constant register writes,
+and raw list data where possible; preserve an unrestricted unsafe path for
+dynamic pointers, inline assembly, and intentional hardware tricks. `unsafe`
+does not suppress useful warnings. Report the rule, target chipset or OS
+assumption, and source location; avoid hard errors when intent or runtime
+state cannot be proved. Compile-time checks must not silently reorder or
+rewrite hardware operations.
+
+Keep hardware rules consistent across compiler diagnostics and L2 validators.
+For example, warn when a known blitter operation is followed by CPU access to
+the same known buffer without a completion barrier, or when statically known
+sprite or raw Copper DMA data is placed outside Chip RAM. L2 ownership and
+checks at resource or state transitions handle unknown allocation provenance,
+display state, task interleaving, and hardware completion. These checks
+complement safe L3 APIs across Copper, blitter, Intuition, animation,
+filesystems, sound, and other subsystems without making L3 mandatory.
+
+### CPU baseline and runtime capabilities (planned)
+
+Do not require developers to declare every minimum system requirement. Every
+build must have an instruction-set baseline; default to 68020. The `cpu` package
+setting and `-C target-cpu` must agree about the minimum CPU that can execute
+ordinary program code. A build for 68040 may use 68040 instructions anywhere,
+so it cannot claim 68020 compatibility. Check the selected baseline before any
+newer instruction executes, or package the build so older machines cannot run
+it. OS, chipset, FPU, and memory requirements may be declared for packaging
+and diagnostics, but programs may instead query capabilities and adapt at
+runtime. Free memory is inherently a runtime fact.
+
+Support three deliberate optimization choices: one small baseline binary;
+separate CPU-specific binaries; or a baseline binary with a few separately
+compiled fast functions selected once after runtime CPU/FPU detection. Keep
+startup, dispatch, and fallback code at the baseline CPU, with no feature test
+inside each hot operation. Unknown or underreported CPUs use the baseline
+path; detection must never guess a newer instruction set. Do not duplicate
+the whole standard library to speed up one routine. CPU class and FPU
+availability are separate capabilities; selecting 68040 must not imply
+hardware floating-point codegen. A future baseline-preserving tuning mode may
+improve scheduling without raising the minimum instruction set, but must be
+measured on each CPU. Compiler and linker diagnostics should reject a declared
+baseline lower than instructions required by unguarded code; specialized code
+needs an explicit, checked dispatch path.
+
+For operations with the same Rust behavior on different processors, hide
+software and hardware implementations behind one stable target-runtime ABI.
+Ordinary `f32`/`f64` arithmetic and `core`/`std` math must keep their Rust APIs;
+do not require application authors to choose a CPU module. Where generated
+baseline code already calls a helper, that helper may select a software or
+verified FPU implementation after one capability probe. L2 provides safe
+capability detection and higher-level subsystem backends; specialized code
+and any unsafe dispatch remain below L3. Select by actual instruction and FPU
+support, not `cpu >= 68040`: an 020 may have an external FPU, and later CPUs
+are not guaranteed to implement every earlier opcode. Preserve the baseline
+calling convention and floating-point behavior across backends.
+
+Keep dispatch cost visible. A per-operation helper or indirect call may cost
+more than a hardware instruction; for hot arithmetic loops, optionally
+specialize a whole function and select it once. Include only backends that
+show a measured win after accounting for code size and setup cost. Operations
+without a useful hardware implementation stay software. Compiler and runtime
+support for this design remains planned, not delivered by CPU selection alone.
+
+The [processor difference inventory](cpu-differences.md) maps instruction
+legality, floating point, caches, DMA, MMU, and detection to their compiler,
+target-runtime, or L2 boundaries. Use it to choose measured specialization
+points and support tiers.
 
 ## 5. Functional requirements
 
@@ -137,7 +223,9 @@ The preferred end-state is a ready-to-use SDK with pregenerated Rust bindings an
 
 ### FR-04 — Core safe SDK (P0)
 
-Consolidate shared library ownership and Exec primitives into L2. Introduce owned/borrowed ports, typed signals, appropriate message guards, safe request state handling and shared cleanup infrastructure. Preserve compact and standard runtime modes. Provide version checks and meaningful typed errors. Design composable event sources with nonblocking drain/poll and one combined Exec wait; support window, commodity, timer, device and ARexx events without busy-polling or unnecessary threads. Define registration lifetime and event-loop borrowing so handlers can safely mutate application/window state after events are returned.
+Consolidate shared library ownership and Exec primitives into the dedicated L2
+`amiga-exec` crate, with `amiga-core` compatibility re-exports during migration.
+Introduce owned/borrowed ports, typed signals, appropriate message guards, safe request state handling and shared cleanup infrastructure. Preserve compact and standard runtime modes. Provide version checks and meaningful typed errors. Design composable event sources with nonblocking drain/poll and one combined Exec wait; support window, commodity, timer, device and ARexx events without busy-polling or unnecessary threads. Define registration lifetime and event-loop borrowing so handlers can safely mutate application/window state after events are returned.
 
 ### FR-05 — Native subsystem coverage (P1)
 
@@ -155,6 +243,13 @@ Provide safe consumption APIs and, where applicable, safe authoring APIs. Mainta
 | DOS handlers/filesystems | Typed packet dispatch, handle/lock tables, streams, metadata and filesystem operations. |
 | Exec devices | Typed command dispatch, open/close, BeginIO/AbortIO, completion and request lifetime. |
 | Libraries/classes | Native resident/vector/class boilerplate, ABI-safe exports and lifecycle management. |
+
+The [Copper-first L2/L3 display API proposal](copper-api-design.md) starts the
+cross-subsystem API design for native screens, windows, bitmaps, sprites, and
+blitter use. It is a proposal, not implementation evidence.
+The [OCS/ECS/AGA difference inventory](chipset-differences.md) maps native
+palette, display, Copper, sprite, blitter, and Chip RAM capabilities to the
+same layers; mixed custom-chip revisions require capability checks.
 
 Use Commodities as the first new end-to-end consumer of shared primitives. Fix its known queue-before-Wait issue; never silently discard supported input events, and implement an inactive registration/build/activate path. Add hotkey and Exchange behavior tests. ReAction is another priority: ordinary safe applications should not need to supply raw BOOPSI pointers or arbitrary pointer-valued tags. Audit existing `safe` methods as well as explicit unsafe ones.
 
@@ -181,6 +276,7 @@ Generate resident structures, AutoInit where applicable, vector tables, entry/di
 ### FR-07 — Bidirectional C and assembly interoperability (P0/P1)
 
 - Compile and link mixed Rust, C and m68k assembly sources in the same Cargo project. Support static libraries/archives and calls in both directions under a documented ABI.
+- Support inline M68k assembly in Rust through `core::arch::asm!` and whole-module assembly through `global_asm!` where needed. Document register operands, clobbers, CPU requirements and ABI obligations; test compilation, linking and native execution. These are explicit low-level escape hatches, not requirements for L3 users.
 - Consume existing Amiga libraries through raw/generated bindings and safe wrappers as appropriate. Make native library calls with correct base register and argument registers.
 - Generate C headers, SFD/FD where applicable, assembly include/LVO constants and consumer Rust bindings from a single canonical ABI manifest for Rust-produced libraries and devices.
 - Exports use ABI-safe fixed-width types, explicit layouts, defined register/stack calling conventions, documented pointer ownership and error behavior. Reject unsupported Rust-only types at foreign boundaries rather than silently coercing them. No panics/unwind across foreign calls.
@@ -306,7 +402,7 @@ Track clean-host setup success, time to first native build/run, safe template co
 | Phase | Deliverable / exit criteria |
 |---|---|
 | 0 — Audit | Inventory current repo, forks, generated ABI, tests and licenses; record baseline build and test results; write architecture/compatibility decisions. |
-| 1 — SDK foundations | Canonical library/Exec/port/signal wrappers, cleanup model, task affinity, safe/unsafe boundary documentation; preserve current examples and runtime features. |
+| 1 — SDK foundations | Canonical `amiga-exec` library/port/signal ownership, cleanup model, task affinity, safe/unsafe boundary documentation; preserve current examples through `amiga-core` compatibility re-exports. |
 | 2 — Pilot and migration | Commodities pilot using L2; migrate Intuition/Graphics and ReAction safe paths, typed event handling and templates; prove new architecture on target. |
 | 3 — Independent toolchain | LLVM assembler/C and linker/Hunk integration, mixed-language ABI validation, replacement of restricted build dependencies, native host builds; may proceed in parallel with phases 1–2. |
 | 4 — Component templates | Shared library first, then devices, handlers/filesystems, Datatypes, BOOPSI/gadgets, ARexx and residents; native load/client tests per type. |
