@@ -38,7 +38,6 @@ python3 toolchain/smoke/test-llvm-link.py toolchain/dist/<host>/llvm/bin
 python3 toolchain/smoke/test-rust-link.py
 python3 toolchain/smoke/test-clang-interop.py toolchain/dist/<host>/llvm/bin
 python3 toolchain/smoke/test-cpu-profiles.py toolchain/dist/<host>/llvm/bin
-python3 toolchain/smoke/test-rust-link.py --cpu=M68080
 ```
 
 Add `--vamos` to each smoke command when vamos is installed to execute generated Hunk binaries at 68020.
@@ -112,6 +111,25 @@ emulated clock. Omit the override to retain FS-UAE's profile default; use
 The runner's `--timeout` is an idle limit: full-suite output or an isolated
 test completion resets it, so a long active suite does not need a large
 absolute timeout.
+`--warp` removes FS-UAE's frame throttle and keeps the cycle-exact 68020
+core: `coretests` takes about 18 minutes instead of two hours. FS-UAE
+sometimes stalls on its directory drive, with or without Novus code on it, so
+the runner boots again from a stalled test and fails only if the same test
+stalls twice; look for `stalled at` lines in its output.
+Rust threads get a 32 KiB stack unless `RUST_MIN_STACK` is set, and a stack
+overflow hangs silently. `--min-stack BYTES` sets that variable in the test
+Shell; the portable SIMD suite needs `--min-stack 1000000`.
+Doctests run in three passes because rustdoc starts one process per example.
+Set `NOVUS_DOCTEST_DIR` to an empty directory and
+`CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUNNER="python3 $NOVUS_ROOT/smoke/doctest-fsuae.py"`,
+then: run the `x.py` command above with `test library/std --doc` and
+`NOVUS_DOCTEST_MODE=collect`; run `python3 smoke/doctest-fsuae.py run`, which
+executes every collected Hunk in FS-UAE, 100 per boot; run `x.py` again with
+`NOVUS_DOCTEST_MODE=replay` to get rustdoc's report from the recorded results.
+To build a program with inline FPU instructions for 68040/68060, add
+`-Ctarget-cpu=M68040 -Ctarget-feature=+inline-fpu` to
+`CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS` and use a separate
+`CARGO_TARGET_DIR`; see [`CPU_PROFILES.md`](CPU_PROFILES.md#inline-fpu-code-6804068060).
 Miggy1200's network ADF installs a 68020 `bsdsocket.library` with its matching
 `miggy1200netdev.device` and stack startup. Installing that library alone in
 FS-UAE leaves its hardware driver unavailable; use FS-UAE's socket provider

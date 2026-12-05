@@ -1,13 +1,41 @@
 # M68k CPU profiles
 
 Target ABI: `m68020-unknown-amigaos`. Select CPU with Clang `-mcpu=68020`,
-`68030`, `68040`, `68060`, or `68080`; with Rust use `-C target-cpu=M68020`
-through `M68080`. Keep one ABI and one SDK across profiles.
+`68030`, `68040`, or `68060`; with Rust use `-C target-cpu=M68020` through
+`M68060`. Keep one ABI and one SDK across profiles.
+
+Apollo 68080 support was removed on 2026-12-04: no emulator or board exists
+to test it. LLVM, Clang, and Rust no longer accept `M68080` or `apollo-68080`.
+Mentions of 68080, Apollo, or "five" CPU selections below are historical
+evidence from before the removal.
+
+The [processor difference inventory](../docs/cpu-differences.md) separates
+instruction legality, FPU, caches/DMA, and MMU behavior and recommends 020
+baseline, 030/040/060 compatibility, and deferred 080-specific optimization.
+
+Planned build contract: default executable baseline is 68020; selecting a
+higher `target-cpu` raises the minimum CPU for unguarded code. A portable 68020
+binary may later contain selected CPU-specific routines, but only behind a
+baseline-safe, once-per-process dispatch. Separate 68040 binaries remain a
+simpler option. CPU and FPU detection are independent; neither a 68040 build
+flag nor a 68040 runtime report proves hardware floating-point codegen.
+Developers need not declare every system requirement when they intend to
+interrogate hardware and adapt. See [PRD CPU policy](../docs/novus-prd.md#cpu-baseline-and-runtime-capabilities-planned).
+
+Transparent backends keep ordinary Rust arithmetic and math APIs intact.
+Current baseline floating-point operations call software-ABI helpers such as
+`__addsf3` and `__muldf3`. The linker now dispatches `f32` and `f64`
+add/sub/mul/div to FPU assembly when Exec reports an FPU, with software
+fallback for special values. Direct FPU codegen is opt-in; see
+[Inline FPU code](#inline-fpu-code-6804068060). Measured dispatch cost
+remains open. A 68020 with an external FPU can use the hardware path;
+a CPU report of 68040 alone cannot authorize one. Dispatch must use verified
+instruction/FPU capabilities, not an ordinal CPU comparison. Hot loops may
+need whole-function specialization rather than one indirect call per operation.
 
 For runtime dispatch, safe `amiga::Exec` queries installed CPU and FPU classes
 from Exec attention flags. They do not change the selected compilation target.
-Apollo 68080 has no distinct standard NDK attention flag, so this API cannot
-identify it separately from a compatible 68060. Exec's reported class may be
+Exec's reported class may be
 lower than the installed CPU: FS-UAE's 68060 profile reported M68040/None.
 Runtime probes pass FS-UAE 68020/30/40/60 and Miggy1200; see
 [native evidence](../hardware-evidence/2026-12-03/README.md).
@@ -18,7 +46,6 @@ Runtime probes pass FS-UAE 68020/30/40/60 and Miggy1200; see
 | 68030 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected full `stdcheck` passes FS-UAE 68030 | Hardware 64-bit product selected and checked on FS-UAE; native hardware remains unqualified |
 | 68040 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; CPU-selected full `stdcheck` passes FS-UAE 68040 | Hardware 64-bit product selected and checked on FS-UAE; FPU codegen remains open |
 | 68060 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected full `stdcheck` passes FS-UAE 68060 | 64-bit product uses a libcall: hardware instruction traps on 68060; native hardware and FPU codegen remain unqualified |
-| Apollo 68080 | Mac arm64 and Linux x86_64 | C/assembly and Rust Hunks link on both; current CPU-selected Hunk lacks a native run | Hardware 64-bit product selected; AMMX, scheduling, and native run remain unqualified |
 
 The M68060 `u64` product still calls `__muldi3`, avoiding its trapping
 32×32→64 instruction. CPU-selected `compiler-builtins` now provides a 94-byte
@@ -46,8 +73,8 @@ Current LLVM emits `__addsf3` for scalar `f32` addition and `__muldf3` for
 scalar `f64` multiplication under M68040, M68060, and M68080, as under
 M68020. The linker supplies software-ABI assembly bridges that use an
 installed FPU for `f32`/`f64` add/sub/mul/div and positive-normal `sqrt`.
-Direct FPU register allocation and CPU-specific floating-point codegen remain
-unimplemented; selecting a CPU alone does not assert an installed FPU. A fresh
+Direct FPU codegen exists only behind the opt-in `inline-fpu` feature
+described below; selecting a CPU alone does not assert an installed FPU. A fresh
 M68020 Hunk passed the full `stdcheck` suite on FS-UAE 68020/30/40/60 and
 Miggy1200, including the FS-UAE 68040 FPU path and Miggy1200 software
 fallback. Physical FPU
@@ -211,7 +238,6 @@ CPU-selected `stdcheck` builds produced these Hunks:
 | `M68030` | 945,076 | Same as M68020 | Full suite and network mode passed FS-UAE 68030. |
 | `M68040` | 945,076 | Same as M68020 | Full suite and network mode passed FS-UAE 68040. |
 | `M68060` | 955,548 | `e23bd099ed61ccb4926baf088e00f6250e0d222cc6553e0c3ae2dd6fcbbe70e6` | Full suite and network mode passed FS-UAE 68060. |
-| `M68080` | 945,076 | Same as M68020 | Hunk links; no Apollo hardware run. |
 
 The M68060 Hunk is 10,472 bytes larger than M68020. ELF `.text` grew 8,044
 bytes; `sqrtf128`, `__divtf3`, float formatting, and `__multf3` account for
@@ -268,8 +294,67 @@ Acceptance gates before calling any profile tuned or certified:
    fixtures, including floating point, atomics, alignment, calls, and returns.
 2. Add CPU-specific instruction selection and scheduling where measured wins
    justify them; compare size and cycles against equivalent C.
-3. Execute generated programs on each real CPU. Run Apollo AMMX tests on
-   Apollo hardware. Track crashes and diagnostics as release failures.
+3. Execute generated programs on each real CPU. Track crashes and
+   diagnostics as release failures.
 
 Run current host smoke matrix with `smoke/test-cpu-profiles.py` and
 `smoke/test-rust-link.py --cpu=M680XX` using host `dist/<host>` binaries.
+
+## Inline FPU code (68040/68060)
+
+`-Ctarget-cpu=M68040 -Ctarget-feature=+inline-fpu` (or `M68060`) makes LLVM
+emit FPU instructions for `f32` and `f64` instead of calling the soft-float
+helpers. It is off by default, and the feature does nothing below 68040:
+those CPUs keep the helper calls, which already use an installed FPU at run
+time. `inline-fpu` is an unstable Rust target feature (`m68k_target_feature`).
+
+A program built this way requires the FPU. `std` startup checks Exec's
+`AFF_FPU40` flag first and, without it, prints `This program needs a
+68040/68060 with FPU (built with inline-fpu).` and exits with code 20
+instead of taking a Line-F trap.
+
+Inlined: add, subtract, multiply, divide, and square root (the `FSxxx` and
+`FDxxx` forms, so results round to the operand type), loads and stores,
+`f32`/`f64` conversion, signed integer to float, comparisons, selects and
+branches (`FCMP`/`FTST` with `FBcc`), and constants.
+
+Still helper calls or integer bit operations: negate, absolute value,
+`copysign`, float to integer, unsigned integer to float, remainder,
+`mul_add`, every `libm` function, and all `f16`, `f80`, and `f128`
+arithmetic.
+
+The calling convention does not change. Floats are passed and returned as
+integers, exactly as in soft-float code, so `inline-fpu` objects link with
+default ones and with C. Only FP0 and FP1 are allocated; both are scratch in
+the GCC and SAS/C conventions, so no FPU register needs saving across calls
+or restoring by the unwinder.
+
+Known differences from soft-float results: the FPU quiets signaling NaNs and
+does not preserve NaN payloads the way the helpers do.
+
+Evidence, 2026-12-05, FS-UAE 68040 only:
+
+- LLVM tests `llvm/test/CodeGen/M68k/InlineFPU` (7 files) and
+  `llvm/test/MC/M68k/InlineFPU` (2 files) pass, as do the other 190
+  `CodeGen/M68k` and `MC/M68k` tests. They were run with a small RUN-line
+  script because this build tree has no configured `lit` site.
+- With the feature off, `llc` output for 776 CodeGen and 388 MC test inputs
+  is identical before and after the backend change.
+- The `inline-fpu` `stdcheck` (1,090,356 bytes, SHA-256
+  `b420d702a1782577e8ab4c21516db971888cb598cb937f97d5e7ec548dc9840e`) passes
+  default, core, simd, memory, and its own `fpu` mode.
+- `coretests` built with the feature: 2,989 passed, 8 failed, 2 ignored. All
+  eight failures compare two equal infinities and get "not equal". FS-UAE
+  3.1.66 emulates `FCMP` as a subtraction (`src/fpp.cpp`, `case 0x38`);
+  infinity minus infinity is NaN, so it reports unordered where the 68040
+  manual specifies equal. Later UAE cores special-case this. Programs built
+  with `inline-fpu` will show the same fault under FS-UAE 3.1.
+- A Mandelbrot loop in `f64` ran 5 times faster than the soft-float
+  build (48 ms against 240 ms) with identical results. That is emulator time, not a hardware
+  measurement.
+- On the FS-UAE 68020 profile and on Miggy1200 (no FPU) the program prints
+  the message above and exits with code 20.
+
+Not established: any result on a real 68040 or 68060, including the
+infinity comparison; 68060 behavior at all (FS-UAE's 68060 profile presents
+a 68040 without FPU to the guest); real speed.

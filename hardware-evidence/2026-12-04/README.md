@@ -269,3 +269,102 @@ local build; ISO upload/readback matched SHA-256
 `85fd571ab28e748718ea698e5d7f8a50db2e8fb96d888f1c12a70d7d77644e07`.
 Miggy1200 returned to Shell without Guru. ISO was ejected and deleted, and
 board settings matched the pretest snapshot.
+
+## Filesystem and process best-effort contracts
+
+Fresh M68020 `stdcheck` Hunk: 1,025,236 bytes, SHA-256
+`af1fe52b09b65778d66b0d89c94ac56bb6ba7156fe3a7b94af6196cbfedd0f7b`. It adds
+exclusive `create_new`, append writes, `rename` replacement of a closed file,
+handler-flush `sync_all`/`sync_data`, per-child `env_remove`/`env_clear`, and
+`Child::kill` as a Ctrl-C request.
+
+`NovusStdFsProc-20261204.iso` (1,396,736 bytes) upload and full readback
+matched SHA-256
+`2a4cfa658d4ae2d94b73319ba111a47952ec3fd27919544e66c8604ceb858db7`. From
+Miggy1200 Shell with `RAM:` as current directory:
+
+- [`CD0:stdcheck one "two words"`](fs-process-stdcheck.png) passed all eight
+  runtime groups.
+- [`--novus-command-check`, `--novus-spawn-check`, and
+  `--novus-output-check`](fs-process-command-spawn-output.png) printed
+  `PASS command`, `PASS spawn`, and `PASS command output`.
+
+Every command returned to Shell without Guru. The same Hunk passed FS-UAE
+68020 default, command, spawn, output, path-search, and resident modes. ISO
+was ejected and deleted, and board settings matched the pretest snapshot.
+
+Not run on Miggy1200: path-search and resident modes (need fixture setup on
+the system volume), upstream `std` unit groups for this build, and other CPU
+profiles. File checks ran against `RAM:` only, not the FFS system volume.
+
+## Panic unwinding and Ctrl-C exit
+
+Two M68020 `stdcheck` Hunks from the same source:
+
+- `panic = "abort"` (workspace profile): 1,030,236 bytes, SHA-256
+  `04f84765882d908df4f978b262937b948d417a004f9b7c1bafe42c00ba0482a3`.
+- `panic = "unwind"` (`-Cpanic=unwind`): 1,265,592 bytes, SHA-256
+  `31899a8d00b87c20f2b762a03b7f4bd4489ac97904c9addaba057ad050651ab6`.
+
+`NovusUnwind5-20261204.iso` (2,672,640 bytes) upload and full readback
+matched SHA-256
+`e2cee01ac7b78203c787531ec4dfe0ba63b8d816b55307181172b52871a16422`. On
+Miggy1200 the unwind Hunk printed [`PASS unwind`](unwind-check.png), then
+[`PASS backtrace`, `PASS spawn`, and `PASS command`](unwind-backtrace-spawn-command.png),
+and passed [all eight runtime groups](unwind-stdcheck.png). The unwind check
+catches static, formatted, and out-of-bounds panics, runs 41 destructors
+across 41 frames, unwinds through a frame with over-aligned locals, resumes a
+caught panic into an outer catch, and receives a worker panic through
+`JoinHandle::join` with its mutex poisoned.
+
+The abort Hunk printed
+[`PASS backtrace`, `PASS spawn`, and `PASS command`](unwind-abort-backtrace-spawn-command.png)
+and passed [all eight runtime groups](unwind-abort-stdcheck.png) from the same
+ISO.
+
+The spawn check covers the Ctrl-C contract: `Child::kill` ends a sleeping
+child and a child blocked in `join` with code 5, and a child that called
+`set_break_exit(false)` exits with its own code. Each spawn screenshot shows
+the two `***Break` lines those children print.
+
+Every command returned to Shell without Guru. The ISO was ejected and deleted,
+and board settings matched the pretest snapshot. Both Hunks passed FS-UAE
+68020 default, command, spawn, output, path-search, resident, and backtrace
+modes; the unwind Hunk also passed `--mode=unwind` there.
+
+## Final toolchain, 2026-12-05
+
+Rerun after the last compiler, LLVM, and `std` changes. Miggy1200 has a 68020
+without FPU. Hunks came from CD in two ISOs.
+
+`novuscerta.iso` (6,520,832 bytes, SHA-256
+`32f3b0639bb50167147f293075e2e437bf5b3f1736746189cfddc9b6cf4bd2ba`), three
+`stdcheck` builds:
+
+| Build | Bytes | SHA-256 | Result |
+|---|---:|---|---|
+| `panic = "abort"` | 1,091,748 | `c4ccc32fa81d0cb5790511ec63831124b7f6bf94e2930254abb145577d654eab` | [eight runtime groups](final-abort-stdcheck.png), [`core`](final-abort-core.png), [`backtrace` with symbol names](final-abort-backtrace.png), [`thread-stress`, 40 rounds](final-thread-stress.png) |
+| `panic = "unwind"` | 1,334,776 | `137bba9ad88df60339c462cad93ef4ad93a9f679c3b63dd26bdbe4b49d3e18d2` | [`unwind`](final-unwind-check.png), [`backtrace`](final-unwind-backtrace.png) |
+| `inline-fpu` | 1,090,356 | `b420d702a1782577e8ab4c21516db971888cb598cb937f97d5e7ec548dc9840e` | [refuses to start without an FPU](final-inline-fpu-refused.png), as designed |
+
+The first unwind default run in this ISO was invalid: the Hunk had been
+renamed on the CD, so its symbol file did not match. It was repeated from the
+second ISO under its own name.
+
+`novuscertb.iso` (15,269,888 bytes, SHA-256
+`4caa1f1ca9545bfa68c5c470c57924637b120acb8ffbaa9855d416b913588fd9`), the same
+unwind `stdcheck` and four upstream test Hunks:
+
+| Hunk | Bytes | SHA-256 | Result |
+|---|---:|---|---|
+| unwind `stdcheck one "two words"` | 1,334,776 | `137bba9ad88df60339c462cad93ef4ad93a9f679c3b63dd26bdbe4b49d3e18d2` | [eight runtime groups](final-unwind-stdcheck.png) |
+| `std` unit, one process per test | 2,455,448 | `65a0da7e5fc7cc8956c2920261cfb25bde0414f561d6905a50be2df4521644ae` | [381 tests run, no `FAIL` line](final-std-unit.png) |
+| `alloc` unit | 2,138,952 | `4b413ef9d2d0df9dc8e8a3b5cfd648f857c9b36c28ad7eb27e94bc831aa88a80` | [338 passed, 0 failed](final-allocunit.png) |
+| `alloctests` | 3,621,016 | `d72bad04a3b256a41037785ab58d093f606d920125aadf8bb77e3cbf235b8feb` | [1,503 passed, 0 failed](final-alloctests.png) |
+| `coretests` | 3,841,984 | `0e798f8f301909d31a9e8b287ae4be9ac6e03c035bfce2913e80d1a5ac637b4c` | [2,997 passed, 0 failed, 2 ignored, 6,105 s](final-coretests.png) |
+
+Every command returned to Shell without Guru. After the second ISO the runner
+ejected and deleted it, and board settings matched the pretest snapshot.
+
+Not run on the board: SIMD tests, doctests, the `std::sync` and smaller
+integration Hunks, and `inline-fpu` code on a real FPU (the board has none).

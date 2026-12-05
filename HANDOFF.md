@@ -1,4 +1,4 @@
-# Novus handoff — 2026-12-04
+# Novus handoff — 2026-12-05
 
 ## Stopping point
 
@@ -21,10 +21,10 @@ the legacy language or VBCC path.
   `stdcheck` runtime groups on matching FS-UAE 68020, 68030, 68040, and 68060
   profiles. M68020 Hunk also passed all eight groups on Miggy1200 without Guru.
   [Board screenshot and hashes](hardware-evidence/2026-12-04/README.md).
-- Linked M68040, M68060, and M68080 `memcpy` contain `MOVE16`; M68020 does not.
+- Linked M68040 and M68060 `memcpy` contain `MOVE16`; M68020 does not.
   Existing assembly implementation is in
   [`m68k.s`](toolchain/rust/library/compiler-builtins/compiler-builtins/src/mem/m68k.s).
-  M68080 Hunk links, but no Apollo execution exists. FS-UAE's 68060 profile
+  Apollo 68080 support was removed (untestable). FS-UAE's 68060 profile
   reports M68040 inside guest; physical 68060 behavior and throughput remain
   unqualified. These functional checks establish correctness of exercised
   paths, not optimal speed.
@@ -33,15 +33,72 @@ the legacy language or VBCC path.
   [`STDLIB_PORT_AUDIT.md`](toolchain/STDLIB_PORT_AUDIT.md). Earlier upstream
   `core`, `alloc`, and `std` results, exclusions, and exact limits are there.
 
+## Work after that commit
+
+Committed on 2026-12-05. The `std` items passed FS-UAE 68020 and Miggy1200;
+the commodity fix passed FS-UAE only. See [board evidence](hardware-evidence/2026-12-04/README.md) and
+[`STDLIB_PORT_AUDIT.md`](toolchain/STDLIB_PORT_AUDIT.md).
+
+- `std::fs`: exclusive `create_new`, append writes, `rename` replacing a
+  closed file, and handler-flush `sync_all`/`sync_data`. Best effort; limits
+  are in rustdoc and the audit.
+- `std::process`: `Child::kill` sends Ctrl-C; `env_remove`/`env_clear` act on
+  the child's local variables. Global `ENV:` stays visible.
+- Panic unwinding: LLVM M68k unwind-info fixes, `amiga-link` keeps exception
+  tables, and `library/unwind/src/amigaos.rs` is the unwinder. Target default
+  is now `panic = "unwind"`; the crate workspace still builds `panic = "abort"`.
+  Build an unwind `stdcheck` with a separate `CARGO_TARGET_DIR` and
+  `CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS=-Cpanic=unwind`, then run
+  `test-cli-fsuae.py --package=stdcheck --mode=unwind`. Upstream test Hunks
+  now build with unwinding; pass `--should-panic` to `test-upstream-fsuae.py`.
+  The 68020 profile is cycle-exact and runs at real A1200 speed (`coretests`
+  takes about two hours); `--warp` removes the frame throttle without
+  changing emulated timing and cuts that to about 18 minutes. Process
+  tests need `--queue-handler-root` for `PIPE:`.
+- All 32 upstream `std`, `coretests`, and `alloctests` Hunks pass on FS-UAE
+  68020 under warp (5,694 tests, 6 upstream-ignored) and the four large ones
+  ran on Miggy1200; `std` doctests pass except three `std::random` examples
+  that need `novusrng.library`. Counts and hashes are in the audit's
+  "Final toolchain evidence" section.
+- FS-UAE sometimes stalls on its directory drive even with no Novus code
+  running. `test-upstream-fsuae.py` boots again from a stalled test and
+  prints `stalled at`; the same test stalling twice fails the run.
+- Backtraces print function names from `<program>.sym`, which `amiga-link`
+  writes beside each executable.
+- LLVM MergeFunctions no longer merges pointer-returning with
+  integer-returning functions on m68k (A0 against D0).
+- `inline-fpu`: opt-in FPU instructions for 68040/68060 builds. Checked on
+  FS-UAE 68040 only; no real 68040/68060 has run it. See
+  [`CPU_PROFILES.md`](toolchain/CPU_PROFILES.md#inline-fpu-code-6804068060).
+- `std::time` reads the GMT offset once per program.
+- Apollo 68080 and IPv6 support were dropped: neither can be tested here.
+- Backtrace and crash reports: a Hunk with static alignment above 8 runs
+  from a relocated copy, which has no segment header. Hunk lookup in
+  `sys/pal/amigaos/crash.rs` now reads the copy's bounds from the startup
+  metadata, and the stack scan checks every even address.
+- `amiga-commodities`: `Broker::next_event` delivers queued commands before
+  Ctrl-C.
+- Ctrl-C: `std` ends the program with `***Break` and code 5 when the main
+  thread sleeps, blocks, or does DOS I/O with Ctrl-C pending.
+  `std::os::amigaos::process::set_break_exit(false)` turns that off.
+- `build-toolchain.py llvm` pins the macOS deployment target to the host's
+  major version, so point updates no longer invalidate precompiled headers.
+  A major macOS upgrade still rebuilds LLVM in full.
+- Miggy1200 runs go through host `beast`: helpers live in
+  `/home/barry/Git/A1200-ULX3S/tests` (`web_rpc_smoke`, `web_remote_input`,
+  `web_screenshot`). Build the ISO there with `genisoimage -R -J`, files mode
+  0755. The board's web interface needs its access code.
+- `git stash` entry 0 holds an unbuilt SDK refactor (L3 unsafe moved into
+  `amiga-core`, new `amiga-display`). It is parked until SDK design resumes.
+
 ## Open work
 
 1. Complete [`stdlib status and function inventory`](toolchain/STDLIB_PORT_AUDIT.md).
-   Important unresolved contracts include panic/unwind exclusions, AmigaDOS
-   atomic create/append/replacement and durable sync, unqualified OS error
-   paths, and a linked-two-`std` TLS/exit regression. Mark truly unavailable
+   Important unresolved contracts include unqualified OS error paths, a
+   linked-two-`std` TLS/exit regression. Mark truly unavailable
    APIs `Unsupported` with clear docs; fix implementable runtime defects.
 2. Qualify CPU-specific instruction legality, code size, and measured speed.
-   Run M68040/60/Apollo binaries on physical CPUs before claiming native
+   Run M68040/60 binaries on physical CPUs before claiming native
    optimization. Preserve baseline-safe selection. See
    [`CPU_PROFILES.md`](toolchain/CPU_PROFILES.md).
 3. Finish SDK ownership and safe L3 APIs, then enforce
@@ -49,7 +106,11 @@ the legacy language or VBCC path.
    commodity, and datatype lifecycle paths. See
    [`PRD_COVERAGE.md`](toolchain/PRD_COVERAGE.md) and
    [`PROJECT_TYPES.md`](toolchain/PROJECT_TYPES.md).
-4. Build one installed `novus` distribution that bundles Rust, LLVM, target
+4. Run an `inline-fpu` build on a real 68040 or 68060. Open questions there:
+   the `exp(-inf)` result seen on FS-UAE, and 68060 behavior, which FS-UAE
+   cannot show. Fix `become` through a function pointer, which crashes LLVM.
+   Run `core` and `alloc` doctests and the portable SIMD suite on 68020.
+5. Build one installed `novus` distribution that bundles Rust, LLVM, target
    libraries, and lawful NDK bindings. Current builders require checkout and
    local NDK. Windows host build remains deferred.
 
@@ -76,8 +137,7 @@ python3 toolchain/smoke/test-cli-fsuae.py --package=stdcheck
 
 ## Working tree at handoff
 
-Separate, uncommitted PRD/SDK design edits were present before this handoff:
-`docs/novus-prd.md`, `toolchain/CPU_PROFILES.md`, `toolchain/PRD_COVERAGE.md`,
-and six untracked `docs/*-design.md`/difference/map files. They belong to
-other ongoing work; inspect ownership before staging or changing them. The
-memory qualification commit staged only its own CPU profile hunk.
+Clean. The PRD/SDK design edits that sat uncommitted beside this work
+(`docs/novus-prd.md` and six `docs/*.md` design, difference, and map files)
+were committed as they stood in their own commit on 2026-12-05; they are
+drafts from separate SDK design work and were not reviewed in this pass.
