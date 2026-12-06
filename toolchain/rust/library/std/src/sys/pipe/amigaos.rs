@@ -13,13 +13,17 @@ pub fn pipe() -> io::Result<(Pipe, Pipe)> {
     let path = Path::new(&name);
     let mut reader_options = OpenOptions::new();
     reader_options.read(true);
-    let reader = File::open(path, &reader_options)?;
     let mut writer_options = OpenOptions::new();
     writer_options.write(true);
     writer_options.create(true);
     writer_options.truncate(true);
-    let writer = File::open(path, &writer_options)?;
-    Ok((Pipe(reader), Pipe(writer)))
+    // Without a mounted PIPE: handler, DOS would put up a "Please insert
+    // volume PIPE:" requester and wait for the user.
+    crate::sys::env::without_requesters(|| {
+        let reader = File::open(path, &reader_options)?;
+        let writer = File::open(path, &writer_options)?;
+        Ok((Pipe(reader), Pipe(writer)))
+    })
 }
 
 impl Pipe {

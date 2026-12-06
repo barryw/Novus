@@ -102,7 +102,8 @@ with tempfile.TemporaryDirectory() as directory:
            if mode == 'spawn-detach' else ""))
     config = directory / "test.fs-uae"
     config.write_text(
-        (Path(__file__).with_name("fsuae-profiles") / f"{cpu}.fs-uae").read_text()
+        # NOVUS_PROFILE=a3000 with KICKSTART set to a 2.04 ROM tests the oldest supported OS.
+        (Path(__file__).with_name("fsuae-profiles") / f"{os.environ.get('NOVUS_PROFILE', cpu)}.fs-uae").read_text()
         + f"base_dir = {directory / 'base'}\nkickstart_file = {kickstart}\n"
         f"bsdsocket_library = {int(mode != 'network-absent' and not socket_library)}\n"
         f"hard_drive_0 = {drive}\nhard_drive_0_label = DH0\n"

@@ -206,7 +206,10 @@ impl Command {
     fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, child_started: &mut bool) -> io::Result<(Process, StdioPipes)> {
         let mut files = Vec::new();
         let mut pipes = StdioPipes { stdin: None, stdout: None, stderr: None };
-        let with_environment = !variables.is_empty();
+        // Before V47 `NP_Error` does not work, so the child entry stub sets `pr_CES` itself.
+        let set_error = sys::dos_version() < 47;
+        let mut error = 0;
+        let with_environment = set_error || !variables.is_empty();
         let mut tags = vec![
             0x8000_03fa, 1,       // NP_Cli
             0x8000_03f3, 65_536,  // NP_StackSize
@@ -250,7 +253,9 @@ impl Command {
             } else {
                 stream_handle(stream, input, &mut files)?
             };
-            if let Some(handle) = handle {
+            if set_error && tag == 0x8000_03f0 {
+                error = handle.unwrap_or_else(|| unsafe { sys::error_stream() });
+            } else if let Some(handle) = handle {
                 if handle == 0 && input {
                     return Err(io::const_error!(io::ErrorKind::InvalidInput, "child stdin is unavailable"));
                 }
@@ -289,6 +294,7 @@ impl Command {
             launch_ready: AtomicU32::new(0),
             launch_error: AtomicU32::new(0),
             references: AtomicU32::new(2),
+            error,
             resident,
             loaded_segment: if with_environment && resident == 0 { segment } else { 0 },
             launch: with_environment.then(|| EnvLaunch {
@@ -471,7 +477,8 @@ impl OutputCapture {
     fn new() -> io::Result<Self> {
         let base = env::temp_dir();
         for _ in 0..32 {
-            let name = format!("novus-output-{:08x}-{:08x}", getpid(), NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
+            // 27 characters: a 30-character directory name fails on the Kickstart 2.04 RAM disk.
+            let name = format!("novus-out-{:08x}-{:08x}", getpid(), NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed));
             let directory = base.join(name);
             match fs::create_dir(&directory) {
                 Ok(()) => return Ok(Self {
@@ -508,9 +515,6 @@ impl Drop for OutputCapture {
 pub fn output(cmd: &mut Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let capture_stdout = cmd.stdout.as_ref().is_none_or(|stream| matches!(stream, Stdio::MakePipe));
     let capture_stderr = cmd.stderr.as_ref().is_none_or(|stream| matches!(stream, Stdio::MakePipe));
-    if capture_stderr && sys::dos_version() < 47 {
-        return Err(io::const_error!(io::ErrorKind::Unsupported, "separate stderr capture needs AmigaDOS V47"));
-    }
     let capture = if capture_stdout || capture_stderr { Some(OutputCapture::new()?) } else { None };
     let stdout = if capture_stdout { Some(capture.as_ref().unwrap().file(true)?) } else { None };
     let stderr = if capture_stderr { Some(capture.as_ref().unwrap().file(false)?) } else { None };
@@ -570,7 +574,7 @@ fn stream_handle(stream: &Stdio, input: bool, owned: &mut Vec<File>) -> io::Resu
         }
         Stdio::ParentStdout => Ok(Some(unsafe { sys::output() })),
         Stdio::ParentStderr => Ok(Some(unsafe {
-            if sys::dos_version() >= 47 { sys::error_output() } else { sys::output() }
+            sys::error_stream()
         })),
         Stdio::InheritFile(file) => Ok(Some(file.raw_handle())),
         Stdio::InheritPipe(pipe) => Ok(Some(pipe.raw_handle())),
@@ -758,6 +762,8 @@ struct ChildState {
     launch_ready: AtomicU32,
     launch_error: AtomicU32,
     references: AtomicU32,
+    // Error stream for the child's `pr_CES`, or 0 to leave it alone.
+    error: u32,
     resident: u32,
     loaded_segment: u32,
     launch: Option<EnvLaunch>,
@@ -816,6 +822,9 @@ extern "C" fn __rust_amiga_child_entry() -> i32 {
         futex_wake_all(&state.launch_ready);
         return RETURN_FAIL;
     };
+    if state.error != 0 {
+        unsafe { crate::ptr::with_exposed_provenance_mut::<u32>(task + sys::PROCESS_CES).write(state.error) };
+    }
     for (name, value) in &launch.variables {
         let Some(value) = value else {
             // Absent already is as good as deleted.
@@ -864,6 +873,11 @@ extern "C" fn __rust_amiga_child_exit_done(code: i32, data: u32) -> i32 {
     // SAFETY: NP_ExitData is the live child-owned reference until this callback.
     unsafe {
         let state = crate::ptr::with_exposed_provenance_mut::<ChildState>(data as usize);
+        if (*state).error != 0 {
+            // The handle belongs to the parent; do not leave it for DOS to find.
+            let task = sys::find_task(0) as usize;
+            crate::ptr::with_exposed_provenance_mut::<u32>(task + sys::PROCESS_CES).write(0);
+        }
         drop(crate::mem::take(&mut (*state).files));
         if (*state).loaded_segment != 0 {
             sys::unload_seg((*state).loaded_segment);

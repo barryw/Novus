@@ -5,7 +5,7 @@ use crate::fs::{self, TryLockError};
 use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
 use crate::path::{Component, Path, PathBuf};
 use crate::sync::{Arc, Mutex, MutexGuard};
-pub use crate::sys::fs::common::{ExtraHomeDirs, ExtraMediaDirs, exists, remove_dir_all};
+pub use crate::sys::fs::common::{ExtraHomeDirs, ExtraMediaDirs, exists};
 use crate::sys::pal::syscall::{self as sys, FileInfoBlock, addr};
 use crate::sys::pal::{
     ERROR_NO_MORE_ENTRIES, ERROR_OBJECT_EXISTS, ERROR_OBJECT_NOT_FOUND, SHARED_LOCK, from_native,
@@ -1106,6 +1106,31 @@ pub fn rmdir(path: &Path) -> io::Result<()> {
     }
     // SAFETY: call_path passes a valid NUL-terminated name.
     call_path(path, false, |name| unsafe { sys::delete_file(name) }).map(|_| ())
+}
+
+pub fn remove_dir_all(path: &Path) -> io::Result<()> {
+    if lstat(path)?.file_type.soft_link {
+        return unlink(path);
+    }
+    // A plain file fails in `readdir` with "not a directory". The scan is finished and
+    // its lock released before anything is deleted: the Kickstart 2.04 RAM disk refuses
+    // to delete entries of a directory that is being scanned.
+    let children: Vec<_> = readdir(path)?.collect();
+    for child in children {
+        let child = child?;
+        let path = child.path();
+        let result = if child.attr.file_type.directory { remove_dir_all(&path) } else { unlink(&path) };
+        // Another thread may have removed the entry first.
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+    }
+    match rmdir(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 pub fn readlink(path: &Path) -> io::Result<PathBuf> {

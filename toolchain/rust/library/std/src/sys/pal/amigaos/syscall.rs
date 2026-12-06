@@ -21,7 +21,40 @@ fn dos_base() -> u32 {
 }
 
 pub fn dos_version() -> u16 {
-    unsafe { crate::ptr::with_exposed_provenance::<u16>(dos_base() as usize + 20).read() }
+    unsafe { library_version(dos_base()).0 }
+}
+
+/// Byte offset of `pr_CES` in `struct Process`.
+pub const PROCESS_CES: usize = 224;
+
+/// The calling process's error stream. `ErrorOutput` is V47; before that the
+/// convention is `pr_CES`, or the output stream when that is null.
+///
+/// # Safety
+/// The caller must be a DOS process.
+pub unsafe fn error_stream() -> u32 {
+    unsafe {
+        if dos_version() >= 47 {
+            return error_output();
+        }
+        let process = find_task(0) as usize;
+        match crate::ptr::with_exposed_provenance::<u32>(process + PROCESS_CES).read() {
+            0 => output(),
+            handle => handle,
+        }
+    }
+}
+
+pub fn exec_version() -> (u16, u16) {
+    // SAFETY: ExecBase is an open library.
+    unsafe { library_version(exec_base()) }
+}
+
+/// Reads `lib_Version` and `lib_Revision`. `base` must be an open library.
+pub unsafe fn library_version(base: u32) -> (u16, u16) {
+    let version = crate::ptr::with_exposed_provenance::<u16>(base as usize + 20);
+    // SAFETY: both words lie inside `struct Library`.
+    unsafe { (version.read(), version.add(1).read()) }
 }
 
 /// Converts a pointer for an OS call, which takes addresses in integer registers.

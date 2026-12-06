@@ -186,7 +186,7 @@ pub(crate) fn error_handle() -> u32 {
         if __amiga_wb_message != 0 {
             return workbench_console(__amiga_wb_message);
         }
-        if sys::dos_version() >= 47 { sys::error_output() } else { sys::output() }
+        sys::error_stream()
     }
 }
 

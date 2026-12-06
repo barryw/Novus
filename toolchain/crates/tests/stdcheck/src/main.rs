@@ -1968,7 +1968,7 @@ fn child_resident() -> Check {
 
 fn child_output() -> Check {
     let temporary = env::temp_dir();
-    let prefix = format!("novus-output-{:08x}-", process::id());
+    let prefix = format!("novus-out-{:08x}-", process::id());
     let capture_dirs = || -> Result<usize, String> {
         Ok(fs::read_dir(&temporary).map_err(text)?
             .filter_map(Result::ok)
@@ -3099,6 +3099,15 @@ fn memory() -> Check {
     let rtg = graphics.rtg_modes_available();
     let revisions = unsafe { (*graphics.raw()).ChipRevBits0 };
     println!("hardware: {:?}, {:?}, {:?} ({revisions:#x}), registered RTG modes: {rtg}", system.cpu_class(), system.fpu_class(), graphics.chipset());
+    {
+        use std::os::amigaos::version;
+        let os = version::os();
+        let dos = version::library(c"dos.library").ok_or("dos.library version")?;
+        let graphics = version::library(c"graphics.library").ok_or("graphics.library version")?;
+        println!("versions: exec {}.{}, dos {}.{}, graphics {}.{}", os.major, os.revision, dos.major, dos.revision, graphics.major, graphics.revision);
+        ensure!(os.major >= version::OS_2_04 && dos.major >= version::OS_2_04);
+        ensure!(version::library(c"novus-no-such.library").is_none());
+    }
     ensure!(Memory::CHIP.available_bytes() > 0);
     ensure!(Memory::CHIP.largest_available_block() > 0);
 
