@@ -589,6 +589,73 @@ may have contributed to that hang; the fix stands on the stack evidence
 passes those and unwind. Miggy1200 results are in
 [board evidence](../hardware-evidence/2026-12-04/README.md#final-toolchain-2026-12-05).
 
+### Heap allocator and typed memory, 2026-12-05
+
+Heap. The global allocator used to call `AllocMem` for every allocation.
+Exec walks its free list on each call, so a program holding thousands of
+small objects spent seconds allocating. Layouts up to 512 bytes with
+alignment up to 8 now come from 32 KiB chunks through one free list per
+8-byte size class; larger or over-aligned layouts remain separate `AllocMem`
+blocks. Chunks return to exec at program exit, panics included. Limits: a
+freed small block serves only its own size class, and a chunk is not
+returned before exit. `stdcheck --novus-check allocbench` on FS-UAE 68020
+reports 2,148 ms for 20,000 short-lived buffers on an empty heap and 2,148 ms
+with 10,000 boxes held, so held objects no longer slow allocation; Miggy1200
+figures are in the board evidence.
+
+Typed memory. `std::os::amigaos::memory::{Chip, Fast, Public}` are zero-sized
+`Allocator` types (unstable `allocator_api`). The kind of memory is part of
+the collection type: a function taking `&Vec<u16, Chip>` rejects `Vec<u16>`
+and `Vec<u16, Fast>` with error E0308, checked with the stage 1 compiler.
+Each allocation is one `AllocMem` call. `stdcheck --novus-check memory`
+checks that a `Vec<u16, Chip>` buffer lies in chip RAM.
+
+`stdcheck` Hunks: abort 1,103,628 bytes, SHA-256
+`47e3ed88ca7e7077d9184e56e7e52c37c437cfb44262f37be5a6ace8c58b6d48`; unwind
+1,353,616 bytes, SHA-256
+`eacee2b04b6ecff05f915321789b6fa8235a361d7dbb55072de7baacb18d6099`;
+`inline-fpu` (M68040) 1,102,220 bytes, SHA-256
+`a551016f82c77c6da6728f1b3197729d6391bc37afa1774363f233b6623ef758`. All
+modes pass on FS-UAE. Miggy1200 results are in
+[board evidence](../hardware-evidence/2026-12-05/README.md).
+
+Upstream suites, rebuilt against this `std`, FS-UAE 68020 with `--warp`,
+`should_panic` cases included: all 32 Hunks pass, with the same counts as the
+table above (5,694 passed, 0 failed, 6 ignored).
+
+| Hunk | Bytes | SHA-256 | Result | Wall time |
+| --- | ---: | --- | --- | ---: |
+| `std` unit, one process per test | 2,455,724 | `9fd175a02b6c90cfa333949b9a9eb4d131418f47cba7a2c495a874e1cc10ce80` | 380 passed, 1 ignored | 133 s |
+| `coretests` | 3,840,656 | `fe29849af407a26a8acacad6cf0f3a7b2b452de05928149e5d3c36ee5d5dda9d` | 2,997 passed, 2 ignored | 915 s |
+| `alloctests` integration | 3,620,640 | `64a99d64aaca8851bef11eae67ea82fab8557783007dc6de7d9f918c0a943536` | 1,503 passed | 242 s |
+| `alloctests` unit | 2,137,632 | `a7e217b1fd7dc771f3483c4c02f2cd8fe931e4c43b479c2c7b4316f1fecef10f` | 338 passed | 92 s |
+
+Doctests, FS-UAE 68040: `std` 1,237 passed, 3 failed, 34 ignored; `core`
+6,301 passed, 12 failed, 86 ignored; `alloc` 992 passed, 4 ignored. The
+fifteen failures are the `random` examples, which need `novusrng.library`.
+On 68020, 6,650 of the 6,653 doctest Hunks returned the same code as on
+68040. The other three did not return to Shell in the batch run and returned
+0 when run alone, which matches the FS-UAE stalls described above.
+
+`inline-fpu` `coretests` on FS-UAE 68040: 2,989 passed, 8 failed, 2 ignored,
+the same eight infinity comparisons as before. SIMD: 27 of 27 pass.
+
+Third-party crate suites. The test suites of ten crates were built for the
+target and run on FS-UAE as a wider check of `std`: anyhow 1.0.105, bitflags
+2.13.2, hashbrown 0.15.5, itoa 1.0.19, memchr 2.8.3, rand 0.9.5, regex 1.13.2,
+serde_json 1.0.154, smallvec 1.16.6, and thiserror 2.0.21, 50 test Hunks in
+all. On 68040, 47 pass (745 tests). The other three are the `compiletest`
+Hunks of anyhow, serde_json, and thiserror: `trybuild` runs `cargo` on the
+machine under test, which AmigaOS does not have. On 68020 with `--warp` the
+same 47 pass. memchr needs a no-output limit above one hour there: its
+`forward_packedpair` test took 62 minutes of wall time run alone, and the
+suite (83 passed) reports 24,554 emulated seconds.
+Three dependencies have no AmigaOS backend and were patched for this run
+only: `getrandom` (0.2, 0.3, 0.4) got a fixed generator, which is not
+entropy; `atty` reports "not a terminal"; and benchmark targets were dropped
+because `criterion` needs `page_size`. None of this is in the repository.
+Unmodified crates that depend on them do not build for the target.
+
 ## Function status for OS-backed APIs
 
 `Implemented` means target backend exists and cited tests cover the listed behavior;

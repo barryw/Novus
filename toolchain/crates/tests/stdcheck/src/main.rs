@@ -1,7 +1,7 @@
 //! Exercises the AmigaOS `std` port on a real Kickstart.
 //! Expects the arguments: `one "two words"`.
 
-#![feature(allocator_ext, amigaos_ext, asm_experimental_arch, core_io_internals, dirfd, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
+#![feature(allocator_api, allocator_ext, amigaos_ext, asm_experimental_arch, core_io_internals, dirfd, f16, f128, float_gamma, gethostname, io_error_more, portable_simd, random, set_permissions_nofollow, tcp_linger)]
 
 mod gammaf128_reference;
 mod powf128_reference;
@@ -413,6 +413,35 @@ fn fpu_bench() -> Check {
     }
     let elapsed = start.elapsed();
     println!("BENCH mandelbrot total={total} small={small} ms={}", elapsed.as_millis());
+    Ok(())
+}
+
+fn alloc_bench() -> Check {
+    fn churn() -> (u128, usize) {
+        let start = Instant::now();
+        let mut total = 0usize;
+        for i in 0..20_000usize {
+            total += vec![i as u8; 8 + i % 120].len();
+        }
+        (start.elapsed().as_millis(), total)
+    }
+    let (churn_empty_ms, _) = churn();
+    let start = Instant::now();
+    let mut held: Vec<Box<[u8; 24]>> = (0..10_000).map(|i| Box::new([i as u8; 24])).collect();
+    // Free every other block, then refill: the allocator sees a fragmented heap.
+    let mut index = 0;
+    held.retain(|_| { index += 1; index % 2 == 0 });
+    held.extend((0..5_000).map(|i| Box::new([i as u8; 24])));
+    let held_ms = start.elapsed().as_millis();
+    let (churn_full_ms, total) = churn();
+    let start = Instant::now();
+    let strings: Vec<String> = (0..3_000).map(|i| format!("entry {i}")).collect();
+    let strings_ms = start.elapsed().as_millis();
+    let start = Instant::now();
+    drop(held);
+    let free_ms = start.elapsed().as_millis();
+    ensure!(strings.len() == 3_000);
+    println!("BENCH alloc churn_empty={churn_empty_ms} held={held_ms} churn_full={churn_full_ms} strings={strings_ms} free={free_ms} ms total={total}");
     Ok(())
 }
 
@@ -2987,6 +3016,24 @@ fn time_worker_first() -> Check {
 }
 
 fn memory() -> Check {
+    {
+        use std::os::amigaos::memory::{Chip, Public};
+        // The parameter type rejects a `Vec` that is not in chip RAM at compile time.
+        fn last(words: &Vec<u16, Chip>) -> Option<u16> {
+            words.last().copied()
+        }
+        let mut chip = Vec::new_in(Chip);
+        chip.extend_from_slice(&[0x1234u16; 64]);
+        chip.resize(4096, 0x5678);
+        // Chip RAM is the first 2 MiB of the address space.
+        ensure!((chip.as_ptr() as usize) < 0x20_0000);
+        ensure!(chip[63] == 0x1234 && last(&chip) == Some(0x5678));
+        ensure!(size_of::<Vec<u16, Chip>>() == size_of::<Vec<u16>>());
+        let boxed = Box::new_in(7u32, Public);
+        ensure!(*boxed == 7);
+        let empty: Vec<u8, _> = Vec::new_in(Chip);
+        ensure!(empty.capacity() == 0);
+    }
     unsafe extern "C" {
         fn memcpy(destination: *mut std::ffi::c_void, source: *const std::ffi::c_void, length: usize) -> *mut std::ffi::c_void;
         fn memmove(destination: *mut std::ffi::c_void, source: *const std::ffi::c_void, length: usize) -> *mut std::ffi::c_void;
@@ -3608,6 +3655,7 @@ fn main() {
             Some("core") => ("core", core_helpers),
             Some("fpu") => ("fpu", fpu_inline_check),
             Some("fpubench") => ("fpubench", fpu_bench),
+            Some("allocbench") => ("allocbench", alloc_bench),
             Some("unwind") => ("unwind", unwind_check),
             Some("thread-stress") => ("thread-stress", thread_stress),
             _ => { println!("FAIL unknown check"); return; }

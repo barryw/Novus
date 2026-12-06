@@ -340,8 +340,8 @@ Evidence, 2026-12-05, FS-UAE 68040 only:
   script because this build tree has no configured `lit` site.
 - With the feature off, `llc` output for 776 CodeGen and 388 MC test inputs
   is identical before and after the backend change.
-- The `inline-fpu` `stdcheck` (1,090,236 bytes, SHA-256
-  `7dd52959ce0ad6d9f3c67f8cc4b020ab09af0353a3d26e12f09b69c4458a6eb3`) passes
+- The `inline-fpu` `stdcheck` (1,102,220 bytes, SHA-256
+  `a551016f82c77c6da6728f1b3197729d6391bc37afa1774363f233b6623ef758`) passes
   default, core, simd, memory, and its own `fpu` mode.
 - `coretests` built with the feature: 2,989 passed, 8 failed, 2 ignored. All
   eight failures compare two equal infinities and get "not equal". FS-UAE

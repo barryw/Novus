@@ -92,6 +92,49 @@ the commodity fix passed FS-UAE only. See [board evidence](hardware-evidence/202
 - `git stash` entry 0 holds an unbuilt SDK refactor (L3 unsafe moved into
   `amiga-core`, new `amiga-display`). It is parked until SDK design resumes.
 
+## Heap allocator and typed memory
+
+Counts and hashes are in the audit's "Heap allocator and typed memory"
+section and [board evidence](hardware-evidence/2026-12-05/README.md).
+
+- Global allocator: layouts up to 512 bytes come from 32 KiB chunks with one
+  free list per 8-byte size class (`sys/alloc/amigaos.rs`). Larger layouts
+  are still one `AllocMem` each. Chunks are freed at exit only.
+- `std::os::amigaos::memory::{Chip, Fast, Public}` are `Allocator` types, so
+  `Vec<u16, Chip>` in a signature makes the compiler reject other memory.
+- `stdcheck --novus-check allocbench` times the allocator.
+- Recertified on FS-UAE (all 32 upstream Hunks, doctests, SIMD, ten
+  third-party crate suites) and Miggy1200.
+- The board runner on `beast` now checks that a Shell took its keystrokes
+  before it starts; open one with Right Amiga+E, `NewShell`. The board's RPC
+  port is 8080.
+
+## Next: AmigaOS 2.04 support in `std`
+
+`std` must run on Kickstart 2.04 (V37) and later. Every `dos.library` call
+`std` makes exists in V36 except `ErrorOutput` (V47), which is guarded. A
+first FS-UAE pass on an A3000 2.04 ROM found startup, arguments, threads,
+environment, process, memory, collections, and backtraces working, and two
+defects:
+
+1. `io::pipe()` hangs on 2.04, 3.0, and 3.1 when no `PIPE:` handler is
+   mounted (3.2 returns error 205). The open needs requester suppression
+   (`sys/env/amigaos.rs` `without_requesters`).
+2. `fs::remove_dir_all` fails on the 2.04 RAM disk with "object is in use":
+   `sys/fs/common.rs` deletes entries while the directory scan is open.
+
+Not yet run below 3.2: the rest of the `fs` group, `net`, and `time`. Also
+check that exit codes reach the 2.04 Shell and that the `locale.library` V38
+fallback works. Kickstart ROMs for 2.04, 3.0, and 3.1 are Amiga Forever
+files and need `rom.key` beside them. Miggy1200 is AGA and cannot run 2.04.
+
+SDK rule agreed with the owner: a Novus program must never Guru because of
+an old library. Each safe function that needs a newer library version checks
+`lib_Version` and returns an error; NDK `.sfd` files carry the minimum
+version per function. `std::os::amigaos` needs public OS and library version
+queries. APIs must say in their types when a buffer has to be chip RAM; the
+list of such arguments is to be compiled from the RKRMs and autodocs.
+
 ## Open work
 
 1. Complete [`stdlib status and function inventory`](toolchain/STDLIB_PORT_AUDIT.md).
