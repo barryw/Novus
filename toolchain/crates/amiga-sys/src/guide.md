@@ -77,10 +77,22 @@ A vector whose rules have been read from its Autodoc and written into its
 signature is a safe method. These live in `src/curated/`, one file per
 library, and replace the generated method of the same name; the generator
 rejects one that names no vector of its library or sits at the wrong version
-level. So far: the core of `dos.library` (files, locks, console modes), of
-`exec.library` (`AllocVec`, `FindTask`, `Wait`, `SetSignal`) and of
-`intuition.library` (screens, public screen locks, windows and their
-messages, `EasyRequestArgs`).
+level.
+
+Every vector of every NDK 3.2 library has been read against its Autodoc and
+has one of three verdicts, and the build fails for a library or vector
+without one:
+
+- a reviewed method in `src/curated/<library>.rs`: safe, with guards for what
+  must be released and checks for what the types cannot say;
+- `safe` in `src/curated/<library>.review`: the generated method is a safe
+  `fn`, because no argument value can do harm;
+- a contract in the same table: the method stays `unsafe` and the contract is
+  its `# Safety` section.
+
+A safe method refuses what the NDK does not cover rather than pass it on; the
+raw vector of the same name, in the library's module, is always there for
+the caller who knows better.
 
 ```rust,no_run
 use amiga_sys::Dos;
@@ -106,7 +118,7 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | mode constants | [`dos::OpenMode`], [`dos::Access`], [`dos::SeekFrom`], [`dos::ConsoleMode`] | passes a lock mode to `Open`, or a bare number |
 | failure is zero or -1, reason in `IoErr` | `Result<_, dos::Error>` carrying the code | ignores the failure (a warning; an error under `deny(unused_must_use)`) |
 | memory must be freed, once | [`exec::Allocation`] frees when dropped | uses memory after freeing it |
-| a window must be closed before its screen, and its title kept | [`intuition::Window`] borrows its [`intuition::Screen`] and its titles | closes the screen or drops the title first |
+| a window must be closed before its screen, and its title kept | [`intuition::Window`] borrows its [`intuition::Screen`] and owns copies of its titles | closes the screen first |
 | a message must be replied before the port goes | [`intuition::IntuiMessage`] replies when dropped and borrows the window | closes the window or changes its IDCMP flags while holding one |
 | a tag's value has the type the tag wants | [`intuition::WindowTag`], [`intuition::ScreenTag`] | gives a tag a value of another type, or a screen tag to a window |
 

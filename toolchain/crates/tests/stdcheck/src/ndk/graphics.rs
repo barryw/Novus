@@ -53,6 +53,10 @@ fn drawing(gfx: &Graphics) -> Check {
     let rp = gfx.InitRastPort(&bitmap).ok_or("InitRastPort failed")?;
     ensure!(count(gfx, &rp, ALL)? == (0, 0));
     ensure!(rp.position() == (0, 0));
+    // The default font InitRastPort sets is not held open, so it is not kept: no font, no text.
+    // SAFETY: the RastPort's own field.
+    ensure!(unsafe { (*rp.as_raw().as_ptr()).Font }.is_null());
+    ensure!(!gfx.Text(&rp, b"AB") && gfx.TextLength(&rp, b"AB").is_none() && gfx.TextExtent(&rp, b"AB").is_none() && gfx.AskSoftStyle(&rp) == 0 && rp.position() == (0, 0));
 
     // Pixels: inside the bitmap or refused.
     gfx.SetAPen(&rp, 3);
@@ -98,10 +102,12 @@ fn drawing(gfx: &Graphics) -> Check {
     ensure!(!gfx.DrawEllipse(&rp, 32, 16, 0, 5) && !gfx.DrawEllipse(&rp, 32, 16, 5, -1));
     ensure!(!gfx.DrawEllipse(&rp, 32, 16, 32, 5) && !gfx.DrawEllipse(&rp, i16::MAX, 16, i16::MAX, 5));
     ensure!(gfx.DrawEllipse(&rp, 32, 16, 31, 15));
+    // A radius too large for 32-bit error terms is refused wherever the ellipse lies.
+    ensure!(!gfx.DrawEllipse(&rp, 32, 16, 513, 512) && !gfx.DrawEllipse(&rp, 32, 16, 1, 11586) && !gfx.DrawEllipse(&rp, 32, 16, i16::MAX, i16::MAX));
 
     // Text: wholly inside, or refused with the pen where it was.
     gfx.SetRast(&rp, 0);
-    gfx.SetFont(&rp, &topaz);
+    ensure!(gfx.SetFont(&rp, &topaz));
     gfx.SetDrMd(&rp, t::JAM1 as u8);
     let extent = gfx.TextExtent(&rp, b"AB").ok_or("TextExtent failed")?;
     ensure!(extent.te_Width == 16 && extent.te_Height == 8);
@@ -201,11 +207,110 @@ fn drawing(gfx: &Graphics) -> Check {
     // SAFETY: the RastPort was just given up and is still set up over `second`.
     let borrowed = unsafe { RastPort::from_raw(gfx, raw) };
     ensure!(borrowed.as_raw() == raw && gfx.ReadPixel(&borrowed, 11, 7) == Some(3));
+    // A borrowed RastPort outlives its guard, so no font is lent to it.
+    // SAFETY: the RastPort's own field.
+    ensure!(!gfx.SetFont(&borrowed, &topaz) && unsafe { (*raw.as_ptr()).Font }.is_null() && !gfx.Text(&borrowed, b"AB"));
     drop(borrowed);
     // SAFETY: InitRastPort allocated it with AllocVec and nothing uses it now.
     unsafe { amiga_sys::exec::FreeVec(amiga_sys::exec_base(), raw.as_ptr().cast()) };
     // SAFETY: the bitmap's own fields.
     ensure!(unsafe { (*bitmap.as_raw().as_ptr()).Depth } == 2 && unsafe { (*bitmap.as_raw().as_ptr()).Rows } == TALL as u16);
+    Ok(())
+}
+
+/// A font with a spacing table but no proportional flag is not fixed width
+/// to the text vectors: before V47 `Text` allows for the error of `TextExtent`.
+fn tabled_font(gfx: &Graphics) -> Check {
+    let topaz = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz 8")?;
+    // SAFETY: topaz is open.
+    let mut copy = unsafe { std::ptr::read(topaz.as_raw().as_ptr()) };
+    ensure!(copy.tf_CharSpace.is_null() && copy.tf_CharKern.is_null() && copy.tf_Flags as u32 & t::FPF_PROPORTIONAL == 0);
+    let mut spacing = [8i16; 257];
+    copy.tf_CharSpace = spacing.as_mut_ptr().cast();
+    // The copy has no extension of its own yet (`tf_Extension`).
+    copy.tf_Message.mn_ReplyPort = std::ptr::null_mut();
+    copy.tf_Style &= !(t::FSF_TAGGED as u8);
+    let raw = NonNull::from(&mut copy);
+    // SAFETY: a complete font that shares the glyphs of topaz, which stays open; it
+    // is never closed: the guard is given up below.
+    let font = unsafe { amiga_sys::graphics::TextFont::from_raw(gfx, raw) };
+    let result = (|| {
+        let bitmap = gfx.InitBitMap(1, WIDE as u16, TALL as u16).ok_or("InitBitMap failed")?;
+        let rp = gfx.InitRastPort(&bitmap).ok_or("InitRastPort failed")?;
+        ensure!(gfx.SetFont(&rp, &font));
+        let extent = gfx.TextExtent(&rp, b"AB").ok_or("TextExtent failed")?.te_Extent;
+        ensure!((-1..=1).contains(&extent.MinX) && (14..=16).contains(&extent.MaxX));
+        let margin = (gfx.version() < 47) as i16;
+        let (left, right) = (margin - extent.MinX, WIDE - 1 - extent.MaxX - margin);
+        for (x, fits) in [(left, true), (left - 1, false), (right, true), (right + 1, false)] {
+            gfx.Move(&rp, x, 6);
+            ensure!(gfx.Text(&rp, b"AB") == fits);
+        }
+        // What was drawn is where a fixed-width font draws it.
+        ensure!(gfx.RectFill(&rp, 0, 0, WIDE - 1, TALL - 1));
+        gfx.SetAPen(&rp, 0);
+        gfx.SetDrMd(&rp, t::JAM1 as u8);
+        gfx.Move(&rp, 8, 6);
+        ensure!(gfx.Text(&rp, b"AB"));
+        gfx.SetAPen(&rp, 1);
+        ensure!(gfx.RectFill(&rp, 8, 0, 23, 7) && count(gfx, &rp, ALL)?.0 == WIDE as u32 * TALL as u32);
+        Ok((extent.MinX, extent.MaxX))
+    })();
+    let _ = font.into_raw();
+    // SAFETY: no RastPort uses the copy any more; this frees the extension SetFont built for it.
+    unsafe { amiga_sys::graphics::StripFont(gfx.as_raw(), raw.as_ptr()) };
+    let (left, right) = result?;
+    println!("ndk: graphics font with a spacing table: extent of 16 pixels is {left} to {right}");
+    Ok(())
+}
+
+/// A rectangle operation with no memory left: from V41 the region is
+/// unchanged, before that it is poisoned and never touched again.
+fn starved_region(gfx: &Graphics) -> Check {
+    let exec = amiga_sys::exec_base();
+    let edges = |region: &amiga_sys::graphics::Region| (region.bounds().MinX, region.bounds().MinY, region.bounds().MaxX, region.bounds().MaxY);
+    let square = |from: i16, to: i16| t::Rectangle { MinX: from, MinY: from, MaxX: to, MaxY: to };
+    let nothing = t::Rectangle { MinX: 5, MinY: 5, MaxX: 4, MaxY: 9 };
+    let mut region = gfx.NewRegion().ok_or("NewRegion failed")?;
+    let mut other = gfx.NewRegion().ok_or("NewRegion failed")?;
+    ensure!(gfx.OrRectRegion(&mut region, &square(0, 9)) && gfx.OrRectRegion(&mut other, &square(0, 9)));
+    let mut held = [(std::ptr::null_mut::<u8>(), 0u32); 512];
+    let mut blocks = 0;
+    // SAFETY: Forbid is paired with Permit; every block taken is given back with
+    // its size before Permit, and nothing in between prints or waits.
+    let (full, failed) = unsafe {
+        amiga_sys::exec::Forbid(exec);
+        while blocks < held.len() {
+            let largest = amiga_sys::exec::AvailMem(exec, t::MEMF_LARGEST);
+            let block = if largest < 8 { std::ptr::null_mut() } else { amiga_sys::exec::AllocMem(exec, largest, t::MEMF_ANY) };
+            if block.is_null() {
+                break;
+            }
+            held[blocks] = (block.cast(), largest);
+            blocks += 1;
+        }
+        let full = amiga_sys::exec::AvailMem(exec, t::MEMF_LARGEST) < 8;
+        let failed = full && !gfx.XorRectRegion(&mut region, &square(5, 14));
+        for (block, size) in &held[..blocks] {
+            amiga_sys::exec::FreeMem(exec, block.cast(), *size);
+        }
+        amiga_sys::exec::Permit(exec);
+        (full, failed)
+    };
+    println!("ndk: graphics starved region: memory {}, operation {}", if full { "used up" } else { "not used up" }, if failed { "failed" } else { "did not fail" });
+    if !failed {
+        ensure!(!region.is_poisoned());
+    } else if gfx.version() > 40 {
+        ensure!(!region.is_poisoned() && gfx.XorRectRegion(&mut region, &square(0, 9)) && region.is_empty());
+    } else {
+        // Poisoned: nothing reads or changes its rectangles again, and it is leaked when dropped.
+        ensure!(region.is_poisoned());
+        ensure!(!gfx.OrRectRegion(&mut region, &square(0, 1)) && !gfx.XorRectRegion(&mut region, &square(0, 1)) && !gfx.ClearRectRegion(&mut region, &square(0, 1)));
+        ensure!(!gfx.OrRectRegion(&mut region, &nothing) && !gfx.AndRectRegion(&mut region, &nothing) && !gfx.AndRectRegion(&mut region, &square(0, 1)) && !gfx.ClearRegion(&mut region));
+        ensure!(!gfx.OrRegionRegion(&region, &mut other) && !gfx.AndRegionRegion(&region, &mut other) && !gfx.XorRegionRegion(&region, &mut other));
+        ensure!(!gfx.OrRegionRegion(&other, &mut region) && !gfx.AndRegionRegion(&other, &mut region) && !gfx.XorRegionRegion(&other, &mut region));
+        ensure!(!other.is_poisoned() && edges(&other) == (0, 0, 9, 9));
+    }
     Ok(())
 }
 
@@ -288,6 +393,9 @@ fn newer(gfx: &Graphics) -> Check {
         Tags::new().tag(t::BIDTAG_DesiredHeight, 0x10000u32),
         Tags::new().tag(t::BIDTAG_Depth, 256u32),
         Tags::new().tag(t::BIDTAG_GfxPrivate, 1u32),
+        // A source mode the database does not have is not passed on.
+        Tags::new().tag(t::BIDTAG_SourceID, 0xDEAD_BEEFu32),
+        Tags::new().tag(t::BIDTAG_NominalWidth, 320u32).tag(t::BIDTAG_SourceID, INVALID),
         Tags::new().tag(t::WA_Title, c"not for this vector"),
         Tags::new().tag(t::TAG_SKIP, 1u32),
         Tags::new().more(&Tags::new()),
@@ -298,7 +406,7 @@ fn newer(gfx: &Graphics) -> Check {
     for (tag, value) in [(t::BIDTAG_Depth, 255u32), (t::BIDTAG_RedBits, 255), (t::BIDTAG_DIPFMustHave, u32::MAX), (t::BIDTAG_MonitorID, 0xDEAD_0000)] {
         ensure!(v39.BestModeIDA(&Tags::new().tag(tag, value)) == INVALID);
     }
-    for (tag, value) in [(t::BIDTAG_SourceID, 0xDEAD_BEEFu32), (t::BIDTAG_SourceID, low), (t::BIDTAG_DIPFMustNotHave, u32::MAX), (t::BIDTAG_NominalWidth, 0xFFFF), (t::BIDTAG_DesiredWidth, 1)] {
+    for (tag, value) in [(t::BIDTAG_SourceID, low), (t::BIDTAG_DIPFMustNotHave, u32::MAX), (t::BIDTAG_NominalWidth, 0xFFFF), (t::BIDTAG_DesiredWidth, 1)] {
         let _ = v39.BestModeIDA(&Tags::new().tag(tag, value).tag(t::BIDTAG_NominalHeight, 1u32));
     }
     Ok(())
@@ -333,17 +441,13 @@ fn layered(gfx: &Graphics) -> Check {
             None => Err("no layer".to_string()),
             Some(layer) => {
                 let raw = NonNull::new((*layer.as_ptr()).rp).ok_or("layer without RastPort")?;
-                let result = clipped(gfx, &RastPort::from_raw(gfx, raw), &whole, &source, &topaz, area);
-                let first = (*raw.as_ptr()).Font;
-                // A font set through a borrowed RastPort is taken out again when the borrow ends.
-                let other = if first == nine.as_raw().as_ptr() { &topaz } else { &nine };
-                let borrowed = RastPort::from_raw(gfx, raw);
-                gfx.SetFont(&borrowed, other);
-                let set = (*raw.as_ptr()).Font == other.as_raw().as_ptr();
-                drop(borrowed);
-                let restored = (*raw.as_ptr()).Font == first;
+                // The font of a RastPort that is not the guard's own is set with the raw
+                // vector, and stays open until the layer is deleted.
+                amiga_sys::graphics::SetFont(gfx.as_raw(), raw.as_ptr(), topaz.as_raw().as_ptr());
+                let result = clipped(gfx, &RastPort::from_raw(gfx, raw), &whole, &source, &nine, area);
+                let kept = (*raw.as_ptr()).Font == topaz.as_raw().as_ptr();
                 amiga_sys::layers::DeleteLayer(layers_base, 0, layer.as_ptr());
-                result.and_then(|()| if set && restored { Ok(()) } else { Err("font not restored".to_string()) })
+                result.and_then(|()| if kept { Ok(()) } else { Err("the font of a borrowed RastPort was changed".to_string()) })
             }
         };
         if !info.is_null() {
@@ -355,8 +459,10 @@ fn layered(gfx: &Graphics) -> Check {
     result
 }
 
-fn clipped<'a>(gfx: &Graphics, rp: &RastPort<'a>, whole: &RastPort, source: &BitMap, topaz: &'a amiga_sys::graphics::TextFont<'a>, area: t::Rectangle) -> Check {
+fn clipped<'a>(gfx: &Graphics, rp: &RastPort<'a>, whole: &RastPort, source: &BitMap, other: &'a amiga_sys::graphics::TextFont<'a>, area: t::Rectangle) -> Check {
     let size = (area.MaxX - area.MinX + 1) as u32 * (area.MaxY - area.MinY + 1) as u32;
+    // The vectors add the layer's position, and the limit holds for the sum too.
+    let (far_x, far_y) = (8191 - area.MinX, 8191 - area.MinY);
     gfx.SetAPen(rp, 1);
     gfx.SetBPen(rp, 0);
     // Coordinates are the layer's: its top left is (0, 0).
@@ -364,26 +470,33 @@ fn clipped<'a>(gfx: &Graphics, rp: &RastPort<'a>, whole: &RastPort, source: &Bit
     ensure!(!gfx.WritePixel(rp, 1000, 1000) && !gfx.WritePixel(rp, -1, 0) && gfx.ReadPixel(rp, 32, 0).is_none());
     // Coordinates so far apart that 16 bits cannot hold twice the distance are refused.
     ensure!(!gfx.RectFill(rp, i16::MIN, i16::MIN, i16::MAX, i16::MAX) && !gfx.RectFill(rp, 0, 0, 8192, 5) && !gfx.RectFill(rp, -8193, 0, 5, 5) && count(gfx, whole, area)? == (1, 0));
-    ensure!(gfx.RectFill(rp, -8192, -8192, 8191, 8191) && count(gfx, whole, area)? == (size, 0));
+    ensure!(!gfx.RectFill(rp, -8192, -8192, 8191, 8191) && !gfx.RectFill(rp, 0, 0, far_x + 1, 5) && !gfx.RectFill(rp, 0, 0, 5, far_y + 1) && count(gfx, whole, area)? == (1, 0));
+    ensure!(gfx.RectFill(rp, -8192, -8192, far_x, far_y) && count(gfx, whole, area)? == (size, 0));
     ensure!(gfx.RectFill(rp, -100, -100, 1000, 1000) && gfx.RectFill(rp, 31, 15, 31, 15) && !gfx.RectFill(rp, 5, 5, 4, 5));
     gfx.SetRast(rp, 0);
     ensure!(count(gfx, whole, area)? == (0, 0));
-    for (from, to) in [((-8192, -8192), (8191, 8191)), ((8191, -8192), (-8192, 8191)), ((-1000, 5), (1000, 5)), ((5, -1000), (5, 1000)), ((100, 100), (200, 200))] {
+    for (from, to) in [((-8192, -8192), (far_x, far_y)), ((far_x, -8192), (-8192, far_y)), ((-1000, 5), (1000, 5)), ((5, -1000), (5, 1000)), ((100, 100), (200, 200))] {
         gfx.Move(rp, from.0, from.1);
         ensure!(gfx.Draw(rp, to.0, to.1) && rp.position() == to);
     }
-    for (from, to) in [((i16::MIN, i16::MIN), (i16::MAX, i16::MAX)), ((0, 0), (8192, 0)), ((0, -8193), (0, 0))] {
+    for (from, to) in [((i16::MIN, i16::MIN), (i16::MAX, i16::MAX)), ((0, 0), (8192, 0)), ((0, -8193), (0, 0)), ((0, 0), (far_x + 1, 0)), ((0, far_y + 1), (0, 0))] {
         gfx.Move(rp, from.0, from.1);
         ensure!(!gfx.Draw(rp, to.0, to.1) && rp.position() == from);
     }
     ensure!(gfx.ReadPixel(rp, 0, 5) == Some(1) && gfx.ReadPixel(rp, 31, 5) == Some(1) && gfx.ReadPixel(rp, 5, 0) == Some(1) && gfx.ReadPixel(rp, 5, 15) == Some(1));
     gfx.Move(rp, 0, 0);
-    ensure!(gfx.PolyDraw(rp, &[[-50, -50], [500, 7], [8191, -8192], [-8192, 8191]]) && !gfx.PolyDraw(rp, &[[1, 1], [i16::MAX, i16::MIN]]));
-    ensure!(gfx.DrawEllipse(rp, 16, 8, 100, 100) && gfx.DrawEllipse(rp, 16, 8, 8000, 8000) && gfx.DrawEllipse(rp, 16, 8, 20, 10) && gfx.DrawEllipse(rp, -5, -5, 12, 12));
+    ensure!(gfx.PolyDraw(rp, &[[-50, -50], [500, 7], [far_x, -8192], [-8192, far_y]]) && !gfx.PolyDraw(rp, &[[1, 1], [i16::MAX, i16::MIN]]) && !gfx.PolyDraw(rp, &[[1, 1], [far_x + 1, 1]]));
+    ensure!(gfx.DrawEllipse(rp, 16, 8, 100, 100) && gfx.DrawEllipse(rp, 16, 8, 20, 10) && gfx.DrawEllipse(rp, -5, -5, 12, 12));
+    // Radii whose products fit the 32-bit error terms with room to spare, and the first that do not.
+    ensure!(gfx.DrawEllipse(rp, 16, 8, 512, 512) && gfx.DrawEllipse(rp, 16, 8, 8000, 2) && gfx.DrawEllipse(rp, 16, 8, 1, 8000));
+    ensure!(!gfx.DrawEllipse(rp, 16, 8, 513, 512) && !gfx.DrawEllipse(rp, 16, 8, 512, 513) && !gfx.DrawEllipse(rp, 16, 8, 8000, 8000) && !gfx.DrawEllipse(rp, 16, 8, 8000, 3));
     ensure!(!gfx.DrawEllipse(rp, i16::MAX, 0, 1, 1) && !gfx.DrawEllipse(rp, 0, i16::MIN, 1, 1) && !gfx.DrawEllipse(rp, 0, 0, 0, 0) && !gfx.DrawEllipse(rp, 16, 8, 8176, 5));
     ensure!(count(gfx, whole, area)?.1 == 0);
 
-    gfx.SetFont(rp, topaz);
+    // SAFETY: the RastPort's own field.
+    let font = unsafe { (*rp.as_raw().as_ptr()).Font };
+    // SAFETY: as above.
+    ensure!(!gfx.SetFont(rp, other) && unsafe { (*rp.as_raw().as_ptr()).Font } == font);
     gfx.SetRast(rp, 0);
     for (x, y) in [(-4, 6), (28, 6), (0, -2), (0, 18), (-1000, 6), (1000, 1000), (-8000, 6), (7000, -8000)] {
         gfx.Move(rp, x, y);
@@ -407,22 +520,22 @@ fn clipped<'a>(gfx: &Graphics, rp: &RastPort<'a>, whole: &RastPort, source: &Bit
     ensure!(!gfx.ScrollRaster(rp, i16::MIN, i16::MAX, -50, -50, 500, 500) && !gfx.ScrollRaster(rp, 32, 0, -50, -50, 500, 500) && !gfx.ScrollRaster(rp, 0, 16, 0, 0, 31, 15));
     ensure!(!gfx.ScrollRaster(rp, 1, 1, 32, 0, 500, 15) && !gfx.ScrollRaster(rp, 1, 1, -50, -50, -1, 5) && !gfx.ScrollRaster(rp, 1, 1, i16::MIN, i16::MIN, i16::MAX, i16::MAX));
     ensure!(gfx.ReadPixel(rp, 31, 15) == Some(0) && gfx.ReadPixel(rp, 30, 14) == Some(1) && gfx.ReadPixel(rp, 0, 0) == Some(1));
-    ensure!(gfx.ScrollRaster(rp, 5, -5, -8192, -8192, 8191, 8191) && gfx.ScrollRaster(rp, 31, -15, -50, -50, 500, 500));
+    ensure!(!gfx.ScrollRaster(rp, 5, -5, -8192, -8192, 8191, 8191) && gfx.ScrollRaster(rp, 5, -5, -8192, -8192, far_x, far_y) && gfx.ScrollRaster(rp, 31, -15, -50, -50, 500, 500));
     ensure!(gfx.ScrollRaster(rp, -3, 3, -8, -4, 12, 6) && !gfx.ScrollRaster(rp, 1, 1, 9, 9, 8, 9));
-    ensure!(!gfx.EraseRect(rp, i16::MIN, i16::MIN, i16::MAX, i16::MAX) && gfx.EraseRect(rp, -8192, -8192, 8191, 8191) && count(gfx, whole, area)? == (0, 0));
+    ensure!(!gfx.EraseRect(rp, i16::MIN, i16::MIN, i16::MAX, i16::MAX) && !gfx.EraseRect(rp, -8192, -8192, 8191, 8191) && gfx.EraseRect(rp, -8192, -8192, far_x, far_y) && count(gfx, whole, area)? == (0, 0));
 
     ensure!(gfx.BltBitMapRastPort(source, 0, 0, rp, -10, -10, WIDE, TALL, 0xC0));
     ensure!(count(gfx, whole, area)? == (size, 0));
     gfx.SetRast(rp, 0);
     ensure!(gfx.BltBitMapRastPort(source, 0, 0, rp, 30, 14, WIDE, TALL, 0xC0) && count(gfx, whole, area)? == (4, 0));
-    ensure!(gfx.BltBitMapRastPort(source, 0, 0, rp, -8192, -8192, WIDE, TALL, 0xC0) && gfx.BltBitMapRastPort(source, 0, 0, rp, 8192 - WIDE, 8192 - TALL, WIDE, TALL, 0xC0));
+    ensure!(gfx.BltBitMapRastPort(source, 0, 0, rp, -8192, -8192, WIDE, TALL, 0xC0) && gfx.BltBitMapRastPort(source, 0, 0, rp, far_x + 1 - WIDE, far_y + 1 - TALL, WIDE, TALL, 0xC0) && !gfx.BltBitMapRastPort(source, 0, 0, rp, far_x + 2 - WIDE, 0, WIDE, TALL, 0xC0));
     ensure!(!gfx.BltBitMapRastPort(source, 0, 0, rp, 8193 - WIDE, 0, WIDE, TALL, 0xC0) && !gfx.BltBitMapRastPort(source, 0, 0, rp, i16::MIN, 0, WIDE, TALL, 0xC0) && !gfx.BltBitMapRastPort(source, 1, 0, rp, 0, 0, WIDE, TALL, 0xC0));
     ensure!(count(gfx, whole, area)? == (4, 0));
     ensure!(gfx.ClipBlit(rp, 30, 14, rp, 0, 0, 2, 2, 0xC0) && gfx.ReadPixel(rp, 1, 1) == Some(3));
     ensure!(gfx.ClipBlit(rp, -5, -5, rp, 20, 10, 30, 30, 0xC0) && gfx.ClipBlit(rp, 0, 0, whole, 0, 0, 2, 2, 0xC0) && gfx.ReadPixel(whole, 1, 1) == Some(3));
     ensure!(gfx.ClipBlit(whole, 0, 0, rp, -1, -1, 3, 3, 0xC0) && !gfx.ClipBlit(whole, -1, 0, rp, 0, 0, 3, 3, 0xC0) && !gfx.ClipBlit(rp, i16::MIN, 0, rp, 0, 0, 3, 3, 0xC0));
     if let Some(v39) = gfx.v39() {
-        ensure!(!v39.ScrollRasterBF(rp, i16::MAX, i16::MIN, -8192, -8192, 8191, 8191) && v39.ScrollRasterBF(rp, -31, 15, -8192, -8192, 8191, 8191));
+        ensure!(!v39.ScrollRasterBF(rp, i16::MAX, i16::MIN, -8192, -8192, 8191, 8191) && v39.ScrollRasterBF(rp, -31, 15, -8192, -8192, far_x, far_y) && !v39.ScrollRasterBF(rp, -31, 15, -8192, -8192, far_x, far_y + 1));
         if let Some(v40) = gfx.v40() {
             ensure!(v40.WriteChunkyPixels(rp, 30, 14, 33, 17, &[2; 16], 4) && gfx.ReadPixel(rp, 31, 15) == Some(2));
             ensure!(v40.WriteChunkyPixels(rp, 1000, 1000, 1001, 1001, &[2; 16], 4) && !v40.WriteChunkyPixels(rp, 0, 0, 0x2000, 0, &[2; 0x2001], 0x2001));
@@ -441,15 +554,26 @@ fn regions(gfx: &Graphics) -> Check {
     ensure!(gfx.OrRectRegion(&mut region, &square(0, 9)) && !region.is_empty() && edges(&region) == (0, 0, 9, 9));
     ensure!(gfx.OrRectRegion(&mut region, &nothing) && gfx.XorRectRegion(&mut region, &nothing) && gfx.ClearRectRegion(&mut region, &nothing));
     ensure!(edges(&region) == (0, 0, 9, 9));
-    gfx.AndRectRegion(&mut region, &square(5, 20));
-    ensure!(edges(&region) == (5, 5, 9, 9));
+    // The vector reports failure from V41 only; before, the method does not call it.
+    let reports = gfx.version() > 40;
+    ensure!(gfx.AndRectRegion(&mut region, &square(5, 20)) == reports);
+    if reports {
+        ensure!(edges(&region) == (5, 5, 9, 9));
+    } else {
+        ensure!(edges(&region) == (0, 0, 9, 9));
+        ensure!(gfx.ClearRectRegion(&mut region, &t::Rectangle { MinX: 0, MinY: 0, MaxX: 9, MaxY: 4 }) && gfx.ClearRectRegion(&mut region, &t::Rectangle { MinX: 0, MinY: 5, MaxX: 4, MaxY: 9 }));
+    }
     // V47 leaves `bounds` at (5, 7, 9, 11) here: it holds the region, no more is promised.
     ensure!(gfx.ClearRectRegion(&mut region, &t::Rectangle { MinX: 5, MinY: 5, MaxX: 9, MaxY: 6 }) && !region.is_empty());
     ensure!(region.bounds().MinX <= 5 && region.bounds().MinY <= 7 && region.bounds().MaxX >= 9 && region.bounds().MaxY >= 9);
     ensure!(gfx.XorRectRegion(&mut region, &t::Rectangle { MinX: 5, MinY: 7, MaxX: 9, MaxY: 9 }) && region.is_empty());
     ensure!(gfx.OrRectRegion(&mut region, &t::Rectangle { MinX: i16::MIN, MinY: i16::MIN, MaxX: i16::MAX, MaxY: i16::MAX }) && edges(&region) == (i16::MIN, i16::MIN, i16::MAX, i16::MAX));
-    gfx.AndRectRegion(&mut region, &nothing);
-    ensure!(region.is_empty());
+    ensure!(gfx.AndRectRegion(&mut region, &nothing) && region.is_empty() && !region.is_poisoned());
+    if reports {
+        ensure!(gfx.OrRectRegion(&mut region, &square(0, 9)) && gfx.AndRectRegion(&mut region, &square(20, 29)) && region.is_empty());
+        ensure!(gfx.OrRectRegion(&mut region, &square(0, 9)) && gfx.AndRectRegion(&mut region, &square(-5, 30)) && edges(&region) == (0, 0, 9, 9));
+        ensure!(gfx.AndRectRegion(&mut region, &square(9, 9)) && edges(&region) == (9, 9, 9, 9) && gfx.ClearRegion(&mut region));
+    }
 
     let mut other = gfx.NewRegion().ok_or("NewRegion failed")?;
     ensure!(gfx.OrRectRegion(&mut region, &square(0, 9)) && gfx.OrRectRegion(&mut other, &square(5, 14)));
@@ -457,15 +581,14 @@ fn regions(gfx: &Graphics) -> Check {
     ensure!(gfx.AndRegionRegion(&region, &mut other) && edges(&other) == (0, 0, 9, 9));
     ensure!(gfx.XorRegionRegion(&region, &mut other) && other.is_empty());
     ensure!(gfx.AndRegionRegion(&region, &mut other) && other.is_empty() && gfx.XorRegionRegion(&other, &mut region) && edges(&region) == (0, 0, 9, 9));
-    gfx.ClearRegion(&mut region);
-    ensure!(region.is_empty());
+    ensure!(gfx.ClearRegion(&mut region) && region.is_empty());
     gfx.DisposeRegion(region);
     // A region given up and taken back is disposed of once, with its rectangles.
     ensure!(gfx.OrRectRegion(&mut other, &square(1, 2)) && gfx.OrRectRegion(&mut other, &square(4, 5)));
     let raw = other.into_raw();
     // SAFETY: NewRegion returned it and nothing else uses it.
     let again = unsafe { amiga_sys::graphics::Region::from_raw(gfx, raw) };
-    ensure!(again.as_raw() == raw && edges(&again) == (1, 1, 5, 5));
+    ensure!(again.as_raw() == raw && edges(&again) == (1, 1, 5, 5) && !again.is_poisoned());
     Ok(())
 }
 
@@ -654,12 +777,14 @@ pub fn check() -> Check {
     println!("ndk: graphics drawing");
     keeps_no_memory(|| drawing(&gfx))?;
     keeps_no_memory(|| bitmaps(&gfx))?;
+    tabled_font(&gfx)?;
     println!("ndk: graphics V39");
     newer(&gfx)?;
     println!("ndk: graphics layered");
     keeps_no_memory(|| layered(&gfx))?;
     println!("ndk: graphics regions, fonts");
     keeps_no_memory(|| regions(&gfx))?;
+    starved_region(&gfx)?;
     keeps_no_memory(|| fonts(&gfx))?;
     println!("ndk: graphics rasters, colours");
     keeps_no_memory(|| rasters_and_colours(&gfx))?;

@@ -989,6 +989,9 @@ const VALUE_TYPES: [&str; 14] = ["LONG", "ULONG", "WORD", "UWORD", "BYTE", "UBYT
 const PAIRS: [(&str, &str); 6] = [("utility", "SDivMod32"), ("utility", "UDivMod32"), ("utility", "SMult64"),
     ("utility", "UMult64"), ("utility", "SDivMod64"), ("utility", "UDivMod64")];
 
+/// Vectors the SFD declares void although the Autodoc gives them a result.
+const RETURNS: [(&str, &str, &str); 1] = [("graphics", "AndRectRegion", "BOOL")];
+
 /// Vectors whose Autodoc gives a later version than their SFD, which would
 /// put them on a handle level where older libraries do not have them.
 /// (The exec pool vectors are in the same position; their reviewed methods
@@ -1527,6 +1530,12 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
             .and_then(|library| library.functions.iter_mut().find(|function| function.name == name))
             .ok_or_else(|| format!("version override: {module} has no vector {name}"))?;
         function.version = version;
+    }
+    for (module, name, ret) in RETURNS {
+        let function = libraries.iter_mut().find(|library| library.module == module)
+            .and_then(|library| library.functions.iter_mut().find(|function| function.name == name))
+            .ok_or_else(|| format!("return override: {module} has no vector {name}"))?;
+        function.ret = ret.into();
     }
     // The datatypes SFD starts at version 40, but every Autodoc entry says V39,
     // the library AmigaOS 3.0 ships.

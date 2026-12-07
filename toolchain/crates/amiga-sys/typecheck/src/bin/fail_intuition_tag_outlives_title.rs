@@ -6,11 +6,11 @@ use amiga_sys::intuition::{BadFormat, DrawInfo, EasyStruct, IBaseLock, IntuiMess
 use core::ptr::NonNull;
 
 fn check(intuition: &Intuition) {
-    let window;
+    let tag;
     {
         let title = std::ffi::CString::new("gone").unwrap();
-        window = intuition.OpenWindowTagList(&[WindowTag::Title(&title)]);
+        tag = WindowTag::Title(&title);
     }
-    drop(window);
+    drop(intuition.OpenWindowTagList(&[tag]));
 }
 fn main() {}

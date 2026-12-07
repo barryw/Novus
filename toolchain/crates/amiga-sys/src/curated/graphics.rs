@@ -97,27 +97,32 @@ impl Drop for BitMap<'_> {
 /// `RectFill` across the whole range fills nothing, and a `Draw` between
 /// opposite corners of -16384 to 16383 does not return. With a layer the
 /// drawing methods therefore refuse coordinates outside -8192 to 8191, where
-/// twice any distance still fits in 16 bits.
+/// twice any distance still fits in 16 bits. The vectors add the layer's
+/// position (`bounds.MinX`, `bounds.MinY`) and subtract its scroll offsets
+/// (`Scroll_X`, `Scroll_Y`) before they clip, so the same limit is applied
+/// to the coordinates after that translation.
 ///
-/// The RastPort keeps a pointer to the font given to [`Library::SetFont`], so
-/// that font must outlive the RastPort: open it first.
+/// A RastPort made by [`Library::InitRastPort`] has no font until
+/// [`Library::SetFont`] gives it one. It keeps a pointer to that font, so
+/// the font must outlive the RastPort: open it first. A borrowed RastPort
+/// keeps the font it has.
 pub struct RastPort<'a> {
     gfx: &'a Library,
     rp: NonNull<t::RastPort>,
     owned: bool,
-    /// The font a borrowed RastPort had, put back when the guard is dropped.
-    font: *mut t::TextFont,
     /// Makes `'a` invariant, so a font set into the RastPort is borrowed for all of `'a`.
     borrows: PhantomData<core::cell::Cell<&'a ()>>,
 }
 
 impl<'a> RastPort<'a> {
     /// Borrows a RastPort obtained elsewhere, such as a window's `RPort`, so
-    /// the drawing methods can be used on it. It is not freed when dropped;
-    /// the font it has now is set again if [`Library::SetFont`] changed it.
+    /// the drawing methods can be used on it. It is not freed when dropped.
+    /// [`Library::SetFont`] refuses it: the font of a RastPort that belongs
+    /// to someone else is set with the raw `SetFont`.
     ///
     /// # Safety
-    /// Until the guard is dropped: `rp` must point to an initialised
+    /// At most one guard may exist for a RastPort at a time. Until the guard
+    /// is dropped: `rp` must point to an initialised
     /// RastPort that nothing frees; its `Layer`, if not NULL, must be a live
     /// layer of `rp`'s bitmap; its `BitMap` must be valid, and with no layer
     /// must fit the limits [`BitMap::from_raw`] lists or not be a standard
@@ -128,17 +133,15 @@ impl<'a> RastPort<'a> {
     /// initialised and valid. A RastPort with no layer must not be drawn into
     /// by another task meanwhile.
     pub unsafe fn from_raw(gfx: &'a Library, rp: NonNull<t::RastPort>) -> Self {
-        // SAFETY: the caller guarantees an initialised RastPort.
-        let font = unsafe { (*rp.as_ptr()).Font };
-        Self { gfx, rp, owned: false, font, borrows: PhantomData }
+        Self { gfx, rp, owned: false, borrows: PhantomData }
     }
 
     /// The RastPort, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::RastPort> { self.rp }
 
     /// Gives up the RastPort as it is: one from [`Library::InitRastPort`] is
-    /// then freed with exec's `FreeVec`; a borrowed one keeps the font last
-    /// set, which the caller must keep open.
+    /// then freed with exec's `FreeVec`, and the font set into it must stay
+    /// open for as long as it is used.
     pub fn into_raw(self) -> NonNull<t::RastPort> {
         let rp = self.rp;
         core::mem::forget(self);
@@ -161,13 +164,6 @@ impl Drop for RastPort<'_> {
             unsafe {
                 WaitBlit(self.gfx.as_raw());
                 crate::exec::FreeVec(crate::exec_base(), rp.cast());
-            }
-        // SAFETY: from_raw's caller keeps the RastPort valid and its first font open.
-        } else if unsafe { (*rp).Font } != self.font {
-            // SAFETY: as above. A RastPort found without a font is left without
-            // one, so that it keeps no pointer to a font this borrow lent it.
-            unsafe {
-                if self.font.is_null() { (*rp).Font = self.font; } else { SetFont(self.gfx.as_raw(), rp, self.font); }
             }
         }
     }
@@ -206,9 +202,16 @@ impl Drop for TextFont<'_> {
 }
 
 /// A region: a set of rectangles. Disposed of when dropped.
+///
+/// In graphics.library V40 and older a rectangle operation that runs out of
+/// memory may leave the region "in an inconsistent state", and the Autodocs
+/// do not say what that state is. Such a region is poisoned (see
+/// [`Region::is_poisoned`]): every later method refuses it, and it is leaked
+/// instead of disposed of when dropped, since `DisposeRegion` would walk it.
 pub struct Region<'a> {
     gfx: &'a Library,
     region: NonNull<t::Region>,
+    poisoned: bool,
 }
 
 impl<'a> Region<'a> {
@@ -217,12 +220,25 @@ impl<'a> Region<'a> {
     /// # Safety
     /// `region` must be a region from `NewRegion` that nothing else uses or
     /// disposes of; in particular it must not be installed in a layer.
-    pub unsafe fn from_raw(gfx: &'a Library, region: NonNull<t::Region>) -> Self { Self { gfx, region } }
+    pub unsafe fn from_raw(gfx: &'a Library, region: NonNull<t::Region>) -> Self { Self { gfx, region, poisoned: false } }
 
     /// The region, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Region> { self.region }
 
-    /// Gives up the region without disposing of it; use the raw `DisposeRegion`.
+    /// True once a rectangle operation has failed in graphics.library V40
+    /// or older: the region's rectangles can then no longer be trusted, no
+    /// method changes or reads them, and dropping the guard leaks them.
+    pub fn is_poisoned(&self) -> bool { self.poisoned }
+
+    /// Notes the result of a rectangle operation, which V40 and older may
+    /// have left half done when it failed.
+    fn settle(&mut self, done: bool) -> bool {
+        self.poisoned |= !done && self.gfx.version() <= 40;
+        done
+    }
+
+    /// Gives up the region without disposing of it; use the raw
+    /// `DisposeRegion`, but not on a poisoned region.
     pub fn into_raw(self) -> NonNull<t::Region> {
         let region = self.region;
         core::mem::forget(self);
@@ -231,13 +247,13 @@ impl<'a> Region<'a> {
 
     /// A rectangle that holds the whole region (its `bounds` field); the
     /// system does not always shrink it to the smallest when part of the
-    /// region is removed. Meaningless while the region is empty.
+    /// region is removed. Meaningless while the region is empty or poisoned.
     pub fn bounds(&self) -> t::Rectangle {
         // SAFETY: the guard owns a valid region.
         unsafe { (*self.region.as_ptr()).bounds }
     }
 
-    /// True when the region has no rectangles.
+    /// True when the region has no rectangles. Meaningless once it is poisoned.
     pub fn is_empty(&self) -> bool {
         // SAFETY: the guard owns a valid region.
         unsafe { (*self.region.as_ptr()).RegionRectangle.is_null() }
@@ -246,8 +262,11 @@ impl<'a> Region<'a> {
 
 impl Drop for Region<'_> {
     fn drop(&mut self) {
-        // SAFETY: NewRegion returned this region and nothing else disposes of it.
-        unsafe { DisposeRegion(self.gfx.as_raw(), self.region.as_ptr()) };
+        if !self.poisoned {
+            // SAFETY: NewRegion returned this region, nothing else disposes of it, and
+            // no operation has failed on it where failure can damage its list.
+            unsafe { DisposeRegion(self.gfx.as_raw(), self.region.as_ptr()) };
+        }
     }
 }
 
@@ -445,14 +464,19 @@ impl Library {
 
     /// True when drawing may touch every pixel from (`left`, `top`) to
     /// (`right`, `bottom`): with a layer, which clips, when the coordinates
-    /// are within -8192 to 8191, so that twice any distance fits in 16 bits;
-    /// inside the bitmap without one.
+    /// are within -8192 to 8191, so that twice any distance fits in 16 bits,
+    /// both as given and as the vectors translate them (plus the layer's
+    /// `bounds.MinX`/`MinY`, minus its `Scroll_X`/`Scroll_Y`); inside the
+    /// bitmap without one.
     fn inside(&self, rp: &RastPort<'_>, left: i32, top: i32, right: i32, bottom: i32) -> bool {
         // SAFETY: the guard keeps the RastPort, its layer and its bitmap valid.
         unsafe {
             let raw = rp.rp.as_ptr();
-            if !(*raw).Layer.is_null() {
-                return left >= -8192 && top >= -8192 && right <= 8191 && bottom <= 8191;
+            let layer = (*raw).Layer;
+            if !layer.is_null() {
+                let (dx, dy) = ((*layer).bounds.MinX as i32 - (*layer).Scroll_X as i32, (*layer).bounds.MinY as i32 - (*layer).Scroll_Y as i32);
+                let fits = |low: i32, high: i32, by: i32| low.min(low + by) >= -8192 && high.max(high + by) <= 8191;
+                return fits(left, right, dx) && fits(top, bottom, dy);
             }
             let bitmap = (*raw).BitMap;
             if bitmap.is_null() {
@@ -526,10 +550,12 @@ impl Library {
     ///
     /// ```no_run
     /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let font = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz")?;
     /// let bitmap = gfx.InitBitMap(2, 320, 200).ok_or("no chip memory")?;
     /// let rp = gfx.InitRastPort(&bitmap).ok_or("no memory")?;
     /// gfx.SetAPen(&rp, 3);
     /// gfx.RectFill(&rp, 10, 10, 100, 50);
+    /// gfx.SetFont(&rp, &font);
     /// gfx.Move(&rp, 12, 30);
     /// gfx.Text(&rp, b"off screen");
     /// # Ok::<(), Box<dyn core::error::Error>>(())
@@ -580,9 +606,13 @@ impl Library {
         Some(unsafe { BltBitMap(self.as_raw(), srcBitMap.bitmap.as_ptr(), xSrc, ySrc, destBitMap.bitmap.as_ptr(), xDest, yDest, xSize, ySize, minterm, mask, core::ptr::null_mut()) })
     }
 
-    /// Makes a RastPort that draws into `bitmap` (`InitRastPort`): pen 1 on
-    /// pen 0, `JAM2`, the system default font, no layer. `None` when memory
-    /// is short. The bitmap is borrowed until the RastPort is dropped.
+    /// Makes a RastPort that draws into `bitmap` (`InitRastPort`): all pen
+    /// bits set on pen 0, `JAM2`, no layer, and no font. The vector sets the
+    /// system default font without opening it, so nothing keeps that font in
+    /// memory; this method takes it out again, and the text methods refuse
+    /// the RastPort until [`Library::SetFont`] has given it a font. `None`
+    /// when memory is short. The bitmap is borrowed until the RastPort is
+    /// dropped.
     ///
     /// ```no_run
     /// let gfx = amiga_sys::Graphics::open(37)?;
@@ -600,12 +630,14 @@ impl Library {
         // SAFETY: AllocVec accepts any size and requirements.
         let memory = unsafe { crate::exec::AllocVec(crate::exec_base(), size, t::MEMF_PUBLIC | t::MEMF_CLEAR) };
         let rp = NonNull::new(memory.cast::<t::RastPort>())?;
-        // SAFETY: the structure is allocated; the bitmap outlives the guard.
+        // SAFETY: the structure is allocated; the bitmap outlives the guard. The
+        // default font is not held open for this RastPort, so its pointer is not kept.
         unsafe {
             InitRastPort(self.as_raw(), rp.as_ptr());
             (*rp.as_ptr()).BitMap = bitmap.bitmap.as_ptr();
+            (*rp.as_ptr()).Font = core::ptr::null_mut();
         }
-        Some(RastPort { gfx: self, rp, owned: true, font: core::ptr::null_mut(), borrows: PhantomData })
+        Some(RastPort { gfx: self, rp, owned: true, borrows: PhantomData })
     }
 
     /// Sets the primary pen (`SetAPen`).
@@ -658,7 +690,9 @@ impl Library {
         ok
     }
 
-    /// Sets the whole drawing area to one pen (`SetRast`).
+    /// Sets the whole drawing area to one pen (`SetRast`). Nothing is done
+    /// for a RastPort without a bitmap, or with a layer placed or scrolled
+    /// beyond the coordinates the drawing methods accept.
     pub fn SetRast(&self, rp: &RastPort<'_>, pen: t::UBYTE) {
         if self.inside(rp, 0, 0, 0, 0) {
             // SAFETY: the guard keeps the RastPort valid and it has a bitmap.
@@ -698,9 +732,14 @@ impl Library {
         }
         let (x, y) = rp.position();
         // SAFETY: `measurable` found a font.
-        let proportional = unsafe { (*(*rp.rp.as_ptr()).Font).tf_Flags as u32 & t::FPF_PROPORTIONAL != 0 };
-        // Before V47 TextExtent is off by one for fonts that are not fixed width.
-        let margin = (proportional && self.version() < 47) as i32;
+        let varies = unsafe {
+            let font = (*rp.rp.as_ptr()).Font;
+            (*font).tf_Flags as u32 & t::FPF_PROPORTIONAL != 0 || !(*font).tf_CharSpace.is_null() || !(*font).tf_CharKern.is_null()
+        };
+        // Before V47 TextExtent is off by one for fonts that are not fixed width: any
+        // font flagged proportional or with a spacing or kerning table, whatever its
+        // flags say. The Autodoc does not say which way, so a pixel is allowed on each side.
+        let margin = (varies && self.version() < 47) as i32;
         let area = extent.te_Extent;
         if !self.inside(rp, x as i32 + area.MinX as i32 - margin, y as i32 + area.MinY as i32, x as i32 + area.MaxX as i32 + margin, y as i32 + area.MaxY as i32) {
             return false;
@@ -740,9 +779,19 @@ impl Library {
     /// Sets the font `Text` uses and clears the soft styles (`SetFont`). The
     /// RastPort keeps a pointer to the font, so the font is borrowed for as
     /// long as the RastPort exists: open the font before making the RastPort.
-    pub fn SetFont<'a>(&self, rp: &RastPort<'a>, textFont: &'a TextFont<'_>) {
-        // SAFETY: the guard keeps the RastPort valid and the font stays open for the RastPort's lifetime.
-        unsafe { SetFont(self.as_raw(), rp.rp.as_ptr(), textFont.font.as_ptr()) };
+    ///
+    /// False, with nothing done, for a RastPort borrowed with
+    /// [`RastPort::from_raw`]: it outlives its guard, and would keep the
+    /// pointer after the font is closed. Use the raw `SetFont` there and
+    /// keep the font open for as long as that RastPort has it.
+    pub fn SetFont<'a>(&self, rp: &RastPort<'a>, textFont: &'a TextFont<'_>) -> bool {
+        if rp.owned {
+            // SAFETY: the guard keeps the RastPort valid and the font stays open for the
+            // RastPort's lifetime; the structure is this guard's own and is freed, or
+            // given up to unsafe code, when the guard goes.
+            unsafe { SetFont(self.as_raw(), rp.rp.as_ptr(), textFont.font.as_ptr()) };
+        }
+        rp.owned
     }
 
     /// The style bits `SetSoftStyle` can change for the RastPort's font
@@ -763,13 +812,21 @@ impl Library {
     /// Draws the outline of an ellipse with horizontal radius `a` and
     /// vertical radius `b` (`DrawEllipse`). False, with nothing drawn, when
     /// a radius is not positive, when the ellipse reaches beyond the 16-bit
-    /// coordinates, or when the RastPort has no layer and the ellipse is not
-    /// wholly inside its bitmap.
+    /// coordinates, when the RastPort has no layer and the ellipse is not
+    /// wholly inside its bitmap, or when `a * a * b` or `a * b * b` is more
+    /// than 134217728 (2 to the 27th: 512 for equal radii). The Autodoc
+    /// gives no limit for the radii, but the error terms an ellipse is
+    /// stepped with grow as those products, and a vector whose 32-bit
+    /// arithmetic overflowed could plot outside a bitmap that has no layer;
+    /// the limit leaves a factor of 16 below 2 to the 31st for the small
+    /// multiples of the products such arithmetic holds.
     pub fn DrawEllipse(&self, rp: &RastPort<'_>, xCenter: t::WORD, yCenter: t::WORD, a: t::WORD, b: t::WORD) -> bool {
         let (left, top, right, bottom) = (xCenter as i32 - a as i32, yCenter as i32 - b as i32, xCenter as i32 + a as i32, yCenter as i32 + b as i32);
-        let ok = a > 0 && b > 0 && left >= i16::MIN as i32 && top >= i16::MIN as i32 && right <= i16::MAX as i32 && bottom <= i16::MAX as i32 && self.inside(rp, left, top, right, bottom);
+        let (wide, tall) = (a as i64, b as i64);
+        let ok = a > 0 && b > 0 && wide * wide * tall <= 1 << 27 && wide * tall * tall <= 1 << 27 && left >= i16::MIN as i32 && top >= i16::MIN as i32 && right <= i16::MAX as i32 && bottom <= i16::MAX as i32 && self.inside(rp, left, top, right, bottom);
         if ok {
-            // SAFETY: the guard keeps the RastPort valid; the radii are positive and the ellipse is clipped or inside the bitmap.
+            // SAFETY: the guard keeps the RastPort valid; the radii are positive and small
+            // enough for 32-bit error terms, and the ellipse is clipped or inside the bitmap.
             unsafe { DrawEllipse(self.as_raw(), rp.rp.as_ptr(), xCenter, yCenter, a, b) };
         }
         ok
@@ -894,14 +951,16 @@ impl Library {
     /// if !gfx.OrRectRegion(&mut region, &Rectangle { MinX: 0, MinY: 0, MaxX: 99, MaxY: 49 }) {
     ///     return Err("no memory".into());
     /// }
-    /// gfx.AndRectRegion(&mut region, &Rectangle { MinX: 50, MinY: 0, MaxX: 199, MaxY: 99 });
+    /// if !gfx.AndRectRegion(&mut region, &Rectangle { MinX: 50, MinY: 0, MaxX: 199, MaxY: 99 }) {
+    ///     return Err("no memory, or graphics.library V40 or older".into());
+    /// }
     /// assert_eq!(region.bounds().MinX, 50);
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn NewRegion(&self) -> Option<Region<'_>> {
         // SAFETY: NewRegion takes no arguments.
         let region = NonNull::new(unsafe { NewRegion(self.as_raw()) })?;
-        Some(Region { gfx: self, region })
+        Some(Region { gfx: self, region, poisoned: false })
     }
 
     /// Frees a region (`DisposeRegion`), as dropping it does.
@@ -909,72 +968,100 @@ impl Library {
         drop(region);
     }
 
-    /// Empties a region (`ClearRegion`).
-    pub fn ClearRegion(&self, region: &mut Region<'_>) {
-        // SAFETY: the guard owns a valid region.
-        unsafe { ClearRegion(self.as_raw(), region.region.as_ptr()) };
+    /// Empties a region (`ClearRegion`). False, with nothing done, for a
+    /// poisoned region.
+    pub fn ClearRegion(&self, region: &mut Region<'_>) -> bool {
+        if !region.poisoned {
+            // SAFETY: the guard owns a valid region whose list no failed operation has damaged.
+            unsafe { ClearRegion(self.as_raw(), region.region.as_ptr()) };
+        }
+        !region.poisoned
     }
 
     /// Adds a rectangle to a region (`OrRectRegion`). A rectangle whose
     /// maximum is less than its minimum holds nothing and changes nothing.
-    /// False when memory ran out; before V45 the region may then hold part
-    /// of the result.
+    /// False when memory ran out, or for a poisoned region. The Autodoc:
+    /// "The region is left unchanged in case of failure", but "V40 releases
+    /// and before may have left the region in an inconsistent state in case
+    /// of failure": there a failure poisons the region.
     pub fn OrRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
-        // SAFETY: the guard owns a valid region and the rectangle is read during the call.
-        !holds_pixels(rectangle) || unsafe { OrRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0
+        // SAFETY: the guard owns a valid, undamaged region and the rectangle is read during the call.
+        !region.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { OrRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
     }
 
     /// Keeps only the part of a region inside a rectangle (`AndRectRegion`).
     /// A rectangle whose maximum is less than its minimum holds nothing, so
-    /// the region becomes empty.
-    pub fn AndRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) {
-        if holds_pixels(rectangle) {
-            // SAFETY: the guard owns a valid region and the rectangle is read during the call.
-            unsafe { AndRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) };
-        } else {
-            self.ClearRegion(region);
+    /// the region becomes empty, in every version.
+    ///
+    /// False, with the region untouched, when memory ran out or the region
+    /// is poisoned. The Autodoc: "Releases up to V40 did not return a
+    /// success indicator, but may have failed in out-of-memory situation
+    /// nevertheless. V40 releases and before may have left the region in an
+    /// inconsistent state in case of failure." A failure there cannot be
+    /// seen, so in graphics.library V40 and older this method returns false
+    /// without calling the vector for a rectangle that holds pixels; the
+    /// raw `AndRectRegion` remains.
+    pub fn AndRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
+        if !holds_pixels(rectangle) {
+            return self.ClearRegion(region);
         }
+        if region.poisoned || self.version() <= 40 {
+            return false;
+        }
+        // SAFETY: the guard owns a valid, undamaged region and the rectangle is read
+        // during the call. From V41 the vector returns the BOOL the Autodoc describes.
+        unsafe { AndRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) != 0 }
     }
 
     /// Adds the parts of a rectangle outside a region and removes those
     /// inside it (`XorRectRegion`). A rectangle whose maximum is less than
-    /// its minimum holds nothing and changes nothing. False when memory ran
-    /// out; before V45 the region may then hold part of the result.
+    /// its minimum holds nothing and changes nothing.
+    /// False when memory ran out, or for a poisoned region. The Autodoc:
+    /// "The region is left unchanged in case of failure", but "V40 releases
+    /// and before may have left the region in an inconsistent state in case
+    /// of failure": there a failure poisons the region.
     pub fn XorRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
-        // SAFETY: the guard owns a valid region and the rectangle is read during the call.
-        !holds_pixels(rectangle) || unsafe { XorRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0
+        // SAFETY: the guard owns a valid, undamaged region and the rectangle is read during the call.
+        !region.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { XorRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
     }
 
     /// Removes a rectangle from a region (`ClearRectRegion`). A rectangle
     /// whose maximum is less than its minimum holds nothing and changes
-    /// nothing. False when memory ran out; before V45 the region may then
-    /// hold part of the result.
+    /// nothing.
+    /// False when memory ran out, or for a poisoned region. The Autodoc:
+    /// "The region is left unchanged in case of failure", but "V40 releases
+    /// and before may have left the region in an inconsistent state in case
+    /// of failure": there a failure poisons the region.
     pub fn ClearRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
-        // SAFETY: the guard owns a valid region and the rectangle is read during the call.
-        !holds_pixels(rectangle) || unsafe { ClearRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0
+        // SAFETY: the guard owns a valid, undamaged region and the rectangle is read during the call.
+        !region.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { ClearRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
     }
 
     /// Adds `srcRegion` to `destRegion` (`OrRegionRegion`). False when
-    /// memory ran out; `destRegion` may then hold part of the result.
+    /// memory ran out, and `destRegion` may then hold part of the result
+    /// ("the target region may be partially updated"); false with nothing
+    /// done when either region is poisoned.
     pub fn OrRegionRegion(&self, srcRegion: &Region<'_>, destRegion: &mut Region<'_>) -> bool {
-        // SAFETY: the guards own two valid regions, which the borrows prove distinct.
-        unsafe { OrRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) != 0 }
+        // SAFETY: the guards own two valid, undamaged regions, which the borrows prove distinct.
+        !srcRegion.poisoned && !destRegion.poisoned && unsafe { OrRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
     }
 
     /// Leaves in `destRegion` what is in exactly one of the two regions
-    /// (`XorRegionRegion`). False when memory ran out; `destRegion` may then
-    /// hold part of the result.
+    /// (`XorRegionRegion`). False when memory ran out, and `destRegion` may
+    /// then hold part of the result ("the target region may be partially
+    /// updated"); false with nothing done when either region is poisoned.
     pub fn XorRegionRegion(&self, srcRegion: &Region<'_>, destRegion: &mut Region<'_>) -> bool {
-        // SAFETY: the guards own two valid regions, which the borrows prove distinct.
-        unsafe { XorRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) != 0 }
+        // SAFETY: the guards own two valid, undamaged regions, which the borrows prove distinct.
+        !srcRegion.poisoned && !destRegion.poisoned && unsafe { XorRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
     }
 
     /// Leaves in `destRegion` what is in both regions (`AndRegionRegion`).
-    /// False when memory ran out; `destRegion` may then hold part of the
-    /// result.
+    /// False when memory ran out, and `destRegion` may then hold part of the
+    /// result ("the target region may be partially updated"); false with
+    /// nothing done when either region is poisoned.
     pub fn AndRegionRegion(&self, srcRegion: &Region<'_>, destRegion: &mut Region<'_>) -> bool {
-        // SAFETY: the guards own two valid regions, which the borrows prove distinct.
-        unsafe { AndRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) != 0 }
+        // SAFETY: the guards own two valid, undamaged regions, which the borrows prove distinct.
+        !srcRegion.poisoned && !destRegion.poisoned && unsafe { AndRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
     }
 
     /// Allocates one bitplane of chip memory, `width` by `height` pixels
@@ -993,9 +1080,9 @@ impl Library {
         drop(raster);
     }
 
-    /// Allocates a colour map of 1 to 256 `entries`, set to the system's
-    /// default colours (`GetColorMap`). `None` when memory is short or the
-    /// number is out of that range.
+    /// Allocates and initialises a colour map of 1 to 256 `entries`
+    /// (`GetColorMap`); the Autodoc does not say which colours it starts
+    /// with. `None` when memory is short or the number is out of that range.
     pub fn GetColorMap(&self, entries: t::LONG) -> Option<ColorMap<'_>> {
         if !(1..=256).contains(&entries) {
             return None;
@@ -1266,8 +1353,10 @@ impl V39<'_> {
     /// The list may hold the `BIDTAG_` tags that carry numbers and
     /// `TAG_IGNORE`. `INVALID_ID` is returned without a call for a list with
     /// any other tag, `BIDTAG_ViewPort` included (use the raw vector for
-    /// it); for a width or height tag of zero or more than 65535; and for a
-    /// depth or bits-per-gun tag of more than 255.
+    /// it); for a width or height tag of zero or more than 65535; for a
+    /// depth or bits-per-gun tag of more than 255; and for a
+    /// `BIDTAG_SourceID` that `FindDisplayInfo` does not know, since the
+    /// vector reads that mode's database entry.
     ///
     /// ```no_run
     /// use amiga_sys::Tags;
@@ -1282,7 +1371,9 @@ impl V39<'_> {
     pub fn BestModeIDA(&self, tags: &crate::Tags<'_>) -> t::ULONG {
         for item in tags.as_slice() {
             let ok = match item.ti_Tag {
-                t::TAG_DONE | t::TAG_IGNORE | t::BIDTAG_DIPFMustHave | t::BIDTAG_DIPFMustNotHave | t::BIDTAG_MonitorID | t::BIDTAG_SourceID => true,
+                t::TAG_DONE | t::TAG_IGNORE | t::BIDTAG_DIPFMustHave | t::BIDTAG_DIPFMustNotHave | t::BIDTAG_MonitorID => true,
+                // SAFETY: FindDisplayInfo accepts any number.
+                t::BIDTAG_SourceID => !unsafe { FindDisplayInfo(self.as_raw(), item.ti_Data) }.is_null(),
                 t::BIDTAG_NominalWidth | t::BIDTAG_NominalHeight | t::BIDTAG_DesiredWidth | t::BIDTAG_DesiredHeight => (1..=0xFFFF).contains(&item.ti_Data),
                 t::BIDTAG_Depth | t::BIDTAG_RedBits | t::BIDTAG_GreenBits | t::BIDTAG_BlueBits => item.ti_Data <= 0xFF,
                 _ => false,
@@ -1291,7 +1382,8 @@ impl V39<'_> {
                 return t::INVALID_ID as t::ULONG;
             }
         }
-        // SAFETY: the list ends with TAG_DONE and holds only tags whose data are numbers in range.
+        // SAFETY: the list ends with TAG_DONE and holds only tags whose data are numbers
+        // in range, a source mode among them only if the database has it.
         unsafe { BestModeIDA(self.as_raw(), tags.as_ptr()) }
     }
 

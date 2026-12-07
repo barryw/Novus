@@ -67,7 +67,7 @@ Commands, artifact formats, and native test status are in
 
 | Layer | Crates | Role |
 | --- | --- | --- |
-| L1: NDK | `amiga-sys` | Direct AmigaOS types, constants, and vectors. |
+| L1: NDK | `amiga-sys` | Every NDK 3.2 type, constant, and vector. Each vector is a reviewed safe method or an `unsafe` one with its stated contract. |
 | L2: common behavior | `amiga-core`, `amiga-resident`, and subsystem crates | Resource handling and reusable OS operations; contains FFI and unsafe code. |
 | L3: applications | `amiga` | Intended safe, intuitive access to Amiga features. |
 

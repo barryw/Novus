@@ -1,4 +1,4 @@
-//@ fail: expected `&[WindowTag<'_>]`, found `&Tags<'_>`
+//@ fail: expected `&[WindowTag<'_, '_>]`, found `&Tags<'_>`
 #![allow(unused)]
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};

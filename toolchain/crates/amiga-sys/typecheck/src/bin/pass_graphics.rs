@@ -14,7 +14,7 @@ fn drawing(gfx: &Graphics, window: NonNull<t::Window>) -> Option<()> {
     gfx.SetDrMd(&rp, t::JAM2 as u8);
     gfx.SetRast(&rp, 0);
     gfx.Move(&rp, 0, 8);
-    gfx.SetFont(&rp, &font);
+    let _: bool = gfx.SetFont(&rp, &font);
     let _: (u32, u32) = (gfx.AskSoftStyle(&rp), gfx.SetSoftStyle(&rp, t::FSF_ITALIC, t::FSF_ITALIC));
     let drawn: bool = gfx.Text(&rp, b"text") && gfx.Draw(&rp, 10, 10) && gfx.RectFill(&rp, 0, 0, 9, 9);
     let _: (Option<i16>, Option<t::TextExtent>, t::TextExtent) = (gfx.TextLength(&rp, b"text"), gfx.TextExtent(&rp, b"text"), gfx.FontExtent(&font));
@@ -29,7 +29,10 @@ fn drawing(gfx: &Graphics, window: NonNull<t::Window>) -> Option<()> {
     // A window's RastPort is borrowed, then drawn into like any other.
     // SAFETY: compile-only.
     let borrowed = unsafe { RastPort::from_raw(gfx, NonNull::new((*window.as_ptr()).RPort)?) };
-    gfx.SetFont(&borrowed, &font);
+    // Its font is not the guard's to lend: the method refuses, the raw vector sets it.
+    let refused: bool = gfx.SetFont(&borrowed, &font);
+    // SAFETY: compile-only.
+    unsafe { amiga_sys::graphics::SetFont(gfx.as_raw(), borrowed.as_raw().as_ptr(), font.as_raw().as_ptr()) };
     gfx.Text(&borrowed, b"in a window");
     let _: NonNull<t::RastPort> = borrowed.as_raw();
     let _: NonNull<t::RastPort> = borrowed.into_raw();
@@ -46,10 +49,10 @@ fn regions(gfx: &Graphics) -> Option<bool> {
     let mut other = gfx.NewRegion()?;
     let rectangle = t::Rectangle { MinX: 0, MinY: 0, MaxX: 9, MaxY: 9 };
     let ok = gfx.OrRectRegion(&mut region, &rectangle) && gfx.XorRectRegion(&mut region, &rectangle) && gfx.ClearRectRegion(&mut region, &rectangle);
-    gfx.AndRectRegion(&mut region, &rectangle);
+    let ok: bool = ok && gfx.AndRectRegion(&mut region, &rectangle);
     let ok = ok && gfx.OrRegionRegion(&region, &mut other) && gfx.AndRegionRegion(&region, &mut other) && gfx.XorRegionRegion(&region, &mut other);
-    gfx.ClearRegion(&mut region);
-    let _: (t::Rectangle, bool, NonNull<t::Region>) = (region.bounds(), region.is_empty(), region.as_raw());
+    let ok: bool = ok && gfx.ClearRegion(&mut region);
+    let _: (t::Rectangle, bool, bool, NonNull<t::Region>) = (region.bounds(), region.is_empty(), region.is_poisoned(), region.as_raw());
     gfx.DisposeRegion(region);
     // SAFETY: compile-only.
     let again = unsafe { Region::from_raw(gfx, other.into_raw()) };

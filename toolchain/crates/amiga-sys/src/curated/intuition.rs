@@ -2,39 +2,80 @@
 // ndkgen would generate for the vector of the same name; the raw vector stays.
 // Reviewed against the NDK 3.2 intuition.doc Autodocs.
 
+use core::cell::Cell;
 use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-/// Makes a guard invariant in its lifetime. Intuition keeps the pointer to a
-/// title it is given, so a title is borrowed for exactly the lifetime the
-/// guard was created with, and that lifetime outlives the guard.
-type Invariant<'a> = PhantomData<core::cell::Cell<&'a ()>>;
-
 /// IDCMP bits the NDK header reserves for the system; never passed on.
 const IDCMP_PRIVATE: t::ULONG = t::IDCMP_LONELYMESSAGE | t::IDCMP_WBENCHMESSAGE;
 
-/// Tags copied per stack frame by [`with_tags`].
-const TAG_CHUNK: usize = 16;
+/// The most tags one open takes: above the number of different tags of either
+/// kind, and a list that fits one stack array.
+const MAX_TAGS: usize = 64;
 
-/// Calls `call` with a `TAG_DONE`-terminated copy of `tags`. A list longer
-/// than one chunk is copied from its end, each earlier chunk continuing
-/// through `TAG_MORE` (`next`) into the copy held by the frame that called.
-fn with_tags<R>(tags: &[t::TagItem], next: *const t::TagItem, call: &mut dyn FnMut(*const t::TagItem) -> R) -> R {
-    let (earlier, last) = tags.split_at(tags.len().saturating_sub(TAG_CHUNK));
-    let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; TAG_CHUNK + 1];
-    list[..last.len()].copy_from_slice(last);
-    if !next.is_null() {
-        list[last.len()] = t::TagItem { ti_Tag: t::TAG_MORE, ti_Data: next as u32 };
+/// A `TAG_DONE`-terminated copy of `tags`; `None` for more than [`MAX_TAGS`].
+fn tag_list(tags: &[t::TagItem]) -> Option<[t::TagItem; MAX_TAGS + 1]> {
+    let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; MAX_TAGS + 1];
+    list[..MAX_TAGS].get_mut(..tags.len())?.copy_from_slice(tags);
+    Some(list)
+}
+
+/// What `SetWindowTitles` takes for "leave the title as it is".
+const KEEP_TITLE: *mut u8 = usize::MAX as *mut u8;
+
+/// A copy of `title` in Exec memory, for Intuition to keep the pointer of.
+/// A guard owns it and frees it once Intuition has let go of it. `None`
+/// without memory.
+fn copy_title(title: &CStr) -> Option<*mut u8> {
+    let bytes = title.to_bytes_with_nul();
+    // SAFETY: AllocVec takes any size and these requirements.
+    let copy = unsafe { crate::exec::AllocVec(crate::exec_base(), bytes.len() as t::ULONG, t::MEMF_PUBLIC) }.cast::<u8>();
+    if copy.is_null() {
+        return None;
     }
-    if earlier.is_empty() { call(list.as_ptr()) } else { with_tags(earlier, list.as_ptr(), call) }
+    // SAFETY: the block is new and has room for these bytes.
+    unsafe { copy.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+    Some(copy)
+}
+
+/// Frees a title from [`copy_title`]; NULL and [`KEEP_TITLE`] are no copies.
+///
+/// # Safety
+/// Intuition must not hold the pointer any more, and nothing else frees it.
+unsafe fn free_title(copy: *mut u8) {
+    if copy != KEEP_TITLE {
+        // SAFETY: AllocVec returned this block, or it is NULL, which FreeVec accepts.
+        unsafe { crate::exec::FreeVec(crate::exec_base(), copy.cast()) };
+    }
+}
+
+/// Points the `tag` item of `list` at a copy of its text and returns the
+/// copy, NULL when the list has no such item. `Err` without memory, and when
+/// the tag is given twice.
+///
+/// # Safety
+/// The data of every `tag` item must be a NUL-terminated string.
+unsafe fn own_title(list: &mut [t::TagItem], tag: t::Tag) -> Result<*mut u8, ()> {
+    let mut copy: *mut u8 = core::ptr::null_mut();
+    for item in list.iter_mut().filter(|item| item.ti_Tag == tag) {
+        if !copy.is_null() {
+            // SAFETY: Intuition has not seen the copy.
+            unsafe { free_title(copy) };
+            return Err(());
+        }
+        // SAFETY: the caller's promise.
+        copy = copy_title(unsafe { CStr::from_ptr(item.ti_Data as *const core::ffi::c_char) }).ok_or(())?;
+        item.ti_Data = copy as u32;
+    }
+    Ok(copy)
 }
 
 /// Defines the constructors of a typed tag: each takes one value of a type
 /// that cannot name memory and stores it as the tag's data word.
 macro_rules! value_tags {
-    ($type:ident: $($(#[$doc:meta])* $name:ident($value:ty) = $tag:ident;)*) => {
-        impl $type<'_> {$(
+    ($type:ty: $($(#[$doc:meta])* $name:ident($value:ty) = $tag:ident;)*) => {
+        impl $type {$(
             $(#[$doc])*
             pub fn $name(value: $value) -> Self { Self::new(t::$tag, value as u32) }
         )*}
@@ -60,7 +101,8 @@ pub enum Overscan {
 /// Each constructor is the `SA_` tag of the same name with a value that
 /// cannot be wrong for it; the tags that take pointers to other structures
 /// (bitmaps, fonts, colour tables, hooks, other screens) and `SA_PubName`
-/// are left to the raw vector.
+/// are left to the raw vector. A tag given twice has no use, and a list of
+/// more than 64 tags is refused.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct ScreenTag<'a>(t::TagItem, PhantomData<&'a ()>);
@@ -68,8 +110,9 @@ pub struct ScreenTag<'a>(t::TagItem, PhantomData<&'a ()>);
 impl<'a> ScreenTag<'a> {
     fn new(tag: t::Tag, data: u32) -> Self { Self(t::TagItem { ti_Tag: tag, ti_Data: data }, PhantomData) }
 
-    /// `SA_Title`: the text of the screen's title bar. Intuition keeps the
-    /// pointer, so the text is borrowed for as long as the screen can live.
+    /// `SA_Title`: the text of the screen's title bar. The screen gets a
+    /// copy of its own, so the text is borrowed for the opening call only.
+    /// Given twice, the screen does not open.
     pub fn Title(title: &'a CStr) -> Self { Self::new(t::SA_Title, title.as_ptr() as u32) }
 
     /// `SA_Overscan`: the display clip, one of the system's overscan regions.
@@ -83,7 +126,7 @@ impl<'a> ScreenTag<'a> {
     }
 }
 
-value_tags! { ScreenTag:
+value_tags! { ScreenTag<'_>:
     /// `SA_Left`: the left edge, in the screen's own pixels.
     Left(i16) = SA_Left;
     /// `SA_Top`: the top edge.
@@ -95,7 +138,10 @@ value_tags! { ScreenTag:
     /// `SA_Depth`: the number of bitplanes; 1 when not given. Before V39, where
     /// Intuition does not check it, anything but 1 to 8 is refused with `OSERR_TOODEEP`.
     Depth(u8) = SA_Depth;
-    /// `SA_DisplayID`: the display mode, from `graphics/modeid.h`.
+    /// `SA_DisplayID`: the display mode, from `graphics/modeid.h`. A
+    /// dual-playfield mode (an identifier with the `DUALPF` or `PFBA` bit,
+    /// such as `LORESDPF_KEY`), which Intuition does not support, is refused
+    /// with `OSERR_UNKNOWNMODE`.
     DisplayID(u32) = SA_DisplayID;
     /// `SA_ShowTitle`: whether the title bar shows in front of backdrop windows; true when not given.
     ShowTitle(bool) = SA_ShowTitle;
@@ -115,44 +161,50 @@ value_tags! { ScreenTag:
 /// Each constructor is the `WA_` tag of the same name with a value that
 /// cannot be wrong for it; the tags that take pointers to other structures
 /// (gadgets, bitmaps, images, hooks, pointer objects) and `WA_Flags` are left
-/// to the raw vector.
+/// to the raw vector. A tag given twice has no use, and a list of more than
+/// 64 tags is refused.
+///
+/// `'s` is the borrow of a screen guard, which lasts while the window is
+/// open; `'c` that of texts and a zoom box, needed for the opening call only.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-pub struct WindowTag<'a>(t::TagItem, PhantomData<&'a ()>);
+pub struct WindowTag<'s, 'c>(t::TagItem, PhantomData<(&'s (), &'c ())>);
 
-impl<'a> WindowTag<'a> {
+impl<'s, 'c> WindowTag<'s, 'c> {
     fn new(tag: t::Tag, data: u32) -> Self { Self(t::TagItem { ti_Tag: tag, ti_Data: data }, PhantomData) }
 
-    /// `WA_Title`: the text of the window's title bar. Intuition keeps the
-    /// pointer, so the text is borrowed for as long as the window can live.
-    pub fn Title(title: &'a CStr) -> Self { Self::new(t::WA_Title, title.as_ptr() as u32) }
+    /// `WA_Title`: the text of the window's title bar. The window gets a
+    /// copy of its own, so the text is borrowed for the opening call only.
+    /// Given twice, the window does not open.
+    pub fn Title(title: &'c CStr) -> Self { Self::new(t::WA_Title, title.as_ptr() as u32) }
 
     /// `WA_ScreenTitle`: the screen's title while this window is active;
-    /// borrowed like [`WindowTag::Title`].
-    pub fn ScreenTitle(title: &'a CStr) -> Self { Self::new(t::WA_ScreenTitle, title.as_ptr() as u32) }
+    /// copied like [`WindowTag::Title`].
+    pub fn ScreenTitle(title: &'c CStr) -> Self { Self::new(t::WA_ScreenTitle, title.as_ptr() as u32) }
 
     /// Open on this screen: `WA_CustomScreen` for a screen this program
     /// opened, `WA_PubScreen` (a visitor window) for a locked public screen.
     /// The screen guard stays borrowed while the window is open.
-    pub fn Screen(screen: &'a Screen<'_>) -> Self {
+    pub fn Screen(screen: &'s Screen<'_>) -> Self {
         Self::new(if screen.owned { t::WA_CustomScreen } else { t::WA_PubScreen }, screen.screen.as_ptr() as u32)
     }
 
     /// `WA_PubScreenName`: open as a visitor on the public screen of this
     /// name. Without [`WindowTag::PubScreenFallBack`] the window does not
     /// open if there is no such screen.
-    pub fn PubScreenName(name: &'a CStr) -> Self { Self::new(t::WA_PubScreenName, name.as_ptr() as u32) }
+    pub fn PubScreenName(name: &'c CStr) -> Self { Self::new(t::WA_PubScreenName, name.as_ptr() as u32) }
 
     /// `WA_IDCMP`: the events to report at the window's port, `IDCMP_`
     /// flags. The two bits reserved for the system are cleared.
     pub fn IDCMP(flags: t::ULONG) -> Self { Self::new(t::WA_IDCMP, flags & !IDCMP_PRIVATE) }
 
     /// `WA_Zoom`: left, top, width and height of the window's alternate
-    /// position, which also gives it a zoom gadget.
-    pub fn Zoom(position: &'a [t::WORD; 4]) -> Self { Self::new(t::WA_Zoom, position.as_ptr() as u32) }
+    /// position, which also gives it a zoom gadget. Intuition copies the
+    /// four words. With a width or height below 1 the window does not open.
+    pub fn Zoom(position: &'c [t::WORD; 4]) -> Self { Self::new(t::WA_Zoom, position.as_ptr() as u32) }
 }
 
-value_tags! { WindowTag:
+value_tags! { WindowTag<'_, '_>:
     /// `WA_Left`: the left edge on its screen.
     Left(i16) = WA_Left;
     /// `WA_Top`: the top edge.
@@ -222,16 +274,18 @@ pub enum Title<'a> {
     Keep,
     /// No title: a blank title bar (the NDK's 0).
     Blank,
-    /// This text. Intuition keeps the pointer.
+    /// This text, of which the window gets a copy of its own.
     Text(&'a CStr),
 }
 
 impl Title<'_> {
-    fn as_ptr(self) -> t::CONST_STRPTR {
+    /// What `SetWindowTitles` is given: -1, 0 or a copy of the text. `None`
+    /// without memory for the copy.
+    fn copy(self) -> Option<*mut u8> {
         match self {
-            Title::Keep => usize::MAX as t::CONST_STRPTR,
-            Title::Blank => core::ptr::null(),
-            Title::Text(text) => text.as_ptr().cast(),
+            Title::Keep => Some(KEEP_TITLE),
+            Title::Blank => Some(core::ptr::null_mut()),
+            Title::Text(text) => copy_title(text),
         }
     }
 }
@@ -243,10 +297,15 @@ impl Title<'_> {
 /// A screen that cannot be closed, because a window opened through the raw
 /// vectors is still on it, is left open by the drop;
 /// [`Library::CloseScreen`] reports that.
+///
+/// The guard owns the copy of the title Intuition shows. The copy is freed
+/// once the screen has closed, and stays with a screen that is left open.
 pub struct Screen<'a> {
     intuition: &'a Library,
     screen: NonNull<t::Screen>,
     owned: bool,
+    /// The copy of `SA_Title` the open screen points to, or NULL.
+    title: *mut u8,
 }
 
 impl<'a> Screen<'a> {
@@ -258,13 +317,15 @@ impl<'a> Screen<'a> {
     /// be a screen locked by `LockPubScreen`, and the guard takes over that
     /// one lock.
     pub unsafe fn from_raw(intuition: &'a Library, screen: NonNull<t::Screen>, owned: bool) -> Self {
-        Self { intuition, screen, owned }
+        Self { intuition, screen, owned, title: core::ptr::null_mut() }
     }
 
     /// The screen, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Screen> { self.screen }
 
-    /// Gives up the screen without closing or unlocking it.
+    /// Gives up the screen without closing or unlocking it. The copy of its
+    /// title is never freed, so the screen stays valid for as long as it is
+    /// open.
     pub fn into_raw(self) -> NonNull<t::Screen> {
         let screen = self.screen;
         core::mem::forget(self);
@@ -319,7 +380,12 @@ impl<'a> Screen<'a> {
         // SAFETY: the guard owns the screen or the lock, and is not used again after a true result.
         unsafe {
             if self.owned {
-                CloseScreen(self.intuition.as_raw(), self.screen.as_ptr()) != 0
+                let closed = CloseScreen(self.intuition.as_raw(), self.screen.as_ptr()) != 0;
+                if closed {
+                    // The screen is gone, and with it the only user of its title.
+                    free_title(self.title);
+                }
+                closed
             } else {
                 UnlockPubScreen(self.intuition.as_raw(), core::ptr::null(), self.screen.as_ptr());
                 true
@@ -379,10 +445,16 @@ impl Drop for DrawInfo<'_> {
 
 /// A window from [`Library::OpenWindowTagList`], closed when dropped. It can
 /// only be used by the task that opened it.
+///
+/// The guard owns the copies of the titles Intuition shows, and frees them
+/// after the window has closed.
 pub struct Window<'a> {
     intuition: &'a Library,
     window: NonNull<t::Window>,
-    title: Invariant<'a>,
+    /// The copy the window's `Title` points to, or NULL.
+    title: Cell<*mut u8>,
+    /// The copy the window's `ScreenTitle` points to, or NULL.
+    screen_title: Cell<*mut u8>,
 }
 
 impl<'a> Window<'a> {
@@ -392,15 +464,17 @@ impl<'a> Window<'a> {
     /// `window` must be a window this task opened and nothing else closes,
     /// with no menu strip, with a `UserPort` that is NULL or the one
     /// Intuition made for it, no message from that port still unreplied, and
-    /// title strings and a screen that live for `'a`.
+    /// title strings and a screen that live for `'a`. The guard does not
+    /// free the titles the window has now.
     pub unsafe fn from_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Self {
-        Self { intuition, window, title: PhantomData }
+        Self { intuition, window, title: Cell::new(core::ptr::null_mut()), screen_title: Cell::new(core::ptr::null_mut()) }
     }
 
     /// The window, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Window> { self.window }
 
-    /// Gives up the window without closing it.
+    /// Gives up the window without closing it. The copies of its titles are
+    /// never freed, so the window stays valid for as long as it is open.
     pub fn into_raw(self) -> NonNull<t::Window> {
         let window = self.window;
         core::mem::forget(self);
@@ -492,6 +566,11 @@ impl Drop for Window<'_> {
         // SAFETY: the guard owns the open window; no message of its port is
         // held, each borrows the guard. Intuition frees those still queued.
         unsafe { CloseWindow(self.intuition.as_raw(), self.window.as_ptr()) };
+        // SAFETY: the window is closed, and its screen shows its own title again.
+        unsafe {
+            free_title(self.title.get());
+            free_title(self.screen_title.get());
+        }
     }
 }
 
@@ -575,13 +654,13 @@ pub struct EasyStruct<'a> {
 }
 
 /// A requester text [`Library::EasyRequestArgs`] did not show: it holds a
-/// `%` that is not written `%%`, or it names no gadget.
+/// `%` that is not written `%%`, it names no gadget, or it is too long.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BadFormat;
 
 impl core::fmt::Display for BadFormat {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("requester text has a lone % or no gadget")
+        f.write_str("requester text has a lone %, no gadget, or is too long")
     }
 }
 
@@ -598,6 +677,20 @@ fn takes_no_arguments(format: &CStr) -> bool {
     }
     true
 }
+
+/// The longest requester title, in bytes: with the depth gadget it fits the
+/// title bar of a window 640 pixels wide in an 8-pixel font (80 characters).
+const REQUEST_TITLE: usize = 60;
+/// The longest line of a requester's text, in bytes: 560 of 640 pixels, the
+/// rest for borders and margins.
+const REQUEST_LINE: usize = 70;
+/// The most lines of a requester's text: 96 of 200 pixels, the rest for the
+/// title bar, the gadgets and margins.
+const REQUEST_LINES: usize = 12;
+/// The longest gadget format, in bytes, and the most gadgets: 48 characters
+/// and 40 pixels of frame and spacing for each of 6 gadgets are 624 pixels.
+const REQUEST_GADGET_BYTES: usize = 48;
+const REQUEST_GADGETS: usize = 6;
 
 impl Library {
     /// Keeps a public screen from closing (`LockPubScreen`): the named one,
@@ -616,7 +709,7 @@ impl Library {
         let name = name.into().map_or(core::ptr::null(), |name| name.as_ptr().cast());
         // SAFETY: the name is NUL-terminated or NULL and only read during the call.
         let screen = NonNull::new(unsafe { LockPubScreen(self.as_raw(), name) })?;
-        Some(Screen { intuition: self, screen, owned: false })
+        Some(Screen { intuition: self, screen, owned: false, title: core::ptr::null_mut() })
     }
 
     /// Releases a public screen lock (`UnlockPubScreen`), as dropping it
@@ -630,6 +723,11 @@ impl Library {
     /// screen of the default mode, size and colours. On failure the error is
     /// the `OSERR_` code Intuition gave, zero if it gave none.
     ///
+    /// Refused before Intuition sees them: more than 64 tags or a title given
+    /// twice (zero), no memory for the copy of the title (`OSERR_NOMEM`), a
+    /// dual-playfield display mode (`OSERR_UNKNOWNMODE`), and, before V39, a
+    /// depth that is not 1 to 8 (`OSERR_TOODEEP`).
+    ///
     /// ```no_run
     /// use amiga_sys::intuition::{ScreenTag, WindowTag};
     /// let intuition = amiga_sys::Intuition::open(37)?;
@@ -638,25 +736,33 @@ impl Library {
     /// let window = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Backdrop(true)]);
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn OpenScreenTagList<'a>(&'a self, tags: &[ScreenTag<'a>]) -> Result<Screen<'a>, t::ULONG> {
+    pub fn OpenScreenTagList<'a>(&'a self, tags: &[ScreenTag<'_>]) -> Result<Screen<'a>, t::ULONG> {
         let mut error: t::ULONG = 0;
-        let error_code = &raw mut error;
         // SAFETY: ScreenTag is a transparent TagItem.
         let tags = unsafe { core::slice::from_raw_parts(tags.as_ptr().cast::<t::TagItem>(), tags.len()) };
         // Before V39 Intuition takes any depth, and a `BitMap` has room for 8 planes.
         if self.version() < 39 && tags.iter().any(|tag| tag.ti_Tag == t::SA_Depth && !(1..=8).contains(&tag.ti_Data)) {
             return Err(t::OSERR_TOODEEP);
         }
-        let screen = with_tags(tags, core::ptr::null(), &mut |list| {
-            let own = [t::TagItem { ti_Tag: t::SA_ErrorCode, ti_Data: error_code as u32 }, t::TagItem { ti_Tag: t::TAG_MORE, ti_Data: list as u32 }];
-            // SAFETY: the list is terminated and lives through the call; its
-            // only pointers are a writable ULONG, a static pen array and a
-            // title borrowed for the screen's lifetime.
-            unsafe { OpenScreenTagList(self.as_raw(), core::ptr::null(), own.as_ptr()) }
-        });
-        match NonNull::new(screen) {
-            Some(screen) => Ok(Screen { intuition: self, screen, owned: true }),
-            None => Err(error),
+        // Intuition gives a screen one `RasInfo`; a dual-playfield mode needs two.
+        if tags.iter().any(|tag| tag.ti_Tag == t::SA_DisplayID && tag.ti_Data & (t::DUALPF | t::PFBA) != 0) {
+            return Err(t::OSERR_UNKNOWNMODE);
+        }
+        let mut list = tag_list(tags).ok_or(0u32)?;
+        let twice = tags.iter().filter(|tag| tag.ti_Tag == t::SA_Title).count() > 1;
+        // SAFETY: only `ScreenTag::Title` makes this tag, from a string borrowed past this call.
+        let title = unsafe { own_title(&mut list, t::SA_Title) }.map_err(|()| if twice { 0 } else { t::OSERR_NOMEM })?;
+        let own = [t::TagItem { ti_Tag: t::SA_ErrorCode, ti_Data: &raw mut error as u32 }, t::TagItem { ti_Tag: t::TAG_MORE, ti_Data: list.as_ptr() as u32 }];
+        // SAFETY: the list is terminated and lives through the call; its
+        // only pointers are a writable ULONG, a static pen array and a
+        // title the guard keeps until the screen has closed.
+        match NonNull::new(unsafe { OpenScreenTagList(self.as_raw(), core::ptr::null(), own.as_ptr()) }) {
+            Some(screen) => Ok(Screen { intuition: self, screen, owned: true, title }),
+            None => {
+                // SAFETY: no screen was made to use the copy.
+                unsafe { free_title(title) };
+                Err(error)
+            }
         }
     }
 
@@ -723,9 +829,11 @@ impl Library {
     /// when the result is dropped. With no tags it opens on the default
     /// public screen. `None` if it cannot be opened: no memory, no free
     /// signal for its port, or a position and size its screen cannot hold.
-    /// A width or height that is not 1 to 32767, or an inner one above
-    /// 32513, is refused here: Kickstart 2.04 hangs on a size that is zero
-    /// or, as a signed word, negative.
+    /// A width or height that is not 1 to 32767, of the window or of its
+    /// zoom box, or an inner one above 32513, is refused here: Kickstart 2.04
+    /// hangs on a size that is zero or, as a signed word, negative. So are
+    /// more than 64 tags and a title given twice; without memory for the
+    /// copies of the titles the window does not open either.
     ///
     /// ```no_run
     /// use amiga_sys::intuition::WindowTag;
@@ -747,7 +855,7 @@ impl Library {
     /// }
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn OpenWindowTagList<'a>(&'a self, tags: &[WindowTag<'a>]) -> Option<Window<'a>> {
+    pub fn OpenWindowTagList<'a>(&'a self, tags: &[WindowTag<'a, '_>]) -> Option<Window<'a>> {
         // SAFETY: WindowTag is a transparent TagItem.
         let tags = unsafe { core::slice::from_raw_parts(tags.as_ptr().cast::<t::TagItem>(), tags.len()) };
         // Sizes are signed words to Intuition, and Kickstart 2.04 never returns
@@ -756,17 +864,41 @@ impl Library {
         let refused = |tag: &t::TagItem| match tag.ti_Tag {
             t::WA_Width | t::WA_Height => !(1..=0x7FFF).contains(&tag.ti_Data),
             t::WA_InnerWidth | t::WA_InnerHeight => tag.ti_Data > 0x7FFF - 254,
+            t::WA_Zoom => {
+                // SAFETY: only `WindowTag::Zoom` makes this tag, from an array borrowed past this call.
+                let zoom = unsafe { *(tag.ti_Data as *const [t::WORD; 4]) };
+                zoom[2] < 1 || zoom[3] < 1
+            }
             _ => false,
         };
         if tags.iter().any(refused) {
             return None;
         }
+        let mut list = tag_list(tags)?;
+        // SAFETY: only `WindowTag::Title` and `WindowTag::ScreenTitle` make
+        // these tags, from strings borrowed past this call.
+        let title = unsafe { own_title(&mut list, t::WA_Title) }.ok()?;
+        // SAFETY: as above.
+        let Ok(screen_title) = (unsafe { own_title(&mut list, t::WA_ScreenTitle) }) else {
+            // SAFETY: Intuition has not seen the copy.
+            unsafe { free_title(title) };
+            return None;
+        };
         // SAFETY: the list is terminated and lives through the call; its
-        // pointers are titles and a zoom box borrowed for the window's
-        // lifetime, a name only read now, and screens whose guards stay
+        // pointers are titles the guard keeps until the window has closed, a
+        // zoom box and a name only read now, and screens whose guards stay
         // borrowed while the window is open.
-        let window = with_tags(tags, core::ptr::null(), &mut |list| unsafe { OpenWindowTagList(self.as_raw(), core::ptr::null(), list) });
-        Some(Window { intuition: self, window: NonNull::new(window)?, title: PhantomData })
+        match NonNull::new(unsafe { OpenWindowTagList(self.as_raw(), core::ptr::null(), list.as_ptr()) }) {
+            Some(window) => Some(Window { intuition: self, window, title: Cell::new(title), screen_title: Cell::new(screen_title) }),
+            None => {
+                // SAFETY: no window was made to use the copies.
+                unsafe {
+                    free_title(title);
+                    free_title(screen_title);
+                }
+                None
+            }
+        }
     }
 
     /// Closes a window (`CloseWindow`), as dropping it does. It may wait
@@ -786,11 +918,29 @@ impl Library {
     }
 
     /// Sets the window's title and the title its screen shows while the
-    /// window is active (`SetWindowTitles`). Intuition keeps the pointers:
-    /// the texts are borrowed for as long as the window can live.
-    pub fn SetWindowTitles<'a>(&self, window: &Window<'a>, windowTitle: Title<'a>, screenTitle: Title<'a>) {
-        // SAFETY: the window is open; each title is NUL-terminated and outlives it, or is 0 or -1.
-        unsafe { SetWindowTitles(self.as_raw(), window.window.as_ptr(), windowTitle.as_ptr(), screenTitle.as_ptr()) };
+    /// window is active (`SetWindowTitles`). The window gets copies of the
+    /// texts, so they are borrowed for the call only. False, with both
+    /// titles as they were, without memory for the copies.
+    pub fn SetWindowTitles(&self, window: &Window<'_>, windowTitle: Title<'_>, screenTitle: Title<'_>) -> bool {
+        let Some(window_title) = windowTitle.copy() else {
+            return false;
+        };
+        let Some(screen_title) = screenTitle.copy() else {
+            // SAFETY: Intuition has not seen the copy.
+            unsafe { free_title(window_title) };
+            return false;
+        };
+        // SAFETY: the window is open; each title is 0, -1 or a NUL-terminated
+        // copy the guard keeps until the window has another or has closed.
+        unsafe { SetWindowTitles(self.as_raw(), window.window.as_ptr(), window_title, screen_title) };
+        for (owned, new) in [(&window.title, window_title), (&window.screen_title, screen_title)] {
+            if new != KEEP_TITLE {
+                // SAFETY: Intuition changes both titles at once ("immediately"),
+                // so it has the new pointer and the old copy has no user.
+                unsafe { free_title(owned.replace(new)) };
+            }
+        }
+        true
     }
 
     /// Asks Intuition to move a window by this much (`MoveWindow`). It
@@ -928,6 +1078,15 @@ impl Library {
     /// must be written `%%`. A text with a lone `%`, and gadget labels that
     /// are empty or hold a newline, are refused with [`BadFormat`].
     ///
+    /// Intuition does not handle a requester whose title is too long or
+    /// whose gadgets do not fit, so texts that would not fit a screen of 640
+    /// by 200 pixels in an 8-pixel font are refused with [`BadFormat`] too: a
+    /// title (the one given, or else `window`'s) of more than 60 bytes, a
+    /// text of more than 12 lines or with a line of more than 70 bytes, and a
+    /// gadget format of more than 48 bytes or 6 gadgets. On a smaller screen
+    /// or with a larger font a shorter text may still not fit; what Intuition
+    /// does then is not documented.
+    ///
     /// ```no_run
     /// use amiga_sys::intuition::EasyStruct;
     /// let intuition = amiga_sys::Intuition::open(37)?;
@@ -940,6 +1099,26 @@ impl Library {
         if !takes_no_arguments(easyStruct.text) || !takes_no_arguments(easyStruct.gadgets) || gadgets.is_empty() || gadgets.contains(&b'\n') {
             return Err(BadFormat);
         }
+        let window = window.into();
+        let title = match (easyStruct.title, window) {
+            (Some(title), _) => title.to_bytes().len(),
+            // SAFETY: the window is open; its title is NULL, a copy its guard
+            // owns, or a string `Window::from_raw` was promised.
+            (None, Some(window)) => unsafe {
+                let title = (*window.window.as_ptr()).Title;
+                if title.is_null() { 0 } else { CStr::from_ptr(title.cast()).to_bytes().len() }
+            },
+            (None, None) => 0,
+        };
+        let mut lines = easyStruct.text.to_bytes().split(|byte| *byte == b'\n');
+        if title > REQUEST_TITLE
+            || lines.clone().count() > REQUEST_LINES
+            || lines.any(|line| line.len() > REQUEST_LINE)
+            || gadgets.len() > REQUEST_GADGET_BYTES
+            || gadgets.split(|byte| *byte == b'|').count() > REQUEST_GADGETS
+        {
+            return Err(BadFormat);
+        }
         let easy = t::EasyStruct {
             es_StructSize: core::mem::size_of::<t::EasyStruct>() as t::ULONG,
             es_Flags: 0,
@@ -947,7 +1126,7 @@ impl Library {
             es_TextFormat: easyStruct.text.as_ptr().cast(),
             es_GadgetFormat: easyStruct.gadgets.as_ptr().cast(),
         };
-        let window = window.into().map_or(core::ptr::null_mut(), |window| window.window.as_ptr());
+        let window = window.map_or(core::ptr::null_mut(), |window| window.window.as_ptr());
         let idcmp = idcmpPtr.into().map_or(core::ptr::null_mut(), |idcmp| {
             *idcmp &= !IDCMP_PRIVATE;
             core::ptr::from_mut(idcmp)

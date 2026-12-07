@@ -126,17 +126,24 @@ now calls `dos.library` through `amiga-sys` and the program has no unsafe
 code; that build passes czech and praxix on FS-UAE and has not run on
 Miggy1200.
 
-`amiga-sys` (L1) has two tiers. Generated: a typed handle per library with
-every vector as a method (checked pointers, `BPTR`, C strings, tag lists,
-version levels), still `unsafe`. Reviewed: safe methods written by hand in
-`crates/amiga-sys/src/curated/<library>.rs`, which replace the generated
-ones; the generator rejects one that is not a vector of its library or is
-at the wrong version level. Reviewed so far: 15 `dos.library` and 5
-`exec.library` vectors. Everything else, including all of intuition and
-graphics, is still generated only. Checks: `tools/ndkgen` unit tests,
-`smoke/test-ndk-typecheck.py` (programs that must or must not compile, then
-the documentation examples), `stdcheck --novus-check ndk` (KS 2.04, 3.0,
-3.2 on FS-UAE; not on Miggy1200). The L2 crates predate this and are
+`amiga-sys` (L1) covers all 76 libraries, devices and resources of NDK 3.2:
+a typed handle per library with every vector as a method (checked pointers,
+`BPTR`, C strings, tag lists, version levels). Every one of the 1295 vectors
+has been reviewed against its Autodoc and has a verdict, which the generator
+enforces (a library or vector without one fails the build): 343 are safe
+methods written by hand in `crates/amiga-sys/src/curated/<library>.rs` with
+guards for what must be released, 138 are marked `safe` in
+`curated/<library>.review`, 701 stay `unsafe` with the exact contract from
+that table as their `# Safety` text, and 113 C-variadic forms exist only as
+raw functions. Six adversarial audits of the safe surface followed; their
+confirmed findings are fixed. Not done at L1: safe methods that need a guard
+from another library (drawing into a window's RastPort, a screen's colours,
+ports shared between libraries) are still contracts, and nothing has run on
+Miggy1200. Checks: `tools/ndkgen` unit tests; `smoke/test-ndk-typecheck.py`
+(237 programs that must or must not compile, a build that names every raw
+vector, the documentation examples); `stdcheck --novus-check ndk` with a
+runtime check per library (KS 2.04, 3.0, 3.2 from ROM, and 3.2 with the
+AmigaOS 3.2 disk libraries, on FS-UAE). The L2 crates predate this and are
 expected to be rewritten on top of it.
 
 `toolchain/bench/cratebench` and `toolchain/bench/sdkbench` time candidate

@@ -5,7 +5,7 @@ use crate::Check;
 use amiga_sys::intuition::{BadFormat, EasyStruct, Overscan, ScreenTag, Title, WindowTag};
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Intuition};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 
 /// Waits up to five seconds for the window to have this left, top, width and
 /// height, replying every message that arrives. True when it got there and a
@@ -22,6 +22,23 @@ fn settled(dos: &Dos, window: &amiga_sys::intuition::Window<'_>, class: u32, pla
         dos.Delay(2);
     }
     false
+}
+
+/// The text at a title pointer of an open window or screen.
+///
+/// # Safety
+/// `title` must be NULL or a NUL-terminated string that lives for `'a`.
+unsafe fn title_text<'a>(title: *const u8) -> Option<&'a CStr> {
+    // SAFETY: the caller's promise.
+    (!title.is_null()).then(|| unsafe { CStr::from_ptr(title.cast()) })
+}
+
+/// Overwrites a string's bytes, then frees it: what a title borrowed past
+/// its life would read.
+fn spoil(title: CString) {
+    let mut bytes = title.into_bytes_with_nul();
+    bytes.fill(b'#');
+    std::hint::black_box(&mut bytes);
 }
 
 pub fn check() -> Check {
@@ -119,6 +136,36 @@ pub fn check() -> Check {
             Err(code) => println!("ndk: intuition: depth {depth} refused with {code}"),
         }
     }
+    // Dual-playfield modes, which Intuition does not support, are refused by the method.
+    for dual in [t::LORESDPF_KEY, t::HIRESDPF2_KEY, t::LORES_KEY | t::PFBA, t::VGAPRODUCTDPF_KEY] {
+        ensure!(intuition.OpenScreenTagList(&[ScreenTag::DisplayID(dual), ScreenTag::Behind(true)]).err() == Some(t::OSERR_UNKNOWNMODE));
+    }
+    // Hold-and-modify and extra-half-brite at every depth: open or refused, and closed.
+    for (name, mode) in [("HAM", t::HAM_KEY), ("EHB", t::EXTRAHALFBRITE_KEY)] {
+        let mut results = String::new();
+        for depth in 1..=8 {
+            match intuition.OpenScreenTagList(&[ScreenTag::Depth(depth), ScreenTag::DisplayID(mode), ScreenTag::Behind(true)]) {
+                Ok(screen) => {
+                    let raw = screen.as_raw();
+                    // SAFETY: the screen is open; its bitmap's depth is read.
+                    ensure!(unsafe { (*raw.as_ptr()).BitMap.Depth } == depth);
+                    dos.Delay(2);
+                    ensure!(intuition.CloseScreen(screen).is_ok() && !screen_listed(raw));
+                    results += " open";
+                }
+                Err(code) => results += &format!(" {code}"),
+            }
+        }
+        println!("ndk: intuition: {name} at depths 1 to 8:{results}");
+    }
+    // A list of 64 tags is taken, one of 65 refused; so is a title given twice.
+    ensure!(intuition.OpenScreenTagList(&[ScreenTag::Behind(true); 65]).err() == Some(0));
+    ensure!(intuition.OpenScreenTagList(&[ScreenTag::Behind(true), ScreenTag::Title(c"one"), ScreenTag::Title(c"two")]).err() == Some(0));
+    {
+        let full = intuition.OpenScreenTagList(&[ScreenTag::Behind(true); 64]).map_err(|code| format!("64 tags refused: {code}"))?;
+        let raw = full.as_raw();
+        ensure!(intuition.CloseScreen(full).is_ok() && !screen_listed(raw));
+    }
     for odd in [
         [ScreenTag::Depth(0), ScreenTag::Behind(true)],
         [ScreenTag::Depth(255), ScreenTag::Behind(true)],
@@ -139,14 +186,20 @@ pub fn check() -> Check {
 
     let title = c"novus ndk check";
     let signals_before = signals();
+    // The screen keeps a copy of its title: the text given is gone once it is open.
+    let given = title.to_owned();
     let screen = intuition.OpenScreenTagList(&[
-        ScreenTag::Title(title), ScreenTag::Depth(2), ScreenTag::DefaultPens(), ScreenTag::Behind(true),
+        ScreenTag::Title(&given), ScreenTag::Depth(2), ScreenTag::DefaultPens(), ScreenTag::Behind(true),
         ScreenTag::DisplayID(t::HIRES_KEY), ScreenTag::Overscan(Overscan::Text), ScreenTag::ShowTitle(true),
         ScreenTag::AutoScroll(false), ScreenTag::FullPalette(false), ScreenTag::WorkbenchFont(false), ScreenTag::Quiet(false),
         ScreenTag::Width(t::STDSCREENWIDTH as i16), ScreenTag::Height(t::STDSCREENHEIGHT as i16),
     ]).map_err(|code| format!("OpenScreenTagList failed: {code}"))?;
+    let given_at = given.as_ptr();
+    spoil(given);
     let raw_screen = screen.as_raw();
     ensure!(screen_listed(raw_screen));
+    // SAFETY: the screen is open; one field is read.
+    ensure!(unsafe { (*raw_screen.as_ptr()).DefaultTitle }.cast_const().cast() != given_at);
     let hires = intuition.QueryOverscan(t::HIRES_KEY, Overscan::Text).ok_or("no hires overscan")?;
     ensure!(screen.width() == hires.MaxX + 1 && screen.height() == hires.MaxY + 1);
     // SAFETY: the screen is open; its fields are read.
@@ -192,6 +245,12 @@ pub fn check() -> Check {
         [WindowTag::Width(1), WindowTag::Height(1)],
         [WindowTag::Width(0), WindowTag::InnerHeight(10)],
         [WindowTag::InnerWidth(0), WindowTag::InnerHeight(0)],
+        [WindowTag::Zoom(&[0, 0, 0, 40]), WindowTag::Width(100)],
+        [WindowTag::Zoom(&[0, 0, 100, 0]), WindowTag::Width(100)],
+        [WindowTag::Zoom(&[0, 0, -1, 40]), WindowTag::Height(40)],
+        [WindowTag::Zoom(&[!0, !0, 100, i16::MIN]), WindowTag::Height(40)],
+        [WindowTag::Title(c"one"), WindowTag::Title(c"two")],
+        [WindowTag::ScreenTitle(c"one"), WindowTag::ScreenTitle(c"two")],
     ] {
         for adjust in [false, true] {
             let opened = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), odd[0], odd[1], WindowTag::AutoAdjust(adjust)]);
@@ -201,6 +260,14 @@ pub fn check() -> Check {
             // SAFETY: as above.
             ensure!(unsafe { (*raw_screen.as_ptr()).FirstWindow.is_null() });
         }
+    }
+    {
+        // A list of 64 tags is taken, one of 65 refused.
+        let mut tags = [WindowTag::Height(40); 65];
+        tags[0] = WindowTag::Screen(&screen);
+        ensure!(intuition.OpenWindowTagList(&tags).is_none());
+        // SAFETY: the screen is open; its window list is read.
+        ensure!(intuition.OpenWindowTagList(&tags[..64]).is_some() && unsafe { (*raw_screen.as_ptr()).FirstWindow.is_null() });
     }
     {
         // With no tags, and as a visitor by name with a fallback: on the default public screen.
@@ -217,7 +284,12 @@ pub fn check() -> Check {
 
     // A screen with a window on it does not close, and the guard comes back.
     // Only a window taken out of its guard can be open then; it is the caller's to close.
-    let kept = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Width(100), WindowTag::Height(40)]).ok_or("window failed")?.into_raw();
+    // Its title is a copy that stays with it (and is never freed), not the text given.
+    let given = c"given up".to_owned();
+    let kept = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Title(&given), WindowTag::Width(100), WindowTag::Height(40)]).ok_or("window failed")?.into_raw();
+    spoil(given);
+    // SAFETY: the window is open; its title is read.
+    ensure!(unsafe { title_text((*kept.as_ptr()).Title) } == Some(c"given up"));
     let Err(screen) = intuition.CloseScreen(screen) else {
         return Err("a screen with a window closed".into());
     };
@@ -225,8 +297,59 @@ pub fn check() -> Check {
     // SAFETY: into_raw gave up the open window, which is closed here once.
     unsafe { amiga_sys::intuition::CloseWindow(intuition.as_raw(), kept.as_ptr()) };
 
-    // A window on the check's screen, its list of tags longer than one chunk.
-    let zoom = [10, 10, 120, 50];
+    // Titles are copies the window owns: the texts given are gone once it is open,
+    // a new title replaces the copy, and closing gives the memory back.
+    println!("ndk: intuition: titles");
+    let long = || CString::new("t".repeat(400)).map_err(|error| error.to_string());
+    let mut closed_with = [0; 2];
+    for free in &mut closed_with {
+        let (window_title, active_title) = (long()?, c"run-time screen title".to_owned());
+        let window = intuition.OpenWindowTagList(&[
+            WindowTag::Screen(&screen), WindowTag::Title(&window_title), WindowTag::ScreenTitle(&active_title),
+            WindowTag::Width(200), WindowTag::Height(40), WindowTag::Activate(true),
+        ]).ok_or("titled window failed")?;
+        let raw = window.as_raw().as_ptr();
+        let given_at = (window_title.as_ptr(), active_title.as_ptr());
+        spoil(window_title);
+        spoil(active_title);
+        // SAFETY: the window and its screen are open; their titles are read.
+        let titles = || unsafe { (title_text((*raw).Title), title_text((*raw).ScreenTitle)) };
+        let shown = || unsafe { (*raw_screen.as_ptr()).Title.cast_const() };
+        let copies = || unsafe { ((*raw).Title.cast_const(), (*raw).ScreenTitle.cast_const()) };
+        ensure!(titles() == (Some(long()?.as_c_str()), Some(c"run-time screen title")));
+        ensure!(copies().0.cast() != given_at.0 && copies().1.cast() != given_at.1);
+        // Once the window is active its screen shows the window's screen title.
+        let mut active = false;
+        for _ in 0..50 {
+            active = shown() == copies().1;
+            if active {
+                break;
+            }
+            dos.Delay(2);
+        }
+        ensure!(active);
+        let first = copies();
+        let (window_title, active_title) = (c"second window title".to_owned(), long()?);
+        ensure!(intuition.SetWindowTitles(&window, Title::Text(&window_title), Title::Text(&active_title)));
+        spoil(window_title);
+        spoil(active_title);
+        ensure!(titles() == (Some(c"second window title"), Some(long()?.as_c_str())));
+        // The copies before are freed: nothing may still point to them.
+        ensure!(copies().0 != first.0 && copies().1 != first.1 && shown() == copies().1);
+        ensure!(intuition.SetWindowTitles(&window, Title::Keep, Title::Keep));
+        ensure!(titles() == (Some(c"second window title"), Some(long()?.as_c_str())));
+        let (last, open_with) = (copies().1, exec.AvailMem(t::MEMF_ANY));
+        intuition.CloseWindow(window);
+        // SAFETY: the screen is open; its titles are read.
+        ensure!(shown() != last && unsafe { (*raw_screen.as_ptr()).Title == (*raw_screen.as_ptr()).DefaultTitle });
+        *free = exec.AvailMem(t::MEMF_ANY);
+        ensure!(*free >= open_with + 400);
+    }
+    println!("ndk: intuition: free after each titled window: {closed_with:?}");
+    ensure!(closed_with[0].abs_diff(closed_with[1]) < 400);
+
+    // A window on the check's screen, with every kind of tag. Its zoom box is copied too.
+    let mut zoom = [10, 10, 120, 50];
     let screen_title = c"novus ndk check: active";
     let mut window = intuition.OpenWindowTagList(&[
         WindowTag::Screen(&screen), WindowTag::Title(title), WindowTag::ScreenTitle(screen_title), WindowTag::Zoom(&zoom),
@@ -239,6 +362,7 @@ pub fn check() -> Check {
         WindowTag::PubScreenFallBack(false), WindowTag::IDCMP(t::IDCMP_CHANGEWINDOW | t::IDCMP_LONELYMESSAGE),
         WindowTag::Width(300), WindowTag::Height(80),
     ]).ok_or("OpenWindowTagList failed")?;
+    zoom.fill(0);
     let raw_window = window.as_raw();
     ensure!(signals() != signals_before);
     ensure!((window.left_edge(), window.top_edge(), window.width(), window.height()) == (40, 30, 300, 80));
@@ -247,18 +371,18 @@ pub fn check() -> Check {
     let wanted = t::WFLG_SIZEGADGET | t::WFLG_DRAGBAR | t::WFLG_DEPTHGADGET | t::WFLG_CLOSEGADGET | t::WFLG_RMBTRAP | t::WFLG_NOCAREREFRESH;
     ensure!(window.flags() & (wanted | t::WFLG_BACKDROP | t::WFLG_BORDERLESS | t::WFLG_REPORTMOUSE | t::WFLG_GIMMEZEROZERO) == wanted);
     // SAFETY: the window is open; its fields are read.
-    let titles = || unsafe { ((*raw_window.as_ptr()).Title.cast_const(), (*raw_window.as_ptr()).ScreenTitle.cast_const()) };
-    ensure!(titles() == (title.as_ptr().cast(), screen_title.as_ptr().cast()));
+    let titles = || unsafe { (title_text((*raw_window.as_ptr()).Title), title_text((*raw_window.as_ptr()).ScreenTitle)) };
+    ensure!(titles() == (Some(title), Some(screen_title)));
     // SAFETY: as above.
     ensure!(unsafe { (*raw_window.as_ptr()).RPort } == window.rast_port().as_ptr() && unsafe { (*raw_screen.as_ptr()).FirstWindow } == raw_window.as_ptr());
 
     let other = c"another title";
-    intuition.SetWindowTitles(&window, Title::Text(other), Title::Keep);
-    ensure!(titles() == (other.as_ptr().cast(), screen_title.as_ptr().cast()));
-    intuition.SetWindowTitles(&window, Title::Keep, Title::Blank);
-    ensure!(titles() == (other.as_ptr().cast(), std::ptr::null()));
-    intuition.SetWindowTitles(&window, Title::Blank, Title::Text(title));
-    ensure!(titles() == (std::ptr::null(), title.as_ptr().cast()));
+    ensure!(intuition.SetWindowTitles(&window, Title::Text(other), Title::Keep));
+    ensure!(titles() == (Some(other), Some(screen_title)));
+    ensure!(intuition.SetWindowTitles(&window, Title::Keep, Title::Blank));
+    ensure!(titles() == (Some(other), None));
+    ensure!(intuition.SetWindowTitles(&window, Title::Blank, Title::Text(title)));
+    ensure!(titles() == (None, Some(title)));
 
     // Limits: out of range is refused, the rest still set; !0 is "no limit".
     ensure!(intuition.WindowLimits(&window, 50, 30, 400, 200));
@@ -335,7 +459,21 @@ pub fn check() -> Check {
     for refused in [easy(c"%s", c"OK"), easy(c"100%", c"OK"), easy(c"fine", c"%ld|OK"), easy(c"fine", c""), easy(c"fine", c"Yes\nNo"), easy(c"%%%", c"OK")] {
         ensure!(intuition.EasyRequestArgs(&window, &refused, None) == Err(BadFormat));
     }
-    ensure!(BadFormat.to_string() == "requester text has a lone % or no gadget");
+    // So are texts beyond what fits a 640 by 200 screen: the title given or the window's,
+    // a line, the lines, the gadget row, the gadgets. One byte less each is within the bounds.
+    let (title_61, line_71, lines_13) = (CString::new("t".repeat(61)).unwrap(), CString::new(format!("short\n{}", "l".repeat(71))).unwrap(), CString::new("\n".repeat(12)).unwrap());
+    let (row_49, gadgets_7) = (CString::new("g".repeat(49)).unwrap(), c"1|2|3|4|5|6|7");
+    for refused in [
+        EasyStruct { title: Some(&title_61), text: c"fine", gadgets: c"OK" },
+        easy(&line_71, c"OK"), easy(&lines_13, c"OK"), easy(c"fine", &row_49), easy(c"fine", gadgets_7),
+    ] {
+        ensure!(intuition.EasyRequestArgs(&window, &refused, None) == Err(BadFormat));
+        ensure!(intuition.EasyRequestArgs(None, &refused, None) == Err(BadFormat));
+    }
+    ensure!(intuition.SetWindowTitles(&window, Title::Text(&title_61), Title::Keep));
+    ensure!(intuition.EasyRequestArgs(&window, &easy(c"fine", c"OK"), None) == Err(BadFormat));
+    ensure!(intuition.SetWindowTitles(&window, Title::Blank, Title::Keep));
+    ensure!(BadFormat.to_string() == "requester text has a lone %, no gadget, or is too long");
     // A real one, ended by Intuition's own timer event instead of a user.
     intuition.ScreenToFront(&screen);
     let mut ended_by = t::IDCMP_INTUITICKS | t::IDCMP_LONELYMESSAGE;

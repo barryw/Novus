@@ -61,8 +61,8 @@ fn windows<'a>(intuition: &'a Intuition, exec: &Exec, title: &'a core::ffi::CStr
         (window.as_raw(), window.rast_port(), window.view_port(), window.screen(), window.user_port());
     let _: (i16, i16, i16, i16, u32, u32) = (window.left_edge(), window.top_edge(), window.width(), window.height(), window.flags(), window.idcmp_flags());
     let _: NonNull<t::ViewPort> = intuition.ViewPortAddress(&window);
-    intuition.SetWindowTitles(&window, Title::Text(title), Title::Keep);
-    intuition.SetWindowTitles(&window, Title::Blank, Title::Text(c"static"));
+    let _: bool = intuition.SetWindowTitles(&window, Title::Text(title), Title::Keep);
+    let _: bool = intuition.SetWindowTitles(&window, Title::Blank, Title::Text(c"static"));
     intuition.MoveWindow(&window, 1, -1);
     intuition.SizeWindow(&window, -1, 1);
     intuition.ChangeWindowBox(&window, 0, 0, 100, 50);
@@ -98,6 +98,27 @@ fn windows<'a>(intuition: &'a Intuition, exec: &Exec, title: &'a core::ffi::CStr
     let again: Window<'_> = unsafe { Window::from_raw(intuition, window.into_raw()) };
     intuition.CloseWindow(again);
     Some(())
+}
+
+// Titles are copied: the texts and the zoom box may go once the call returns,
+// and a window or screen may be returned from where its titles were made.
+fn titles(intuition: &Intuition) -> Option<(Window<'_>, Screen<'_>)> {
+    let window;
+    let screen;
+    {
+        let title = std::ffi::CString::new("run-time").unwrap();
+        let zoom = [0, 0, 100, 50];
+        let tag: WindowTag<'_, '_> = WindowTag::Title(&title);
+        window = intuition.OpenWindowTagList(&[tag, WindowTag::ScreenTitle(&title), WindowTag::PubScreenName(&title), WindowTag::Zoom(&zoom)])?;
+        let tag: ScreenTag<'_> = ScreenTag::Title(&title);
+        screen = intuition.OpenScreenTagList(&[tag]).ok()?;
+    }
+    {
+        let title = std::ffi::CString::new("run-time").unwrap();
+        intuition.SetWindowTitles(&window, Title::Text(&title), Title::Text(&title));
+    }
+    intuition.WindowToFront(&window);
+    Some((window, screen))
 }
 
 fn rest(intuition: &Intuition) {

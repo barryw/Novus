@@ -6,11 +6,11 @@ use amiga_sys::intuition::{BadFormat, DrawInfo, EasyStruct, IBaseLock, IntuiMess
 use core::ptr::NonNull;
 
 fn check(intuition: &Intuition) {
-    let window = intuition.OpenWindowTagList(&[]).unwrap();
+    let tag;
     {
         let title = std::ffi::CString::new("gone").unwrap();
-        intuition.SetWindowTitles(&window, Title::Text(&title), Title::Keep);
+        tag = ScreenTag::Title(&title);
     }
-    intuition.WindowToFront(&window);
+    drop(intuition.OpenScreenTagList(&[tag]));
 }
 fn main() {}
