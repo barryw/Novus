@@ -1,0 +1,305 @@
+// Reviewed methods of the locale.library handle. Each replaces the method
+// ndkgen would generate for the vector of the same name; the raw vector stays.
+// Reviewed against the NDK 3.2 locale.doc Autodocs.
+
+/// How [`Library::StrnCmp`] compares.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Collation {
+    /// `SC_ASCII`: by character code, ignoring case.
+    Ascii = t::SC_ASCII,
+    /// `SC_COLLATE1`: by the locale's primary order, which ignores case and
+    /// diacritical marks.
+    Collate1 = t::SC_COLLATE1,
+    /// `SC_COLLATE2`: by the primary order, then by the secondary one. The
+    /// comparison for sorting what the user sees.
+    Collate2 = t::SC_COLLATE2,
+}
+
+/// An open locale from [`Library::OpenLocale`], closed when dropped.
+pub struct OpenedLocale<'a> {
+    library: &'a Library,
+    locale: core::ptr::NonNull<t::Locale>,
+}
+
+impl<'a> OpenedLocale<'a> {
+    /// Wraps a locale obtained elsewhere, which this value then owns.
+    ///
+    /// # Safety
+    /// `locale` must come from `OpenLocale` and be closed by nothing else.
+    pub unsafe fn from_raw(library: &'a Library, locale: core::ptr::NonNull<t::Locale>) -> Self {
+        Self { library, locale }
+    }
+
+    /// The `Locale` structure, for raw vector calls and for reading its
+    /// fields. It is read-only and valid until the locale is closed.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::Locale> { self.locale }
+
+    /// Gives up the locale without closing it.
+    pub fn into_raw(self) -> core::ptr::NonNull<t::Locale> {
+        let locale = self.locale;
+        core::mem::forget(self);
+        locale
+    }
+}
+
+impl Drop for OpenedLocale<'_> {
+    fn drop(&mut self) {
+        // SAFETY: OpenLocale returned this locale and nothing else closes it.
+        unsafe { CloseLocale(self.library.as_raw(), self.locale.as_ptr()) };
+    }
+}
+
+/// An open message catalog from [`Library::OpenCatalogA`], closed when
+/// dropped.
+pub struct Catalog<'a> {
+    library: &'a Library,
+    catalog: core::ptr::NonNull<t::Catalog>,
+}
+
+impl<'a> Catalog<'a> {
+    /// Wraps a catalog obtained elsewhere, which this value then owns.
+    ///
+    /// # Safety
+    /// `catalog` must come from `OpenCatalogA` and be closed by nothing
+    /// else; whatever was passed to `OpenCatalogA` must outlive this value.
+    pub unsafe fn from_raw(library: &'a Library, catalog: core::ptr::NonNull<t::Catalog>) -> Self {
+        Self { library, catalog }
+    }
+
+    /// The `Catalog` structure, for raw vector calls. It is read-only and
+    /// valid until the catalog is closed.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::Catalog> { self.catalog }
+
+    /// Gives up the catalog without closing it.
+    pub fn into_raw(self) -> core::ptr::NonNull<t::Catalog> {
+        let catalog = self.catalog;
+        core::mem::forget(self);
+        catalog
+    }
+}
+
+impl Drop for Catalog<'_> {
+    fn drop(&mut self) {
+        // SAFETY: OpenCatalogA returned this catalog and nothing else closes it.
+        unsafe { CloseCatalog(self.library.as_raw(), self.catalog.as_ptr()) };
+    }
+}
+
+impl Library {
+    /// True for a character the built-in routines of locale.library before
+    /// V46 look up beyond the end of their tables.
+    fn beyond_table(&self, character: t::ULONG) -> bool {
+        character > 0xFF && self.version() < 46
+    }
+
+    /// Opens the locale saved in the preferences file `name`, or the
+    /// system's default locale for `None` (`OpenLocale`). `None` is
+    /// returned when the file cannot be loaded, or when the caller is not a
+    /// process, which loading from disk needs. The locale is closed when the
+    /// result is dropped.
+    ///
+    /// ```no_run
+    /// use amiga_sys::types::DAY_1;
+    /// let locale = amiga_sys::Locale::open(38)?;
+    /// let current = locale.OpenLocale(None).ok_or("no locale")?;
+    /// let sunday = locale.GetLocaleStr(&current, DAY_1).ok_or("no day name")?;
+    /// let upper = locale.ConvToUpper(&current, u32::from(b'a'));
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn OpenLocale<'a>(&'a self, name: impl Into<Option<&'a core::ffi::CStr>>) -> Option<OpenedLocale<'a>> {
+        if !crate::in_process() {
+            return None;
+        }
+        let name = name.into().map_or(core::ptr::null(), |name| name.as_ptr().cast());
+        // SAFETY: the name is NUL-terminated or NULL, outlives the locale,
+        // and the caller is a process.
+        let locale = core::ptr::NonNull::new(unsafe { OpenLocale(self.as_raw(), name) })?;
+        Some(OpenedLocale { library: self, locale })
+    }
+
+    /// Closes a locale (`CloseLocale`), as dropping it does.
+    pub fn CloseLocale(&self, locale: OpenedLocale<'_>) {
+        drop(locale);
+    }
+
+    /// Opens the message catalog `name` in the language of `locale`, or of
+    /// the system's default locale for `None` (`OpenCatalogA`).
+    /// `builtInLanguage` is the language of the program's own strings
+    /// (`OC_BuiltInLanguage`), or `None` if it has none; `language` asks for
+    /// one language whatever the user prefers (`OC_Language`); `version`
+    /// must match the catalog's exactly unless it is zero (`OC_Version`).
+    ///
+    /// `None` is not a fault: it is returned when the program's own strings
+    /// are already in the right language, when no catalog is found, and
+    /// when the caller is not a process. [`Library::GetCatalogStr`] takes it
+    /// and returns the program's own strings. The catalog is closed when the
+    /// result is dropped.
+    ///
+    /// ```no_run
+    /// let locale = amiga_sys::Locale::open(38)?;
+    /// let catalog = locale.OpenCatalogA(None, c"WizPaint.catalog", Some(c"english"), None, 0);
+    /// let quit = locale.GetCatalogStr(catalog.as_ref(), 12, c"Quit");
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn OpenCatalogA<'a>(&'a self, locale: Option<&'a OpenedLocale<'_>>, name: &'a core::ffi::CStr, builtInLanguage: Option<&'a core::ffi::CStr>, language: Option<&'a core::ffi::CStr>, version: u16) -> Option<Catalog<'a>> {
+        if !crate::in_process() {
+            return None;
+        }
+        let built_in: *const core::ffi::c_char = builtInLanguage.map_or(core::ptr::null(), core::ffi::CStr::as_ptr);
+        let mut tags = crate::Tags::new().tag(t::OC_BuiltInLanguage, built_in).tag(t::OC_Version, version);
+        if let Some(language) = language {
+            tags = tags.tag(t::OC_Language, language);
+        }
+        let locale = locale.map_or(core::ptr::null_mut(), |locale| locale.locale.as_ptr());
+        // SAFETY: the locale is open or NULL; the strings are NUL-terminated
+        // and, with the locale, outlive the catalog; the tag list holds only
+        // these tags and ends with TAG_DONE; the caller is a process.
+        let catalog = core::ptr::NonNull::new(unsafe { OpenCatalogA(self.as_raw(), locale, name.as_ptr().cast(), tags.as_ptr()) })?;
+        Some(Catalog { library: self, catalog })
+    }
+
+    /// Closes a catalog (`CloseCatalog`), as dropping it does.
+    pub fn CloseCatalog(&self, catalog: Catalog<'_>) {
+        drop(catalog);
+    }
+
+    /// String `stringNum` of the catalog, or `defaultString` when the
+    /// catalog is `None` or has no such string (`GetCatalogStr`). The result
+    /// is valid while the catalog stays open.
+    pub fn GetCatalogStr<'c>(&self, catalog: Option<&'c Catalog<'_>>, stringNum: t::LONG, defaultString: &'c core::ffi::CStr) -> &'c core::ffi::CStr {
+        let Some(catalog) = catalog else { return defaultString };
+        // SAFETY: the catalog is open and the default is NUL-terminated.
+        let string = unsafe { GetCatalogStr(self.as_raw(), catalog.catalog.as_ptr(), stringNum, defaultString.as_ptr().cast()) };
+        if string.is_null() {
+            return defaultString;
+        }
+        // SAFETY: the result is the default or a NUL-terminated string of
+        // the catalog, read-only and valid while the catalog is open.
+        unsafe { core::ffi::CStr::from_ptr(string.cast()) }
+    }
+
+    /// One of the locale's standard strings, such as `DAY_1` or `YESSTR`
+    /// (`GetLocaleStr`); `None` for a number that names no string. The
+    /// result is valid while the locale stays open.
+    pub fn GetLocaleStr<'l>(&self, locale: &'l OpenedLocale<'_>, stringNum: t::ULONG) -> Option<&'l core::ffi::CStr> {
+        // SAFETY: the locale is open; a number out of bounds returns NULL.
+        let string = unsafe { GetLocaleStr(self.as_raw(), locale.locale.as_ptr(), stringNum) };
+        // SAFETY: a NUL-terminated string of the locale, read-only and valid
+        // while the locale is open.
+        (!string.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(string.cast()) })
+    }
+
+    /// The lower case form of a character, or the character itself
+    /// (`ConvToLower`). Before V46 a character above 0xFF is returned
+    /// unchanged without calling the library, whose built-in routine then
+    /// reads beyond its table.
+    pub fn ConvToLower(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> t::ULONG {
+        if self.beyond_table(character) {
+            return character;
+        }
+        // SAFETY: the locale is open and the character is one the library handles.
+        unsafe { ConvToLower(self.as_raw(), locale.locale.as_ptr(), character) }
+    }
+
+    /// The upper case form of a character, or the character itself
+    /// (`ConvToUpper`). Before V46 a character above 0xFF is returned
+    /// unchanged without calling the library, whose built-in routine then
+    /// reads beyond its table.
+    pub fn ConvToUpper(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> t::ULONG {
+        if self.beyond_table(character) {
+            return character;
+        }
+        // SAFETY: the locale is open and the character is one the library handles.
+        unsafe { ConvToUpper(self.as_raw(), locale.locale.as_ptr(), character) }
+    }
+
+    /// True for a letter or digit (`IsAlNum`). Before V46 false for any
+    /// character above 0xFF, as for all the `Is` tests: see
+    /// [`Library::ConvToLower`].
+    pub fn IsAlNum(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsAlNum(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a letter (`IsAlpha`).
+    pub fn IsAlpha(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsAlpha(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a control character (`IsCntrl`).
+    pub fn IsCntrl(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsCntrl(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a decimal digit (`IsDigit`).
+    pub fn IsDigit(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsDigit(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a visible character (`IsGraph`).
+    pub fn IsGraph(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsGraph(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a lower case letter (`IsLower`).
+    pub fn IsLower(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsLower(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// The `IsPrint` test, which the Autodoc describes only as "test if
+    /// blank".
+    pub fn IsPrint(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsPrint(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a punctuation character (`IsPunct`).
+    pub fn IsPunct(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsPunct(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a white space character (`IsSpace`).
+    pub fn IsSpace(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsSpace(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for an upper case letter (`IsUpper`). Before V46 the built-in
+    /// routine also answers true for 0xDF and 0xD7.
+    pub fn IsUpper(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsUpper(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// True for a hexadecimal digit (`IsXDigit`).
+    pub fn IsXDigit(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
+        // SAFETY: the locale is open and the character is one the library handles.
+        !self.beyond_table(character) && unsafe { IsXDigit(self.as_raw(), locale.locale.as_ptr(), character) } != 0
+    }
+
+    /// Compares two strings by the locale's rules (`StrnCmp`): at most
+    /// `length` characters of each, or all of both for `None`. Before V46
+    /// the built-in collation table misplaces some characters above `z`.
+    pub fn StrnCmp(&self, locale: &OpenedLocale<'_>, string1: &core::ffi::CStr, string2: &core::ffi::CStr, length: Option<usize>, type_: Collation) -> core::cmp::Ordering {
+        // No more than up to and including the shorter string's NUL, so
+        // that neither string is read beyond its end whatever the length.
+        let limit = string1.to_bytes().len().min(string2.to_bytes().len()) + 1;
+        let length = match length {
+            None => -1,
+            Some(0) => return core::cmp::Ordering::Equal,
+            Some(length) => length.min(limit).min(i32::MAX as usize) as t::LONG,
+        };
+        // SAFETY: the locale is open, both strings are NUL-terminated and
+        // at least `length` bytes long with the NUL, and the type is one of
+        // the three the library defines.
+        let result = unsafe { StrnCmp(self.as_raw(), locale.locale.as_ptr(), string1.as_ptr().cast(), string2.as_ptr().cast(), length, type_ as t::ULONG) };
+        result.cmp(&0)
+    }
+}

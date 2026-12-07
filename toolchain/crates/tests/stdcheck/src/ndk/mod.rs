@@ -7,15 +7,19 @@ use crate::Check;
 mod chooser;
 mod clicktab;
 mod colorwheel;
+mod commodities;
 mod datebrowser;
 mod exec;
 mod handles;
+mod iffparse;
 mod input;
 mod keymap;
 mod layers;
 mod listbrowser;
+mod locale;
 mod radiobutton;
 mod reaction;
+mod rexxsyslib;
 mod timer;
 mod utility;
 
@@ -24,15 +28,19 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("chooser", chooser::check),
     ("clicktab", clicktab::check),
     ("colorwheel", colorwheel::check),
+    ("commodities", commodities::check),
     ("datebrowser", datebrowser::check),
     ("exec", exec::check),
     ("handles", handles::check),
+    ("iffparse", iffparse::check),
     ("input", input::check),
     ("keymap", keymap::check),
     ("layers", layers::check),
     ("listbrowser", listbrowser::check),
+    ("locale", locale::check),
     ("radiobutton", radiobutton::check),
     ("reaction", reaction::check),
+    ("rexxsyslib", rexxsyslib::check),
     ("timer", timer::check),
     ("utility", utility::check),
 ];

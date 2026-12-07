@@ -367,6 +367,13 @@ fn parse_sfd(path: &Path) -> Res<Library> {
 
     for raw in text.lines() {
         let line = raw.trim();
+        // Some SFDs mark the vectors of a later version only in a comment:
+        // "*--- functions in V45 or higher ---".
+        if let Some(later) = line.strip_prefix('*').and_then(|comment| comment.split_once(" in V"))
+            .filter(|(before, after)| before.contains("function") && after.contains("or higher"))
+            .and_then(|(_, after)| after.split_whitespace().next()?.parse::<u32>().ok()) {
+            version = version.max(later);
+        }
         if line.is_empty() || line.starts_with('*') {
             continue;
         }
@@ -1228,6 +1235,12 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
 /// Oldest library version the handles assume: AmigaOS 2.04.
 const BASELINE: u32 = 37;
 
+/// The baseline of a library: 37, except where AmigaOS 2.04 shipped an older one.
+fn baseline(library: &Library) -> u32 {
+    // rexxsyslib.library stayed at version 36 until AmigaOS 3.5.
+    if library.module == "rexxsyslib" { 36 } else { BASELINE }
+}
+
 /// `dos.library` -> `Dos`, `gadgets/button.gadget` -> `Button`.
 fn handle_name(libname: &str) -> String {
     let stem = libname.rsplit('/').next().unwrap_or(libname).split('.').next().unwrap_or(libname);
@@ -1253,7 +1266,7 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
     let name = library.libname.as_deref().unwrap_or("resource");
     let device = name.ends_with(".device");
     let resource = name.ends_with(".resource");
-    let floor = methods.keys().next().copied().unwrap_or(0).max(BASELINE);
+    let floor = methods.keys().next().copied().unwrap_or(0).max(baseline(library));
     let levels: Vec<u32> = methods.keys().copied().filter(|version| *version > floor).collect();
     let later = levels.first().map_or(String::new(), |version| format!(" [`Library::v{version}`] and later levels add the vectors of later versions."));
     writeln!(output, "\n/// `{name}`, open. Its methods are the NDK vectors.{later}")?;
@@ -1395,7 +1408,7 @@ fn emit_vectors(source: &mut String, library: &Library, types: &mut TypeMap, aut
             level.push_str(&method);
         }
     }
-    let floor = methods.keys().next().copied().unwrap_or(0).max(BASELINE);
+    let floor = methods.keys().next().copied().unwrap_or(0).max(baseline(library));
     for (name, level) in &curated {
         let Some(function) = library.functions.iter().find(|function| function.name == *name && replaced.contains(name.as_str())) else {
             return Err(format!("curated {}: {name} is not a vector the {} handle has", library.module, library.libname.as_deref().unwrap_or("resource")).into());
