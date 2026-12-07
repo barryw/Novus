@@ -239,15 +239,29 @@ impl Library {
     /// seek that failed, and a console returns zero for every seek; both
     /// leave an error code where a seek that worked leaves zero, so the
     /// result is taken as a failure whenever `IoErr` is not zero after it.
+    /// The RAM disk of AmigaOS 3.2.2 accepts a relative seek to before the
+    /// start and leaves the position negative, so the position is read
+    /// back after every seek that moved it; a negative one is put back
+    /// where it was and reported as `ERROR_SEEK_ERROR`.
     pub fn Seek(&self, file: &File<'_>, position: t::LONG, from: SeekFrom) -> Result<t::LONG, Error> {
         self.handled(file)?;
         // SAFETY: the file is open with a handler and the caller is a process.
-        let previous = unsafe {
+        let seek = |position, from| unsafe {
             SetIoErr(self.as_raw(), 0);
-            Seek(self.as_raw(), file.handle, position, from as t::LONG)
+            Seek(self.as_raw(), file.handle, position, from)
         };
+        let previous = seek(position, from as t::LONG);
         let failure = self.failure();
-        if previous < 0 || failure.code != 0 { Err(failure) } else { Ok(previous) }
+        if previous < 0 || failure.code != 0 {
+            return Err(failure);
+        }
+        // A seek that cannot have moved the position needs no second look.
+        let stayed = position == 0 && matches!(from, SeekFrom::Current);
+        if !stayed && seek(0, SeekFrom::Current as t::LONG) < 0 && self.failure().code == 0 {
+            seek(previous, SeekFrom::Beginning as t::LONG);
+            return Err(Error { code: t::ERROR_SEEK_ERROR as t::LONG });
+        }
+        Ok(previous)
     }
 
     /// The error code of the process's last failed DOS call (`IoErr`); zero
