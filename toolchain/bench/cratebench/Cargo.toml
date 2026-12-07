@@ -1,0 +1,40 @@
+[package]
+name = "cratebench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["hash", "json", "re", "relite", "num", "search", "rng", "small", "err"]
+hash = ["dep:hashbrown"]
+json = ["dep:serde", "dep:serde_json"]
+re = ["dep:regex"]
+relite = ["dep:regex-lite"]
+num = ["dep:itoa"]
+search = ["dep:memchr"]
+rng = ["dep:rand"]
+small = ["dep:smallvec"]
+err = ["dep:anyhow"]
+
+[dependencies]
+hashbrown = { version = "0.15.5", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
+regex = { version = "1.13.2", optional = true }
+regex-lite = { version = "0.1", optional = true }
+itoa = { version = "1.0.19", optional = true }
+memchr = { version = "2.8.3", optional = true }
+rand = { version = "0.9.5", default-features = false, features = ["small_rng", "std_rng"], optional = true }
+smallvec = { version = "1.16.6", optional = true }
+anyhow = { version = "1.0.105", optional = true }
+
+# Same profile as crates/Cargo.toml.
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.release.package."*"]
+opt-level = "s"

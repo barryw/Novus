@@ -1,0 +1,6 @@
+[build]
+target = "m68020-unknown-amigaos"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+build-std-features = ["compiler-builtins-mem"]

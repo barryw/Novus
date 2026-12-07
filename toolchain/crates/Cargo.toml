@@ -11,9 +11,16 @@ members = [
     "tests/reactioncheck", "tests/residentprobe", "tests/runtimecheck", "tests/stdcheck", "tests/threadcheck", "tests/workerprobe",
 ]
 
+# Project code is optimized for speed so that std's small generic functions
+# inline into it. Dependencies and std stay size-optimized: compiling them
+# for speed adds 30% to a binary for a few percent of speed. A project can
+# override one dependency with [profile.release.package.NAME].
 [profile.release]
-opt-level = "s"
+opt-level = 2
 lto = true
 codegen-units = 1
 panic = "abort"
 debug = false
+
+[profile.release.package."*"]
+opt-level = "s"

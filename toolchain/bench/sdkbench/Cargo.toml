@@ -1,0 +1,42 @@
+[package]
+name = "sdkbench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bitflags = "2"
+zerocopy = { version = "0.8", features = ["derive"] }
+bytemuck = { version = "1", features = ["derive"] }
+byteorder = "1"
+arrayvec = "0.7"
+heapless = "0.9"
+tinyvec = { version = "1", features = ["alloc"] }
+fixed = "1"
+libm = "0.2"
+micromath = "2"
+miniz_oxide = "0.8"
+lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode", "std"] }
+crc32fast = "1"
+sha2 = "0.10"
+md-5 = "0.10"
+winnow = "0.7"
+nom = "8"
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+httparse = "1"
+portable-atomic = "1"
+fastrand = "2"
+oorandom = "11"
+log = "0.4"
+
+# Same profile as crates/Cargo.toml.
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.release.package."*"]
+opt-level = "s"
