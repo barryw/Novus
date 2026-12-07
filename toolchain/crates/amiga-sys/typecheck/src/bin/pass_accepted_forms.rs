@@ -21,7 +21,7 @@ fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Windo
         let port = (*window.as_ptr()).RPort;
         intuition.PrintIText(port, &text, 0, 0);
         intuition.PrintIText(port, &mut text, 0, 0);
-        graphics.Move(port, 1, 2);
+        graphics.ClearEOL(port);
         let cleared: bool = intuition.ClearDMRequest(window);
         let _ = cleared;
         intuition.ActivateWindow(raw);

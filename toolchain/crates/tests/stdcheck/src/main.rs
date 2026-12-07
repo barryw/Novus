@@ -3126,8 +3126,8 @@ fn ndk_handles() -> Check {
     let intuition = Intuition::open(37).map_err(failed)?;
     ensure!(intuition.v47().is_some() == (intuition.version() >= 47));
     if let Some(v39) = graphics.v39() {
-        // SAFETY: VBeamPos takes no arguments; a level reaches older vectors.
-        ensure!(unsafe { v39.VBeamPos() } >= 0);
+        // VBeamPos is reviewed safe; a level reaches older vectors.
+        ensure!(v39.VBeamPos() >= 0);
     }
 
     // A handle closes what it opened and nothing else.
@@ -3335,15 +3335,13 @@ fn ndk_handles() -> Check {
             && intuition.ModifyIDCMP(&mut window, t::IDCMP_CLOSEWINDOW | t::IDCMP_VANILLAKEY)
             && intuition.WindowLimits(&window, 50, 30, 400, 200)
             && !intuition.WindowLimits(&window, 300, 0, 0, 0);
-        let port = window.rast_port();
-        // SAFETY: the window's RastPort is valid while the window is open.
-        let moved = unsafe {
-            graphics.Move(port, 10, 20);
-            let moved = (*port.as_ptr()).cp_x == 10 && (*port.as_ptr()).cp_y == 20;
-            graphics.SetAPen(port, 1);
-            graphics.Text(port, c"ndk", 3);
-            moved
-        };
+        // SAFETY: the window's RastPort is valid until the window closes, after the borrow ends.
+        let port = unsafe { amiga_sys::graphics::RastPort::from_raw(&graphics, window.rast_port()) };
+        graphics.Move(&port, 10, 20);
+        let moved = port.position() == (10, 20);
+        graphics.SetAPen(&port, 1);
+        graphics.Text(&port, b"ndk");
+        drop(port);
         intuition.CloseWindow(window);
         intuition.UnlockPubScreen(screen);
         ensure!(sound && moved);

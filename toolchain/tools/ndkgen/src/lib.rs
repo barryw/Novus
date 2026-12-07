@@ -1073,7 +1073,22 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     for reg in &saved {
         template.push(format!("move.l {{arg_{reg}}}, %{reg}"));
     }
+    // The compiler names twelve registers for operands and fails ("inline assembly
+    // requires more registers than available") when all twelve are inputs, as
+    // graphics BltBitMap's eleven arguments and the base are. Such a vector's
+    // arguments are loaded from a block instead.
+    let block: Vec<&str> = if values.len() + 1 > 11 {
+        ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "a0", "a1", "a2", "a3", "a4", "a5"].into_iter().filter(|reg| values.contains_key(*reg)).collect()
+    } else {
+        Vec::new()
+    };
+    if !block.is_empty() {
+        template.truncate(1 + saved.len());
+    }
     template.push("move.l {base}, %a6".to_string());
+    if !block.is_empty() {
+        template.push(format!("movem.l (%a0), {}", block.iter().map(|reg| format!("%{reg}")).collect::<Vec<_>>().join("/")));
+    }
     template.push(format!("jsr ({}, %a6)", -function.lvo));
     for reg in saved.iter().rev() {
         template.push(format!("move.l (%sp)+, %{reg}"));
@@ -1083,10 +1098,23 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     let mut operands = Vec::new();
     let base = explicit_base.map_or("__base".to_string(), |param| param.name.clone());
     operands.push(format!("base = in(reg) {base} as u32"));
-    for reg in &saved {
+    if !block.is_empty() {
+        operands.push("inlateout(\"a0\") __block.as_ptr() as u32 => _".to_string());
+        for reg in ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "a1", "a2", "a3"] {
+            let out = match reg {
+                "d0" if returns_value => "__d0",
+                "d1" if returns_double || returns_pair => "__d1",
+                _ => "_",
+            };
+            if SCRATCH.contains(&reg) || values.contains_key(reg) {
+                operands.push(format!("lateout(\"{reg}\") {out}"));
+            }
+        }
+    }
+    for reg in saved.iter().filter(|_| block.is_empty()) {
         operands.push(format!("arg_{reg} = in(reg) {}", values[*reg]));
     }
-    for reg in SCRATCH {
+    for reg in SCRATCH.into_iter().filter(|_| block.is_empty()) {
         let out = match reg {
             "d0" if returns_value => "__d0",
             "d1" if returns_double || returns_pair => "__d1",
@@ -1097,7 +1125,7 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
             None => format!("lateout(\"{reg}\") {out}"),
         });
     }
-    for (reg, value) in &values {
+    for (reg, value) in values.iter().filter(|_| block.is_empty()) {
         if !SCRATCH.contains(&reg.as_str()) && !saved.contains(&reg.as_str()) {
             operands.push(format!("in(\"{reg}\") {value}"));
         }
@@ -1149,6 +1177,9 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     }
     if returns_double || returns_pair {
         writeln!(output, "    let __d1: u32;")?;
+    }
+    if !block.is_empty() {
+        writeln!(output, "    let __block: [u32; {}] = [{}];", block.len(), block.iter().map(|reg| values[*reg].as_str()).collect::<Vec<_>>().join(", "))?;
     }
     writeln!(output, "    unsafe {{\n        core::arch::asm!(")?;
     for line in &template {

@@ -1,0 +1,124 @@
+# graphics.library, reviewed against the NDK 3.2 graphics.doc Autodocs.
+# Vectors with a method in graphics.rs are not listed here.
+#
+# "A valid RastPort" below means: initialised by `InitRastPort` or by the system, with a valid `BitMap`, a `Layer` that is NULL or a live layer of that bitmap, a `Font` that is open, and `AreaPtrn`, `TmpRas`, `AreaInfo` and `GelsInfo` each NULL or valid. Without a layer nothing clips: whatever is drawn must lie inside the bitmap or memory is overwritten.
+
+# Values only.
+VBeamPos: safe
+WaitTOF: safe
+WaitBlit: safe
+FindDisplayInfo: safe
+NextDisplayInfo: safe
+ModeNotAvailable: safe
+
+# Drawing through a RastPort.
+BltTemplate: `destRP` must be a valid RastPort. `source` must point to the word holding the first bit of a one-plane template, readable for `ySize` rows of `srcMod` bytes; `xSrc`, 0 to 15, is the bit in that word where the template starts. The template must not overlap the destination. The Autodoc says a template falling outside the RastPort is truncated to its boundary and does not say whether that holds without a layer: keep the destination rectangle inside the bitmap then. The blitter may still be reading the template on return: call `WaitBlit` before freeing or changing it.
+ClearEOL: `rp` must be a valid RastPort with a font. On a RastPort without a layer the pen position must be such that the font's cell at it, from `cp_y - TxBaseline` for `TxHeight` rows, lies inside the bitmap.
+ClearScreen: `rp` must be a valid RastPort with a font. On a RastPort without a layer the pen position must be such that the font's cell at it, from `cp_y - TxBaseline` for `TxHeight` rows, lies inside the bitmap.
+AreaEllipse: `rp` must be a valid RastPort whose `AreaInfo` was set up by `InitArea`; a full vector table makes the call return -1. `a` and `b` must be greater than 0. Uses two entries of the table.
+AreaMove: `rp` must be a valid RastPort whose `AreaInfo` was set up by `InitArea`; a full vector table makes the call return -1.
+AreaDraw: `rp` must be a valid RastPort whose `AreaInfo` was set up by `InitArea`; a full vector table makes the call return -1.
+AreaEnd: `rp` must be a valid RastPort whose `AreaInfo` was set up by `InitArea` and whose `TmpRas` was set up by `InitTmpRas`. The Autodoc does not give the size the `TmpRas` buffer needs; one plane of the whole bitmap is what `Flood` is documented to need. On a RastPort without a layer every point given to `AreaMove`, `AreaDraw` and `AreaEllipse` must lie inside the bitmap.
+Flood: `rp` must be a valid RastPort whose `TmpRas` was set up by `InitTmpRas` with a chip memory buffer at least as large as one plane of the whole bitmap. (`x`, `y`) must lie inside the RastPort. `mode` must be 0 (fill to the outline pen) or 1 (fill the colour found). Before V45 the RastPort must not be wider or taller than 1024 pixels.
+BltPattern: `rp` must be a valid RastPort. `mask` must be NULL, for a plain rectangle, or point to a one-plane mask of `maskBPR` bytes a row covering the rectangle, which the blitter reads (so in chip memory) and which stays unchanged until `WaitBlit` returns. The rectangle must be ordered as for `RectFill`: `xMax >= xMin` and `yMax >= yMin`. On a RastPort without a layer it must lie inside the bitmap.
+BltMaskBitMapRastPort: `srcBitMap` must be a valid bitmap containing the source rectangle and `destRP` a valid RastPort; sizes must be at least 1 and within the blitter's limits (992 by 1024 without `GFXF_BIG_BLITS`). `bltMask` must point to one plane in chip memory as wide and high as the planes of `srcBitMap` (`AllocRaster` of the bitmap's width and height), unchanged until `WaitBlit` returns. `minterm` must be `ABC|ABNC|ANBC` to copy or `ANBC` to copy inverted. Neither bitmap may have more than 8 planes before V45, or more than 24 from V45. In V39 and V40 an interleaved `srcBitMap` gives a corrupt result: the mask is then read as `8 * BytesPerRow` pixels wide. On a RastPort without a layer the destination rectangle must lie inside the bitmap.
+ReadPixelLine8: `rp` must be a valid RastPort containing the `width` pixels from (`xstart`, `ystart`). `array` must be writable for `((width + 15) >> 4) << 4` bytes: whole groups of 16 pixels are stored. `tempRP` must be a RastPort set up by `InitRastPort`, not a copy of `rp`, with no layer and a bitmap one row high, at least `width` rounded up to 16 pixels wide and as deep as `rp`'s bitmap.
+WritePixelLine8: `rp` must be a valid RastPort; on one without a layer the `width` pixels from (`xstart`, `ystart`) must lie inside the bitmap. `array` must be writable for `((width + 15) >> 4) << 4` bytes and its contents are destroyed. `tempRP` must be a RastPort set up by `InitRastPort`, not a copy of `rp`, with no layer and a bitmap one row high, at least `width` rounded up to 16 pixels wide and as deep as `rp`'s bitmap; from V45 it may be NULL. Before V45 the vector may read and temporarily write beyond the end of `array`.
+ReadPixelArray8: `rp` must be a valid RastPort containing the rectangle; `xstart <= xstop` and `ystart <= ystop` must hold. `array` must be writable for the rectangle's height times its width rounded up to a multiple of 16 bytes: whole groups of 16 pixels are stored for each row. `temprp` must be a RastPort set up by `InitRastPort`, not a copy of `rp`, with no layer and a bitmap one row high, at least the width rounded up to 16 pixels wide and as deep as `rp`'s bitmap.
+WritePixelArray8: `rp` must be a valid RastPort; on one without a layer the rectangle must lie inside the bitmap. `xstart <= xstop` and `ystart <= ystop` must hold. `array` must be writable for the rectangle's height times its width rounded up to a multiple of 16 bytes, and its contents are destroyed. `temprp` must be a RastPort set up by `InitRastPort`, not a copy of `rp`, with no layer and a bitmap one row high, at least the width rounded up to 16 pixels wide and as deep as `rp`'s bitmap; from V45 it may be NULL. Before V45 the vector may read and temporarily write beyond the end of `array`.
+TextFit: `rp` must be a valid RastPort with a font. `string` must be readable for `strLen` bytes forward from it when `strDirection` is 1, or backward from it when -1; no other direction is valid. `textExtent` must be writable. `constrainingExtent` may be NULL. `constrainingBitWidth` and `constrainingBitHeight` must be 0 to 32767. A string whose pixel length exceeds 32767 is not measured correctly. V37 returns one character too few for a proportional font.
+AskFont: `rp` must be a valid RastPort with a font. `textAttr` must be writable for a `TextAttr` (a `TTextAttr` is not supported). The Autodoc does not say what `ta_Name` then points to: treat it as valid only while that font stays open.
+SetRPAttrsA: `rp` must be a valid RastPort. `tags` must be a tag list ending in `TAG_DONE` holding `RPTAG_` tags; the font given with `RPTAG_Font` must be open and stay open while the RastPort uses it.
+GetRPAttrsA: `rp` must be a valid RastPort. `tags` must be a tag list ending in `TAG_DONE` in which each `RPTAG_` item's data points to a writable `ULONG`, or for `RPTAG_DrawBounds` to a writable `Rectangle`.
+
+# Preparing RastPort parts by hand.
+InitArea: `areaInfo` must be writable for an `AreaInfo` and `vectorBuffer`, at an even address, for `5 * maxVectors` bytes; both must stay allocated and unmoved for as long as any RastPort's `AreaInfo` points to `areaInfo`.
+InitTmpRas: `tmpRas` must be writable for a `TmpRas`. `buffer` must be chip memory of `size` bytes. Both must stay allocated and unmoved for as long as a RastPort's `TmpRas` points to `tmpRas`; RastPorts cannot share one `TmpRas`. Call `WaitBlit` before freeing the buffer.
+BltClear: `memBlock` must be chip memory at an even address, writable for the whole count: `byteCount` bytes, an even number, when bit 1 of `flags` is clear, or `byteCount >> 16` rows of `byteCount & 0xFFFF` bytes when it is set (at most 1024 rows without `GFXF_BIG_BLITS`). Unless bit 0 of `flags` is set the blitter is still writing on return: call `WaitBlit` before reading or freeing the memory.
+BitMapScale: `bitScaleArgs` must point to a `BitScaleArgs` whose source and destination bitmaps are valid, different and do not overlap; the source rectangle must lie inside the source bitmap; all four factors must be 1 to 16383; `bsa_Flags` must be 0. The destination bitmap must contain the scaled rectangle, of `ScalerDiv(bsa_SrcWidth, bsa_XDestFactor, bsa_XSrcFactor)` by `ScalerDiv(bsa_SrcHeight, bsa_YDestFactor, bsa_YSrcFactor)` pixels at (`bsa_DestX`, `bsa_DestY`): nothing checks this. With equal X factors neither width may exceed 1024, and when enlarging in Y `(bsa_DestX & 15) + bsa_DestWidth` must stay below 1024. Call `WaitBlit` before freeing either bitmap.
+ScalerDiv: `factor` must be 0 to 16383; `numerator` and `denominator` must be 1 to 16383. The Autodoc does not say what other values do; a zero `denominator` must be assumed to divide by zero.
+
+# Layers.
+LockLayerRom: `layer` must be a live layer. Each call must be paired with `UnlockLayerRom` by the same task. While the lock is held call no Intuition function, since a deadlock is possible, and be brief: Intuition and every task using the layer are blocked.
+UnlockLayerRom: `layer` must be a live layer the calling task locked with `LockLayerRom` or a successful `AttemptLockLayerRom`, once for each lock.
+AttemptLockLayerRom: `layer` must be a live layer. When the result is true the layer is locked exactly as by `LockLayerRom` and must be unlocked with `UnlockLayerRom`.
+SyncSBitMap: `layer` must be a live SuperBitMap layer that the calling task holds locked (`LockLayerRom`).
+CopySBitMap: `layer` must be a live SuperBitMap layer that the calling task holds locked (`LockLayerRom`).
+
+# Fonts.
+AddFont: `textFont` must point to a complete `TextFont` in public memory, with its name, character data and tables, none of which may be freed or changed until `RemFont` has been called and the font's `tf_Accessors` is 0. Sets `tf_Accessors` to 0.
+RemFont: `textFont` must be a font added with `AddFont`. The font's memory must stay allocated until every opener has closed it (`tf_Accessors` is 0).
+ExtendFont: `font` must be a valid `TextFont`. `fontTags` may be NULL or a tag list ending in `TAG_DONE`; the only tag is `TA_DeviceDPI`. The `tf_Extension` it builds for a font that is not in the system list is freed with `StripFont`.
+StripFont: `font` must be a valid `TextFont`. Removes the `tf_Extension` that `ExtendFont` or `SetFont` built; the Autodoc gives only the vector's name and this purpose.
+
+# Blitter.
+OwnBlitter: Must be paired with `DisownBlitter` by the same task, promptly: every other blitter user waits meanwhile. Does not nest: a second call, or any graphics call that uses the blitter, before `DisownBlitter` locks the task up for good. Call `WaitBlit` before touching the blitter registers.
+DisownBlitter: The calling task must own the blitter through `OwnBlitter`.
+QBlit: `blit` must point to a `bltnode` that stays allocated and unchanged until its `cleanup` function has been called. Its `function` is called when the blitter is free, in supervisor or user mode, to program the blitter registers; what it must return is described in the ROM Kernel Manual, not in the Autodoc. `cleanup`, called when `CLEANUP` is set in `stat`, may run in an interrupt: it may signal a task but not free memory. Before V39 queued blits are not always run in order.
+QBSBlit: `blit` must point to a `bltnode` that stays allocated and unchanged until its `cleanup` function has been called. Its `function` is called when the blitter is free and the beam has reached line `beamsync`, in supervisor or user mode, to program the blitter registers; what it must return is described in the ROM Kernel Manual, not in the Autodoc. `cleanup`, called when `CLEANUP` is set in `stat`, may run in an interrupt: it may signal a task but not free memory.
+
+# Views, ViewPorts and copper lists.
+InitView: `view` must be writable for a `View`; everything in it is overwritten.
+InitVPort: `vp` must be writable for a `ViewPort`; everything in it is overwritten.
+MakeVPort: `view` must be an initialised `View`. `vp` must be an initialised `ViewPort` with a valid `RasInfo` and bitmap (and a second `RasInfo` for `DUALPF`), and a `ColorMap` that is NULL or valid. The copper lists it allocates are freed with `FreeVPortCopLists`. From V39 the result is an error code from `graphics/view.h`; before, nothing is returned. In V37 a ViewPort ending left of three quarters of the display width is not displayed properly.
+MrgCop: `view` must be an initialised `View` whose ViewPorts have all been through `MakeVPort`; every copper list must be sorted by position and every user copper list ended with `CEND`. The copper lists it allocates in `LOFCprList` and `SHFCprList` are freed with `FreeCprList`. From V39 the result is an error code from `graphics/view.h`; before, nothing is returned.
+LoadView: `view` must be NULL or a `View` prepared by `MakeVPort` and `MrgCop`, which with its copper lists, ViewPorts and bitmaps stays allocated for as long as it is displayed: until another view has been loaded and the next frame has begun (`WaitTOF`). Replaces the display of the whole system, Intuition's included: the view in `GfxBase->ActiView` before the call must be loaded again before exiting.
+ScrollVPort: `vp` must be a `ViewPort` that is in the view now displayed, with valid `RasInfo` offsets and bitmap.
+WaitBOVP: `vp` must be a valid `ViewPort` that is being displayed. Busy-waits until the beam passes its bottom line.
+GetVPModeID: `vp` must be a valid `ViewPort`. The result is `INVALID_ID`, not zero, when it has no mode.
+CalcIVG: `v` must be a valid `View` and `vp` a `ViewPort` of it.
+CoerceMode: `vp` must be a valid `ViewPort`. `flags` may hold `PRESERVE_COLORS` and `AVOID_FLICKER`.
+FreeVPortCopLists: `vp` must be a `ViewPort` whose copper lists no loaded view still uses: load another view and call `WaitTOF` first. Also frees the user copper list `UCopperListInit` made for it. The NDK 3.2 Autodocs have no entry for this vector.
+FreeCopList: `copList` must be an intermediate copper list that no ViewPort points to and no loaded view uses. The NDK 3.2 Autodocs have no entry for this vector.
+FreeCprList: `cprList` must be a hardware copper list from `MrgCop` (a view's `LOFCprList` or `SHFCprList`) that is not being displayed: load another view and call `WaitTOF` first. The NDK 3.2 Autodocs have no entry for this vector.
+UCopperListInit: `uCopList` must not be NULL: it must point to a `UCopList` allocated with `MEMF_PUBLIC|MEMF_CLEAR` that has not been initialised before. `n` is the number of instructions it must hold. When it is then stored in a ViewPort's `UCopIns`, `FreeVPortCopLists` (or closing the Intuition screen) frees it and the caller must not.
+CBump: `copList` must be a `UCopList` set up by `UCopperListInit`. A failure to extend a full list shows only in the result of the next `CMove` or `CWait`.
+CMove: `copList` must be a `UCopList` set up by `UCopperListInit`. `destination` must be the address of a custom chip register (`&custom.reg`); the copper will write `data` to it on every frame. Call `CBump` after it. Before V47 nothing is returned.
+CWait: `copList` must be a `UCopList` set up by `UCopperListInit`. `h` must not exceed 222. Call `CBump` after it; positions must be added in increasing order. Before V47 nothing is returned.
+ChangeVPBitMap: `vp` must be a displayed `ViewPort`. `bm` must be a displayable bitmap of the same depth, alignment and `BytesPerRow` as the one the ViewPort has, and must stay allocated while it is displayed. `db` must come from `AllocDBufInfo` for this ViewPort, with every message of the previous call replied to.
+AllocDBufInfo: `vp` must be a valid `ViewPort`. A result that is not NULL must be freed with `FreeDBufInfo`.
+FreeDBufInfo: `dbi` must be NULL or come from `AllocDBufInfo`, with all its `dbi_SafeMessage` and `dbi_DispMessage` replies received; it must not be used again.
+VideoControl: `colorMap` must be a colour map from `GetColorMap`. `tagarray` must be a writable tag list ended by `VTAG_END_CM`: `_GET` tags are overwritten with the answer. Pointers passed with `VTAG_ATTACH_CM_SET`, `VTAG_VIEWPORTEXTRA_SET`, `VTAG_NORMAL_DISP_SET`, `VTAG_COERCE_DISP_SET` and `VTAG_BATCH_ITEMS_SET` are kept by the colour map and must stay valid as long as it is used; `VTAG_IMMEDIATE` and the `VC_..._Query` tags point to a writable `ULONG`. `VTAG_VPMODEID` tags are private to Intuition.
+
+# Colours of a ViewPort.
+LoadRGB4: `vp` must be a valid `ViewPort` with a colour map of at least `count` entries. `colors` must be readable for `count` words. Not from interrupts.
+SetRGB4: `vp` must be a valid `ViewPort`; `index` must be an entry of its colour map; `red`, `green` and `blue` must be 0 to 15. Not from interrupts.
+SetRGB32: `vp` must be a valid `ViewPort`; `n` must be an entry of its colour map.
+LoadRGB32: `vp` must be a valid `ViewPort`. `table` may be NULL; otherwise it must hold records of one word count, one word first colour and three longwords for each colour, ended by a record whose count is 0, and every colour named must be an entry of the ViewPort's colour map.
+AttachPalExtra: `cm` must be a colour map from `GetColorMap` and `vp` the valid `ViewPort` it belongs to. What it allocates is freed by `FreeColorMap`. The result is 0 for success.
+
+# Graphics extended nodes, monitors.
+GfxNew: `gfxNodeType` must be one of the node types of `graphics/gfxnodes.h`. A result that is not NULL must be freed with `GfxFree`.
+GfxFree: `gfxNodePtr` must come from `GfxNew` and be freed once: anything else raises an Alert. Its associations made with `GfxAssociate` are removed by the call.
+GfxAssociate: `gfxNodePtr` must come from `GfxNew`. `associateNode` is only used as a key, typically the address of a `View`; the association lasts until `gfxNodePtr` is freed with `GfxFree`.
+GfxLookUp: `associateNode` is only compared, not read. The result is NULL or a node that stays valid until its owner calls `GfxFree`.
+OpenMonitor: `monitorName` may be NULL, to open by `displayID`. A result that is not NULL must be closed with `CloseMonitor`.
+CloseMonitor: `monitorSpec` must be NULL or come from `OpenMonitor`, and be closed once. The result is false for success.
+SetChipRev: Changes how the whole system drives the display hardware. `want` is a `SETCHIPREV_` constant. Call it once only: the system does so in the startup-sequence, so only a program booted without one calls it.
+
+# Simple and extended sprites.
+GetSprite: `sprite` must be writable for a `SimpleSprite`. `num` must be 0 to 7, or -1 for any. A result that is not -1 must be given back with `FreeSprite`.
+FreeSprite: `num` must be a sprite number 0 to 7 that the caller obtained with `GetSprite` or `GetExtSpriteA` and has not freed; freeing another program's sprite takes it away from that program.
+ChangeSprite: `vp` must be NULL or a valid `ViewPort`. `sprite` must be a `SimpleSprite` obtained with `GetSprite`, its `height` already set for the new image. `newData` must point to chip memory holding two position words, `height` pairs of image words and two zero words, which stays allocated until the sprite is freed or changed again.
+MoveSprite: `vp` must be NULL or a valid `ViewPort`. `sprite` must be a `SimpleSprite` obtained with `GetSprite` whose image was set with `ChangeSprite`, or an `ExtSprite` obtained with `GetExtSpriteA`.
+GetExtSpriteA: `ss` must come from `AllocSpriteDataA`. `tags` may be NULL or a tag list ending in `TAG_DONE` with `GSTAG_SPRITE_NUM` and `GSTAG_ATTACHED`, whose data points to a second `ExtSprite`. A result that is not -1 must be given back with `FreeSprite`, as must the second sprite of a pair. `GSTAG_ATTACHED` does not work in V39.
+AllocSpriteDataA: `bm` must be a valid bitmap at least as high as the output height asked for. `tags` may be NULL or a tag list ending in `TAG_DONE` with `SPRITEA_` tags. A result that is not NULL must be freed with `FreeSpriteData`. V39 does not set the attach bits for `SPRITEA_Attached`.
+ChangeExtSpriteA: `vp` must be NULL or a valid `ViewPort`. `oldsprite` must be the `ExtSprite` now displayed, obtained with `GetExtSpriteA`; `newsprite` must come from `AllocSpriteDataA` and stay allocated while it is displayed. `tags` may be NULL.
+FreeSpriteData: `sp` must be NULL or come from `AllocSpriteDataA`, be freed once, and no longer be displayed.
+
+# Gels: VSprites, Bobs and AnimObs.
+InitGels: `head` and `tail` must be writable `VSprite` structures used for nothing else. `gelsInfo` must be a `GelsInfo` whose `nextLine` is NULL or points to 8 words, whose `lastColor` is NULL or points to 8 pointers and whose `collHandler` is NULL or points to a `collTable`. All of these must stay allocated and unmoved until no RastPort's `GelsInfo` points to `gelsInfo` any more.
+AddVSprite: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`. `vSprite` must be a fully set up `VSprite` (image, masks, colours in chip memory where the hardware reads them) that stays allocated and unmoved until `RemVSprite`.
+AddBob: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`. `bob` must be a fully set up `Bob` with its `VSprite`, save buffer and masks, all of which stay allocated and unmoved until the Bob is removed and has been erased by `DrawGList`.
+AddAnimOb: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`. `anOb` must be a fully linked `AnimOb` whose components and Bobs stay allocated and unmoved while it is in the list. `anKey` must point to the variable holding the list head, itself NULL for an empty list.
+Animate: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`. `anKey` must point to the variable holding the head of a list built by `AddAnimOb`. Calls the `AnimORoutine` and `AnimCRoutine` functions stored in the list, which must be valid code.
+DoCollision: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`, with the gel list sorted by `SortGList` and every `VSprite`'s `BorderLine` and `CollMask` set up (`InitMasks`). Calls the functions set with `SetCollision`, which must be valid code.
+DrawGList: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`, with the gel list sorted by `SortGList`. `vp` must be the valid `ViewPort` the VSprites are shown in. Every Bob must lie inside the bitmap when the RastPort has no layer.
+SortGList: `rp` must be a valid RastPort whose `GelsInfo` was set up by `InitGels`.
+InitMasks: `vSprite` must be a `VSprite` whose image data is valid and whose `BorderLine` and `CollMask` point to writable memory large enough for one row and for the whole image of the sprite.
+InitGMasks: `anOb` must be a fully linked `AnimOb`; every component's `VSprite` must meet the conditions of `InitMasks`.
+RemVSprite: `vSprite` must be in a gel list, added by `AddVSprite`.
+RemIBob: `bob` must be in the gel list of `rp`, a valid RastPort; `vp` must be the valid `ViewPort` it is shown in.
+SetCollision: `gelsInfo` must be a `GelsInfo` whose `collHandler` points to a `collTable`. `num` must be 0 to 15. `routine` must be a C function that stays loaded while collisions are tested: for `num` 0 it takes a `VSprite` pointer and a `WORD` of border flags, for 1 to 15 two `VSprite` pointers.
+GetGBuffers: `anOb` must be a fully linked `AnimOb` and `rp` a valid RastPort. Memory allocated before a failure is not freed by the vector: call `FreeGBuffers` with the same `flag` whatever the result.
+FreeGBuffers: `anOb` must be an `AnimOb` given to `GetGBuffers` with the same `flag`, no longer in a gel list; `rp` must be a valid RastPort.
