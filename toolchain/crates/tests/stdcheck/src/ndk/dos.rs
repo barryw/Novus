@@ -127,11 +127,25 @@ pub fn check() -> crate::Check {
     ensure!(dos.SetFileSize(&file, -2, SeekFrom::End) == Ok(10));
     // Seek: a position outside the file is an error and not a position, with
     // the V37 filing systems too, and a seek that works is not taken for one.
-    ensure!(dos.Seek(&file, 4, SeekFrom::Beginning).is_ok() && dos.Seek(&file, 0, SeekFrom::End) == Ok(4));
-    ensure!(dos.Seek(&file, 11, SeekFrom::Beginning).is_err() && dos.Seek(&file, 1, SeekFrom::End).is_err());
-    ensure!(dos.Seek(&file, -1, SeekFrom::Beginning).is_err() && dos.Seek(&file, -11, SeekFrom::Current).is_err());
-    ensure!(dos.Seek(&file, 1000, SeekFrom::Current).err() == Some(code(t::ERROR_SEEK_ERROR)));
-    ensure!(dos.Seek(&file, -3, SeekFrom::Current) == Ok(10) && dos.Seek(&file, 0, SeekFrom::Current) == Ok(7));
+    let seeks = [
+        dos.Seek(&file, 4, SeekFrom::Beginning).map(|_| 0),
+        dos.Seek(&file, 0, SeekFrom::End),
+        dos.Seek(&file, 11, SeekFrom::Beginning),
+        dos.Seek(&file, 0, SeekFrom::Current),
+        dos.Seek(&file, 1, SeekFrom::End),
+        dos.Seek(&file, 0, SeekFrom::Current),
+        dos.Seek(&file, -1, SeekFrom::Beginning),
+        dos.Seek(&file, 0, SeekFrom::Current),
+        dos.Seek(&file, -11, SeekFrom::Current),
+        dos.Seek(&file, 0, SeekFrom::Current),
+        dos.Seek(&file, 1000, SeekFrom::Current),
+        dos.Seek(&file, 0, SeekFrom::Current),
+        dos.Seek(&file, -3, SeekFrom::Current),
+        dos.Seek(&file, 0, SeekFrom::Current),
+    ];
+    println!("ndk: dos seeks {:?}", seeks.iter().map(|seek| seek.as_ref().map_err(|error| error.code).copied()).collect::<Vec<_>>());
+    ensure!(seeks[..2] == [Ok(0), Ok(4)] && [2, 4, 6, 8, 10].iter().all(|&refused| seeks[refused].is_err()));
+    ensure!(seeks[10] == Err(code(t::ERROR_SEEK_ERROR)) && seeks[12..] == [Ok(10), Ok(7)]);
     ensure!(!dos.WaitForChar(&file, 0));
     dos.Close(file).map_err(failed)?;
     // The same on the boot volume, where this program's file is.

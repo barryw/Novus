@@ -308,10 +308,13 @@ pub fn parse_otag(bytes: &[u8]) -> Result<Vec<OTag>, String> {
         } else if tag == OT_AVAIL_SIZES {
             let word = |index: usize| bytes.get(data as usize + index * 2..data as usize + index * 2 + 2).map(|two| u16::from_be_bytes([two[0], two[1]]));
             let count = word(0).ok_or("OT_AvailSizes points outside the file")? as usize;
-            OTagValue::Sizes((1..=count).map_while(word).collect())
+            // A font engine reads all `count` words, so all must be in the file.
+            OTagValue::Sizes((1..=count).map(word).collect::<Option<_>>().ok_or("OT_AvailSizes runs past the end of the file")?)
         } else {
+            // A font engine reads the text up to its NUL, so the NUL must be in the file.
             let text = bytes.get(data as usize..).ok_or_else(|| format!("tag {tag:08X} points outside the file"))?;
-            OTagValue::Text(latin1(text.split(|&byte| byte == 0).next().unwrap_or(&[])))
+            let end = text.iter().position(|&byte| byte == 0).ok_or_else(|| format!("the text of tag {tag:08X} does not end inside the file"))?;
+            OTagValue::Text(latin1(&text[..end]))
         };
         tags.push(OTag { tag, value });
     }
@@ -445,6 +448,12 @@ mod tests {
         assert_eq!((tags[3].name().as_str(), tags[1].name().as_str()), ("OT_IsFixed", "OT_Engine"));
         let words = relocate_otag(&file, 0x10000);
         assert_eq!(&words[..8], [OT_FILE_IDENT, 54, OT_ENGINE, 0x10000 + 40, OT_AVAIL_SIZES, 0x10000 + 48, 0x8000_2013, 1]);
+        // Sizes cut short, and a text with no NUL before the end of the file.
+        let (mut short, mut open) = (file[..52].to_vec(), file[..46].to_vec());
+        (short[7], open[7]) = (52, 46);
+        open[16..20].fill(0); // TAG_DONE after OT_Engine
+        assert_eq!(parse_otag(&short).unwrap_err(), "OT_AvailSizes runs past the end of the file");
+        assert!(parse_otag(&open).unwrap_err().contains("does not end inside the file"));
         file[7] = 99;
         assert!(parse_otag(&file).is_err());
     }

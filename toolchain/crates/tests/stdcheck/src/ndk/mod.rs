@@ -114,9 +114,15 @@ impl Drop for NoRequesters {
 }
 
 pub fn run() -> Check {
+    // Every library runs even after one fails: a run on hardware is slow,
+    // and one failure must not hide the libraries after it.
+    let mut failures = Vec::new();
     for (library, check) in CHECKS {
         println!("ndk: {library}");
-        check().map_err(|error| format!("{library}: {error}"))?;
+        if let Err(error) = check() {
+            println!("ndk: FAILED {library}: {error}");
+            failures.push(format!("{library}: {error}"));
+        }
     }
-    Ok(())
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ").into()) }
 }
