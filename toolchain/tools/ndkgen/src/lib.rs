@@ -973,7 +973,14 @@ fn is_named(ctype: &str, name: &str) -> bool {
 
 /// Emits the raw vector and returns the method that forwards to it from the
 /// library's typed handle, or `None` when the vector takes its base explicitly.
-fn emit_function(output: &mut String, library: &Library, function: &Function, types: &mut TypeMap, autodocs: &Autodocs) -> Res<Option<String>> {
+/// C types a vector marked `safe` in a review table may take: values that
+/// cannot name memory, and strings the handle method takes as `&CStr`.
+const VALUE_TYPES: [&str; 14] = ["LONG", "ULONG", "WORD", "UWORD", "BYTE", "UBYTE", "SHORT", "USHORT", "COUNT", "UCOUNT", "FLOAT", "DOUBLE", "BOOL", "CONST_STRPTR"];
+
+/// What a review table says of one vector.
+const SAFE: &str = "safe";
+
+fn emit_function(output: &mut String, library: &Library, function: &Function, types: &mut TypeMap, autodocs: &Autodocs, review: Option<&str>) -> Res<Option<String>> {
     let explicit_base = function.params.iter().find(|param| param.regs == ["a6"]);
     if explicit_base.is_none() && library.base.is_none() {
         return Err(format!("{}: {} has no library base", library.file, function.name).into());
@@ -1093,7 +1100,11 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     } else if note.is_none() {
         writeln!(output, "/// Local NDK Autodocs contain no entry for this vector. SFD `{}` defines its ABI; the Rust signature below is generated from it.", library.file)?;
     }
-    writeln!(output, "///\n/// # Safety\n/// Supply a valid library base and arguments according to the NDK contract.")?;
+    match review {
+        Some(SAFE) => writeln!(output, "///\n/// # Safety\n/// The base must be this library's, open. The arguments need nothing more.")?,
+        Some(contract) => writeln!(output, "///\n/// # Safety\n/// The base must be this library's, open. {contract}")?,
+        None => writeln!(output, "///\n/// # Safety\n/// Supply a valid library base and arguments according to the NDK contract.")?,
+    }
     if fast_float {
         writeln!(output, "/// Motorola fast floating point values use raw `u32` bits; `SPFieee` and `SPTieee` convert to/from IEEE `f32`.")?;
     }
@@ -1186,13 +1197,20 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
             writeln!(method, "    {line}")?;
         }
     }
-    writeln!(method, "    ///\n    /// # Safety\n    /// Supply arguments according to the NDK contract.")?;
+    let safe = review == Some(SAFE);
+    if safe {
+        if let Some(param) = function.params.iter().find(|param| !VALUE_TYPES.contains(&param.ctype.trim())) {
+            return Err(format!("review {}: {} is marked safe but takes `{}`; a safe method for it must be written by hand", library.module, function.name, param.ctype.trim()).into());
+        }
+    } else {
+        writeln!(method, "    ///\n    /// # Safety\n    /// {}", review.unwrap_or("Supply arguments according to the NDK contract."))?;
+    }
     if pointee.is_some() || ret == "t::BPTR" {
         writeln!(method, "    #[must_use]")?;
     }
-    writeln!(method, "    #[inline(always)]\n    pub unsafe fn {}{}(&self, {}){returns} {{", function.name, if arguments.iter().any(|argument| argument.contains("'a")) { "<'a>" } else { "" }, arguments.join(", "))?;
+    writeln!(method, "    #[inline(always)]\n    pub {}fn {}{}(&self, {}){returns} {{", if safe { "" } else { "unsafe " }, function.name, if arguments.iter().any(|argument| argument.contains("'a")) { "<'a>" } else { "" }, arguments.join(", "))?;
     method.push_str(&conversions);
-    writeln!(method, "        let result = unsafe {{ {}(self.as_raw(), {}) }};\n        {convert}\n    }}", function.name, names.join(", "))?;
+    writeln!(method, "        // SAFETY: the handle holds the open base{}.\n        let result = unsafe {{ {}(self.as_raw(), {}) }};\n        {convert}\n    }}", if safe { "; the review table marks this vector safe for any argument values" } else { " and the caller upholds the rest" }, function.name, names.join(", "))?;
     Ok(Some(method))
 }
 
@@ -1291,12 +1309,47 @@ fn curated_methods(source: &str) -> Vec<(String, u32)> {
 /// `curated` is the library's reviewed file, if it has one. Each public
 /// method it gives the handle replaces the generated one, and must name a
 /// vector of this library at the level that vector belongs to.
-fn emit_vectors(source: &mut String, library: &Library, types: &mut TypeMap, autodocs: &Autodocs, curated: Option<&str>) -> Res<bool> {
+/// Reads a review table: one `Name: verdict` line per vector, where the
+/// verdict is `safe` or the sentence that becomes the vector's `# Safety`
+/// section. `#` starts a comment line.
+fn parse_review(module: &str, source: &str) -> Res<BTreeMap<String, String>> {
+    let mut table = BTreeMap::new();
+    for line in source.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let Some((name, verdict)) = line.split_once(':').map(|(name, verdict)| (name.trim(), verdict.trim())) else {
+            return Err(format!("review {module}: `{line}` is not `Name: verdict`").into());
+        };
+        if verdict.is_empty() {
+            return Err(format!("review {module}: {name} has no verdict").into());
+        }
+        if table.insert(name.to_string(), verdict.to_string()).is_some() {
+            return Err(format!("review {module}: {name} is listed twice").into());
+        }
+    }
+    Ok(table)
+}
+
+fn emit_vectors(source: &mut String, library: &Library, types: &mut TypeMap, autodocs: &Autodocs, curated: Option<&str>, review: Option<&str>) -> Res<bool> {
     let curated = curated.map(curated_methods).unwrap_or_default();
+    let review = review.map(|text| parse_review(&library.module, text)).transpose()?;
+    if let Some(review) = &review {
+        // The C-variadic forms repeat an array form and are covered by its entry.
+        let wanted: Vec<&str> = library.functions.iter().filter(|function| !function.is_varargs).map(|function| function.name.as_str()).collect();
+        if let Some(name) = review.keys().find(|name| !wanted.contains(&name.as_str())) {
+            return Err(format!("review {}: {name} is not a vector of this library", library.module).into());
+        }
+        if let Some(name) = review.keys().find(|name| curated.iter().any(|(method, _)| method == *name)) {
+            return Err(format!("review {}: {name} already has a reviewed method in {}.rs", library.module, library.module).into());
+        }
+        let missing: Vec<&str> = wanted.into_iter().filter(|name| !review.contains_key(*name) && !curated.iter().any(|(method, _)| method == name)).collect();
+        if !missing.is_empty() {
+            return Err(format!("review {}: not reviewed: {}", library.module, missing.join(", ")).into());
+        }
+    }
     let mut methods: BTreeMap<u32, String> = BTreeMap::new();
     let mut replaced = HashSet::new();
     for function in &library.functions {
-        if let Some(method) = emit_function(source, library, function, types, autodocs)? {
+        let verdict = review.as_ref().and_then(|review| review.get(&function.name)).map(String::as_str);
+        if let Some(method) = emit_function(source, library, function, types, autodocs, verdict)? {
             let level = methods.entry(function.version).or_default();
             if curated.iter().any(|(name, _)| *name == function.name) {
                 replaced.insert(function.name.as_str());
@@ -1395,10 +1448,11 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
     let mut total = 0;
     let mut handles: Vec<(String, String)> = Vec::new();
     let mut curated_count = 0;
+    let (mut safe_count, mut contract_count) = (0, 0);
     if curated.is_dir() {
         for entry in fs::read_dir(curated)? {
             let name = entry?.file_name().to_string_lossy().into_owned();
-            if let Some(module) = name.strip_suffix(".rs") {
+            if let Some(module) = name.strip_suffix(".rs").or_else(|| name.strip_suffix(".review")) {
                 if !libraries.iter().any(|library| library.module == module) {
                     return Err(format!("curated {name}: no NDK library module is named {module}").into());
                 }
@@ -1420,7 +1474,14 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
             curated_count += curated_methods(text).len();
             writeln!(source, "\ninclude!({:?});", reviewed.to_string_lossy())?;
         }
-        if emit_vectors(&mut source, library, &mut types, &autodocs, reviewed_source.as_deref())? {
+        let table = curated.join(format!("{}.review", library.module));
+        let table_source = table.is_file().then(|| fs::read_to_string(&table)).transpose()?;
+        if let Some(text) = &table_source {
+            let table = parse_review(&library.module, text)?;
+            safe_count += table.values().filter(|verdict| *verdict == SAFE).count();
+            contract_count += table.values().filter(|verdict| *verdict != SAFE).count();
+        }
+        if emit_vectors(&mut source, library, &mut types, &autodocs, reviewed_source.as_deref(), table_source.as_deref())? {
             if let Some(name) = &library.libname {
                 handles.push((handle_name(name), library.module.clone()));
             }
@@ -1464,7 +1525,7 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
     fs::write(out.join("ndk_bindings.rs"), modules)?;
 
     Ok(format!(
-        "{} libraries, {total} vector functions ({curated_count} reviewed methods, {varargs} varargs, {vector_autodocs} with NDK Autodocs), {support_functions} link-library functions, {constants} NDK constants, {verified} named FD vectors, {} aliases and varargs verified by FD LVO, {} without FD: [{}], {} opaque types",
+        "{} libraries, {total} vector functions ({curated_count} reviewed methods, {safe_count} marked safe, {contract_count} with a safety contract, {varargs} varargs, {vector_autodocs} with NDK Autodocs), {support_functions} link-library functions, {constants} NDK constants, {verified} named FD vectors, {} aliases and varargs verified by FD LVO, {} without FD: [{}], {} opaque types",
         libraries.len(),
         aliases.len(),
         without_fd.len(),
@@ -1602,7 +1663,7 @@ mod tests {
                     is_function_pointer: false, is_varargs_words: false, regs: vec!["d0".into()] }],
                 lvo: 30, version: 0, is_alias: false, is_varargs: false,
             };
-            emit_function(&mut output, &library, &function, &mut types, &HashMap::new()).unwrap();
+            emit_function(&mut output, &library, &function, &mut types, &HashMap::new(), None).unwrap();
         }
         assert!(output.contains("pub unsafe fn SPSin(__base: Base, value: u32) -> u32"));
         assert!(output.contains("pub unsafe fn SPFieee(__base: Base, value: t::FLOAT) -> u32"));
@@ -1638,7 +1699,7 @@ mod tests {
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut output = String::new();
         for function in &library.functions {
-            emit_function(&mut output, &library, function, &mut types, &HashMap::new()).unwrap();
+            emit_function(&mut output, &library, function, &mut types, &HashMap::new(), None).unwrap();
         }
         assert!(output.contains("pub unsafe fn Tags(__base: Base, value: t::ULONG, words: &[u32])"));
         assert!(output.contains("pub unsafe fn Format(__base: Base, value: t::ULONG, words: &[u32])"));
@@ -1721,7 +1782,7 @@ mod tests {
         let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut source = String::new();
-        assert!(emit_vectors(&mut source, &library, &mut types, &HashMap::new(), None).unwrap());
+        assert!(emit_vectors(&mut source, &library, &mut types, &HashMap::new(), None, None).unwrap());
         source
     }
 
@@ -1732,7 +1793,7 @@ mod tests {
         index_autodocs("contents\x0ctyped.library/Plain\n\n   NAME\n\tPlain -- do the plain thing\n\n   FUNCTION\n\tDoes it twice.\n", &mut autodocs);
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut source = String::new();
-        emit_vectors(&mut source, &library, &mut types, &autodocs, None).unwrap();
+        emit_vectors(&mut source, &library, &mut types, &autodocs, None, None).unwrap();
         let method = &source[..source.find("pub unsafe fn Plain(&self").unwrap()];
         let method = &method[method.rfind("#[inline(always)]\n    pub unsafe fn").map_or(0, |index| index)..];
         assert!(method.contains("    /// do the plain thing\n"), "{method}");
@@ -1832,7 +1893,7 @@ mod tests {
         device.libname = Some("typed.device".into());
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut output = String::new();
-        assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None).unwrap());
+        assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None, None).unwrap());
         assert!(!output.contains("pub fn open("), "a device is not opened with OpenLibrary");
         assert!(output.contains("pub unsafe fn from_raw("));
     }
@@ -1843,7 +1904,7 @@ mod tests {
         library.functions.retain(|function| function.version >= 39);
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut output = String::new();
-        emit_vectors(&mut output, &library, &mut types, &HashMap::new(), None).unwrap();
+        emit_vectors(&mut output, &library, &mut types, &HashMap::new(), None, None).unwrap();
         assert!(output.contains("let version = version.max(39);"));
         assert!(!output.contains("pub struct V39"), "the floor is not a level");
         assert!(output.contains("pub struct V40<'a>(&'a Library);"));
@@ -1853,7 +1914,7 @@ mod tests {
         let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut source = String::new();
-        emit_vectors(&mut source, &library, &mut types, &HashMap::new(), Some(text)).map(|_| source)
+        emit_vectors(&mut source, &library, &mut types, &HashMap::new(), Some(text), None).map(|_| source)
     }
 
     #[test]
@@ -1883,5 +1944,50 @@ mod tests {
         assert_eq!(error, "curated typed: Plain belongs in `impl Library`, not `impl V40<'_>`");
         // Methods of the file's own types are not vectors and are not checked.
         assert!(curated("impl<'a> File<'a> {\n    pub fn as_raw(&self) {}\n}\nimpl Drop for File<'_> {\n    fn drop(&mut self) {}\n}\n").is_ok());
+    }
+
+    fn reviewed(table: &str) -> Res<String> {
+        let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
+        let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
+        let mut source = String::new();
+        let curated = "impl Library {\n    pub fn Plain(&self) {}\n}\n";
+        emit_vectors(&mut source, &library, &mut types, &HashMap::new(), Some(curated), Some(table)).map(|_| source)
+    }
+
+    /// Every vector of the fixture but `Plain`, which has a reviewed method.
+    const TABLE: &str = "# a comment\nOpenIt: safe\nCloseIt: `file` must be open.\nMakeWindowA: The tags must be right.\nChange: `window` must be open.\nAllocate: safe\nName: safe\nPlanes: safe\nOld36: safe\nNewer: `window` must be open.\nNewest: safe\n";
+
+    #[test]
+    fn review_table_makes_methods_safe_or_gives_them_their_contract() {
+        let source = reviewed(TABLE).unwrap();
+        assert!(source.contains("    pub fn OpenIt<'a>(&self, name: impl Into<Option<&'a core::ffi::CStr>>, mode: t::LONG) -> t::BPTR {"));
+        assert!(source.contains("    pub fn Allocate(&self, size: t::ULONG)"));
+        assert!(source.contains("    /// # Safety\n    /// `file` must be open.\n    #[inline(always)]\n    pub unsafe fn CloseIt(&self"));
+        assert!(source.contains("/// The base must be this library's, open. `file` must be open.\n#[inline(always)]\npub unsafe fn CloseIt(__base: Base"));
+        assert!(source.contains("pub unsafe fn OpenIt(__base: Base"), "a raw vector is never safe: its base is unchecked");
+        // The table lists neither the C-variadic form nor the raw vector under a hand-written method.
+        assert_eq!(source.matches("according to the NDK contract").count(), 2);
+    }
+
+    #[test]
+    fn review_table_must_cover_every_vector_once() {
+        let error = reviewed(&TABLE.replace("Newest: safe\n", "").replace("Name: safe\n", "")).unwrap_err().to_string();
+        assert_eq!(error, "review typed: not reviewed: Name, Newest");
+        let error = reviewed(&format!("{TABLE}Plain: safe\n")).unwrap_err().to_string();
+        assert_eq!(error, "review typed: Plain already has a reviewed method in typed.rs");
+        let error = reviewed(&format!("{TABLE}Missing: safe\n")).unwrap_err().to_string();
+        assert_eq!(error, "review typed: Missing is not a vector of this library");
+        let error = reviewed(&format!("{TABLE}Newest: safe\n")).unwrap_err().to_string();
+        assert_eq!(error, "review typed: Newest is listed twice");
+        assert_eq!(reviewed("Newest\n").unwrap_err().to_string(), "review typed: `Newest` is not `Name: verdict`");
+    }
+
+    #[test]
+    fn vector_that_takes_a_pointer_cannot_be_marked_safe() {
+        for (name, ctype) in [("CloseIt", "BPTR"), ("Change", "struct Window *"), ("MakeWindowA", "CONST struct NewWindow *")] {
+            let line = TABLE.lines().find(|line| line.starts_with(name)).unwrap();
+            let error = reviewed(&TABLE.replace(line, &format!("{name}: safe"))).unwrap_err().to_string();
+            assert_eq!(error, format!("review typed: {name} is marked safe but takes `{ctype}`; a safe method for it must be written by hand"));
+        }
     }
 }

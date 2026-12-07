@@ -62,3 +62,11 @@ pub fn exec_base() -> exec::Base {
     // SAFETY: AmigaOS guarantees a valid ExecBase pointer at address 4.
     unsafe { (4 as *const exec::Base).read_volatile() }
 }
+
+/// True when the caller is a DOS process and not a plain Exec task. Every
+/// vector that sends a DOS packet, in `dos.library` or in a library that
+/// reads or writes files, needs a process: a task has no port for the reply.
+pub fn in_process() -> bool {
+    // SAFETY: ExecBase and its ThisTask are valid whenever a task runs.
+    unsafe { (*(*exec_base()).ThisTask).tc_Node.ln_Type == types::NT_PROCESS as u8 }
+}

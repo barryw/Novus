@@ -40,6 +40,9 @@ macro_rules! ensure {
     };
 }
 
+// After `ensure!`, which its checks use.
+mod ndk;
+
 fn text<E: std::fmt::Display>(error: E) -> String {
     format!("{error}")
 }
@@ -3349,6 +3352,7 @@ fn ndk_handles() -> Check {
         intuition.CloseWindow(window);
         ensure!(sound && moved);
     }
+    ndk::run()?;
     println!("ndk versions: dos {} exec {} graphics {} intuition {}",
         dos.version(), exec.version(), graphics.version(), intuition.version());
     Ok(())

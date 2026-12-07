@@ -141,17 +141,10 @@ impl Drop for Lock<'_> {
     }
 }
 
-/// True when the caller is a DOS process, which every vector that sends a
-/// packet requires.
-fn in_process() -> bool {
-    // SAFETY: ExecBase and its ThisTask are valid whenever a task runs.
-    unsafe { (*(*crate::exec_base()).ThisTask).tc_Node.ln_Type == t::NT_PROCESS as u8 }
-}
-
 impl Library {
     /// The calling process, or the reason DOS cannot be called.
     fn process(&self) -> Result<(), Error> {
-        if in_process() { Ok(()) } else { Err(Error::NOT_A_PROCESS) }
+        if crate::in_process() { Ok(()) } else { Err(Error::NOT_A_PROCESS) }
     }
 
     /// The error of the last failed call, taken from the process.
@@ -246,14 +239,14 @@ impl Library {
     /// when the caller is not a process.
     pub fn IoErr(&self) -> t::LONG {
         // SAFETY: the caller is a process.
-        if in_process() { unsafe { IoErr(self.as_raw()) } } else { 0 }
+        if crate::in_process() { unsafe { IoErr(self.as_raw()) } } else { 0 }
     }
 
     /// Waits for `ticks` fiftieths of a second (`Delay`). Returns at once for
     /// zero, which the timer device of older systems does not handle, and
     /// when the caller is not a process.
     pub fn Delay(&self, ticks: u32) {
-        if ticks != 0 && in_process() {
+        if ticks != 0 && crate::in_process() {
             // SAFETY: the caller is a process and the delay is not zero.
             unsafe { Delay(self.as_raw(), ticks.min(i32::MAX as u32) as t::LONG) };
         }
@@ -263,14 +256,14 @@ impl Library {
     /// `micros` microseconds (`WaitForChar`).
     pub fn WaitForChar(&self, file: &File<'_>, micros: u32) -> bool {
         // SAFETY: the caller is a process and the file is open.
-        in_process() && unsafe { WaitForChar(self.as_raw(), file.handle, micros.min(i32::MAX as u32) as t::LONG) } != 0
+        crate::in_process() && unsafe { WaitForChar(self.as_raw(), file.handle, micros.min(i32::MAX as u32) as t::LONG) } != 0
     }
 
     /// True when the file is a console or another interactive stream
     /// (`IsInteractive`).
     pub fn IsInteractive(&self, file: &File<'_>) -> bool {
         // SAFETY: the caller is a process and the file is open.
-        in_process() && unsafe { IsInteractive(self.as_raw(), file.handle) } != 0
+        crate::in_process() && unsafe { IsInteractive(self.as_raw(), file.handle) } != 0
     }
 
     /// Sets a console's input mode (`SetMode`). The mode belongs to the
@@ -278,7 +271,7 @@ impl Library {
     /// before exiting. Returns false if the file is not a console.
     pub fn SetMode(&self, file: &File<'_>, mode: ConsoleMode) -> bool {
         // SAFETY: the caller is a process and the file is open.
-        in_process() && unsafe { SetMode(self.as_raw(), file.handle, mode as t::LONG) } != 0
+        crate::in_process() && unsafe { SetMode(self.as_raw(), file.handle, mode as t::LONG) } != 0
     }
 
     /// Locks a file or directory (`Lock`). The lock is released when the
