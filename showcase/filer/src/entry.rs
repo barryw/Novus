@@ -1,6 +1,6 @@
 //! One directory entry, how it is ordered and how a pane shows it.
 
-use crate::text::{protection_text, size_text};
+use crate::text::{abbreviate, protection_text, size_text};
 use std::cmp::Ordering;
 
 /// When an entry was last changed, as AmigaDOS counts it: days since 1978,
@@ -66,11 +66,7 @@ impl Entry {
     /// columns, size, date, protection bits and comment. The listview clips
     /// what its width does not show.
     pub fn row(&self, name_width: usize, date: &str) -> String {
-        let mut name: String = self.name.chars().take(name_width).collect();
-        if self.name.chars().count() > name_width {
-            name.pop();
-            name.push('~');
-        }
+        let name = abbreviate(&self.name, name_width);
         let size = if self.dir { "<dir>".to_string() } else { size_text(self.size) };
         let mark = if self.selected { '\u{bb}' } else { ' ' };
         format!("{mark}{name:<name_width$} {size:>7} {date} {} {}", protection_text(self.protection), self.comment)

@@ -13,7 +13,7 @@ use amiga_sys::amigaguide::{AmigaGuide, NewAmigaGuide};
 use amiga_sys::dos::Access;
 use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
-use amiga_sys::{Amigaguide, Commodities, Dos, Exec, Gadtools, Icon, Intuition, Keymap, Locale, OpenError, Rexxsyslib, Utility};
+use amiga_sys::{Amigaguide, Commodities, Dos, Exec, Gadtools, Graphics, Icon, Intuition, Keymap, Locale, OpenError, Rexxsyslib, Utility};
 use std::ffi::CStr;
 use std::fmt;
 
@@ -30,6 +30,7 @@ pub struct Libs {
     pub dos: Dos,
     pub intuition: Intuition,
     pub gadtools: Gadtools,
+    pub graphics: Graphics,
     pub keymap: Keymap,
     pub utility: Utility,
     pub commodities: Option<Commodities>,
@@ -46,6 +47,7 @@ impl Libs {
             dos: Dos::open(37)?,
             intuition: Intuition::open(37)?,
             gadtools: Gadtools::open(37)?,
+            graphics: Graphics::open(37)?,
             keymap: Keymap::open(37)?,
             utility: Utility::open(37)?,
             commodities: Commodities::open(37).ok(),
@@ -87,6 +89,22 @@ pub fn typed(keymap: &Keymap, code: u16, qualifier: u16) -> Option<Vec<u8>> {
     let mut buffer = [0u8; 16];
     let length = keymap.MapRawKey(&event, &mut buffer, None).ok()?;
     Some(buffer[..length].to_vec())
+}
+
+/// The settings window's texts.
+pub fn panel_text<'s>(strings: &'s Strings<'_>) -> PanelText<'s> {
+    PanelText {
+        title: strings.get(Msg::WindowTitle),
+        hotkey: strings.get(Msg::Hotkey),
+        action: strings.get(Msg::Action),
+        capture: strings.get(Msg::Capture),
+        add: strings.get(Msg::Add),
+        remove: strings.get(Msg::Remove),
+        test: strings.get(Msg::Test),
+        save: strings.get(Msg::Save),
+        help: strings.get(Msg::Help),
+        statuses: [Msg::PressKey, Msg::KeyHasNoName, Msg::Added, Msg::Removed, Msg::BadHotkey, Msg::SelectFirst, Msg::NoHelp, Msg::HelpOpened, Msg::Enabled, Msg::Disabled].map(|msg| strings.get(msg)),
+    }
 }
 
 /// Why the commodity did not start.
@@ -360,20 +378,8 @@ impl<'l> App<'l> {
     where
         'l: 's,
     {
-        let strings = self.strings;
-        let text = PanelText {
-            title: strings.get(Msg::WindowTitle),
-            hotkey: strings.get(Msg::Hotkey),
-            action: strings.get(Msg::Action),
-            capture: strings.get(Msg::Capture),
-            add: strings.get(Msg::Add),
-            remove: strings.get(Msg::Remove),
-            test: strings.get(Msg::Test),
-            save: strings.get(Msg::Save),
-            help: strings.get(Msg::Help),
-        };
         let libs = self.libs;
-        Panel::open(&libs.intuition, &libs.gadtools, screen, &text, &self.rows())
+        Panel::open(&libs.intuition, &libs.gadtools, &libs.graphics, screen, &panel_text(self.strings), None, &self.rows())
     }
 
     /// Stops waiting for a key press for the hotkey gadget. While the tap

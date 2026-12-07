@@ -2,12 +2,13 @@
 //! the window's own drawing looks like, and the text report. No `unsafe`:
 //! the system is read through `sys` and the window driven through `ui`.
 
-use crate::fmt::{duration, latin1, to_latin1};
+use crate::fmt::{Table, duration, join_within, latin1, to_latin1};
 use crate::graph::{self, History, Sample};
-use crate::layout::{Command, DEFAULT_RATE, Rect};
+use crate::layout::{Command, DEFAULT_RATE, Part};
 use crate::model::{self, MemTotals, Page};
 use crate::sys::System;
-use crate::ui::{Event, Pen, Ui};
+use crate::ui::{Event, LEGENDS, Pen, Ui};
+use amiga_layout::Rect;
 use amiga_sys::dos::OpenMode;
 use amiga_sys::types as t;
 use std::ffi::{CStr, CString};
@@ -75,9 +76,9 @@ pub struct App<'a> {
     /// Microseconds between updates when the self-test overrides `rate`.
     interval: Option<u32>,
     history: History,
-    /// The column titles and rows the window shows now.
-    header: String,
-    rows: Vec<String>,
+    /// What the page was last seen to hold; the window shows the columns
+    /// of it that fit.
+    table: Table,
     totals: MemTotals,
     /// When memory was last sampled, and how much was free.
     sampled: Option<(t::timeval, u64)>,
@@ -97,8 +98,7 @@ impl<'a> App<'a> {
             rate: DEFAULT_RATE,
             interval: None,
             history: History::new(HISTORY),
-            header: String::new(),
-            rows: Vec::new(),
+            table: Table::new(&[]),
             totals: MemTotals::default(),
             sampled: None,
             change: String::new(),
@@ -126,7 +126,7 @@ impl<'a> App<'a> {
         match event {
             Event::Close | Event::Break | Event::Command(Command::Quit) => return Flow::Quit,
             Event::Resized => {
-                if !self.relayout() {
+                if self.ui.outgrown() && !self.relayout(true) {
                     return Flow::Quit;
                 }
             }
@@ -170,12 +170,18 @@ impl<'a> App<'a> {
         self.rate
     }
 
-    pub fn rows(&self) -> &[String] {
-        &self.rows
+    /// The page's rows and column titles, whole.
+    pub fn rows(&self) -> Vec<String> {
+        self.table.lines()
     }
 
-    pub fn header(&self) -> &str {
-        &self.header
+    pub fn header(&self) -> String {
+        self.table.header()
+    }
+
+    /// The column titles as the window shows them.
+    pub fn shown_header(&self) -> String {
+        self.table.header_within(self.ui.columns())
     }
 
     pub fn samples(&self) -> usize {
@@ -198,20 +204,24 @@ impl<'a> App<'a> {
         self.ui.set_page(Page::ALL.iter().position(|candidate| *candidate == page).unwrap_or(0));
         if had_graph != (page == Page::Memory) {
             // The list makes room for the graph, or takes it back.
-            return if self.relayout() { Flow::Continue } else { Flow::Quit };
+            if !self.relayout(false) {
+                return Flow::Quit;
+            }
         }
         self.refresh(false);
         Flow::Continue
     }
 
-    /// Lays the window out for its size and page, and fills it again.
-    fn relayout(&mut self) -> bool {
+    /// Places everything again for the window's size and page: the gadgets
+    /// are made anew where the layout puts them, the list gets its rows
+    /// back, at the row it showed if `keep_place`, and the rest is drawn.
+    fn relayout(&mut self, keep_place: bool) -> bool {
+        let top = self.ui.list_top().filter(|_| keep_place);
         if !self.ui.relayout(self.page == Page::Memory) {
             eprintln!("sysmon: cannot create the gadgets again");
             return false;
         }
-        self.rows.clear();
-        self.refresh(false);
+        self.ui.set_rows(&self.table.lines_within(self.ui.columns()), top);
         self.draw();
         true
     }
@@ -225,8 +235,7 @@ impl<'a> App<'a> {
         let now = self.system.clock().now;
         if let Some((then, before)) = self.sampled {
             let micros = self.system.elapsed_micros(&then, &now);
-            let (sign, bytes) = if free >= before { ('+', free - before) } else { ('-', before - free) };
-            self.change = format!("{sign}{} in {}.{}s", self.system.grouping.kilobytes(bytes), micros / 1_000_000, micros / 100_000 % 10);
+            self.change = model::change_text(&self.system.grouping, before, free, micros);
         }
         self.sampled = Some((now, free));
         self.history.push(Sample {
@@ -241,17 +250,15 @@ impl<'a> App<'a> {
     }
 
     /// Reads the page's data again and shows what changed. The list keeps
-    /// its place when `same_view` says it shows the same page as before.
+    /// its place when `same_view` says it shows the same page as before
+    /// (GadTools V39 can say where it is; before that it goes to the top).
     fn refresh(&mut self, same_view: bool) {
         let table = self.system.gather(self.page).table(&self.system.grouping);
-        let (header, rows) = (table.header(), table.lines());
-        if header != self.header || !same_view {
-            self.header = header;
+        if table != self.table || !same_view {
+            let top = self.ui.list_top().filter(|_| same_view);
+            self.table = table;
             self.draw_header();
-        }
-        if rows != self.rows || !same_view {
-            self.ui.set_rows(&rows, same_view);
-            self.rows = rows;
+            self.ui.set_rows(&self.table.lines_within(self.ui.columns()), top);
         }
         self.draw_status();
     }
@@ -268,60 +275,39 @@ impl<'a> App<'a> {
     }
 
     fn draw_header(&self) {
-        let layout = self.ui.layout();
-        self.ui.text(layout.header_area, layout.header.0, layout.header.1, &self.header, Pen::Highlight);
+        self.ui.text(self.ui.layout().rect(Part::Header), &self.shown_header(), Pen::Highlight);
     }
 
-    fn status(&self) -> String {
+    /// The status line as the window shows it: a message, or as many of
+    /// the status fields as fit.
+    pub fn status(&self) -> String {
         if !self.message.is_empty() {
             return self.message.clone();
         }
-        let grouping = &self.system.grouping;
-        let rate = match self.rate {
-            0 => "paused".to_string(),
-            1 => "every second".to_string(),
-            seconds => format!("every {seconds}s"),
-        };
-        format!(
-            "Up {}  Chip {}  Fast {} free  {}  {rate}",
-            duration(self.system.clock().uptime),
-            grouping.kilobytes(self.totals.chip_free.into()),
-            grouping.kilobytes(self.totals.fast_free.into()),
-            self.change
-        )
+        let fields = model::status_fields(&self.system.grouping, self.system.clock().uptime, &self.totals, &self.change, self.rate);
+        join_within(&fields, self.ui.status_columns())
     }
 
     fn draw_status(&self) {
-        let layout = self.ui.layout();
-        self.ui.text(layout.status_area, layout.status.0, layout.status.1, &self.status(), Pen::Text);
-    }
-
-    /// Where the graph's legend and its curves go inside its frame.
-    fn graph_areas(&self) -> Option<(Rect, Rect)> {
-        let inner = self.ui.layout().graph?.inset(3);
-        let legend_h = self.ui.metrics().cell_h;
-        let legend = Rect { h: legend_h, ..inner };
-        let plot = Rect { y: inner.y + legend_h + 1, h: inner.h - legend_h - 1, ..inner };
-        (plot.w > graph::STEP && plot.h > 1).then_some((legend, plot))
+        self.ui.text(self.ui.layout().rect(Part::Status), &self.status(), Pen::Text);
     }
 
     /// The area the curves are drawn in, when the page has a graph.
     pub fn plot_area(&self) -> Option<Rect> {
-        self.graph_areas().map(|(_, plot)| plot)
+        self.ui.layout().get(Part::Plot)
     }
 
     /// Draws the history graph: all of it, or, when what is on screen ends
     /// with the sample before the newest, scrolled left by one step with
     /// the newest piece added.
     fn draw_graph(&mut self, all: bool) {
-        let (Some(frame), Some((legend, plot))) = (self.ui.layout().graph, self.graph_areas()) else { return };
+        let layout = self.ui.layout();
+        let (Some(frame), Some(plot)) = (layout.get(Part::Graph), layout.get(Part::Plot)) else { return };
         let ui = &self.ui;
         let shown = if all {
             ui.frame(frame);
-            let half = Rect { w: legend.w / 2, ..legend };
-            let baseline = legend.y + ui.metrics().baseline;
-            ui.text(half, half.x, baseline, "Free: chip", Pen::Shine);
-            ui.text(Rect { x: half.x + half.w, ..half }, half.x + half.w, baseline, "fast (top = all free)", Pen::Fill);
+            ui.text(layout.rect(Part::ChipLegend), LEGENDS[0], Pen::Shine);
+            ui.text(layout.rect(Part::FastLegend), LEGENDS[1], Pen::Fill);
             ui.fill(plot, Pen::Background);
             graph::visible(plot.w)
         } else {

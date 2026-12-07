@@ -4,10 +4,11 @@
 
 use crate::engine::{Engine, OpError};
 use crate::entry::{Entry, SortKey};
-use crate::gt::{self, Event, Form, Gadget, Kind, MenuSpec, Spec, Visual};
-use crate::layout::{self, BUTTONS, Command, ID_BUTTON, ID_DETAIL, ID_LIST, ID_PATH, ID_STATUS, ID_VOLUME, Layout, MAX_VOLUMES, Rect};
+use crate::gt::{self, Event, Faces, Fonts, Form, Gadget, Kind, MenuSpec, Spec, Visual};
+use crate::layout::{self, BUTTONS, Command, ID_BUTTON, ID_CANCEL, ID_DETAIL, ID_FIELD, ID_LINE, ID_LIST, ID_OK, ID_PATH, ID_STATUS, ID_VOLUME, MAX_VOLUMES, Measure};
 use crate::sys::{self, Libs, Notify};
-use crate::text::{self, join, parse_protection, protection_text, size_text, to_cstring};
+use crate::text::{self, fit, join, parse_protection, protection_text, size_text, status_text, to_cstring};
+use amiga_layout::{Node, Size};
 use amiga_sys::exec::MsgPort;
 use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
@@ -79,6 +80,7 @@ pub struct Pane<'a> {
 /// The window that shows an operation's progress and can cancel it.
 struct Progress<'a> {
     form: Option<Form<'a>>,
+    fonts: &'a dyn Measure,
     engine: Engine<'a>,
     steps: usize,
     cancel_after: Option<usize>,
@@ -93,10 +95,9 @@ impl Progress<'_> {
             return false;
         }
         if let Some(form) = &mut self.form {
-            let tail: String = path.chars().skip(path.chars().count().saturating_sub(44)).collect();
-            form.set_text(1, &tail);
+            put(form, self.fonts, ID_FIELD, path, true);
             while let Some(event) = form.poll() {
-                if matches!(event, Event::Close | Event::Gadget { id: 2, .. }) {
+                if matches!(event, Event::Close | Event::Gadget { id: ID_CANCEL, .. }) {
                     return false;
                 }
             }
@@ -110,9 +111,14 @@ pub struct Gui<'a> {
     engine: Engine<'a>,
     screen: &'a Screen<'a>,
     visual: &'a Visual<'a>,
+    faces: &'a Faces<'a>,
+    fonts: &'a dyn Measure,
     ports: &'a Ports<'a>,
     form: Form<'a>,
-    layout: Layout,
+    /// The smallest size of each gadget of the main window, as measured.
+    mins: Vec<(u16, Size)>,
+    /// Characters of an entry's name a list row shows at the lists' width.
+    name_width: usize,
     pub panes: [Pane<'a>; 2],
     pub active: usize,
     pub volumes: Vec<String>,
@@ -122,34 +128,41 @@ pub struct Gui<'a> {
     quit: bool,
 }
 
-fn button(id: u16, rect: Rect, text: &str, keyed: bool) -> Gadget {
-    Gadget { id, kind: Kind::Button { keyed }, rect, text: text.to_string() }
+/// Shows `text` in a text line, cut to the room the line has: at its end,
+/// or with `keep_end` at its start.
+fn put(form: &mut Form<'_>, fonts: &dyn Measure, id: u16, text: &str, keep_end: bool) {
+    let room = form.rect(id).map_or(0, layout::room);
+    form.set_text(id, &fit(text, room, keep_end, |text| fonts.width(text)));
+}
+
+fn gadget(id: u16, kind: Kind, text: &str) -> Gadget {
+    Gadget { id, kind, text: text.to_string() }
+}
+
+fn button(id: u16, text: &str) -> Gadget {
+    gadget(id, Kind::Button { keyed: true }, text)
 }
 
 impl<'a> Gui<'a> {
-    pub fn open(libs: &'a Libs, screen: &'a Screen<'a>, visual: &'a Visual<'a>, ports: &'a Ports<'a>, settings: &Settings, script: Option<Script>) -> Result<Gui<'a>, String> {
+    pub fn open(libs: &'a Libs, screen: &'a Screen<'a>, visual: &'a Visual<'a>, faces: &'a Faces<'a>, fonts: &'a dyn Measure, ports: &'a Ports<'a>, settings: &Settings, script: Option<Script>) -> Result<Gui<'a>, String> {
         let mut volumes = sys::volumes(&libs.dos);
         volumes.truncate(MAX_VOLUMES);
-        let layout = layout::layout(screen.width(), screen.height(), volumes.len());
+        let plan = layout::main(fonts, volumes.len());
         let mut gadgets = Vec::new();
         for pane in 0..2 {
-            let id = pane as u16;
-            gadgets.push(Gadget { id: ID_PATH + id, kind: Kind::Entry(255), rect: layout.path[pane], text: String::new() });
-            gadgets.push(Gadget { id: ID_LIST + id, kind: Kind::List, rect: layout.list[pane], text: String::new() });
-            gadgets.push(Gadget { id: ID_STATUS + id, kind: Kind::Text, rect: layout.status[pane], text: String::new() });
+            gadgets.extend([gadget(ID_PATH + pane, Kind::Entry(255), ""), gadget(ID_LIST + pane, Kind::List, ""), gadget(ID_STATUS + pane, Kind::Text, "")]);
         }
-        gadgets.push(Gadget { id: ID_DETAIL, kind: Kind::Text, rect: layout.detail, text: String::new() });
-        for (index, (volume, rect)) in volumes.iter().zip(&layout.volumes).enumerate() {
-            let label: String = volume.trim_end_matches(':').chars().take((rect.w as usize / 8).saturating_sub(1)).collect();
-            gadgets.push(button(ID_VOLUME + index as u16, *rect, &label, false));
-        }
-        for (index, (entry, rect)) in BUTTONS.iter().zip(&layout.buttons).enumerate() {
-            gadgets.push(button(ID_BUTTON + index as u16, *rect, entry.1, true));
-        }
-        let spec = Spec { title: c"Filer", left: settings.left, top: settings.top, width: layout.width, height: layout.height, gadgets, menus: &MENUS };
-        let mut form = Form::open(&libs.intuition, &libs.gadtools, screen, visual, spec).ok_or("cannot open the window: the screen is too small or memory is short")?;
+        gadgets.push(gadget(ID_DETAIL, Kind::Text, ""));
+        gadgets.extend(volumes.iter().enumerate().map(|(index, volume)| gadget(ID_VOLUME + index as u16, Kind::Button { keyed: false }, volume.trim_end_matches(':'))));
+        gadgets.extend(BUTTONS.iter().enumerate().map(|(index, entry)| button(ID_BUTTON + index as u16, entry.1)));
+        // As large as the screen leaves room for below and right of the
+        // window's corner; the user sizes it from there.
+        let size = Size { w: screen.width() - settings.left, h: screen.height() - settings.top };
+        let spec = Spec { title: c"Filer", left: settings.left, top: settings.top, size: Some(size), gadgets, tree: plan.tree, menus: &MENUS };
+        let mut form = Form::open(&libs.intuition, &libs.gadtools, screen, visual, faces, fonts, spec)?;
         let app_window = libs.workbench.as_ref().is_some_and(|workbench| form.add_app_window(workbench, &ports.app));
-        let mut gui = Gui { engine: Engine { libs }, screen, visual, ports, form, layout, panes: Default::default(), active: 0, volumes, app_window, script, quit: false };
+        let mut gui = Gui { engine: Engine { libs }, screen, visual, faces, fonts, ports, form, mins: plan.mins, name_width: 0, panes: Default::default(), active: 0, volumes, app_window, script, quit: false };
+        gui.name_width = gui.list_name_width();
         for pane in 0..2 {
             // A start directory that cannot be read is reported; RAM: always can.
             if !gui.set_dir(pane, &settings.dirs[pane]) {
@@ -157,6 +170,37 @@ impl<'a> Gui<'a> {
             }
         }
         Ok(gui)
+    }
+
+    fn list_name_width(&self) -> usize {
+        self.form.rect(ID_LIST).map_or(0, |list| layout::name_width(list, self.fonts.cell()))
+    }
+
+    /// The window has a new size: the gadgets move to where the layout puts
+    /// them now, and the list rows and text lines are made for the new
+    /// widths. False if the gadgets could not be made again.
+    fn resized(&mut self) -> bool {
+        if !self.form.relayout(self.fonts) {
+            self.alert("No memory to lay the window out again.");
+            return false;
+        }
+        let name_width = self.list_name_width();
+        if name_width != self.name_width {
+            self.name_width = name_width;
+            for pane in 0..2 {
+                self.form.set_list(ID_LIST + pane as u16, &self.rows(pane), true);
+            }
+        }
+        self.show_status();
+        true
+    }
+
+    fn put(&mut self, id: u16, text: &str) {
+        put(&mut self.form, self.fonts, id, text, false);
+    }
+
+    fn rows(&self, pane: usize) -> Vec<String> {
+        self.panes[pane].entries.iter().map(|entry| entry.row(self.name_width, &self.engine.date_text(entry.stamp)[2..10])).collect()
     }
 
     /// Handles events until the user quits or presses Ctrl-C.
@@ -182,7 +226,7 @@ impl<'a> Gui<'a> {
             self.reload(pane as usize);
         }
         for dropped in sys::drops(&libs.exec, &libs.dos, &self.ports.app) {
-            let pane = usize::from(dropped.x >= self.form.window().width() / 2);
+            let pane = usize::from(self.form.rect(ID_PATH + 1).is_some_and(|right| dropped.x >= right.x));
             // A file's icon shows the directory the file is in.
             let is_dir = self.engine.stat(&dropped.path).is_ok_and(|entry| entry.dir);
             let dir = if is_dir { &dropped.path } else { text::parent(&dropped.path).unwrap_or(&dropped.path) };
@@ -195,6 +239,7 @@ impl<'a> Gui<'a> {
     pub fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Close => return false,
+            Event::Resized => return self.resized(),
             Event::Key(key) => return layout::for_key(key).is_none_or(|command| self.command(command)),
             Event::Menu { menu, item } => return MENU_COMMANDS.get(menu).and_then(|items| items.get(item)).is_none_or(|&command| self.command(command)),
             Event::Gadget { id, code, time } => match id {
@@ -458,15 +503,13 @@ impl<'a> Gui<'a> {
         let mut now = sys::volumes(&self.engine.libs.dos);
         now.truncate(MAX_VOLUMES);
         if now != self.volumes {
-            self.form.set_text(ID_DETAIL, "The mounted volumes changed: start Filer again to get their buttons.");
+            self.put(ID_DETAIL, layout::VOLUMES_CHANGED);
         }
     }
 
     fn show(&mut self, pane: usize, keep_place: bool) {
-        let state = &self.panes[pane];
-        let rows: Vec<String> = state.entries.iter().map(|entry| entry.row(self.layout.name_width, &self.engine.date_text(entry.stamp)[2..10])).collect();
-        self.form.set_string(ID_PATH + pane as u16, &state.dir);
-        self.form.set_list(ID_LIST + pane as u16, &rows, keep_place);
+        self.form.set_string(ID_PATH + pane as u16, &self.panes[pane].dir);
+        self.form.set_list(ID_LIST + pane as u16, &self.rows(pane), keep_place);
         self.show_status();
     }
 
@@ -474,16 +517,31 @@ impl<'a> Gui<'a> {
         for pane in 0..2 {
             let state = &self.panes[pane];
             let selected = state.entries.iter().filter(|entry| entry.selected).count();
-            let free = self.engine.space(&state.dir).map_or(String::new(), |(free, _)| format!(", {}K free", free / 1024));
-            let mark = if pane == self.active { '\u{bb}' } else { ' ' };
-            self.form.set_text(ID_STATUS + pane as u16, &format!("{mark} {} entries, {selected} selected{free}", state.entries.len()));
+            let free = self.engine.space(&state.dir).ok().map(|(free, _)| free);
+            // In full if the line is wide enough, or else in short.
+            let [full, short] = status_text(pane == self.active, selected, state.entries.len(), free);
+            let room = self.form.rect(ID_STATUS + pane as u16).map_or(0, layout::room);
+            self.put(ID_STATUS + pane as u16, if self.fonts.width(&full) <= room { &full } else { &short });
         }
         let state = &self.panes[self.active];
         let detail = state.cursor.and_then(|cursor| state.entries.get(cursor)).map_or(String::new(), |entry| {
             let size = if entry.dir { "<dir>".to_string() } else { size_text(entry.size) };
             format!("{}  {size}  {}  {}  {}", entry.name, self.engine.date_text(entry.stamp), protection_text(entry.protection), entry.comment)
         });
-        self.form.set_text(ID_DETAIL, &detail);
+        self.put(ID_DETAIL, &detail);
+    }
+
+    /// The main window, and the smallest size of each of its gadgets.
+    pub fn form(&self) -> (&Form<'a>, &[(u16, Size)]) {
+        (&self.form, &self.mins)
+    }
+
+    pub fn fonts(&self) -> &'a dyn Measure {
+        self.fonts
+    }
+
+    pub fn screen_size(&self) -> Size {
+        Size { w: self.screen.width(), h: self.screen.height() }
     }
 
     pub fn libs(&self) -> &'a Libs {
@@ -495,16 +553,17 @@ impl<'a> Gui<'a> {
         self.panes[pane].notify.is_some()
     }
 
-    /// The port AppMessages arrive at, and the window's width.
-    pub fn app_port(&self) -> (&'a MsgPort<'a>, i16) {
-        (&self.ports.app, self.form.window().width())
+    /// The port AppMessages arrive at.
+    pub fn app_port(&self) -> &'a MsgPort<'a> {
+        &self.ports.app
     }
 
-    /// A small window of the same screen, placed over the main one.
-    fn dialog(&self, title: &CStr, width: i16, height: i16, gadgets: Vec<Gadget>) -> Option<Form<'a>> {
+    /// A small window of the same screen, placed over the main one, as
+    /// large as its layout needs.
+    fn dialog(&self, title: &CStr, gadgets: Vec<Gadget>, tree: Node<u16>) -> Option<Form<'a>> {
         let (libs, window) = (self.engine.libs, self.form.window());
-        let spec = Spec { title, left: window.left_edge() + 40, top: window.top_edge() + 24, width, height, gadgets, menus: &[] };
-        Form::open(&libs.intuition, &libs.gadtools, self.screen, self.visual, spec)
+        let spec = Spec { title, left: window.left_edge() + 40, top: window.top_edge() + 24, size: None, gadgets, tree, menus: &[] };
+        Form::open(&libs.intuition, &libs.gadtools, self.screen, self.visual, self.faces, self.fonts, spec).ok()
     }
 
     /// Waits on a dialog until `done` returns something for an event; `None`
@@ -528,22 +587,18 @@ impl<'a> Gui<'a> {
 
     /// Asks for a line of text in a requester window. `None` if cancelled.
     fn ask(&mut self, title: &str, initial: &str) -> Option<String> {
-        let gadgets = vec![
-            Gadget { id: 1, kind: Kind::Entry(255), rect: Rect { x: 4, y: 4, w: 332, h: 12 }, text: initial.to_string() },
-            button(2, Rect { x: 4, y: 20, w: 80, h: 12 }, "_OK", true),
-            button(3, Rect { x: 256, y: 20, w: 80, h: 12 }, "_Cancel", true),
-        ];
-        let mut form = self.dialog(&to_cstring(title), 340, 36, gadgets)?;
+        let gadgets = vec![gadget(ID_FIELD, Kind::Entry(255), initial), button(ID_OK, "_OK"), button(ID_CANCEL, "_Cancel")];
+        let mut form = self.dialog(&to_cstring(title), gadgets, layout::ask(self.fonts))?;
         if let Some(script) = &mut self.script {
             // The answer goes through the real gadget.
             let answer = script.answers.pop_front()?;
-            form.set_string(1, &answer);
+            form.set_string(ID_FIELD, &answer);
             while form.poll().is_some() {}
-            return Some(form.string(1));
+            return Some(form.string(ID_FIELD));
         }
         self.modal(&mut form, |form, event| match event {
-            Event::Gadget { id: 1 | 2, .. } | Event::Key(b'o' | b'\r') => Some(Some(form.string(1))),
-            Event::Gadget { id: 3, .. } | Event::Key(b'c' | 0x1B) => Some(None),
+            Event::Gadget { id: ID_FIELD | ID_OK, .. } | Event::Key(b'o' | b'\r') => Some(Some(form.string(ID_FIELD))),
+            Event::Gadget { id: ID_CANCEL, .. } | Event::Key(b'c' | 0x1B) => Some(None),
             _ => None,
         })?
     }
@@ -566,13 +621,10 @@ impl<'a> Gui<'a> {
     }
 
     fn progress(&mut self, title: &CStr) -> Progress<'a> {
-        let gadgets = vec![
-            Gadget { id: 1, kind: Kind::Text, rect: Rect { x: 4, y: 4, w: 372, h: 12 }, text: String::new() },
-            button(2, Rect { x: 150, y: 20, w: 80, h: 12 }, "_Cancel", true),
-        ];
-        let form = self.dialog(title, 380, 36, gadgets);
+        let gadgets = vec![gadget(ID_FIELD, Kind::Text, ""), button(ID_CANCEL, "_Cancel")];
+        let form = self.dialog(title, gadgets, layout::progress(self.fonts));
         // An operation still runs if its window could not be opened.
-        Progress { form, engine: self.engine, steps: 0, cancel_after: self.script.as_ref().and_then(|script| script.cancel_after), interrupted: false }
+        Progress { form, fonts: self.fonts, engine: self.engine, steps: 0, cancel_after: self.script.as_ref().and_then(|script| script.cancel_after), interrupted: false }
     }
 
     /// The Info window: what DOS says about an object and what its icon holds.
@@ -591,18 +643,19 @@ impl<'a> Gui<'a> {
                 Vec::new()
             }
         };
-        let text = |index: usize, text: &String| Gadget { id: 10 + index as u16, kind: Kind::Text, rect: Rect { x: 4, y: 4 + 14 * index as i16, w: 412, h: 12 }, text: text.clone() };
-        let mut gadgets: Vec<Gadget> = lines.iter().enumerate().map(|(index, line)| text(index, line)).collect();
-        gadgets.push(Gadget { id: 1, kind: Kind::List, rect: Rect { x: 4, y: 76, w: 412, h: 44 }, text: String::new() });
-        gadgets.push(button(2, Rect { x: 170, y: 124, w: 80, h: 12 }, "_OK", true));
-        let Some(mut form) = self.dialog(c"Information", 420, 140, gadgets) else { return Ok(()) };
-        form.set_list(1, &tool_types, false);
+        let mut gadgets: Vec<Gadget> = (0..lines.len() as u16).map(|index| gadget(ID_LINE + index, Kind::Text, "")).collect();
+        gadgets.extend([gadget(ID_FIELD, Kind::List, ""), button(ID_OK, "_OK")]);
+        let Some(mut form) = self.dialog(c"Information", gadgets, layout::info(self.fonts, lines.len() as u16)) else { return Ok(()) };
+        for (index, line) in lines.iter().enumerate() {
+            put(&mut form, self.fonts, ID_LINE + index as u16, line, false);
+        }
+        form.set_list(ID_FIELD, &tool_types, false);
         if let Some(script) = &mut self.script {
             script.shown.extend(lines.into_iter().chain(tool_types));
             while form.poll().is_some() {}
             return Ok(());
         }
-        self.modal(&mut form, |_, event| matches!(event, Event::Gadget { id: 2, .. } | Event::Key(b'o' | b'\r' | 0x1B)).then_some(()));
+        self.modal(&mut form, |_, event| matches!(event, Event::Gadget { id: ID_OK, .. } | Event::Key(b'o' | b'\r' | 0x1B)).then_some(()));
         Ok(())
     }
 }
@@ -623,7 +676,10 @@ pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, bod
     let visual = Visual::new(&libs.gadtools, &screen).ok_or("no memory for the gadgets")?;
     let port = || libs.exec.CreateMsgPort().ok_or("no free signal for a message port");
     let ports = Ports { notify: port()?, app: port()? };
-    let mut gui = Gui::open(libs, &screen, &visual, &ports, settings, script)?;
+    let faces = Faces::open(&libs.graphics, &screen).ok_or("the screen's fonts cannot be opened")?;
+    let bitmap = libs.graphics.InitBitMap(1, 16, 1).ok_or("no memory to measure text")?;
+    let fonts = Fonts::new(&faces, &bitmap).ok_or("no memory to measure text")?;
+    let mut gui = Gui::open(libs, &screen, &visual, &faces, &fonts, &ports, settings, script)?;
     Ok(body(&mut gui))
 }
 

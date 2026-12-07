@@ -5,13 +5,16 @@
 
 use crate::app::{self, App, BROKER_NAME, Flow, Libs, PORT_NAME, StartError, VERSION};
 use crate::config::{self, Action, c_string, from_latin1};
-use crate::gadgets::{Control, Panel, PanelEvent, PanelText};
+use crate::gadgets::{Control, Panel, PanelEvent};
 use crate::keys::{self, Stroke};
+use crate::layout::{self, CONTROLS, Slot};
 use crate::options::Options;
 use crate::os::{self, Broker, CxEvent, RexxClient, RexxOutcome};
 use crate::strings::{Msg, Strings};
 use amiga_sys::dos::Access;
+use amiga_layout::{Rect, Size};
 use amiga_sys::icon::IconType;
+use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
 use amiga_sys::{Commodities, Rexxsyslib};
 use std::process::ExitCode;
@@ -92,6 +95,11 @@ pub fn run(libs: &Libs, strings: &Strings<'_>, options: &Options) -> ExitCode {
     }
     report.step("strings", texts(libs, strings));
     report.step("window", bare_window(libs, strings));
+    report.step("layout at the minimum", layout_minimum(libs, strings));
+    report.step("resize", resizing(libs, strings));
+    report.step("below the minimum", below_minimum(libs, strings));
+    report.step("another font", another_font(libs, strings));
+    report.step("resize memory", resize_memory(libs, strings));
 
     match (&libs.commodities, &libs.rexx) {
         (Some(cx), rexx) => {
@@ -188,9 +196,7 @@ fn texts(libs: &Libs, strings: &Strings<'_>) -> Step {
 /// The settings window on its own: opens, fills, reads back, closes.
 fn bare_window(libs: &Libs, strings: &Strings<'_>) -> Step {
     let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
-    let label = strings.get(Msg::Add);
-    let text = PanelText { title: strings.get(Msg::WindowTitle), hotkey: strings.get(Msg::Hotkey), action: strings.get(Msg::Action), capture: label, add: label, remove: label, test: label, save: label, help: label };
-    let mut panel = Panel::open(&libs.intuition, &libs.gadtools, &screen, &text, &["one".to_string()]).map_err(|error| format!("{error:?}"))?;
+    let mut panel = Panel::open(&libs.intuition, &libs.gadtools, &libs.graphics, &screen, &app::panel_text(strings), None, &["one".to_string()]).map_err(|error| format!("{error:?}"))?;
     panel.set_rows(&["first".into(), "second".into(), "third".into()], Some(1));
     panel.set_text(Control::Hotkey, "ctrl alt x");
     panel.set_text(Control::Action, "insert Gr\u{fc}\u{df}e");
@@ -200,6 +206,189 @@ fn bare_window(libs: &Libs, strings: &Strings<'_>) -> Step {
     panel.set_rows(&[], None);
     ensure(panel.next_event().is_none(), || "an event nobody caused".into())?;
     Ok(format!("opened on the default public screen, {}, filled and closed", if active { "active" } else { "not active" }))
+}
+
+// ------------------------------------------------------- steps of the layout
+
+/// The settings window alone, with three lines, a selected line, two
+/// strings and a status line to keep.
+fn open_bare<'s>(libs: &'s Libs, strings: &'s Strings<'_>, screen: &'s Screen<'_>, face: Option<(&'s std::ffi::CStr, u16)>) -> Result<Panel<'s>, String> {
+    let mut panel = Panel::open(&libs.intuition, &libs.gadtools, &libs.graphics, screen, &app::panel_text(strings), face, &[]).map_err(|error| format!("{error:?}"))?;
+    panel.set_rows(&["first".into(), "second".into(), "third".into()], Some(1));
+    panel.set_text(Control::Hotkey, "ctrl alt x");
+    panel.set_text(Control::Action, "insert Gr\u{fc}\u{df}e");
+    panel.set_status("selftest");
+    Ok(panel)
+}
+
+/// What `open_bare` put in the gadgets is still there. From V39 the list
+/// gadget itself is asked; before, only the panel's own record can be.
+fn kept(panel: &Panel<'_>) -> Result<&'static str, String> {
+    ensure(panel.text(Control::Hotkey) == "ctrl alt x" && panel.text(Control::Action) == "insert Gr\u{fc}\u{df}e", || format!("the strings are \"{}\" and \"{}\"", panel.text(Control::Hotkey), panel.text(Control::Action)))?;
+    ensure(panel.status_shown() == "selftest", || format!("the status line shows \"{}\"", panel.status_shown()))?;
+    ensure(panel.selected() == Some(1), || format!("line {:?} is selected", panel.selected()))?;
+    match panel.list_state() {
+        Some(state) => ensure(state == (true, Some(1)), || format!("the list gadget says (its lines are ours, selected line) = {state:?}")).map(|()| "the list gadget, asked, has its lines and line 2 selected"),
+        None => Ok("the list gadget cannot be asked before V39"),
+    }
+}
+
+/// Asks for an inner size and serves the window until Intuition has made
+/// it so and the gadgets are placed in it.
+fn size_to(libs: &Libs, panel: &mut Panel<'_>, inner: Size) -> Result<(), String> {
+    panel.resize(inner);
+    let mut event = None;
+    let done = wait_for(libs, 150, || {
+        event = event.or(panel.next_event());
+        let area = panel.inner();
+        (area.w, area.h) == (inner.w, inner.h) && panel.built() == area
+    });
+    ensure(event.is_none(), || format!("an event nobody caused: {event:?}"))?;
+    ensure(done, || format!("asked for {}x{} inside; the window is {:?} inside and the gadgets are placed for {:?}", inner.w, inner.h, panel.inner(), panel.built()))
+}
+
+/// The layout in the window as it is now: every leaf inside the borders,
+/// none overlapping, none below its measured size, and every gadget that
+/// GadTools made inside its leaf.
+fn follows(panel: &Panel<'_>) -> Result<Vec<(Slot, Rect)>, String> {
+    let rects = panel.placed()?;
+    for control in CONTROLS {
+        let leaf = layout::rect_of(&rects, Slot::Gadget(control)).ok_or("a leaf is missing")?;
+        let actual = panel.gadget_box(control).ok_or_else(|| format!("{control:?} has no gadget"))?;
+        // GadTools makes a list a whole number of lines high and puts a
+        // string gadget inside the frame it draws; the other kinds are
+        // their rectangle.
+        let fits = match control {
+            Control::List => layout::inside(actual, leaf) && (actual.x, actual.y, actual.w) == (leaf.x, leaf.y, leaf.w),
+            Control::Hotkey | Control::Action => layout::inside(actual, leaf),
+            _ => actual == leaf,
+        };
+        ensure(fits, || format!("the gadget of {control:?} is at {actual:?}, its leaf at {leaf:?}"))?;
+    }
+    Ok(rects)
+}
+
+fn list_of(rects: &[(Slot, Rect)]) -> Result<Rect, String> {
+    layout::rect_of(rects, Slot::Gadget(Control::List)).ok_or_else(|| "no list".into())
+}
+
+fn layout_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
+    let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
+    let mut panel = open_bare(libs, strings, &screen, None)?;
+    let (least, opened) = (panel.min_size(), panel.inner());
+    follows(&panel)?;
+    size_to(libs, &mut panel, least)?;
+    let rects = follows(&panel)?;
+    let (hotkey, action) = (layout::rect_of(&rects, Slot::Label(Control::Hotkey)).ok_or("no label")?, layout::rect_of(&rects, Slot::Label(Control::Action)).ok_or("no label")?);
+    ensure((hotkey.x, hotkey.w) == (action.x, action.w), || format!("the labels are at {hotkey:?} and {action:?}"))?;
+    // The status line shows each of its fixed messages whole, and of a
+    // longer text what fits.
+    for msg in [Msg::NoHelp, Msg::KeyHasNoName, Msg::PressKey] {
+        panel.set_status(&strings.text(msg));
+        ensure(panel.status_shown() == strings.text(msg), || format!("the status line shows \"{}\"", panel.status_shown()))?;
+    }
+    let long = "W".repeat(200);
+    panel.set_status(&long);
+    let cut = panel.status_shown().len();
+    ensure(cut > 0 && cut < long.len() && long.starts_with(&panel.status_shown()), || format!("{cut} of 200 W shown"))?;
+    Ok(format!(
+        "font {} high; opened {}x{} inside, minimum {}x{}; at the minimum 12 leaves inside the borders, none overlapping, none below its measured size, 10 gadgets in their leaves, labels one column {} wide, the longest status message whole and {cut} of 200 W",
+        panel.font_height(), opened.w, opened.h, least.w, least.h, hotkey.w
+    ))
+}
+
+/// The spare room the screen leaves the window beyond its minimum.
+fn spare(panel: &Panel<'_>, screen: &Screen<'_>) -> Result<Size, String> {
+    let (least, room) = (panel.min_size(), panel.room(screen));
+    let spare = Size { w: (room.w - least.w).min(120), h: (room.h - least.h).min(60) };
+    ensure(spare.w >= 8 && spare.h >= 8, || format!("the screen leaves only {}x{} to resize in", spare.w, spare.h))?;
+    Ok(spare)
+}
+
+fn resizing(libs: &Libs, strings: &Strings<'_>) -> Step {
+    let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
+    let mut panel = open_bare(libs, strings, &screen, None)?;
+    let (least, spare) = (panel.min_size(), spare(&panel, &screen)?);
+    size_to(libs, &mut panel, least)?;
+    let smallest = list_of(&follows(&panel)?)?;
+    let add = (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status));
+    let mut asked = "";
+    for (wider, taller) in [(spare.w, spare.h), (0, 0), (spare.w / 2, spare.h / 3), (spare.w / 4, spare.h), (3, 0)] {
+        size_to(libs, &mut panel, Size { w: least.w + wider, h: least.h + taller })?;
+        let list = list_of(&follows(&panel)?)?;
+        ensure((list.w, list.h) == (smallest.w + wider, smallest.h + taller), || format!("{wider} wider and {taller} taller, the list went from {smallest:?} to {list:?}"))?;
+        ensure((wider, taller) == (0, 0) || (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status)) != add, || "the gadgets did not move".into())?;
+        asked = kept(&panel)?;
+    }
+    Ok(format!("5 sizes up to {}x{} more than the minimum: each time the gadgets were made again in the tree's rectangles, the list took all spare room, and both strings, the status line and the selected line were kept; {asked}", spare.w, spare.h))
+}
+
+fn below_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
+    let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
+    let mut panel = open_bare(libs, strings, &screen, None)?;
+    let (least, spare) = (panel.min_size(), spare(&panel, &screen)?);
+    let start = Size { w: least.w + spare.w / 2, h: least.h + spare.h / 2 };
+    size_to(libs, &mut panel, start)?;
+    panel.resize(Size { w: least.w - 30, h: least.h - 20 });
+    let mut event = None;
+    wait_for(libs, 60, || {
+        event = event.or(panel.next_event());
+        false
+    });
+    ensure(event.is_none(), || format!("an event nobody caused: {event:?}"))?;
+    let area = panel.inner();
+    ensure(area.w >= least.w && area.h >= least.h, || format!("the window is {}x{} inside, below the minimum {}x{}", area.w, area.h, least.w, least.h))?;
+    follows(&panel)?;
+    kept(&panel)?;
+    let outcome = if (area.w, area.h) == (start.w, start.h) { "the window stayed as it was".to_string() } else { format!("the window went to {}x{}", area.w, area.h) };
+    Ok(format!("asked for 30 by 20 less than the minimum {}x{}: {outcome}", least.w, least.h))
+}
+
+/// The gadgets in a font that is not the screen's: nothing is laid out for
+/// one size of font.
+fn another_font(libs: &Libs, strings: &Strings<'_>) -> Step {
+    let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
+    let (usual, usual_least) = {
+        let panel = open_bare(libs, strings, &screen, None)?;
+        (panel.font_height(), panel.min_size())
+    };
+    // Both sizes of topaz are in the ROM; the one the screen does not use.
+    let other = if usual == 9 { 8 } else { 9 };
+    let mut panel = open_bare(libs, strings, &screen, Some((c"topaz.font", other as u16)))?;
+    let least = panel.min_size();
+    ensure(panel.font_height() == other, || format!("topaz {other} is {} high", panel.font_height()))?;
+    ensure((least.w > usual_least.w) == (other > usual) && (least.h > usual_least.h) == (other > usual), || format!("minimum {least:?} in topaz {other}, {usual_least:?} in the screen's font, {usual} high"))?;
+    follows(&panel)?;
+    size_to(libs, &mut panel, least)?;
+    follows(&panel)?;
+    kept(&panel)?;
+    Ok(format!("gadgets in topaz {other} on a screen whose font is {usual} high: minimum {}x{} against {}x{}, laid out and resized to it", least.w, least.h, usual_least.w, usual_least.h))
+}
+
+/// Rounds of resizing, with the free memory compared.
+fn resize_memory(libs: &Libs, strings: &Strings<'_>) -> Step {
+    let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
+    let mut panel = open_bare(libs, strings, &screen, None)?;
+    let (least, spare) = (panel.min_size(), spare(&panel, &screen)?);
+    let round = |panel: &mut Panel<'_>| -> Result<(), String> {
+        for (wider, taller) in [(spare.w, spare.h), (0, 0), (spare.w / 2, spare.h / 2)] {
+            size_to(libs, panel, Size { w: least.w + wider, h: least.h + taller })?;
+        }
+        Ok(())
+    };
+    // The first round settles what the system keeps for itself.
+    round(&mut panel)?;
+    libs.dos.Delay(25);
+    let before = libs.exec.AvailMem(t::MEMF_ANY);
+    for _ in 0..4 {
+        round(&mut panel)?;
+    }
+    libs.dos.Delay(25);
+    let after = libs.exec.AvailMem(t::MEMF_ANY);
+    let lost = i64::from(before) - i64::from(after);
+    kept(&panel)?;
+    ensure(lost < 4096, || format!("{lost} bytes less free after 12 more resizes"))?;
+    Ok(format!("4 rounds of 3 sizes, the gadgets made anew 12 times: {lost} bytes less free ({after} free)"))
 }
 
 // ---------------------------------------------------- steps of the commodity
@@ -518,6 +707,11 @@ fn memory(libs: &Libs, strings: &Strings<'_>, options: &Options, cx: &Commoditie
         let client = RexxClient::new(rexx, &libs.exec).ok_or("no port")?;
         let screen = libs.intuition.LockPubScreen(None).ok_or("no public screen")?;
         let mut panel = app.open_panel(&screen).map_err(|error| format!("{error:?}"))?;
+        // The window is resized as well: its gadgets are freed and made again.
+        let least = panel.min_size();
+        for more in [24, 0, 12] {
+            size_to(libs, &mut panel, Size { w: least.w + more, h: least.h + more / 2 })?;
+        }
         app.panel_event(&mut panel, PanelEvent::Used(Control::Capture, 0));
         app.broker.inject(&[stroke_for(cx, "ctrl alt k")?]);
         wait_for(libs, 100, || {
@@ -540,5 +734,5 @@ fn memory(libs: &Libs, strings: &Strings<'_>, options: &Options, cx: &Commoditie
     let after = libs.exec.AvailMem(t::MEMF_ANY);
     let lost = i64::from(before) - i64::from(after);
     ensure(lost < 4096, || format!("{lost} bytes less free after a start, use and stop"))?;
-    Ok(format!("a start, use and stop left {lost} bytes less free ({after} free)"))
+    Ok(format!("a start, use with 3 resizes of the window, and stop left {lost} bytes less free ({after} free)"))
 }

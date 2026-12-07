@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "amiga-layout"
+version = "0.1.0"
+
+[[package]]
 name = "amiga-sys"
 version = "0.1.0"
 dependencies = [
@@ -86,6 +90,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 name = "hotkeys"
 version = "0.1.0"
 dependencies = [
+ "amiga-layout",
  "amiga-sys",
 ]
 

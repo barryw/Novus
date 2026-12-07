@@ -5,9 +5,10 @@ toolchain. It binds hotkeys to shell commands, typed text, windows and
 screens to bring forward, and ARexx commands. It has a GadTools settings
 window, an ARexx port called `HOTKEYS`, AmigaGuide help and locale strings.
 
-It is an ordinary `std` Rust program, about 3,000 lines (2,300 without the
-self-test and the unit tests), that builds to a 280 KB executable for a 68020
-or better. All AmigaOS access goes through `amiga-sys`.
+It is an ordinary `std` Rust program, about 3,700 lines (2,800 without the
+self-test and the unit tests), that builds to a 327 KB executable for a 68020
+or better. All AmigaOS access goes through `amiga-sys`; the settings window
+is laid out by `amiga-layout`.
 
 ## Run
 
@@ -45,6 +46,40 @@ anywhere is named in the Hotkey field), Add, Remove, Test, Save and Help.
 Exchange can show, hide, enable, disable and remove the program. Starting it
 a second time shows the window of the first. Ctrl-C quits.
 
+The window can be resized: the list takes all the room there is. Its
+smallest size is the one at which every label, every button and the longest
+of the status line's own messages is shown whole, in whatever font the
+screen has. A longer status text, such as an error with a file name, is cut
+to what fits and shown whole again when the window is wider.
+
+## Layout
+
+`src/layout.rs` is the whole layout, one `amiga-layout` tree:
+
+```rust
+column([
+    gadget(List).grow(1),
+    row([
+        column([label(Hotkey), label(Action)]).gap(4),
+        column([row([gadget(Hotkey).grow(1), gadget(Capture)]).gap(8), gadget(Action)]).gap(4).grow(1),
+    ]).gap(8),
+    row([Add, Remove, Test, Save, Help].map(gadget)).equal().gap(8),
+    gadget(Status),
+]).gap(4).pad(4)
+```
+
+Each leaf's smallest size is a text width measured with `TextLength` in the
+font the gadgets are made with (the screen's), plus the frame of its GadTools
+kind; heights are that font's height plus the frame. No position or size is
+written as a number of pixels. `Node::min` plus the window's borders is the
+window's smallest size (`WindowLimits`), and on `IDCMP_NEWSIZE` the gadgets
+are removed, freed and made again in the rectangles `Node::place` gives for
+the new inner area, with the list's lines and selected line, both strings
+and the status line as they were. Two things the tree does not say are
+marked `// amiga-layout:` in the source: the labels line up with their
+gadgets because both columns are given leaves of the same height (there is
+no grid), and the padding is the same on all four sides.
+
 ARexx port `HOTKEYS`: `LIST`, `ADD "<keys>" "<action>"`, `REMOVE n`,
 `TRIGGER n`, `ENABLE`, `DISABLE`, `SAVE`, `VERSION`, `QUIT`. A failed
 command returns 10 with a reason in `RC2`: 1 unknown command, 2 bad
@@ -80,8 +115,11 @@ The executable is `target/m68020-unknown-amigaos/release/hotkeys`.
 
 ## Test
 
-`cargo test --target aarch64-apple-darwin` runs 11 unit tests of the
-configuration, command and key-name parsers on the development machine.
+`cargo test --target aarch64-apple-darwin` runs 16 unit tests on the
+development machine: 11 of the configuration, command and key-name parsers
+and 5 of the layout tree (the minimum in two fonts, one pixel less than the
+minimum, the label column, the equal buttons, the list taking all spare
+room).
 
 `hotkeys --selftest` (or `SELFTEST` as a shell argument) drives the real
 program on the Amiga and prints one line per step, then `PASS selftest` or
@@ -91,15 +129,35 @@ command and 11 bad ones from a second port, works every gadget handler, runs
 the real event loop until a hotkey sends `QUIT` to its own port, and checks
 that the broker and port are gone and free memory is back.
 
+Five steps are about the layout, on the real window: at its smallest size
+every leaf is inside the borders, none overlaps another, none is below its
+measured size, and every GadTools gadget is in its leaf; `ChangeWindowBox`
+to five sizes, larger and smaller, after each of which the gadgets are where
+the tree puts them and hold what they held; a size below the minimum, which
+Intuition does not give; the same with the gadgets in the other ROM font,
+topaz 8 or 9; and 12 more resizes with the free memory compared.
+
 Results seen, under emulation (A1200, 68020):
 
 | System | Result |
 | --- | --- |
-| AmigaOS 3.2, full install | `PASS selftest: 22 steps`, rc 0; memory step: 0 bytes less free |
-| the same, `SELFTEST CX_PRIORITY 3 CX_POPKEY "ctrl alt j" CX_POPUP yes` | `PASS selftest: 22 steps`, settings read by `ReadArgs` |
-| the same, bad shell arguments | usage and the DOS fault text, rc 20 |
-| Kickstart 3.0, ROM only | `PASS selftest: 6 steps, 1 skipped` (no commodities.library); normal start: message, rc 20 |
-| Kickstart 2.04, ROM only | `PASS selftest: 6 steps, 1 skipped`; normal start: message, rc 20 |
+| AmigaOS 3.2, full install | `PASS selftest: 27 steps`, rc 0; memory steps: 0 bytes less free after 12 resizes, and after a start, use with 3 resizes, and stop |
+| the same, `SELFTEST CX_PRIORITY 3 CX_POPKEY "ctrl alt j" CX_POPUP yes` | `PASS selftest: 27 steps`, settings read by `ReadArgs` |
+| the same, bad shell arguments | usage and the reason, rc 20 |
+| Kickstart 3.0, ROM only | `PASS selftest: 11 steps, 1 skipped` (no commodities.library; all five layout steps run); normal start: message, rc 20 |
+| Kickstart 2.04, ROM only | `PASS selftest: 11 steps, 1 skipped`; normal start: message, rc 20 |
+
+On all three the screen's font was 9 high: the window's smallest inner size
+was 580 by 138, and 468 by 129 with the gadgets in topaz 8. Asked for 30 by
+20 less than the minimum, the window went to exactly the minimum. On 3.0 and
+3.2 the list gadget was asked for its lines and selected line after each
+resize (`GT_GetGadgetAttrsA`); on 2.04, where it cannot be asked, only the
+program's own record of them was checked.
+
+Nobody has looked at the window: the tests compare rectangles and gadget
+contents, not pixels. The frame sizes of the GadTools kinds (how much wider
+and taller than its text a button, a string gadget, a text display and a
+list must be) are constants in `src/layout.rs`, chosen and not measured.
 
 Not tested: a start from Workbench, a translated catalog, a real disk-based
 2.04 or 3.0 system with `commodities.library` V37/V38 (so the V37 fallback
@@ -109,8 +167,8 @@ for `MatchIX` has not run), real hardware.
 
 All `unsafe` is in two modules: `src/os.rs` (commodities objects, ARexx
 messages, public ports, `SystemTagList`, window search) with 38 unsafe
-blocks, and `src/gadgets.rs` (GadTools) with 14. The other eight modules
-have none. About 38 vectors are called through safe methods and about 40
+blocks, and `src/gadgets.rs` (GadTools) with 23. The other nine modules
+have none. About 48 vectors are called through safe methods and about 41
 only in unsafe blocks.
 
 | Library | Safe methods | In unsafe blocks |
@@ -120,8 +178,9 @@ only in unsafe blocks.
 | commodities | `ParseIX` | `CxBroker` `CreateCxObj` `AttachCxObj` `RemoveCxObj` `DeleteCxObj` `DeleteCxObjAll` `ActivateCxObj` `CxObjError` `SetFilterIX` `CxMsgType` `CxMsgID` `CxMsgData` `AddIEvents` `MatchIX` |
 | rexxsyslib | `CreateArgstring` | `CreateRexxMsg` `ClearRexxMsg` `DeleteRexxMsg` |
 | keymap | `MapRawKey` `MapANSI` | |
-| intuition | `LockPubScreen` `ScreenToFront` `OpenWindowTagList` `WindowToFront` | `LockIBase` `AddGList` `RemoveGList` `RefreshGList` `ActivateWindow` `ActivateGadget`, and `WindowToFront` / `ScreenToFront` / `ActivateWindow` on windows found in Intuition's lists |
-| gadtools | | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_SetGadgetAttrsA` `GT_FilterIMsg` `GT_PostFilterIMsg` `GT_BeginRefresh` `GT_EndRefresh` `GT_RefreshWindow` |
+| graphics | `OpenFont` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `TextExtent` `EraseRect` | (`RastPort::from_raw` for the window's RastPort) |
+| intuition | `LockPubScreen` `ScreenToFront` `OpenWindowTagList` `WindowToFront` `WindowLimits` `ChangeWindowBox` `RefreshWindowFrame` | `LockIBase` `AddGList` `RemoveGList` `RefreshGList` `ActivateWindow` `ActivateGadget`, and `WindowToFront` / `ScreenToFront` / `ActivateWindow` on windows found in Intuition's lists |
+| gadtools | | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_SetGadgetAttrsA` `GT_FilterIMsg` `GT_PostFilterIMsg` `GT_BeginRefresh` `GT_EndRefresh` `GT_RefreshWindow` `GT_GetGadgetAttrsA` (V39) |
 | icon | `GetDiskObject` `GetDefDiskObject` `PutDiskObject` `DeleteDiskObject` `FindToolType` `MatchToolValue` | (tool types of a `DiskObject` are set by pointer) |
 | locale | `GetCatalogStr` | `OpenCatalogA` |
 | amigaguide | `OpenAmigaGuideAsyncA` `AmigaGuideSignal` `GetAmigaGuideMsg` `SetAmigaGuideContextA` `SendAmigaGuideContextA` | |
@@ -138,6 +197,10 @@ only in unsafe blocks.
 - `ParseIX` accepts some descriptions with a wrong key code (`alt ,`);
   Capture offers only names that `ParseIX` and `MatchIX` read back as the
   key pressed.
-- The window layout is fixed for an 8-point font.
+- The window needs a screen with room for its smallest size (580 by 138
+  inside the borders with the font of the tests); on a smaller one it does
+  not open, and the program says so. This path has not been run.
+- Resizing keeps the list's selected line, and from V39 keeps it in view,
+  but not how far the list was scrolled.
 - `window` finds a window by the start of its title, ignoring case.
 - input.device and console.device are not used directly.

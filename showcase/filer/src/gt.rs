@@ -1,14 +1,17 @@
 //! GadTools windows behind a safe interface: a [`Form`] is a window with a
-//! gadget list, an optional menu strip and an optional AppWindow, all freed
-//! in the right order when it is dropped. `amiga-sys` has no safe GadTools
-//! methods, so every `unsafe` block of the user interface is in this file.
+//! gadget list placed by a layout tree, an optional menu strip and an
+//! optional AppWindow, all freed in the right order when it is dropped.
+//! `amiga-sys` has no safe GadTools methods, so every `unsafe` block of the
+//! user interface is in this file.
 
-use crate::layout::Rect;
-use crate::text::{latin1, request_text, to_cstring};
+use crate::layout::{self, Measure};
+use crate::text::{fit, latin1, request_text, to_cstring};
+use amiga_layout::{Node, Rect, Size};
 use amiga_sys::exec::MsgPort;
+use amiga_sys::graphics::{BitMap, RastPort, TextFont};
 use amiga_sys::intuition::{EasyStruct, Screen, Window, WindowTag};
 use amiga_sys::types as t;
-use amiga_sys::{Gadtools, Intuition, Tags, Workbench};
+use amiga_sys::{Gadtools, Graphics, Intuition, Tags, Workbench};
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
@@ -38,8 +41,90 @@ impl Drop for Visual<'_> {
     }
 }
 
+/// An open font and the `TextAttr` that makes GadTools open the same one.
+struct Face<'a> {
+    font: TextFont<'a>,
+    attr: Box<t::TextAttr>,
+    _name: CString,
+}
+
+impl<'a> Face<'a> {
+    fn open(gfx: &'a Graphics, name: CString, size: u16, style: u8, flags: u8) -> Option<Face<'a>> {
+        let font = gfx.OpenFont(&name, size, style, flags)?;
+        let attr = Box::new(t::TextAttr { ta_Name: name.as_ptr().cast_mut().cast(), ta_YSize: size, ta_Style: style, ta_Flags: flags });
+        Some(Face { font, attr, _name: name })
+    }
+}
+
+/// The fonts the gadgets of a screen are drawn with: the screen's font for
+/// buttons, text lines and string gadgets, and for the lists, whose rows are
+/// columns of characters, the fixed-width font the screen gives its windows.
+pub struct Faces<'a> {
+    gfx: &'a Graphics,
+    text: Face<'a>,
+    list: Face<'a>,
+}
+
+impl<'a> Faces<'a> {
+    pub fn open(gfx: &'a Graphics, screen: &Screen<'_>) -> Option<Faces<'a>> {
+        type Described = Option<(CString, u16, u8, u8)>;
+        // SAFETY: the screen is locked or open. Its `Font` is NULL or the
+        // `TextAttr` of the font it opened, and the font of its RastPort is
+        // NULL or a font the screen keeps open; the name of each is NULL or
+        // a NUL-terminated string. All of it is copied before this returns.
+        let (text, list): (Described, Described) = unsafe {
+            let screen = screen.as_raw().as_ref();
+            let text = screen.Font.as_ref().filter(|attr| !attr.ta_Name.is_null());
+            let list = screen.RastPort.Font.as_ref().filter(|font| !font.tf_Message.mn_Node.ln_Name.is_null() && u32::from(font.tf_Flags) & t::FPF_PROPORTIONAL == 0);
+            (
+                text.map(|attr| (CStr::from_ptr(attr.ta_Name.cast()).to_owned(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags)),
+                list.map(|font| (CStr::from_ptr(font.tf_Message.mn_Node.ln_Name.cast()).to_owned(), font.tf_YSize, font.tf_Style, font.tf_Flags & !(t::FPF_REMOVED as u8))),
+            )
+        };
+        // The ROM font is always there, and has a fixed width.
+        let open = |described: Described| described.and_then(|(name, size, style, flags)| Face::open(gfx, name, size, style, flags)).or_else(|| Face::open(gfx, c"topaz.font".to_owned(), 8, 0, t::FPF_ROMFONT as u8));
+        Some(Faces { gfx, text: open(text)?, list: open(list)? })
+    }
+}
+
+/// Measures text in the fonts of [`Faces`], for the layout.
+pub struct Fonts<'a> {
+    gfx: &'a Graphics,
+    /// A RastPort that is never drawn into: it holds the text font for `TextLength`.
+    text: RastPort<'a>,
+    height: i16,
+    cell: Size,
+}
+
+impl<'a> Fonts<'a> {
+    /// `bitmap` is any bitmap: the RastPort needs one.
+    pub fn new(faces: &'a Faces<'a>, bitmap: &'a BitMap<'a>) -> Option<Fonts<'a>> {
+        let gfx = faces.gfx;
+        let port = |face: &'a Face<'a>| gfx.InitRastPort(bitmap).filter(|port| gfx.SetFont(port, &face.font));
+        let (text, list) = (port(&faces.text)?, port(&faces.list)?);
+        let cell = Size { w: gfx.TextLength(&list, b"0")?, h: gfx.FontExtent(&faces.list.font).te_Height as i16 };
+        Some(Fonts { gfx, text, height: gfx.FontExtent(&faces.text.font).te_Height as i16, cell })
+    }
+}
+
+impl Measure for Fonts<'_> {
+    fn width(&self, text: &str) -> i16 {
+        // A text too long to measure is too long for any gadget.
+        self.gfx.TextLength(&self.text, to_cstring(text).as_bytes()).unwrap_or(i16::MAX)
+    }
+
+    fn height(&self) -> i16 {
+        self.height
+    }
+
+    fn cell(&self) -> Size {
+        self.cell
+    }
+}
+
 pub enum Kind {
     /// With `keyed`, a `_` in the label underlines the next character.
+    /// Without, the label is cut to the width the layout gives the button.
     Button { keyed: bool },
     /// A read-only line of text in a recessed box.
     Text,
@@ -48,10 +133,10 @@ pub enum Kind {
     List,
 }
 
+/// A gadget to make; the leaf of the layout tree with its `id` places it.
 pub struct Gadget {
     pub id: u16,
     pub kind: Kind,
-    pub rect: Rect,
     /// A button's label (`_` before its key) or the first text shown.
     pub text: String,
 }
@@ -66,9 +151,12 @@ pub struct Spec<'t> {
     pub title: &'t CStr,
     pub left: i16,
     pub top: i16,
-    pub width: i16,
-    pub height: i16,
+    /// The size a window that can be resized opens with, borders included;
+    /// `None` for a window fixed at the smallest size its layout fits in.
+    pub size: Option<Size>,
     pub gadgets: Vec<Gadget>,
+    /// Where the gadgets go inside the window's borders.
+    pub tree: Node<u16>,
     pub menus: &'static [MenuSpec],
 }
 
@@ -80,6 +168,8 @@ pub enum Event {
     Gadget { id: u16, code: u16, time: (u32, u32) },
     Menu { menu: usize, item: usize },
     Key(u8),
+    /// The window has a new size: [`Form::relayout`] moves the gadgets.
+    Resized,
 }
 
 /// The exec list a listview shows. The nodes point into `names` and to each
@@ -113,112 +203,275 @@ impl Labels {
     }
 }
 
+/// One gadget of a form: what it is, what it shows, and the GadTools
+/// gadget that stands for it until the window gets its next size.
+struct Item {
+    id: u16,
+    kind: Kind,
+    /// A button's label as it was given.
+    label: String,
+    /// A button's label as shown, a text gadget's text (the gadget points
+    /// to both), or what a string gadget holds while it is being made again.
+    text: CString,
+    /// A list's rows, which the gadget points to, and its first visible row.
+    rows: Labels,
+    top: u32,
+    gadget: Option<NonNull<t::Gadget>>,
+    rect: Rect,
+}
+
 /// A window on a public screen with GadTools gadgets.
 pub struct Form<'a> {
     intuition: &'a Intuition,
     gadtools: &'a Gadtools,
+    visual: &'a Visual<'a>,
+    faces: &'a Faces<'a>,
     window: Option<Window<'a>>,
     /// Where `CreateContext` keeps the head of the gadget list.
     context: Box<*mut t::Gadget>,
-    gadgets: Vec<(u16, NonNull<t::Gadget>)>,
+    /// True while the window has the gadget list.
+    attached: bool,
+    items: Vec<Item>,
+    tree: Node<u16>,
+    /// The inner area the gadgets were last placed in.
+    placed: Rect,
+    /// How often the gadgets were made: once, and once for every new size.
+    builds: u32,
     menu: Option<NonNull<t::Menu>>,
     app: Option<(&'a Workbench, NonNull<t::AppWindow>)>,
-    /// Strings and lists the gadgets point to.
-    labels: Vec<CString>,
-    texts: Vec<(u16, CString)>,
-    lists: Vec<(u16, Labels)>,
-    _font: Box<t::TextAttr>,
     _menus: Vec<t::NewMenu>,
     pending: VecDeque<Event>,
 }
 
-const IDCMP: u32 = t::IDCMP_CLOSEWINDOW | t::IDCMP_REFRESHWINDOW | t::IDCMP_MENUPICK | t::IDCMP_VANILLAKEY | t::BUTTONIDCMP | t::STRINGIDCMP | t::LISTVIEWIDCMP;
+const IDCMP: u32 =
+    t::IDCMP_CLOSEWINDOW | t::IDCMP_REFRESHWINDOW | t::IDCMP_NEWSIZE | t::IDCMP_MENUPICK | t::IDCMP_VANILLAKEY | t::BUTTONIDCMP | t::STRINGIDCMP | t::LISTVIEWIDCMP;
 
 impl<'a> Form<'a> {
     /// Opens the window on `screen` and puts the gadgets and menus in it.
-    /// `None` if any part cannot be made; what was made is released.
-    pub fn open(intuition: &'a Intuition, gadtools: &'a Gadtools, screen: &'a Screen<'a>, visual: &'a Visual<'a>, spec: Spec<'_>) -> Option<Form<'a>> {
-        let window = intuition.OpenWindowTagList(&[
+    /// Says why if any part cannot be made or the screen has no room for
+    /// the layout; what was made is released.
+    pub fn open(intuition: &'a Intuition, gadtools: &'a Gadtools, screen: &'a Screen<'a>, visual: &'a Visual<'a>, faces: &'a Faces<'a>, fonts: &dyn Measure, spec: Spec<'_>) -> Result<Form<'a>, String> {
+        let min = spec.tree.min();
+        let mut tags = vec![
             WindowTag::Screen(screen),
             WindowTag::Title(spec.title),
             WindowTag::Left(spec.left),
             WindowTag::Top(spec.top),
-            WindowTag::InnerWidth(spec.width.max(1) as u16),
-            WindowTag::InnerHeight(spec.height.max(1) as u16),
             WindowTag::IDCMP(IDCMP),
             WindowTag::DragBar(true),
             WindowTag::DepthGadget(true),
             WindowTag::CloseGadget(true),
             WindowTag::Activate(true),
             WindowTag::SmartRefresh(true),
-        ])?;
-        let font = Box::new(t::TextAttr { ta_Name: c"topaz.font".as_ptr().cast_mut().cast(), ta_YSize: 8, ta_Style: 0, ta_Flags: t::FPF_ROMFONT as u8 });
+        ];
+        match spec.size {
+            // The size gadget goes into the bottom border: the right one
+            // would take 14 pixels more of the width, which the panes need.
+            Some(size) => tags.extend([
+                WindowTag::Width(size.w.max(1) as u16),
+                WindowTag::Height(size.h.max(1) as u16),
+                WindowTag::SizeGadget(true),
+                WindowTag::SizeBBottom(true),
+                WindowTag::MaxWidth(!0),
+                WindowTag::MaxHeight(!0),
+            ]),
+            None => tags.extend([WindowTag::InnerWidth(min.w.max(1) as u16), WindowTag::InnerHeight(min.h.max(1) as u16)]),
+        }
+        let window = intuition.OpenWindowTagList(&tags).ok_or("the window cannot be opened")?;
+        let item = |gadget: Gadget| Item { id: gadget.id, kind: gadget.kind, text: to_cstring(&gadget.text), label: gadget.text, rows: Labels::new(&[]), top: 0, gadget: None, rect: Rect::default() };
         let mut form = Form {
             intuition,
             gadtools,
+            visual,
+            faces,
             window: Some(window),
             context: Box::new(core::ptr::null_mut()),
-            gadgets: Vec::new(),
+            attached: false,
+            items: spec.gadgets.into_iter().map(item).collect(),
+            tree: spec.tree,
+            placed: Rect::default(),
+            builds: 0,
             menu: None,
             app: None,
-            labels: Vec::new(),
-            texts: Vec::new(),
-            lists: Vec::new(),
-            _font: font,
             _menus: Vec::new(),
             pending: VecDeque::new(),
         };
-        let raw = form.window().as_raw().as_ptr();
-        // SAFETY: the window is open; its border sizes are read.
-        let (left, top) = unsafe { (i16::from((*raw).BorderLeft), i16::from((*raw).BorderTop)) };
+        // Intuition may have opened the window smaller to fit the screen.
+        let (inner, outer) = (form.inner(), form.min_size());
+        if inner.w < min.w || inner.h < min.h {
+            return Err(format!("the window needs {} by {} pixels inside its borders and the screen has room for {} by {}", min.w, min.h, inner.w, inner.h));
+        }
+        if spec.size.is_some() {
+            // Only now are the borders known, which the limits include.
+            intuition.WindowLimits(form.window(), outer.w as u16, outer.h as u16, 0, 0);
+        }
+        if !form.build(fonts) || !spec.menus.is_empty() && form.add_menus(spec.menus, visual).is_none() {
+            return Err("there is no memory for the gadgets and menus".to_string());
+        }
+        Ok(form)
+    }
+
+    /// The window's area inside its borders, in the window's coordinates.
+    pub fn inner(&self) -> Rect {
+        let window = self.window();
+        // SAFETY: the window is open; its four border sizes are read.
+        let (left, top, right, bottom) = unsafe {
+            let raw = window.as_raw().as_ref();
+            (i16::from(raw.BorderLeft), i16::from(raw.BorderTop), i16::from(raw.BorderRight), i16::from(raw.BorderBottom))
+        };
+        Rect { x: left, y: top, w: window.width() - left - right, h: window.height() - top - bottom }
+    }
+
+    /// The smallest size of the window, borders included, that its layout fits in.
+    pub fn min_size(&self) -> Size {
+        let (min, inner, window) = (self.tree.min(), self.inner(), self.window());
+        Size { w: min.w + window.width() - inner.w, h: min.h + window.height() - inner.h }
+    }
+
+    /// Places the layout in the window's inner area and makes a gadget for
+    /// each leaf. False, with no gadgets in the window, if memory is short.
+    fn build(&mut self, fonts: &dyn Measure) -> bool {
+        let area = self.inner();
+        let mut rects = Vec::new();
+        self.tree.place(area, &mut |id, rect| rects.push((*id, rect)));
+        let raw = self.window().as_raw().as_ptr();
         // SAFETY: `context` is a boxed NULL pointer that stays in place until
-        // FreeGadgets in `drop`.
-        let mut previous = unsafe { gadtools.CreateContext(&mut *form.context) }?;
-        for gadget in &spec.gadgets {
-            let text = to_cstring(&gadget.text);
-            let labelled = matches!(gadget.kind, Kind::Button { .. });
+        // FreeGadgets in `strip` or `drop`.
+        let mut previous = unsafe { self.gadtools.CreateContext(&mut *self.context) };
+        for item in &mut self.items {
+            let Some(rect) = rects.iter().find(|rect| rect.0 == item.id).map(|rect| rect.1) else { continue };
+            let (labelled, list) = (matches!(item.kind, Kind::Button { .. }), matches!(item.kind, Kind::List));
+            if let Kind::Button { keyed: false } = item.kind {
+                item.text = to_cstring(&fit(&item.label, layout::room(rect), false, |text| fonts.width(text)));
+            }
             let mut new = t::NewGadget {
-                ng_LeftEdge: left + gadget.rect.x,
-                ng_TopEdge: top + gadget.rect.y,
-                ng_Width: gadget.rect.w,
-                ng_Height: gadget.rect.h,
-                ng_GadgetText: if labelled { text.as_ptr().cast() } else { core::ptr::null() },
-                ng_TextAttr: &*form._font,
-                ng_GadgetID: gadget.id,
+                ng_LeftEdge: rect.x,
+                ng_TopEdge: rect.y,
+                ng_Width: rect.w,
+                ng_Height: rect.h,
+                ng_GadgetText: if labelled { item.text.as_ptr().cast() } else { core::ptr::null() },
+                ng_TextAttr: if list { &*self.faces.list.attr } else { &*self.faces.text.attr },
+                ng_GadgetID: item.id,
                 ng_Flags: if labelled { t::PLACETEXT_IN } else { 0 },
-                ng_VisualInfo: visual.info.as_ptr(),
+                ng_VisualInfo: self.visual.info.as_ptr(),
                 ng_UserData: core::ptr::null_mut(),
             };
-            let empty = Labels::new(&[]);
-            let (kind, tags) = match gadget.kind {
+            let (kind, tags) = match item.kind {
                 Kind::Button { keyed } => (t::BUTTON_KIND, if keyed { Tags::new().tag(t::GT_Underscore, u32::from(b'_')) } else { Tags::new() }),
-                Kind::Text => (t::TEXT_KIND, Tags::new().tag(t::GTTX_Text, &*text).tag(t::GTTX_Border, true)),
-                Kind::Entry(max) => (t::STRING_KIND, Tags::new().tag(t::GTST_String, &*text).tag(t::GTST_MaxChars, max)),
-                Kind::List => (t::LISTVIEW_KIND, Tags::new().tag(t::GTLV_Labels, &*empty.list)),
+                Kind::Text => (t::TEXT_KIND, Tags::new().tag(t::GTTX_Text, &*item.text).tag(t::GTTX_Border, true)),
+                Kind::Entry(max) => (t::STRING_KIND, Tags::new().tag(t::GTST_String, &*item.text).tag(t::GTST_MaxChars, max)),
+                Kind::List => (t::LISTVIEW_KIND, Tags::new().tag(t::GTLV_Labels, &*item.rows.list).tag(t::GTLV_Top, item.top)),
             };
             // SAFETY: `previous` is the context or the gadget made just
-            // before; the NewGadget has a VisualInfo borrowed for 'a and a
-            // TextAttr the form owns; the label, text and list the tags point
-            // to are moved into the form below and live as long as the gadget.
-            previous = unsafe { gadtools.CreateGadgetA(kind, previous, &mut new, &tags) }?;
-            form.gadgets.push((gadget.id, previous));
-            match gadget.kind {
-                Kind::Text => form.texts.push((gadget.id, text)),
-                Kind::List => form.lists.push((gadget.id, empty)),
-                _ => form.labels.push(text),
-            }
+            // before, or NULL after a failure, which makes this fail too;
+            // the NewGadget has a VisualInfo and a TextAttr borrowed for 'a;
+            // the label, text and list the tags point to belong to the item
+            // and are replaced only through `set_text` and `set_list`.
+            previous = previous.and_then(|previous| unsafe { self.gadtools.CreateGadgetA(kind, previous, &mut new, &tags) });
+            (item.gadget, item.rect) = (previous, rect);
+        }
+        if previous.is_none() {
+            self.strip();
+            return false;
         }
         // SAFETY: the window is open; the list is a complete GadTools list in
-        // no other window, and stays valid until the window has closed.
+        // no other window, and stays valid until `strip` takes it out again
+        // or the window has closed.
         unsafe {
-            intuition.AddGList(raw, *form.context, u16::MAX, -1, None::<NonNull<t::Requester>>);
-            intuition.RefreshGList(*form.context, raw, None::<NonNull<t::Requester>>, -1);
-            gadtools.GT_RefreshWindow(raw, None::<NonNull<t::Requester>>);
+            self.intuition.AddGList(raw, *self.context, u16::MAX, -1, None::<NonNull<t::Requester>>);
+            self.intuition.RefreshGList(*self.context, raw, None::<NonNull<t::Requester>>, -1);
+            self.gadtools.GT_RefreshWindow(raw, None::<NonNull<t::Requester>>);
         }
-        if !spec.menus.is_empty() {
-            form.add_menus(spec.menus, visual)?;
+        (self.attached, self.placed, self.builds) = (true, area, self.builds + 1);
+        true
+    }
+
+    /// Takes the gadgets out of the window and frees them. What a string
+    /// gadget holds and where a list is scrolled to is kept in the items.
+    fn strip(&mut self) {
+        for index in 0..self.items.len() {
+            let id = self.items[index].id;
+            match self.items[index].kind {
+                Kind::Entry(_) if self.attached => self.items[index].text = to_cstring(&self.string(id)),
+                Kind::List if self.attached => self.items[index].top = self.list_state(id).map_or(0, |state| state.0),
+                _ => {}
+            }
         }
-        Some(form)
+        // SAFETY: the list is the window's, if attached, and leaves it before
+        // it is freed; freed once, since the pointer is set to NULL, which is
+        // also what the next CreateContext needs. No gadget is used after
+        // this: the items forget theirs.
+        unsafe {
+            if self.attached {
+                self.intuition.RemoveGList(self.window().as_raw(), *self.context, -1);
+            }
+            self.gadtools.FreeGadgets(*self.context);
+        }
+        *self.context = core::ptr::null_mut();
+        self.attached = false;
+        self.items.iter_mut().for_each(|item| item.gadget = None);
+    }
+
+    /// After the window got a new size: places the layout in the new inner
+    /// area and makes the gadgets again there, as the GadTools Autodocs ask
+    /// (remove, free, clear, create, add, refresh), each with what it showed
+    /// before. True if nothing had to move. False if memory is short: the
+    /// window is then empty.
+    pub fn relayout(&mut self, fonts: &dyn Measure) -> bool {
+        let area = self.inner();
+        if self.attached && area == self.placed {
+            return true;
+        }
+        self.strip();
+        let window = self.window();
+        // SAFETY: the window's own RastPort, with its layer, bitmap and font,
+        // valid while the window is open; this is its only guard and is
+        // dropped at once, and GadTools draws nothing meanwhile: the gadgets
+        // are gone.
+        let port = unsafe { RastPort::from_raw(self.faces.gfx, window.rast_port()) };
+        // What the gadgets drew inside the borders goes; what they drew
+        // where a smaller window has its border is redrawn with the frame.
+        self.faces.gfx.EraseRect(&port, area.x, area.y, area.right(), area.bottom());
+        drop(port);
+        self.intuition.RefreshWindowFrame(window);
+        self.build(fonts)
+    }
+
+    /// Where the layout put a gadget, in the window's coordinates.
+    pub fn rect(&self, id: u16) -> Option<Rect> {
+        self.items.iter().find(|item| item.id == id && item.gadget.is_some()).map(|item| item.rect)
+    }
+
+    /// The box of the GadTools gadget itself, which for a list is smaller
+    /// than its rectangle: a whole number of rows, without the scroll bar.
+    pub fn gadget_box(&self, id: u16) -> Option<Rect> {
+        // SAFETY: the gadget is alive until `strip`; four words are read.
+        self.gadget(id).map(|gadget| unsafe { gadget.as_ref() }).map(|gadget| Rect { x: gadget.LeftEdge, y: gadget.TopEdge, w: gadget.Width, h: gadget.Height })
+    }
+
+    /// True if the gadgets are where the layout puts them for the size the
+    /// window has now.
+    pub fn settled(&self) -> bool {
+        self.attached && self.inner() == self.placed
+    }
+
+    /// How often the gadgets were made.
+    pub fn builds(&self) -> u32 {
+        self.builds
+    }
+
+    /// The buttons and text lines whose text is wider than the room their
+    /// rectangle has for it.
+    pub fn too_narrow(&self, fonts: &dyn Measure) -> Vec<u16> {
+        let narrow = |item: &&Item| {
+            let text = latin1(item.text.as_bytes());
+            match item.kind {
+                Kind::Button { keyed: true } => fonts.width(&text.replace('_', "")) > layout::room(item.rect),
+                Kind::Button { keyed: false } | Kind::Text => fonts.width(&text) > layout::room(item.rect),
+                Kind::Entry(_) | Kind::List => false,
+            }
+        };
+        self.items.iter().filter(narrow).map(|item| item.id).collect()
     }
 
     fn add_menus(&mut self, menus: &'static [MenuSpec], visual: &Visual<'_>) -> Option<()> {
@@ -275,7 +528,7 @@ impl<'a> Form<'a> {
     }
 
     fn gadget(&self, id: u16) -> Option<NonNull<t::Gadget>> {
-        self.gadgets.iter().find(|gadget| gadget.0 == id).map(|gadget| gadget.1)
+        self.items.iter().find(|item| item.id == id).and_then(|item| item.gadget)
     }
 
     /// Changes one attribute of a gadget and redraws it.
@@ -288,11 +541,13 @@ impl<'a> Form<'a> {
 
     /// Shows `text` in a text gadget.
     pub fn set_text(&mut self, id: u16, text: &str) {
-        let (Some(gadget), Some(slot)) = (self.gadget(id), self.texts.iter().position(|entry| entry.0 == id)) else { return };
+        let Some(slot) = self.items.iter().position(|item| item.id == id && matches!(item.kind, Kind::Text)) else { return };
         let text = to_cstring(text);
-        self.set(gadget, &Tags::new().tag(t::GTTX_Text, &*text));
+        if let Some(gadget) = self.items[slot].gadget {
+            self.set(gadget, &Tags::new().tag(t::GTTX_Text, &*text));
+        }
         // The gadget points to the new text now; the old one can go.
-        self.texts[slot].1 = text;
+        self.items[slot].text = text;
     }
 
     /// Puts `text` into a string gadget, which copies it.
@@ -320,18 +575,33 @@ impl<'a> Form<'a> {
     /// Replaces the rows of a listview. With `keep_place` the list stays
     /// scrolled where it was (GadTools V39; V37 cannot tell where that is).
     pub fn set_list(&mut self, id: u16, rows: &[String], keep_place: bool) {
-        let (Some(gadget), Some(slot)) = (self.gadget(id), self.lists.iter().position(|entry| entry.0 == id)) else { return };
-        let mut top = 0u32;
-        if let Some(v39) = self.gadtools.v39().filter(|_| keep_place) {
-            // SAFETY: the gadget is this form's listview in its open window,
-            // and the tag's value is a writable ULONG.
-            unsafe { v39.GT_GetGadgetAttrsA(gadget, self.window().as_raw(), None::<NonNull<t::Requester>>, &Tags::new().tag(t::GTLV_Top, &mut top)) };
-        }
-        // Detached first: GadTools may be reading the old list.
-        self.set(gadget, &Tags::new().tag(t::GTLV_Labels, !0u32));
+        let Some(slot) = self.items.iter().position(|item| item.id == id && matches!(item.kind, Kind::List)) else { return };
+        let top = if keep_place { self.list_state(id).map_or(0, |state| state.0) } else { 0 };
         let labels = Labels::new(rows);
-        self.set(gadget, &Tags::new().tag(t::GTLV_Labels, &*labels.list).tag(t::GTLV_Top, top));
-        self.lists[slot].1 = labels;
+        if let Some(gadget) = self.items[slot].gadget {
+            // Detached first: GadTools may be reading the old list.
+            self.set(gadget, &Tags::new().tag(t::GTLV_Labels, !0u32));
+            self.set(gadget, &Tags::new().tag(t::GTLV_Labels, &*labels.list).tag(t::GTLV_Top, top));
+        }
+        self.items[slot].rows = labels;
+    }
+
+    /// The first visible row of a listview, and whether the gadget shows
+    /// the rows given last. `None` before GadTools V39, which cannot tell.
+    pub fn list_state(&self, id: u16) -> Option<(u32, bool)> {
+        let (item, v39) = (self.items.iter().find(|item| item.id == id)?, self.gadtools.v39()?);
+        let (mut top, mut labels) = (0u32, 0u32);
+        // SAFETY: the gadget is this form's listview in its open window,
+        // and each tag's value is a writable ULONG.
+        unsafe { v39.GT_GetGadgetAttrsA(item.gadget?, self.window().as_raw(), None::<NonNull<t::Requester>>, &Tags::new().tag(t::GTLV_Top, &mut top).tag(t::GTLV_Labels, &mut labels)) };
+        Some((top, labels as usize == &raw const *item.rows.list as usize))
+    }
+
+    /// Scrolls a listview so that row `top` is its first.
+    pub fn scroll(&self, id: u16, top: u32) {
+        if let Some(gadget) = self.gadget(id) {
+            self.set(gadget, &Tags::new().tag(t::GTLV_Top, top));
+        }
     }
 
     /// The next event, if one is waiting. Never waits.
@@ -355,6 +625,7 @@ impl<'a> Form<'a> {
                 };
                 match class {
                     t::IDCMP_CLOSEWINDOW => self.pending.push_back(Event::Close),
+                    t::IDCMP_NEWSIZE => self.pending.push_back(Event::Resized),
                     t::IDCMP_VANILLAKEY => self.pending.push_back(Event::Key(code as u8)),
                     t::IDCMP_GADGETUP if !address.is_null() => {
                         self.pending.push_back(Event::Gadget { id: (*address.cast::<t::Gadget>()).GadgetID, code, time });
@@ -382,10 +653,10 @@ impl<'a> Form<'a> {
 impl Drop for Form<'_> {
     fn drop(&mut self) {
         self.remove_app_window();
-        // SAFETY: each thing was made by `open` and is
-        // released once, in the order the Autodocs ask for: the AppWindow and
-        // the menu strip leave the window, the window closes, and only then
-        // are the gadgets and menus freed.
+        // SAFETY: each thing was made by `open` or `build` and is released
+        // once, in the order the Autodocs ask for: the AppWindow and the menu
+        // strip leave the window, the window closes, and only then are the
+        // gadgets (NULL if `strip` freed them already) and menus freed.
         unsafe {
             if let (Some(window), Some(_)) = (&self.window, self.menu) {
                 self.intuition.ClearMenuStrip(window.as_raw());

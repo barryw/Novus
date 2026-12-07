@@ -159,22 +159,71 @@ impl Table {
         line
     }
 
+    /// How many leading columns are shown in `columns` characters: a column
+    /// counts when its title ends within them, and all of it if it is
+    /// right-aligned, so no title and no number is ever cut. The first
+    /// column always counts.
+    fn shown(&self, widths: &[usize], columns: usize) -> usize {
+        let mut start = 0usize;
+        let fits = |((title, align), width): &(&(&str, Align), &usize)| {
+            let need = if *align == Align::Left { title.chars().count() } else { **width };
+            let fits = start.saturating_add(need) <= columns;
+            start += **width + 2;
+            fits
+        };
+        self.columns.iter().zip(widths).take_while(fits).count().max(1)
+    }
+
     /// The column titles, aligned with `lines`.
     pub fn header(&self) -> String {
-        self.line(&self.widths(), self.columns.iter().map(|(title, _)| *title))
+        self.header_within(usize::MAX)
     }
 
     /// One line for each row, then a blank line and the notes if there are any.
     pub fn lines(&self) -> Vec<String> {
+        self.lines_within(usize::MAX)
+    }
+
+    /// The longest text of the first column, its title included.
+    pub fn first_column(&self) -> &str {
+        let cells = self.rows.iter().filter_map(|row| row.first()).map(String::as_str);
+        self.columns.first().map(|(title, _)| *title).into_iter().chain(cells).max_by_key(|text| text.chars().count()).unwrap_or("")
+    }
+
+    /// The titles of the columns that fit in `columns` characters.
+    pub fn header_within(&self, columns: usize) -> String {
         let widths = self.widths();
+        self.line(&widths[..self.shown(&widths, columns)], self.columns.iter().map(|(title, _)| *title))
+    }
+
+    /// `lines` with only the columns `header_within` shows; the notes are whole.
+    pub fn lines_within(&self, columns: usize) -> Vec<String> {
+        let widths = self.widths();
+        let widths = &widths[..self.shown(&widths, columns)];
         let mut lines: Vec<String> =
-            self.rows.iter().map(|row| self.line(&widths, row.iter().map(String::as_str))).collect();
+            self.rows.iter().map(|row| self.line(widths, row.iter().map(String::as_str))).collect();
         if !self.notes.is_empty() {
             lines.push(String::new());
             lines.extend(self.notes.iter().cloned());
         }
         lines
     }
+}
+
+/// As many of the leading `fields` as fit in `columns` characters, two
+/// spaces apart; the first one always.
+pub fn join_within(fields: &[String], columns: usize) -> String {
+    let mut line = String::new();
+    for field in fields {
+        if !line.is_empty() && line.chars().count() + 2 + field.chars().count() > columns {
+            break;
+        }
+        if !line.is_empty() {
+            line.push_str("  ");
+        }
+        line.push_str(field);
+    }
+    line
 }
 
 #[cfg(test)]
@@ -230,5 +279,36 @@ mod tests {
         assert_eq!(table.lines(), ["exec.library     47  rom", "dos           1,234"]);
         table.notes.push("2 rows".into());
         assert_eq!(table.lines().len(), 4);
+    }
+
+    #[test]
+    fn narrow_tables_drop_whole_columns() {
+        let mut table = Table::new(&[("Name", Align::Left), ("Size", Align::Right), ("Note", Align::Left)]);
+        table.row(["exec.library".to_string(), "1,234".to_string(), "in the ROM".to_string()]);
+        table.notes.push("a note that is longer than the table".into());
+        assert_eq!(table.first_column(), "exec.library");
+        assert_eq!(Table::new(&[]).first_column(), "");
+        // The last column counts as soon as its title fits: its text may run on.
+        for (columns, header, row) in [
+            (usize::MAX, "Name           Size  Note", "exec.library  1,234  in the ROM"),
+            (25, "Name           Size  Note", "exec.library  1,234  in the ROM"),
+            (24, "Name           Size", "exec.library  1,234"),
+            (19, "Name           Size", "exec.library  1,234"),
+            (18, "Name", "exec.library"),
+            (0, "Name", "exec.library"),
+        ] {
+            assert_eq!(table.header_within(columns), header, "{columns}");
+            assert_eq!(table.lines_within(columns), [row, "", "a note that is longer than the table"], "{columns}");
+        }
+    }
+
+    #[test]
+    fn status_fields_are_dropped_whole() {
+        let fields = ["Up 00:01".to_string(), "Chip 1K".to_string(), "paused".to_string()];
+        assert_eq!(join_within(&fields, 80), "Up 00:01  Chip 1K  paused");
+        assert_eq!(join_within(&fields, 25), "Up 00:01  Chip 1K  paused");
+        assert_eq!(join_within(&fields, 24), "Up 00:01  Chip 1K");
+        assert_eq!(join_within(&fields, 3), "Up 00:01");
+        assert_eq!(join_within(&[], 3), "");
     }
 }

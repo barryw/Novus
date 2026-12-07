@@ -10,18 +10,19 @@ use amiga_sys::exec::MsgPort;
 use amiga_sys::icon::IconType;
 use amiga_sys::intuition::Window;
 use amiga_sys::types as t;
-use amiga_sys::{Asl, Dos, Exec, Gadtools, Icon, Intuition, OpenError, Tags, Utility, Workbench};
+use amiga_sys::{Asl, Dos, Exec, Gadtools, Graphics, Icon, Intuition, OpenError, Tags, Utility, Workbench};
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 
-/// Every library of the program, opened once. The first five are in the
+/// Every library of the program, opened once. The first six are in the
 /// Kickstart 2.04 ROM; the others may be missing and the program does
 /// without them.
 pub struct Libs {
     pub exec: Exec,
     pub dos: Dos,
     pub intuition: Intuition,
+    pub graphics: Graphics,
     pub gadtools: Gadtools,
     pub utility: Utility,
     pub icon: Option<Icon>,
@@ -35,6 +36,7 @@ impl Libs {
             exec: Exec::open(37)?,
             dos: Dos::open(37)?,
             intuition: Intuition::open(37)?,
+            graphics: Graphics::open(37)?,
             gadtools: Gadtools::open(37)?,
             utility: Utility::open(37)?,
             icon: Icon::open(37).ok(),

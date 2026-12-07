@@ -9,9 +9,10 @@
 //! and drawing calls in window coordinates.
 
 use crate::fmt::to_latin1;
-use crate::layout::{self, Command, Entry, Layout, Metrics, Rect};
-use crate::model::Page;
+use crate::layout::{self, Command, Entry, Layout, Metrics, Part};
+use crate::model::{self, MemTotals, Page};
 use crate::sys::System;
+use amiga_layout::{Rect, Size};
 use amiga_sys::asl::RequestType;
 use amiga_sys::graphics::{RastPort, TextFont};
 use amiga_sys::intuition::{EasyStruct, Screen, Window, WindowTag};
@@ -26,6 +27,14 @@ const ID_LIST: u16 = 2;
 const ID_UPDATE: u16 = 3;
 
 const UPDATE_LABEL: &CStr = c"Update";
+/// The graph's legends, in the pens of the two curves.
+pub const LEGENDS: [&str; 2] = ["Free: chip", "fast (top = all free)"];
+/// What a GadTools gadget needs around its label: a button its bevel and
+/// some air, a cycle gadget also its arrow and the bar next to it.
+const BUTTON_FRAME: Size = Size { w: 24, h: 6 };
+const CYCLE_FRAME: Size = Size { w: 44, h: 6 };
+/// Rows of the list the window opens with beyond the fewest it can show.
+const OPENING_ROWS: i16 = 6;
 /// `NM_BARLABEL` of libraries/gadtools.h, `((STRPTR)-1)`: a separator bar.
 const BAR_LABEL: t::CONST_STRPTR = usize::MAX as t::CONST_STRPTR;
 const NO_REQUESTER: *mut t::Requester = null_mut();
@@ -114,6 +123,21 @@ struct Gadgets<'a> {
     head: Box<*mut t::Gadget>,
     cycle: *mut t::Gadget,
     list: *mut t::Gadget,
+    update: *mut t::Gadget,
+}
+
+/// What the gadgets in the window are seen to be, for the self-test: their
+/// boxes as Intuition has them, the page the cycle gadget shows and the
+/// list's top row (both `None` before GadTools V39, which cannot be asked),
+/// and how many rows the list holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Shown {
+    pub cycle: Rect,
+    pub list: Rect,
+    pub update: Rect,
+    pub page: Option<usize>,
+    pub top: Option<u32>,
+    pub rows: usize,
 }
 
 impl Drop for Gadgets<'_> {
@@ -347,7 +371,11 @@ pub struct Ui<'a> {
     fonts: String,
     pens: [u8; 5],
     metrics: Metrics,
+    /// True if the window's smallest size shows every page's text whole.
+    whole: bool,
     layout: Layout,
+    /// The inner area the layout was made for.
+    placed_in: Rect,
     graph: bool,
     page: usize,
 }
@@ -368,26 +396,51 @@ impl<'a> Ui<'a> {
                 gfx.OpenFont(&fixed_spec.name, fixed_spec.size, 0, 0).ok_or("cannot open topaz.font")?
             }
         };
-        let cell = gfx.FontExtent(&fixed_font);
-        let labels: Vec<&[u8]> = Page::ALL.iter().map(|page| page.label().to_bytes()).collect();
-        let measure = |texts: &[&[u8]]| {
-            let opened = gfx.OpenFont(&label_font.name, label_font.size, label_font.style, label_font.flags);
-            opened.and_then(|font| text_width(gfx, &font, texts)).unwrap_or_else(|| {
-                // The screen's font could not be opened again: assume square characters.
-                texts.iter().map(|text| text.len()).max().unwrap_or(0) as i16 * label_font.size as i16
-            })
-        };
-        let metrics = Metrics {
-            label_height: label_font.size as i16,
-            cell_w: cell.te_Width as i16,
-            cell_h: cell.te_Height as i16,
-            baseline: -cell.te_Extent.MinY,
-            cycle_w: measure(&labels) + 44,
-            button_w: measure(&[UPDATE_LABEL.to_bytes()]) + 24,
-        };
-        if metrics.cell_w < 1 || metrics.cell_h < 1 {
+        let extent = gfx.FontExtent(&fixed_font);
+        let (cell, baseline) = (Size { w: extent.te_Width as i16, h: extent.te_Height as i16 }, -extent.te_Extent.MinY);
+        if cell.w < 1 || cell.h < 1 {
             return Err("the system font has no size".into());
         }
+        // Gadget labels are measured in the screen's font, which GadTools draws them in.
+        let label = gfx.OpenFont(&label_font.name, label_font.size, label_font.style, label_font.flags);
+        let label_h = label.as_ref().map_or(label_font.size as i16, |font| gfx.FontExtent(font).te_Height as i16);
+        let labelled = |texts: &[&[u8]], frame: Size| {
+            let width = label.as_ref().and_then(|font| text_width(gfx, font, texts)).unwrap_or_else(|| {
+                // The screen's font could not be opened again: assume square characters.
+                texts.iter().map(|text| text.len()).max().unwrap_or(0) as i16 * label_font.size as i16
+            });
+            Size { w: width + frame.w, h: label_h + frame.h }
+        };
+        let pages: Vec<&[u8]> = Page::ALL.iter().map(|page| page.label().to_bytes()).collect();
+        // Everything else is text in the fixed-width font.
+        let fixed = |text: &str| {
+            let bytes = to_latin1(text);
+            text_width(gfx, &fixed_font, &[&bytes]).unwrap_or(bytes.len() as i16 * cell.w)
+        };
+        // The widest line of any page as the system is now, the widest first column, and a
+        // status line with every number as large as it gets.
+        let tables: Vec<_> = Page::ALL.iter().map(|&page| system.gather(page).table(&system.grouping)).collect();
+        let longest = |texts: Vec<String>| texts.into_iter().max_by_key(|text| text.chars().count()).unwrap_or_default();
+        let widest = longest(tables.iter().flat_map(|table| std::iter::once(table.header()).chain(table.lines())).collect());
+        let first = longest(tables.iter().map(|table| table.first_column().to_string()).collect());
+        let totals = system.mem_totals();
+        let all_free = MemTotals { chip_free: totals.chip_total, fast_free: totals.fast_total, ..totals };
+        let change = model::change_text(&system.grouping, totals.chip_total as u64 + totals.fast_total as u64, 0, 99_900_000);
+        let status = model::status_fields(&system.grouping, system.clock().uptime, &all_free, &change, 1);
+        let measured = |text_w: i16, status_w: i16| Metrics {
+            cell,
+            baseline,
+            cycle: labelled(&pages, CYCLE_FRAME),
+            button: labelled(&[UPDATE_LABEL.to_bytes()], BUTTON_FRAME),
+            text_w,
+            status_w,
+            legend: LEGENDS.map(fixed),
+        };
+        // The smallest window shows every text whole. A screen too narrow for that gets a
+        // window whose smallest size shows the first column and the first status field, and
+        // drops the columns and fields that do not fit at its present size.
+        let whole = measured(fixed(&widest), fixed(&status.join("  ")));
+        let narrow = measured(fixed(&first), status.first().map_or(0, |field| fixed(field)));
 
         let pens = {
             let info = libs.intuition.GetScreenDrawInfo(screen).ok_or("no DrawInfo for the screen")?;
@@ -400,9 +453,7 @@ impl<'a> Ui<'a> {
         let visual = VisualInfo { gadtools: &libs.gadtools, info };
         let ticker = Ticker::open(&system.exec).ok_or("cannot open timer.device")?;
 
-        let (min_w, min_h) = layout::min_inner(&metrics);
-        let width = (78 * metrics.cell_w + 32).clamp(min_w, min_w.max(screen.width() - 24));
-        let height = (min_h + 6 * metrics.cell_h).clamp(min_h, min_h.max(screen.height() - 2 * metrics.label_height - 24));
+        let wanted = whole.min_inner();
         let window = libs
             .intuition
             .OpenWindowTagList(&[
@@ -410,9 +461,10 @@ impl<'a> Ui<'a> {
                 WindowTag::Title(c"sysmon"),
                 WindowTag::ScreenTitle(c"sysmon: system monitor"),
                 WindowTag::Left(12),
-                WindowTag::Top(metrics.label_height + 6),
-                WindowTag::InnerWidth(width as u16),
-                WindowTag::InnerHeight(height as u16),
+                WindowTag::Top(label_h + 6),
+                // As wide as the text; AutoAdjust makes it fit the screen.
+                WindowTag::InnerWidth(wanted.w as u16),
+                WindowTag::InnerHeight((wanted.h + OPENING_ROWS * cell.h) as u16),
                 WindowTag::AutoAdjust(true),
                 WindowTag::SizeGadget(true),
                 WindowTag::SizeBBottom(true),
@@ -439,7 +491,7 @@ impl<'a> Ui<'a> {
             screen,
             rp: ManuallyDrop::new(rp),
             window: ManuallyDrop::new(window),
-            gadgets: Gadgets { gadtools: &libs.gadtools, head: Box::new(null_mut()), cycle: null_mut(), list: null_mut() },
+            gadgets: Gadgets { gadtools: &libs.gadtools, head: Box::new(null_mut()), cycle: null_mut(), list: null_mut(), update: null_mut() },
             menus: None,
             visual,
             ticker,
@@ -458,18 +510,24 @@ impl<'a> Ui<'a> {
             _fixed_spec: fixed_spec,
             _fixed_font: fixed_font,
             pens,
-            metrics,
-            layout: layout::layout(Rect { x: 0, y: 0, w: min_w, h: min_h }, &metrics, false),
+            metrics: whole,
+            whole: true,
+            layout: Layout::default(),
+            placed_in: Rect::default(),
             graph: false,
             page: 0,
         };
         // From here on dropping `ui` releases everything, in order.
         let inner = ui.inner();
-        if inner.w < min_w || inner.h < min_h {
-            return Err(format!("the screen is too small: the window needs {min_w} by {min_h} pixels inside its border"));
+        if inner.w < wanted.w {
+            (ui.metrics, ui.whole) = (narrow, false);
         }
-        let border = (ui.window.width() - inner.w, ui.window.height() - inner.h);
-        libs.intuition.WindowLimits(&ui.window, (min_w + border.0) as u16, (min_h + border.1) as u16, !0, !0);
+        let min = ui.metrics.min_inner();
+        if inner.w < min.w || inner.h < min.h {
+            return Err(format!("the screen is too small: the window needs {} by {} pixels inside its border", min.w, min.h));
+        }
+        let min = ui.min_size();
+        libs.intuition.WindowLimits(&ui.window, min.w as u16, min.h as u16, !0, !0);
         ui.create_menus()?;
         if !ui.create_gadgets() {
             return Err("cannot create the gadgets".into());
@@ -482,13 +540,25 @@ impl<'a> Ui<'a> {
     }
 
     /// The window's area inside its border.
-    fn inner(&self) -> Rect {
+    pub fn inner(&self) -> Rect {
         // SAFETY: the window is open; its four border sizes are read.
         let (left, top, right, bottom) = unsafe {
             let window = self.raw_window();
             ((*window).BorderLeft as i16, (*window).BorderTop as i16, (*window).BorderRight as i16, (*window).BorderBottom as i16)
         };
         Rect { x: left, y: top, w: self.window.width() - left - right, h: self.window.height() - top - bottom }
+    }
+
+    /// The smallest size of the window, border included: the layout's.
+    pub fn min_size(&self) -> Size {
+        let (inner, min) = (self.inner(), self.metrics.min_inner());
+        Size { w: min.w + self.window.width() - inner.w, h: min.h + self.window.height() - inner.h }
+    }
+
+    /// True if the window's smallest size shows every page's text whole;
+    /// false on a screen too narrow for that.
+    pub fn shows_all_at_least(&self) -> bool {
+        self.whole
     }
 
     fn create_menus(&mut self) -> Result<(), String> {
@@ -538,7 +608,8 @@ impl<'a> Ui<'a> {
     /// Creates the gadgets for the window's present size and shows them.
     /// The window must have none of them. False if GadTools could not.
     fn create_gadgets(&mut self) -> bool {
-        self.layout = layout::layout(self.inner(), &self.metrics, self.graph);
+        self.placed_in = self.inner();
+        self.layout = Layout::new(&self.metrics, self.graph, self.placed_in);
         let libs = self.libs;
         let gadtools = &libs.gadtools;
         let new_gadget = |area: Rect, id: u16, text: Option<&CStr>, attr: &t::TextAttr| t::NewGadget {
@@ -553,9 +624,9 @@ impl<'a> Ui<'a> {
             ng_VisualInfo: self.visual.info.as_ptr(),
             ng_UserData: null_mut(),
         };
-        let mut cycle = new_gadget(self.layout.cycle, ID_CYCLE, None, &self.label_attr);
-        let mut list = new_gadget(self.layout.list, ID_LIST, None, &self.fixed_attr);
-        let mut update = new_gadget(self.layout.button, ID_UPDATE, Some(UPDATE_LABEL), &self.label_attr);
+        let mut cycle = new_gadget(self.layout.rect(Part::Cycle), ID_CYCLE, None, &self.label_attr);
+        let mut list = new_gadget(self.layout.rect(Part::List), ID_LIST, None, &self.fixed_attr);
+        let mut update = new_gadget(self.layout.rect(Part::Update), ID_UPDATE, Some(UPDATE_LABEL), &self.label_attr);
         self.labels.set(&[], 0);
         // SAFETY: the context pointer is NULL (the old list was freed) and stays boxed until
         // FreeGadgets. Each gadget is created after the one before it, and a failure makes
@@ -566,16 +637,17 @@ impl<'a> Ui<'a> {
             let context = gadtools.CreateContext(&mut *self.gadgets.head);
             let cycle_tags = Tags::new().tag(t::GTCY_Labels, self.cycle_labels.as_ptr()).tag(t::GTCY_Active, self.page as u16);
             let cycle = gadtools.CreateGadgetA(t::CYCLE_KIND, context, &mut cycle, &cycle_tags);
-            let list_tags = Tags::new().tag(t::GTLV_Labels, &raw mut *self.labels.list).tag(t::GTLV_ReadOnly, true);
+            let list_tags = Tags::new().tag(t::GTLV_Labels, &raw mut *self.labels.list).tag(t::GTLV_ReadOnly, true).tag(t::GTLV_ScrollWidth, layout::LIST_SCROLLER as u16);
             let list = gadtools.CreateGadgetA(t::LISTVIEW_KIND, cycle, &mut list, &list_tags);
             let update = gadtools.CreateGadgetA(t::BUTTON_KIND, list, &mut update, None);
-            let (Some(cycle), Some(list), Some(_)) = (cycle, list, update) else {
+            let (Some(cycle), Some(list), Some(update)) = (cycle, list, update) else {
                 gadtools.FreeGadgets(*self.gadgets.head);
                 *self.gadgets.head = null_mut();
                 return false;
             };
             self.gadgets.cycle = cycle.as_ptr();
             self.gadgets.list = list.as_ptr();
+            self.gadgets.update = update.as_ptr();
             let intuition = &libs.intuition;
             intuition.AddGList(self.raw_window(), *self.gadgets.head, u16::MAX, -1, NO_REQUESTER);
             intuition.RefreshGList(*self.gadgets.head, self.raw_window(), NO_REQUESTER, -1);
@@ -597,12 +669,16 @@ impl<'a> Ui<'a> {
             *self.gadgets.head = null_mut();
             self.gadgets.cycle = null_mut();
             self.gadgets.list = null_mut();
+            self.gadgets.update = null_mut();
         }
     }
 
     /// Lays the window out again for its present size, with or without the
-    /// graph. The rows and all drawing are gone afterwards. False if the
-    /// gadgets could not be made again; the window is then of no use.
+    /// graph: the gadgets are taken out and freed, the inner area cleared,
+    /// and new gadgets made where the layout now puts them. The cycle gadget
+    /// shows its page again; the list is empty and all drawing gone, until
+    /// the caller gives the rows back with `set_rows`. False if the gadgets
+    /// could not be made again; the window is then of no use.
     pub fn relayout(&mut self, graph: bool) -> bool {
         self.graph = graph;
         self.remove_gadgets();
@@ -612,14 +688,24 @@ impl<'a> Ui<'a> {
         self.create_gadgets()
     }
 
-    /// How much wider and taller the window is than its smallest layout.
-    pub fn slack(&self) -> (i16, i16) {
-        let (inner, (min_w, min_h)) = (self.inner(), layout::min_inner(&self.metrics));
-        (inner.w - min_w, inner.h - min_h)
-    }
-
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// True if the window's inner area is no longer the one the layout was
+    /// made for. Intuition also sends a size event for a size it refused.
+    pub fn outgrown(&self) -> bool {
+        self.placed_in != self.inner()
+    }
+
+    /// How many characters the titles and the rows have room for.
+    pub fn columns(&self) -> usize {
+        self.layout.columns(&self.metrics)
+    }
+
+    /// How many characters the status line has room for.
+    pub fn status_columns(&self) -> usize {
+        (self.layout.rect(Part::Status).w / self.metrics.cell.w).max(0) as usize
     }
 
     /// The two fonts in use, for the self-test's report.
@@ -637,31 +723,70 @@ impl<'a> Ui<'a> {
 
     // ---- Gadgets ----
 
-    /// Shows `rows` in the list view. With `keep_place` the list stays
-    /// scrolled where it was, which needs GadTools V39 to find out where.
-    pub fn set_rows(&mut self, rows: &[String], keep_place: bool) {
+    /// One attribute of a gadget, where GadTools can be asked (V39).
+    fn attribute(&self, gadget: *mut t::Gadget, tag: u32) -> Option<u32> {
+        let v39 = self.libs.gadtools.v39()?;
+        let mut value = 0u32;
+        if gadget.is_null() {
+            return None;
+        }
+        // SAFETY: the gadget is a GadTools gadget of this open window, and the tag one its
+        // kind can report; the value is stored in a ULONG. Not between GT_BeginRefresh and
+        // GT_EndRefresh: `events` ends every refresh it begins.
+        let read = unsafe { v39.GT_GetGadgetAttrsA(gadget, self.raw_window(), NO_REQUESTER, &Tags::new().tag(tag, &mut value)) };
+        (read == 1).then_some(value)
+    }
+
+    /// The row at the top of the list view; `None` before V39.
+    pub fn list_top(&self) -> Option<u32> {
+        self.attribute(self.gadgets.list, t::GTLV_Top)
+    }
+
+    /// Shows `rows` in the list view, cut to the characters it has room
+    /// for, with row `top` first, or the first row for `None`.
+    pub fn set_rows(&mut self, rows: &[String], top: Option<u32>) {
         if self.gadgets.list.is_null() {
             return;
         }
         let libs = self.libs;
         let gadtools = &libs.gadtools;
         let (list, window) = (self.gadgets.list, self.raw_window());
-        let mut top = 0u32;
-        let mut have_top = false;
         // SAFETY: the gadget is a list view of this open window. Its labels are detached
         // (~0) while the nodes are rebuilt and attached again afterwards; the list lives as
-        // long as `self`. The one attribute read is stored in a ULONG. This is not between
-        // GT_BeginRefresh and GT_EndRefresh: `events` ends every refresh it begins.
+        // long as `self`. This is not between GT_BeginRefresh and GT_EndRefresh: `events`
+        // ends every refresh it begins.
         unsafe {
-            if keep_place && let Some(v39) = gadtools.v39() {
-                have_top = v39.GT_GetGadgetAttrsA(list, window, NO_REQUESTER, &Tags::new().tag(t::GTLV_Top, &mut top)) == 1;
-            }
             gadtools.GT_SetGadgetAttrsA(list, window, NO_REQUESTER, &Tags::new().tag(t::GTLV_Labels, !0u32));
-            self.labels.set(rows, layout::list_columns(&self.layout, &self.metrics));
-            let tags = Tags::new().tag(t::GTLV_Labels, &raw mut *self.labels.list);
-            let tags = if have_top { tags.tag(t::GTLV_Top, top) } else { tags };
+            self.labels.set(rows, self.columns());
+            let tags = Tags::new().tag(t::GTLV_Labels, &raw mut *self.labels.list).tag(t::GTLV_Top, top.unwrap_or(0));
             gadtools.GT_SetGadgetAttrsA(list, window, NO_REQUESTER, &tags);
         }
+    }
+
+    /// Scrolls the list view so that row `top` is its first.
+    pub fn scroll_list(&mut self, top: u32) {
+        if !self.gadgets.list.is_null() {
+            // SAFETY: the gadget is the list view of this open window, outside any refresh.
+            unsafe { self.libs.gadtools.GT_SetGadgetAttrsA(self.gadgets.list, self.raw_window(), NO_REQUESTER, &Tags::new().tag(t::GTLV_Top, top)) };
+        }
+    }
+
+    /// What the gadgets are seen to be; `None` while the window has none.
+    pub fn shown(&self) -> Option<Shown> {
+        let gadgets = &self.gadgets;
+        if gadgets.cycle.is_null() || gadgets.list.is_null() || gadgets.update.is_null() {
+            return None;
+        }
+        // SAFETY: the three gadgets are in this open window and live until `remove_gadgets`.
+        let bounds = |gadget: *mut t::Gadget| unsafe { Rect { x: (*gadget).LeftEdge, y: (*gadget).TopEdge, w: (*gadget).Width, h: (*gadget).Height } };
+        Some(Shown {
+            cycle: bounds(gadgets.cycle),
+            list: bounds(gadgets.list),
+            update: bounds(gadgets.update),
+            page: self.attribute(gadgets.cycle, t::GTCY_Active).map(|page| page as usize),
+            top: self.list_top(),
+            rows: self.labels.texts.len(),
+        })
     }
 
     /// Makes the cycle gadget show the page with this index.
@@ -816,14 +941,14 @@ impl<'a> Ui<'a> {
     }
 
     /// Replaces a line of text: clears `area`, then writes as much of
-    /// `text` as fits, starting at (`x`, `baseline`).
-    pub fn text(&self, area: Rect, x: i16, baseline: i16, text: &str, pen: Pen) {
+    /// `text` as fits in it.
+    pub fn text(&self, area: Rect, text: &str, pen: Pen) {
         let gfx = &self.system.gfx;
         self.fill(area, Pen::Background);
         let mut bytes = to_latin1(text);
-        bytes.truncate(((area.right() + 1 - x) / self.metrics.cell_w).max(0) as usize);
+        bytes.truncate((area.w / self.metrics.cell.w).max(0) as usize);
         gfx.SetAPen(&self.rp, self.pen(pen));
-        gfx.Move(&self.rp, x, baseline);
+        gfx.Move(&self.rp, area.x, area.y + self.metrics.baseline);
         gfx.Text(&self.rp, &bytes);
     }
 

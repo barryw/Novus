@@ -6,6 +6,7 @@
 mod command;
 mod config;
 mod keys;
+mod layout;
 
 #[cfg(target_os = "amigaos")]
 mod app;

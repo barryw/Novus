@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "System monitor for AmigaOS: tasks, memory, libraries, volumes and hardware in a GadTools window"
 
+[dependencies]
+amiga-layout = { path = "../../toolchain/crates/amiga-layout" }
+
 [target.'cfg(target_os = "amigaos")'.dependencies]
 amiga-sys = { path = "../../toolchain/crates/amiga-sys" }
 

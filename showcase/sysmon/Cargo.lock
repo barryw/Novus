@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "amiga-layout"
+version = "0.1.0"
+
+[[package]]
 name = "amiga-sys"
 version = "0.1.0"
 dependencies = [
@@ -226,6 +230,7 @@ dependencies = [
 name = "sysmon"
 version = "0.1.0"
 dependencies = [
+ "amiga-layout",
  "amiga-sys",
 ]
 

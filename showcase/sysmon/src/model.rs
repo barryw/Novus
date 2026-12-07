@@ -6,7 +6,7 @@
 //! The bit values below are those of the NDK headers; `sys` asserts at
 //! compile time that they agree with `amiga_sys::types`.
 
-use crate::fmt::{Align, Grouping, Table, human, percent};
+use crate::fmt::{Align, Grouping, Table, duration, human, percent};
 use std::ffi::CStr;
 
 const LEFT: Align = Align::Left;
@@ -588,6 +588,30 @@ impl PageData {
     }
 }
 
+/// How free memory changed between two samples `micros` apart: "+12K in 2.0s".
+pub fn change_text(grouping: &Grouping, before: u64, free: u64, micros: u64) -> String {
+    let sign = if free >= before { '+' } else { '-' };
+    format!("{sign}{} in {}.{}s", grouping.kilobytes(free.abs_diff(before)), micros / 1_000_000, micros / 100_000 % 10)
+}
+
+/// The status line's fields, the ones to keep in a narrow window first.
+/// `rate` is the seconds between updates, zero when paused.
+pub fn status_fields(grouping: &Grouping, uptime: u64, totals: &MemTotals, change: &str, rate: u8) -> Vec<String> {
+    let rate = match rate {
+        0 => "paused".to_string(),
+        1 => "every second".to_string(),
+        seconds => format!("every {seconds}s"),
+    };
+    let fields = [
+        format!("Up {}", duration(uptime)),
+        format!("Chip {}", grouping.kilobytes(totals.chip_free.into())),
+        format!("Fast {} free", grouping.kilobytes(totals.fast_free.into())),
+        change.to_string(),
+        rate,
+    ];
+    fields.into_iter().filter(|field| !field.is_empty()).collect()
+}
+
 /// The text report: `heading` lines, then every page as a titled table.
 pub fn report(heading: &[String], pages: &[(Page, Table)]) -> String {
     let mut text = String::new();
@@ -702,5 +726,14 @@ mod tests {
         assert!(text.contains("exec.library     47.3    12    0  00008000\n"), "{text}");
         assert_eq!(Page::ALL.len(), 9);
         assert_eq!(Page::Volumes.title(), "Volumes and assigns");
+    }
+
+    #[test]
+    fn status_line_fields() {
+        let grouping = Grouping::plain();
+        let totals = MemTotals { chip_free: 2048, fast_free: 4096, ..MemTotals::default() };
+        assert_eq!(change_text(&grouping, 4096, 1024, 2_340_000), "-3K in 2.3s");
+        assert_eq!(status_fields(&grouping, 61, &totals, "+0K in 2.0s", 2), ["Up 00:01:01", "Chip 2K", "Fast 4K free", "+0K in 2.0s", "every 2s"]);
+        assert_eq!(status_fields(&grouping, 0, &totals, "", 0), ["Up 00:00:00", "Chip 2K", "Fast 4K free", "paused"]);
     }
 }
