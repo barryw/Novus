@@ -419,7 +419,8 @@ fn another_font(libs: &Libs, strings: &Strings<'_>) -> Step {
     bare(libs, strings, Some((c"topaz.font", other as u16)), |shell| {
         let least = shell.min_size();
         ensure(shell.font_height() == other, || format!("topaz {other} is {} high", shell.font_height()))?;
-        ensure((least.w > usual_least.w) == (other > usual) && (least.h > usual_least.h) == (other > usual), || format!("minimum {least:?} in topaz {other}, {usual_least:?} in the screen's font, {usual} high"))?;
+        // Only the height follows the font's height: a proportional screen font may be taller and narrower.
+        ensure((least.h > usual_least.h) == (other > usual) && least != usual_least, || format!("minimum {least:?} in topaz {other}, {usual_least:?} in the screen's font, {usual} high"))?;
         once(shell, |panel| follows(panel).map(drop))?;
         size_to(libs, shell, least)?;
         once(shell, |panel| {
