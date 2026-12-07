@@ -4,14 +4,14 @@ use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
-fn window(intuition: &Intuition, screen: NonNull<t::Screen>, title: &core::ffi::CStr) -> Option<NonNull<t::Window>> {
+fn object(intuition: &Intuition, previous: NonNull<t::Gadget>, text: &core::ffi::CStr) -> Option<NonNull<core::ffi::c_void>> {
     let tags = Tags::new()
-        .tag(t::WA_Title, title)
-        .tag(t::WA_Width, 320u32)
-        .tag(t::WA_CloseGadget, true)
-        .tag(t::WA_CustomScreen, screen);
+        .tag(t::GA_Text, text)
+        .tag(t::GA_Width, 320u32)
+        .tag(t::GA_Immediate, true)
+        .tag(t::GA_Previous, previous);
     // SAFETY: compile-only.
-    unsafe { intuition.OpenWindowTagList(None, &tags) }
+    unsafe { intuition.NewObjectA(None, c"buttongclass", &tags) }
 }
 
 fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Window>, raw: *mut t::Window) {
@@ -22,11 +22,11 @@ fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Windo
         intuition.PrintIText(port, &text, 0, 0);
         intuition.PrintIText(port, &mut text, 0, 0);
         graphics.Move(port, 1, 2);
-        let active: bool = intuition.ModifyIDCMP(window, t::IDCMP_CLOSEWINDOW);
-        let _ = active;
-        intuition.CloseWindow(raw);
-        intuition.CloseWindow(Some(window));
-        intuition.CloseWindow(window);
+        let cleared: bool = intuition.ClearDMRequest(window);
+        let _ = cleared;
+        intuition.ActivateWindow(raw);
+        intuition.ActivateWindow(Some(window));
+        intuition.ActivateWindow(window);
     }
 }
 
@@ -52,14 +52,14 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
     if let Some(v39) = intuition.v39() {
         // SAFETY: compile-only.
         unsafe {
-            v39.SetWindowPointerA(window, None);
+            v39.LendMenus(window, None);
             // A level also has every older vector.
             v39.ActivateWindow(window);
         }
     }
     if let Some(v47) = intuition.v47() {
         // SAFETY: compile-only.
-        unsafe { v47.SetWindowPointerA(window, &Tags::new()) };
+        unsafe { v47.SetGadgetAttrsA(None, window, None, &Tags::new()) };
     }
     if let Some(memory) = exec.AllocVec(16, t::MEMF_CLEAR) {
         let _: (*mut u8, usize) = (memory.as_ptr(), memory.len());
@@ -72,7 +72,7 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
 fn open() -> Result<(), amiga_sys::OpenError> {
     let dos = Dos::open(37)?;
     let _ = files(&dos);
-    let _ = (window as fn(_, _, _) -> _, pointers as fn(_, _, _, _), levels as fn(_, _, _));
+    let _ = (object as fn(_, _, _) -> _, pointers as fn(_, _, _, _), levels as fn(_, _, _));
     Ok(())
 }
 

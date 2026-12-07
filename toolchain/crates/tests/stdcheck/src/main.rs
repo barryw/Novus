@@ -3320,31 +3320,32 @@ fn ndk_handles() -> Check {
 
     // Intuition and graphics: a window on the default public screen.
     println!("ndk: window");
-    // SAFETY: the screen stays locked while the window opens; the window is
-    // closed and the screen unlocked once.
-    unsafe {
+    {
+        use amiga_sys::intuition::WindowTag;
         let screen = intuition.LockPubScreen(None).ok_or("LockPubScreen failed")?;
         ensure!(intuition.LockPubScreen(c"no such screen").is_none());
-        let tags = Tags::new()
-            .tag(t::WA_PubScreen, screen)
-            .tag(t::WA_Title, title)
-            .tag(t::WA_Width, 200u32)
-            .tag(t::WA_Height, 60u32)
-            .tag(t::WA_IDCMP, t::IDCMP_CLOSEWINDOW);
-        let window = intuition.OpenWindowTagList(None, &tags);
-        intuition.UnlockPubScreen(None, screen);
-        let window = window.ok_or("OpenWindowTagList failed")?;
-        let opened = &*window.as_ptr();
-        let sound = opened.Width == 200 && opened.Height == 60 && opened.WScreen == screen.as_ptr()
-            && std::ffi::CStr::from_ptr(opened.Title.cast()) == title
-            && intuition.ModifyIDCMP(window, t::IDCMP_CLOSEWINDOW | t::IDCMP_VANILLAKEY)
-            && intuition.WindowLimits(window, 50, 30, 400, 200)
-            && !intuition.WindowLimits(window, 300, 0, 0, 0);
-        graphics.Move(opened.RPort, 10, 20);
-        let moved = (*opened.RPort).cp_x == 10 && (*opened.RPort).cp_y == 20;
-        graphics.SetAPen(opened.RPort, 1);
-        graphics.Text(opened.RPort, c"ndk", 3);
+        let mut window = intuition.OpenWindowTagList(&[
+            WindowTag::Screen(&screen), WindowTag::Title(title), WindowTag::Width(200), WindowTag::Height(60),
+            WindowTag::IDCMP(t::IDCMP_CLOSEWINDOW),
+        ]).ok_or("OpenWindowTagList failed")?;
+        // SAFETY: the window is open; its title is read.
+        let shown = unsafe { std::ffi::CStr::from_ptr((*window.as_raw().as_ptr()).Title.cast()) };
+        let sound = window.width() == 200 && window.height() == 60 && window.screen() == screen.as_raw()
+            && shown == title
+            && intuition.ModifyIDCMP(&mut window, t::IDCMP_CLOSEWINDOW | t::IDCMP_VANILLAKEY)
+            && intuition.WindowLimits(&window, 50, 30, 400, 200)
+            && !intuition.WindowLimits(&window, 300, 0, 0, 0);
+        let port = window.rast_port();
+        // SAFETY: the window's RastPort is valid while the window is open.
+        let moved = unsafe {
+            graphics.Move(port, 10, 20);
+            let moved = (*port.as_ptr()).cp_x == 10 && (*port.as_ptr()).cp_y == 20;
+            graphics.SetAPen(port, 1);
+            graphics.Text(port, c"ndk", 3);
+            moved
+        };
         intuition.CloseWindow(window);
+        intuition.UnlockPubScreen(screen);
         ensure!(sound && moved);
     }
     ndk::run()?;

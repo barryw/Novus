@@ -23,6 +23,7 @@ mod handles;
 mod icon;
 mod iffparse;
 mod input;
+mod intuition;
 mod keymap;
 mod layers;
 mod listbrowser;
@@ -65,6 +66,7 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("icon", icon::check),
     ("iffparse", iffparse::check),
     ("input", input::check),
+    ("intuition", intuition::check),
     ("keymap", keymap::check),
     ("layers", layers::check),
     ("listbrowser", listbrowser::check),

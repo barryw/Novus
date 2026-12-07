@@ -1,0 +1,121 @@
+# intuition.library, reviewed against the NDK 3.2 intuition.doc Autodocs.
+# Vectors with a reviewed method in intuition.rs are not listed.
+# "Open window" and "open screen" mean one that stays open for the whole call;
+# a window or screen of another program can close at any moment unless it is
+# kept open by `LockPubScreen` or by a window of the caller on that screen.
+
+# Not for applications.
+OpenIntuition: Must not be called by an application. The NDK lists this vector as intentionally undocumented; it belongs to the system's startup.
+Intuition: Must not be called by an application. The NDK lists this vector as intentionally undocumented; it is Intuition's input handler entry.
+AlohaWorkbench: Must not be called by an application. The NDK lists this vector as intentionally undocumented; it is how the Workbench program registers its port with Intuition.
+IntuitionControlA: Must not be called by an application. The NDK has no Autodoc for this vector and `intuition/intuition.h` defines no public tag for it.
+
+# No arguments that can be wrong.
+DoubleClick: safe
+ViewAddress: safe
+WBenchToBack: safe
+WBenchToFront: safe
+OpenWorkBench: safe
+RemakeDisplay: safe
+RethinkDisplay: safe
+
+# Global state shared by every program.
+CloseWorkBench: Closes the Workbench screen for all programs when no application window is open on it; the Autodoc says not every problem case is handled. Call it only at the user's request, and reopen with `OpenWorkBench` only if this call returned true.
+SetDefaultPubScreen: Changes where every program's visitor windows open; meant for public screen managers. `name` must be NULL (the Workbench screen) or the NUL-terminated name of a public screen that exists; the Autodoc does not say what a name of no screen does.
+SetPubScreenModes: Changes the behaviour of every program's public screen windows; meant for public screen managers. `modes` may hold only `SHANGHAI` and `POPPUBSCREEN`; restore the returned previous modes when done.
+SetPrefs: `preferences` must be readable for `size` bytes, and `size` at most the size of `struct Preferences`. The values are put into effect for the whole system at once, so every field within `size` must hold a value valid for it; start from a copy made by `GetPrefs`.
+LockPubScreenList: Takes the semaphore of the public screen list; every call must be followed soon by one `UnlockPubScreenList` from the same task. While it is held, call no function of Intuition, graphics, layers or DOS and do not wait. The returned list of `PubScreenNode` may only be read, and only until the unlock.
+UnlockPubScreenList: The calling task must hold the lock from exactly one earlier `LockPubScreenList` not yet released; nothing read from the list may be used afterwards.
+SetEditHook: `hook` must be a `Hook` whose entry follows the string gadget edit hook protocol of `intuition/sghooks.h`; Intuition calls it from its input task for every key typed in any string gadget of any program, so hook and code must stay valid until another `SetEditHook` call puts the returned previous hook back. The Autodoc calls this function risky and says not to use it in a product.
+
+# Alerts.
+DisplayAlert: `string` must be the alert message format: one or more parts, each two bytes of x position, one byte of y position, a NUL-terminated text and one continuation byte that is zero only after the last part. Only the `ALERT_TYPE` bits of `alertNumber` are used and must be `RECOVERY_ALERT` or `DEADEND_ALERT`. A recovery alert stops all input until a mouse button is pressed.
+TimedDisplayAlert: `string` must be the alert message format: one or more parts, each two bytes of x position, one byte of y position, a NUL-terminated text and one continuation byte that is zero only after the last part. Only the `ALERT_TYPE` bits of `alertNumber` are used and must be `RECOVERY_ALERT` or `DEADEND_ALERT`. `time` is in video frames.
+
+# Screens.
+OpenScreen: `newScreen` must point to an initialised `NewScreen`, or to an `ExtNewScreen` with a valid, terminated tag list in `Extension` if `NS_EXTENDED` is set in `Type`; it may be discarded after the call. `Font` must be NULL or name a font that is in memory, `CustomBitMap` must be a valid `BitMap` of the screen's size and depth if `CUSTOMBITMAP` is set, `Gadgets` must be NULL, and `DefaultTitle` must stay valid while the screen is open. The result must be closed with `CloseScreen` after every window on it is closed.
+MakeScreen: `screen` must be an open screen this program opened. Follow it with `RethinkDisplay`. The result means something only from V39 on.
+GetScreenData: `buffer` must be writable for `size` bytes and `size` at most the size of `struct Screen`. With `type_` `CUSTOMSCREEN`, `screen` must be an open screen; otherwise it is ignored. The copy holds pointers into the screen that are valid only while that screen is open; use `LockPubScreen` instead.
+NextPubScreen: `screen` must be NULL or an open public screen. `namebuf` must be writable for `MAXPUBSCREENNAME` + 1 bytes. The screen named in the result may be gone or private by the time it is used.
+GetDefaultPubScreen: `nameBuffer` must be NULL or writable for `MAXPUBSCREENNAME` + 1 bytes.
+PubScreenStatus: `screen` must be an open public screen that this program opened; never the Workbench screen.
+AllocScreenBuffer: `sc` must be an open screen this program opened. `bm` must be NULL, or for a `CUSTOMBITMAP` screen a `BitMap` with the properties of the screen's own that stays valid until the buffer is freed. The result must be freed with `FreeScreenBuffer` before the screen is closed. Drawing into a buffer's bitmap is only allowed when graphics has signalled through `sb_DBufInfo` that it is no longer displayed.
+FreeScreenBuffer: `sc` must be the open screen `sb` was allocated for, and `sb` NULL or a buffer from `AllocScreenBuffer` not yet freed and not used again. Before V40 call graphics' `WaitBlit` first. Every buffer, the installed one included, must be freed before `CloseScreen`.
+ChangeScreenBuffer: `sc` must be an open screen this program opened and `sb` a buffer from `AllocScreenBuffer` for it, not yet freed. The previous bitmap may be drawn into only after graphics signals it is safe (see `AllocDBufInfo`).
+ScreenDepth: `screen` must be an open screen and `reserved` NULL. `flags` is `SDEPTH_TOFRONT` or `SDEPTH_TOBACK`, with `SDEPTH_INFAMILY` only for a screen this program opened.
+ScreenPosition: `screen` must be an open screen. `flags` is one of `SPOS_RELATIVE`, `SPOS_ABSOLUTE` and `SPOS_MAKEVISIBLE`, with `SPOS_FORCEDRAG` only for a screen this program opened.
+
+# Windows.
+OpenWindow: `newWindow` must point to an initialised `NewWindow`, or to an `ExtNewWindow` with a valid, terminated tag list in `Extension` if `WFLG_NW_EXTENDED` is set in `Flags`; it may be discarded after the call. `Screen` must be an open screen if `Type` is `CUSTOMSCREEN` or `PUBLICSCREEN`; `FirstGadget`, `CheckMark`, `Title` and `BitMap` must each be NULL or stay valid while the window is open. The result must be closed with `CloseWindow` by the task that opened it.
+ActivateWindow: `window` must be an open window. Do not call it in a tight loop: the Autodoc says that can blow out Intuition's queue of deferred actions.
+MoveWindowInFrontOf: `window` and `behindWindow` must be open windows; the Autodoc does not say what happens if they are on different screens, so they must be on the same one.
+ReportMouse1: The same vector as `ReportMouse` with the C arguments in the other order. `window` must be an open window.
+SetPointer: `window` must be an open window. `pointer` must be the data definition of a sprite `height` lines tall, laid out and placed in memory as the ROM Kernel Manual requires of sprite data (the Autodoc gives no format; on the native chip set it must be chip memory), and must stay valid until `ClearPointer`, another `SetPointer` or `CloseWindow` for this window. `width` must be at most 16.
+BeginRefresh: `window` must be an open window. Until the matching `EndRefresh` for it, which must follow soon from the same task, only draw: call no other Intuition function and nothing that may call Intuition or wait, DOS included, or the system can deadlock.
+EndRefresh: `window` must be an open window for which this task called `BeginRefresh` and not yet `EndRefresh`. `complete` is a boolean; with false the damage stays, and the caller must hold the screen's `Layer_Info` lock across all passes.
+ScrollWindowRaster: `win` must be an open window. In V39 and V40 a race with gadget handling can write to unallocated memory unless the window is smart refresh and was opened with `WA_NoCareRefresh`. Must not be called from a boopsi gadget's method.
+LendMenus: `fromwindow` must be an open window; `towindow` NULL or an open window that stays open until the lending is turned off with a NULL `towindow` or `fromwindow` is closed.
+ShowWindow: `window` must be an open window. `other` must be NULL, `WINDOW_FRONTMOST` or an open window on the same screen. The Autodoc declares no result though the prototype returns `BOOL`; do not rely on it.
+HideWindow: `window` must be an open window. The Autodoc declares no result though the prototype returns `BOOL`; do not rely on it.
+
+# Menus.
+SetMenuStrip: `window` must be an open window with no menu strip. `menu` must be the first of a correctly linked list of `Menu` structures, each with at least one `MenuItem`, with valid images or texts; the whole strip must stay valid and unchanged until `ClearMenuStrip`, which must be called before `CloseWindow`. May wait for the user.
+ResetMenuStrip: `window` must be an open window with no menu strip. `menu` must be a strip that was last attached to a window with `SetMenuStrip` and since changed only in its `CHECKED` and `ITEMENABLED` flags; it must stay valid and unchanged until `ClearMenuStrip`, which must be called before `CloseWindow`.
+ClearMenuStrip: `window` must be an open window. May wait until the user has finished with any menu.
+OnMenu: `window` must be an open window with a menu strip and `menuNumber` must select a menu, item or sub-item that exists in it.
+OffMenu: `window` must be an open window with a menu strip and `menuNumber` must select a menu, item or sub-item that exists in it.
+ItemAddress: `menuStrip` must be the first `Menu` of a valid strip, and `menuNumber` `MENUNULL` or a number that selects a menu and an item (and sub-item, if given) that exist in it. The result points into the caller's strip.
+
+# Gadgets.
+AddGadget: `window` must be an open window. `gadget` must be a fully initialised `Gadget` in no list, with `NextGadget` writable; it and everything it points to must stay valid and unchanged until it is removed with `RemoveGadget` or `RemoveGList`, which must happen before `CloseWindow` if the memory is freed earlier. Gadgets cannot be added to a screen.
+AddGList: `window` must be an open window, or the window `requester` will appear in. `gadget` must start a linked list of at least `numGad` initialised gadgets (or one ending in NULL if `numGad` is -1), all alike in `GTYP_REQGADGET`, in no other list; the `NextGadget` of the last one added is overwritten. `requester` must be a valid `Requester` if the first gadget has `GTYP_REQGADGET`, and is otherwise ignored. The gadgets and all they point to must stay valid and unchanged until removed.
+RemoveGadget: `window` must be an open window and `gadget` a valid `Gadget`. May wait for the user to release the mouse button if the gadget is active.
+RemoveGList: `remPtr` must be an open window and `gadget` a valid `Gadget`; `numGad` gadgets from it on are removed, all to the end of the list for -1. May wait for the user to release the mouse button.
+RefreshGadgets: `gadgets` must be a gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` is ignored unless the gadget has `GTYP_REQGADGET`. Must not be called between `BeginRefresh` and `EndRefresh`.
+RefreshGList: `gadgets` must be a gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` is ignored unless the gadget has `GTYP_REQGADGET`. Must not be called between `BeginRefresh` and `EndRefresh`.
+OnGadget: `gadget` must be in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
+OffGadget: `gadget` must be in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
+ActivateGadget: `gadgets` must be an enabled string or custom gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
+ModifyProp: `gadget` must be a proportional gadget, with a valid `PropInfo`, in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
+NewModifyProp: `gadget` must be a proportional gadget, with a valid `PropInfo`, in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`. `numGad` gadgets from it on are redrawn, all for -1.
+ObtainGIRPort: Only inside a custom gadget's hook or method. `gInfo` must be the `GadgetInfo` that was passed to it. The result may be NULL; it must be given to `ReleaseGIRPort` before the hook returns and not used afterwards.
+ReleaseGIRPort: `rp` must be NULL or a `RastPort` from `ObtainGIRPort` not yet released; it must not be used afterwards.
+GadgetMouse: Only inside a custom gadget's hook or method. `gadget` and `gInfo` must be the gadget and the `GadgetInfo` passed to it, and `mousePoint` writable for two words.
+
+# Requesters.
+InitRequester: `requester` must be writable for the size of `struct Requester`; every field is cleared.
+Request: `requester` must be an initialised `Requester` not now displayed, with valid gadgets, text and border lists; it and all it points to must stay valid and unchanged until `EndRequest` or until the user ends it, which must happen before `CloseWindow`. `window` must be an open window.
+EndRequest: `requester` must be a requester now displayed in `window` by `Request`, and `window` an open window.
+SetDMRequest: `window` must be an open window. `requester` must be an initialised `Requester` that stays valid and unchanged until `ClearDMRequest` returns true, which must happen before `CloseWindow`.
+ClearDMRequest: `window` must be an open window. The requester may be freed or changed only if the result is true.
+AutoRequest: `window` must be NULL or an open window that stays open until the call returns. `body` and `negText` must be valid `IntuiText` lists and `posText` NULL or one; every `IText` must be NUL-terminated and every `ITextFont` NULL or a font in memory. Waits for the user.
+BuildSysRequest: `window` must be NULL or an open window that stays open until the result is freed. `body` and `negText` must be valid `IntuiText` lists and `posText` NULL or one, all valid until the result is freed. The result is a window, or 0 or 1 if none could be opened; give it to `FreeSysRequest` and never to `CloseWindow`.
+FreeSysRequest: `window` must be the result of `BuildSysRequest` or `BuildEasyRequestArgs`, not yet freed: a window, or 0 or 1. No message from its port may still be held, and it must not be used afterwards.
+BuildEasyRequestArgs: `window` must be NULL or an open window that stays open until the result is freed. `easyStruct` must be an `EasyStruct` with its size in `es_StructSize`, `es_Flags` zero, `es_Title` NULL or a string, and two NUL-terminated `RawDoFmt` format strings naming at least one gadget; the Autodoc does not say when it stops being read, so keep it and its strings valid until the result is freed. `args` must hold, in order, one value of the right size for every format command of the text and then of the gadgets, each string argument NUL-terminated. The result is a window, or 0 or 1 if none could be opened; give it to `FreeSysRequest` and never to `CloseWindow`.
+SysReqHandler: `window` must be a result of `BuildSysRequest` or `BuildEasyRequestArgs` not yet freed. `idcmpPtr` must be NULL or a writable `ULONG`. With `waitInput` the call waits for a message.
+
+# Drawing caller structures.
+DrawBorder: `rp` must be a valid `RastPort`; if it has no layer, every line must lie inside its bitmap. `border` must start a NULL-terminated list of `Border` structures, each `XY` readable for `Count` pairs of words.
+DrawImage: `rp` must be a valid `RastPort`; if it has no layer, the images must lie wholly inside its bitmap. `image` must start a NULL-terminated list of `Image` structures, each `ImageData` holding a plane of data for every bit set in `PlanePick` (on the native chip set the blitter reads it, so it must be chip memory; the Autodoc does not say so).
+DrawImageState: `rp` must be a valid `RastPort`; if it has no layer, the image must lie wholly inside its bitmap. `image` must be a valid `Image` as for `DrawImage`, or a boopsi image object. `drawInfo` must be NULL or from `GetScreenDrawInfo` for the screen drawn on and not yet freed; some image classes require it.
+EraseImage: `rp` must be a valid `RastPort`; if it has no layer, the image's box must lie inside its bitmap. `image` must be a valid `Image` or a boopsi image object.
+PointInImage: `image` must be NULL, a valid `Image` or a boopsi image object. `point` is x in the high word and y in the low word.
+PrintIText: `rp` must be a valid `RastPort`; if it has no layer, the text must lie inside its bitmap. `iText` must start a NULL-terminated list of `IntuiText` structures, each `IText` NUL-terminated and each `ITextFont` NULL or naming a font in memory.
+IntuiTextLength: `iText` must be a valid `IntuiText` with a NUL-terminated `IText` and an `ITextFont` that is NULL or names a font in memory.
+
+# Remember lists.
+AllocRemember: `rememberKey` must point to a writable pointer that is NULL before the first call and otherwise changed only by `AllocRemember` and `FreeRemember`. `size` and `flags` are as for exec's `AllocMem`. The memory is freed only by `FreeRemember` on the same key.
+FreeRemember: `rememberKey` must point to a pointer that is NULL or was set by `AllocRemember`. With `reallyForget` all its memory is freed and must not be used again; without, the blocks stay allocated and the caller must free each with exec's `FreeMem` and the size it asked for.
+
+# boopsi.
+NewObjectA: `classPtr` must be NULL or a class from `MakeClass`; with NULL, `classID` must be the NUL-terminated name of a public class. `tagList` must be NULL or end with `TAG_DONE`, and every value must be what the class documents for that attribute, pointers staying valid for as long as the class keeps them. The result must be disposed of once, with `DisposeObject` or by an object that took ownership of it.
+DisposeObject: `object` must be NULL or an object from `NewObjectA` that is not disposed of yet, is owned by no other object, and, if a gadget, is in no window's or requester's list. It, and every object it owns, must not be used afterwards.
+SetAttrsA: `object` must be a boopsi object not yet disposed of. `tagList` must end with `TAG_DONE` and every value must be what the object's class documents for that attribute. For a gadget in a window or requester use `SetGadgetAttrsA`.
+GetAttr: `object` must be a boopsi object not yet disposed of. `storagePtr` must be writable for what the class stores for `attrID`: a `ULONG` unless the class documents otherwise.
+SetGadgetAttrsA: `gadget` must be a boopsi gadget not yet disposed of. `window` must be NULL or the open window it was added to, and `requester` NULL or its requester there. `tagList` must end with `TAG_DONE` with values as the class documents. Before V39 this ran without locking against Intuition's input task: the gadget's dispatcher must be re-entrant.
+DoGadgetMethodA: `gad` must be a boopsi gadget not yet disposed of. `win` must be NULL or the open window it was added to, and `req` NULL or its requester there. `message` must be a complete message for its method, with room for a `GadgetInfo` pointer in its second longword (the third for `OM_NEW`, `OM_SET`, `OM_NOTIFY` and `OM_UPDATE`).
+NextObject: For class implementors. `objectPtrPtr` must point to a pointer that was set to the `lh_Head` of a list of boopsi objects collected with `OM_ADDMEMBER` and has since been changed only by `NextObject`; the list must not change during the iteration except by removing the object just returned.
+MakeClass: For class implementors. `classID` must be NULL or a NUL-terminated name no public class has; `superClassID` the name of a public class, or NULL with `superClassPtr` a class from `MakeClass`. `flags` must be zero. The caller must then set `cl_Dispatcher` to a hook that stays loaded while the class exists, and free the class with `FreeClass`.
+AddClass: `classPtr` must be a class from `MakeClass` with a `classID` and an initialised dispatcher, not yet added.
+RemoveClass: `classPtr` must be NULL or a class from `MakeClass` not yet freed.
+FreeClass: `classPtr` must be a class from `MakeClass` not yet freed. If the result is false the class still exists, with objects or subclasses, and its dispatcher code and `cl_UserData` must stay valid; if true it must not be used again.

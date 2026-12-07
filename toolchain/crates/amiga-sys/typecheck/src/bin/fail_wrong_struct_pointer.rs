@@ -5,6 +5,6 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(intuition: &Intuition, screen: NonNull<t::Screen>) {
-    unsafe { intuition.CloseWindow(screen) };
+    unsafe { intuition.ActivateWindow(screen) };
 }
 fn main() {}

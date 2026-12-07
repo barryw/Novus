@@ -5,6 +5,6 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(intuition: &Intuition) {
-    let _: *mut t::Window = unsafe { intuition.OpenWindowTagList(None, None) };
+    let _: *mut t::Window = unsafe { intuition.OpenWindow(None) };
 }
 fn main() {}

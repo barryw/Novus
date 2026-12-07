@@ -16,25 +16,32 @@ argument order. A handle is opened at a version, never older than 37
 (AmigaOS 2.04), and closes the library when dropped.
 
 ```rust,no_run
+use amiga_sys::intuition::WindowTag;
 use amiga_sys::types as t;
 use amiga_sys::{Intuition, OpenError, Tags};
 
 fn show(title: &core::ffi::CStr) -> Result<(), OpenError> {
     let intuition = Intuition::open(37)?;
-    let tags = Tags::new()
-        .tag(t::WA_Title, title)
-        .tag(t::WA_Width, 320u32)
-        .tag(t::WA_CloseGadget, true);
-    // SAFETY: no NewWindow; the tag list and its title outlive the call.
-    let Some(window) = (unsafe { intuition.OpenWindowTagList(None, &tags) }) else {
+    // A reviewed method: the window closes when dropped.
+    let Some(window) = intuition.OpenWindowTagList(&[WindowTag::Title(title), WindowTag::Width(320), WindowTag::CloseGadget(true)]) else {
         return Ok(());
     };
     if let Some(v39) = intuition.v39() {
-        // SAFETY: the window is open; no tags selects the default pointer.
-        unsafe { v39.SetWindowPointerA(window, None) };
+        // The busy pointer exists from V39 on.
+        v39.SetWindowPointerA(&window, true, false);
     }
-    // SAFETY: the window is open and not used again.
-    unsafe { intuition.CloseWindow(window) };
+    let tags = Tags::new()
+        .tag(t::GA_Text, title)
+        .tag(t::GA_Width, 320u32)
+        .tag(t::GA_Immediate, true);
+    // SAFETY: a public class by name; the tag list and its text outlive the
+    // object, which is in no window and disposed of once.
+    unsafe {
+        if let Some(button) = intuition.NewObjectA(None, c"frbuttonclass", &tags) {
+            intuition.DisposeObject(button.as_ptr());
+        }
+    }
+    intuition.CloseWindow(window);
     Ok(())
 }
 ```
@@ -68,8 +75,10 @@ A vector whose rules have been read from its Autodoc and written into its
 signature is a safe method. These live in `src/curated/`, one file per
 library, and replace the generated method of the same name; the generator
 rejects one that names no vector of its library or sits at the wrong version
-level. So far: the core of `dos.library` (files, locks, console modes) and
-of `exec.library` (`AllocVec`, `FindTask`, `Wait`, `SetSignal`).
+level. So far: the core of `dos.library` (files, locks, console modes), of
+`exec.library` (`AllocVec`, `FindTask`, `Wait`, `SetSignal`) and of
+`intuition.library` (screens, public screen locks, windows and their
+messages, `EasyRequestArgs`).
 
 ```rust,no_run
 use amiga_sys::Dos;
@@ -95,6 +104,9 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | mode constants | [`dos::OpenMode`], [`dos::Access`], [`dos::SeekFrom`], [`dos::ConsoleMode`] | passes a lock mode to `Open`, or a bare number |
 | failure is zero or -1, reason in `IoErr` | `Result<_, dos::Error>` carrying the code | ignores the failure (a warning; an error under `deny(unused_must_use)`) |
 | memory must be freed, once | [`exec::Allocation`] frees when dropped | uses memory after freeing it |
+| a window must be closed before its screen, and its title kept | [`intuition::Window`] borrows its [`intuition::Screen`] and its titles | closes the screen or drops the title first |
+| a message must be replied before the port goes | [`intuition::IntuiMessage`] replies when dropped and borrows the window | closes the window or changes its IDCMP flags while holding one |
+| a tag's value has the type the tag wants | [`intuition::WindowTag`], [`intuition::ScreenTag`] | gives a tag a value of another type, or a screen tag to a window |
 
 They also check, when the program runs, what no type can: DOS vectors return
 [`dos::Error::NOT_A_PROCESS`] or `None` when called from a plain Exec task,

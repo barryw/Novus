@@ -8,8 +8,8 @@ fn check(intuition: &Intuition) {
     let tags;
     {
         let title = std::ffi::CString::new("gone").unwrap();
-        tags = Tags::new().tag(t::WA_Title, title.as_c_str());
+        tags = Tags::new().tag(t::GA_Text, title.as_c_str());
     }
-    let _ = unsafe { intuition.OpenWindowTagList(None, &tags) };
+    let _ = unsafe { intuition.NewObjectA(None, c"buttongclass", &tags) };
 }
 fn main() {}
