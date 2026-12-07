@@ -75,6 +75,10 @@ name = "amiga-hunk"
 version = "0.1.0"
 
 [[package]]
+name = "amiga-layout"
+version = "0.1.0"
+
+[[package]]
 name = "amiga-library-macros"
 version = "0.1.0"
 dependencies = [
