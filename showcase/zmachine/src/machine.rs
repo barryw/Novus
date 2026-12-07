@@ -77,6 +77,8 @@ pub struct Machine {
     /// States saved by `save_undo`, oldest first.
     undo: VecDeque<Snapshot>,
     interrupt_result: u16,
+    /// True while a routine called for timed input is running.
+    interrupting: bool,
     font: u16,
     codes: Vec<u16>,
 }
@@ -125,6 +127,7 @@ impl Machine {
             memory_output: Vec::new(),
             undo: VecDeque::new(),
             interrupt_result: 0,
+            interrupting: false,
             font: 1,
             codes: Vec::new(),
             memory: story,
@@ -445,14 +448,20 @@ impl Machine {
 
     /// Runs a routine to completion on the story's behalf and returns its
     /// result. Used for the routines timed input calls.
+    ///
+    /// Input read by such a routine has no time limit: each nested
+    /// interrupt would run on the interpreter's own stack, and a story
+    /// could nest them until it overflowed.
     fn interrupt(&mut self, routine: u16) -> u16 {
-        if routine == 0 {
+        if routine == 0 || self.interrupting {
             return 0;
         }
         let depth = self.frames.len();
         self.interrupt_result = 0;
         self.call(&[routine], INTERRUPT, self.pc);
+        self.interrupting = true;
         self.run_frames(depth);
+        self.interrupting = false;
         self.interrupt_result
     }
 

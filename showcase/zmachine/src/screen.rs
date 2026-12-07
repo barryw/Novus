@@ -143,6 +143,12 @@ impl Screen {
     // ---- Output ----
 
     pub fn print(&mut self, character: char) {
+        // Story files are untrusted: apart from the line end, a control
+        // character (CSI, on an Amiga console, is one byte) never reaches
+        // the console.
+        if character.is_control() && character != '\n' {
+            return;
+        }
         if self.in_upper {
             self.print_upper(character);
         } else {
@@ -276,7 +282,11 @@ impl Screen {
             };
             self.columns
         ];
-        for (cell, character) in row.iter_mut().skip(1).zip(left.chars()) {
+        for (cell, character) in row
+            .iter_mut()
+            .skip(1)
+            .zip(left.chars().filter(|character| !character.is_control()))
+        {
             cell.character = character;
         }
         let start = self.columns.saturating_sub(right.chars().count() + 1);
