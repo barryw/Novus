@@ -46,6 +46,10 @@ impl History {
         self.samples.push_back(sample);
     }
 
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+
     pub fn len(&self) -> usize {
         self.samples.len()
     }

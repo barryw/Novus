@@ -1,10 +1,12 @@
 //! Where things go in the window: one `amiga-layout` tree of rows and
 //! columns whose leaves are as large as the measured fonts and texts need,
 //! placed in the window's inner area when it opens and after each resize.
-//! Also the menus with the commands they stand for. Nothing here touches the
-//! system.
+//! Also the menus: the commands they stand for, where Intuition counts each
+//! item, and what they must show of the program's state. Nothing here
+//! touches the system.
 
 use crate::graph;
+use crate::model::Page;
 use amiga_layout::{Node, Rect, Size, column, leaf, row, space, spacer};
 use std::ffi::CStr;
 
@@ -158,9 +160,17 @@ impl Layout {
 /// What a menu item asks for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Command {
+    /// Write the report to the file it was last saved to.
     Save,
+    /// Ask for a file name, then write the report to it.
+    SaveAs,
     About,
     Quit,
+    /// Show the page with this index.
+    Page(u8),
+    UpdateNow,
+    /// Forget the memory history the graph shows.
+    ClearGraph,
     /// Seconds between updates; zero pauses them.
     Rate(u8),
 }
@@ -175,63 +185,141 @@ pub enum Entry {
     Bar,
 }
 
-pub const MENUS: [Entry; 11] = [
+impl Entry {
+    pub fn command(&self) -> Option<Command> {
+        match *self {
+            Entry::Item(_, _, command) => command,
+            Entry::Sub(_, _, command) => Some(command),
+            Entry::Title(_) | Entry::Bar => None,
+        }
+    }
+}
+
+const fn page(index: usize) -> Entry {
+    Entry::Item(Page::ALL[index].label(), None, Some(Command::Page(index as u8)))
+}
+
+/// The menus, in the order of the Amiga User Interface Style Guide:
+/// Project, the program's own, Settings. The pages exclude each other, and
+/// so do the rates: one of each is checked.
+pub const MENUS: [Entry; 26] = [
     Entry::Title(c"Project"),
-    Entry::Item(c"Save snapshot as text...", Some(c"S"), Some(Command::Save)),
+    Entry::Item(c"Save", Some(c"S"), Some(Command::Save)),
+    Entry::Item(c"Save As...", Some(c"A"), Some(Command::SaveAs)),
+    Entry::Bar,
     Entry::Item(c"About...", Some(c"?"), Some(Command::About)),
     Entry::Bar,
-    Entry::Item(c"Quit", Some(c"Q"), Some(Command::Quit)),
+    Entry::Item(c"Quit Sysmon...", Some(c"Q"), Some(Command::Quit)),
+    Entry::Title(c"View"),
+    page(0),
+    page(1),
+    page(2),
+    page(3),
+    page(4),
+    page(5),
+    page(6),
+    page(7),
+    page(8),
+    Entry::Bar,
+    Entry::Item(c"Update Now", Some(c"U"), Some(Command::UpdateNow)),
+    Entry::Item(c"Clear Graph", None, Some(Command::ClearGraph)),
     Entry::Title(c"Settings"),
-    Entry::Item(c"Update rate", None, None),
-    Entry::Sub(c"Every second", c"1", Command::Rate(1)),
-    Entry::Sub(c"Every 2 seconds", c"2", Command::Rate(2)),
-    Entry::Sub(c"Every 5 seconds", c"5", Command::Rate(5)),
+    Entry::Item(c"Update Rate", None, None),
+    Entry::Sub(c"Every Second", c"1", Command::Rate(1)),
+    Entry::Sub(c"Every 2 Seconds", c"2", Command::Rate(2)),
+    Entry::Sub(c"Every 5 Seconds", c"5", Command::Rate(5)),
     Entry::Sub(c"Paused", c"0", Command::Rate(0)),
 ];
 
 /// The rate checked when the program starts.
 pub const DEFAULT_RATE: u8 = 2;
 
-/// `MENUNULL`: no menu item.
-pub const MENU_NULL: u16 = 0xFFFF;
-const NO_SUB: u16 = 0x1F;
+/// Intuition's `NOSUB`: the sub-item ordinal of an item that is none.
+pub const NO_SUB: u16 = 31;
 
-/// Intuition's number for each entry of [`MENUS`] that has a command:
-/// menu in bits 0-4, item in bits 5-10, sub-item in bits 11-15.
-fn codes() -> impl Iterator<Item = (u16, Command)> {
-    let (mut menu, mut item, mut sub) = (0u16, 0u16, 0u16);
-    let mut first = true;
-    MENUS.iter().filter_map(move |entry| match *entry {
-        Entry::Title(_) => {
-            menu = if first { 0 } else { menu + 1 };
-            first = false;
-            item = 0;
-            None
+/// An entry of [`MENUS`] with what identifies it: the number GadTools keeps
+/// with the item (`nm_UserData`; zero for a title or a bar), and the
+/// ordinals of its menu, item and sub-item, from which Intuition's
+/// `FULLMENUNUM` makes its menu number. A title has no such place.
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    pub entry: Entry,
+    pub id: u32,
+    pub place: Option<(u16, u16, u16)>,
+}
+
+pub fn specs() -> impl Iterator<Item = Spec> {
+    // Ordinals of the entry before: none yet.
+    let (mut menu, mut item, mut sub) = (u16::MAX, u16::MAX, u16::MAX);
+    MENUS.iter().enumerate().map(move |(index, &entry)| {
+        match entry {
+            Entry::Title(_) => (menu, item) = (menu.wrapping_add(1), u16::MAX),
+            Entry::Item(..) | Entry::Bar => (item, sub) = (item.wrapping_add(1), u16::MAX),
+            Entry::Sub(..) => sub = sub.wrapping_add(1),
         }
-        Entry::Item(_, _, command) => {
-            item += 1;
-            sub = 0;
-            command.map(|command| (menu | (item - 1) << 5 | NO_SUB << 11, command))
-        }
-        Entry::Bar => {
-            item += 1;
-            None
-        }
-        Entry::Sub(_, _, command) => {
-            sub += 1;
-            Some((menu | (item - 1) << 5 | (sub - 1) << 11, command))
+        match entry {
+            Entry::Title(_) => Spec { entry, id: 0, place: None },
+            Entry::Bar => Spec { entry, id: 0, place: Some((menu, item, NO_SUB)) },
+            Entry::Item(..) => Spec { entry, id: index as u32 + 1, place: Some((menu, item, NO_SUB)) },
+            Entry::Sub(..) => Spec { entry, id: index as u32 + 1, place: Some((menu, item, sub)) },
         }
     })
 }
 
-/// The command of the menu item with this number.
-pub fn command(code: u16) -> Option<Command> {
-    codes().find(|(candidate, _)| *candidate == code).map(|(_, command)| command)
+/// The command of the item GadTools keeps this number with.
+pub fn command(id: u32) -> Option<Command> {
+    MENUS.get((id as usize).checked_sub(1)?)?.command()
 }
 
-/// The menu number that picks a command.
-pub fn menu_code(command: Command) -> Option<u16> {
-    codes().find(|(_, candidate)| *candidate == command).map(|(code, _)| code)
+/// Where the item of a command is: its menu, item and sub-item ordinals.
+pub fn place(command: Command) -> Option<(u16, u16, u16)> {
+    specs().find(|spec| spec.entry.command() == Some(command))?.place
+}
+
+/// True for the commands whose items carry a checkmark.
+pub fn checks(command: Command) -> bool {
+    matches!(command, Command::Page(_) | Command::Rate(_))
+}
+
+/// `MutualExclude` of a command's item: a bit for each other page beside a
+/// page, each other rate beside a rate, at its ordinal among its siblings.
+pub fn exclude(command: Command) -> i32 {
+    let rivals = |other: Command| other != command && matches!((command, other), (Command::Page(_), Command::Page(_)) | (Command::Rate(_), Command::Rate(_)));
+    specs()
+        .filter(|spec| spec.entry.command().is_some_and(rivals))
+        .filter_map(|spec| spec.place)
+        .fold(0, |mask, (_, item, sub)| mask | 1 << if sub == NO_SUB { item } else { sub })
+}
+
+/// What the menus must show of the program's state: which page and which
+/// rate are checked, and which items cannot be used now and are ghosted.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MenuState {
+    pub page: u8,
+    pub rate: u8,
+    /// A file requester can be had: `asl.library` is there.
+    pub requester: bool,
+    /// The page shown has the graph.
+    pub graph: bool,
+}
+
+impl MenuState {
+    /// Whether the item of a command is checked; `None` if it has no checkmark.
+    pub fn checked(&self, command: Command) -> Option<bool> {
+        match command {
+            Command::Page(page) => Some(page == self.page),
+            Command::Rate(rate) => Some(rate == self.rate),
+            _ => None,
+        }
+    }
+
+    pub fn enabled(&self, command: Command) -> bool {
+        match command {
+            Command::SaveAs => self.requester,
+            Command::ClearGraph => self.graph,
+            _ => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -333,20 +421,47 @@ mod tests {
     }
 
     #[test]
-    fn menu_numbers_match_intuitions_packing() {
-        assert_eq!(menu_code(Command::Save), Some(0xF800));
-        assert_eq!(menu_code(Command::About), Some(0xF800 | 1 << 5));
-        // The separator bar is item 2.
-        assert_eq!(menu_code(Command::Quit), Some(0xF800 | 3 << 5));
-        assert_eq!(menu_code(Command::Rate(1)), Some(1));
-        assert_eq!(menu_code(Command::Rate(0)), Some(1 | 3 << 11));
-        assert_eq!(command(1 | 2 << 11), Some(Command::Rate(5)));
-        assert_eq!(command(MENU_NULL), None);
-        assert_eq!(command(0xF800 | 2 << 5), None);
-        assert_eq!(command(1 | NO_SUB << 11), None);
-        for (code, expected) in codes() {
-            assert_eq!(command(code), Some(expected));
+    fn menu_items_are_where_intuition_counts_them() {
+        assert_eq!(place(Command::Save), Some((0, 0, NO_SUB)));
+        // The separator bars are items 2 and 4.
+        assert_eq!(place(Command::About), Some((0, 3, NO_SUB)));
+        assert_eq!(place(Command::Quit), Some((0, 5, NO_SUB)));
+        for index in 0..Page::ALL.len() as u8 {
+            assert_eq!(place(Command::Page(index)), Some((1, index.into(), NO_SUB)));
         }
-        assert!(menu_code(Command::Rate(DEFAULT_RATE)).is_some());
+        assert_eq!(place(Command::Page(9)), None);
+        assert_eq!(place(Command::UpdateNow), Some((1, 10, NO_SUB)));
+        assert_eq!(place(Command::Rate(1)), Some((2, 0, 0)));
+        assert_eq!(place(Command::Rate(0)), Some((2, 0, 3)));
+        assert_eq!(place(Command::Rate(DEFAULT_RATE)), Some((2, 0, 1)));
+        // Every command has one item, found again by the number kept with it.
+        let commands: Vec<Command> = specs().filter_map(|spec| spec.entry.command()).collect();
+        assert_eq!(commands.len(), 19);
+        for spec in specs() {
+            assert_eq!(command(spec.id), spec.entry.command());
+            assert_eq!(spec.place.is_none(), matches!(spec.entry, Entry::Title(_)));
+            if let Some(wanted) = spec.entry.command() {
+                assert_eq!(commands.iter().filter(|command| **command == wanted).count(), 1);
+                assert_eq!(place(wanted), spec.place);
+            }
+        }
+        assert_eq!((command(0), command(1), command(2), command(27)), (None, None, Some(Command::Save), None));
+    }
+
+    #[test]
+    fn pages_and_rates_exclude_their_own_kind() {
+        assert_eq!(exclude(Command::Page(0)), 0b1_1111_1110);
+        assert_eq!(exclude(Command::Page(8)), 0b0_1111_1111);
+        assert_eq!(exclude(Command::Rate(2)), 0b1101);
+        assert_eq!(exclude(Command::Save), 0);
+        let state = MenuState { page: 1, rate: 0, requester: false, graph: true };
+        assert_eq!((state.checked(Command::Page(1)), state.checked(Command::Page(2)), state.checked(Command::Quit)), (Some(true), Some(false), None));
+        assert_eq!((state.checked(Command::Rate(0)), state.checked(Command::Rate(2))), (Some(true), Some(false)));
+        assert!(!state.enabled(Command::SaveAs) && state.enabled(Command::ClearGraph) && state.enabled(Command::Save));
+        assert!(!MenuState { graph: false, ..state }.enabled(Command::ClearGraph));
+        // One checkmark for each kind, whatever the state.
+        for command in specs().filter_map(|spec| spec.entry.command()) {
+            assert_eq!(checks(command), state.checked(command).is_some());
+        }
     }
 }

@@ -2,13 +2,19 @@
 //! are made in memory, written and read back through iffparse.library, shown
 //! on real screens and read back from the display, scrolled by synthetic
 //! events, loaded again through datatypes.library, and damaged on purpose.
+//! On every screen the menus are attached and each command is driven
+//! through the handler a menu selection reaches.
 
-use crate::display::{self, Ended, Event, Shown};
-use crate::ilbm::{self, BMHD, BODY, CMAP, EXTRA_HALFBRITE, HAM, Header, ILBM, Masking, Picture, Report};
+use crate::clip::Clipboard;
+use crate::display::{self, Attached, Event, Shown};
+use crate::ilbm::{self, BMHD, BODY, CMAP, EXTRA_HALFBRITE, HAM, Header, ILBM, Masking, Picture};
+use crate::menu::Command;
+use crate::session::{self, Context, Ended, Flow, Opened, Ui};
 use crate::sys::Sys;
-use crate::{datatype, iff};
+use crate::{chip, datatype, iff};
 use amiga_sys::Iffparse;
 use amiga_sys::dos::OpenMode;
+use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::types as t;
 use std::ffi::CStr;
 use std::process::ExitCode;
@@ -85,9 +91,10 @@ pub fn run(sys: Sys<'_>) -> ExitCode {
 fn all(test: &mut Test<'_>) -> Step {
     let sys = test.sys;
     println!(
-        "iffview selftest: graphics {}, intuition {}, iffparse {}, asl {}, datatypes {}",
+        "iffview selftest: graphics {}, intuition {}, gadtools {}, iffparse {}, asl {}, datatypes {}",
         sys.gfx.version(),
         sys.intuition.version(),
+        sys.gadtools.version(),
         sys.iffparse.map_or("none".to_string(), |library| library.version().to_string()),
         sys.asl.map_or("none".to_string(), |library| library.version().to_string()),
         sys.datatypes.map_or("none".to_string(), |library| library.version().to_string()),
@@ -95,7 +102,13 @@ fn all(test: &mut Test<'_>) -> Step {
     for case in &CASES {
         ensure!(!sys.interrupted(), "interrupted");
         let picture = ilbm::test_picture(case.width, case.height, case.planes, case.camg).map_err(|error| format!("{}: {error}", case.name))?;
-        one_case(test, case, &picture).map_err(|why| format!("{}: {why}", case.name))?;
+        one_case(test, case, &made(picture, case.name)).map_err(|why| format!("{}: {why}", case.name))?;
+    }
+    no_picture(test).map_err(|why| format!("no picture: {why}"))?;
+    rounds(test).map_err(|why| format!("rounds: {why}"))?;
+    match (sys.iffparse, sys.asl) {
+        (Some(iffparse), Some(_)) => pictures(test, iffparse).map_err(|why| format!("pictures: {why}"))?,
+        _ => test.skip("pictures", "no iffparse.library or no asl.library: Open... is ghosted, no picture follows another"),
     }
     match sys.iffparse {
         Some(iffparse) => damaged_files(test, iffparse)?,
@@ -113,8 +126,57 @@ fn all(test: &mut Test<'_>) -> Step {
     Ok(())
 }
 
-fn one_case(test: &mut Test<'_>, case: &Case, picture: &Picture) -> Step {
-    let sys = test.sys;
+/// A picture made in memory, as one that was opened.
+fn made(picture: Picture, name: &str) -> Opened {
+    Opened { header: picture.header, picture, name: name.to_string(), kind: "test picture".to_string(), file_size: None, body_size: None }
+}
+
+fn script() -> Ui {
+    Ui::Script { files: Vec::new(), told: Vec::new() }
+}
+
+/// The messages a scripted user was shown.
+fn told(ui: &Ui) -> &[String] {
+    match ui {
+        Ui::Script { told, .. } => told,
+        Ui::User => &[],
+    }
+}
+
+/// Gives a scripted user the file name to answer the next requester with.
+fn offer(ui: &mut Ui, name: &CStr) {
+    if let Ui::Script { files, .. } = ui {
+        files.push(name.to_owned());
+    }
+}
+
+/// What a menu selection of this one item does: the event Intuition's
+/// message becomes, through the handler the event loop calls.
+fn pick(attached: &mut Attached<'_, '_>, context: &mut Context<'_>, command: Command) -> Flow {
+    session::handle(attached, context, Event::Menu(command.number()))
+}
+
+fn goes_on(flow: Flow) -> bool {
+    matches!(flow, Flow::Continue)
+}
+
+/// True if the command's item is not ghosted, read from the item itself.
+fn enabled(attached: &Attached<'_, '_>, command: Command) -> Step<bool> {
+    let flags = attached.flags(command).ok_or_else(|| format!("{command:?} has no item"))?;
+    Ok(flags & t::ITEMENABLED as u16 != 0)
+}
+
+fn checked(attached: &Attached<'_, '_>) -> Step<bool> {
+    let flags = attached.flags(Command::TitleBar).ok_or("Title Bar? has no item")?;
+    Ok(flags & t::CHECKED as u16 != 0)
+}
+
+fn menu_error(error: display::Error) -> String {
+    error.to_string()
+}
+
+fn one_case(test: &mut Test<'_>, case: &Case, opened: &Opened) -> Step {
+    let (sys, picture) = (test.sys, &opened.picture);
     if let Some(iffparse) = sys.iffparse {
         let body = iff::save(&sys, iffparse, SAVED, picture).map_err(|error| format!("save: {error}"))?;
         let loaded = iff::load(&sys, iffparse, SAVED).map_err(|error| format!("reload: {error}"))?;
@@ -123,14 +185,14 @@ fn one_case(test: &mut Test<'_>, case: &Case, picture: &Picture) -> Step {
         let unpacked = case.height as usize * case.planes as usize * picture.header.row_bytes();
         test.ok(case.name, format_args!("saved and reloaded bit for bit, body {body} of {unpacked} bytes, file {} bytes", loaded.file_size));
         if case.planes == 5 {
-            let name = SAVED.to_string_lossy();
-            println!("{}", Report { name: &name, kind: "IFF ILBM", file_size: Some(loaded.file_size), header: loaded.header, picture: &loaded.picture, body_size: Some(loaded.body_size) });
+            let read = session::open(&sys, SAVED)?;
+            println!("{}", session::information(&sys, &read));
         }
     } else {
         test.skip(case.name, "no iffparse.library: not saved and reloaded");
     }
 
-    match display::show(sys, picture, |shown| displayed(test, case, picture, shown)) {
+    match display::show(sys, Some(picture), false, |shown| displayed(test, case, opened, shown)) {
         Ok(checked) => checked?,
         // The original and enhanced chip sets show six planes at most.
         Err(error @ display::Error::TooDeep { .. }) if case.planes > 6 => test.ok(case.name, format_args!("refused: {error}")),
@@ -155,15 +217,15 @@ fn one_case(test: &mut Test<'_>, case: &Case, picture: &Picture) -> Step {
 }
 
 /// The checks made while a picture is on its screen.
-fn displayed(test: &mut Test<'_>, case: &Case, picture: &Picture, shown: &mut Shown<'_>) -> Step {
-    let sys = test.sys;
+fn displayed(test: &mut Test<'_>, case: &Case, opened: &Opened, shown: &mut Shown<'_>) -> Step {
+    let (sys, picture, stage) = (test.sys, &opened.picture, &shown.stage);
     let (wide, tall) = (case.width as i32, case.height as i32);
-    let screen = shown.screen_size();
+    let screen = shown.view.layout.screen;
 
     // The colours the screen shows are the picture's, to the four bits every chip set has.
-    ensure!(shown.colours == picture.registers(), "{} colour registers loaded, the picture uses {}", shown.colours, picture.registers());
-    let palette = shown.palette(shown.colours);
-    let same_colours = palette.len() == shown.colours && palette.iter().zip(&picture.palette).all(|(shown, wanted)| shown.map(|part| part >> 4) == wanted.map(|part| part >> 4));
+    ensure!(stage.colours == picture.registers(), "{} colour registers loaded, the picture uses {}", stage.colours, picture.registers());
+    let palette = stage.palette(stage.colours);
+    let same_colours = palette.len() == stage.colours && palette.iter().zip(&picture.palette).all(|(shown, wanted)| shown.map(|part| part >> 4) == wanted.map(|part| part >> 4));
     ensure!(same_colours, "the screen's colours differ from the picture's: {:?}", &palette[..palette.len().min(4)]);
 
     // The pixels the display has are the picture's: all of a small picture, a grid of a large one.
@@ -171,29 +233,29 @@ fn displayed(test: &mut Test<'_>, case: &Case, picture: &Picture, shown: &mut Sh
     let mut read = 0;
     for y in (0..tall).filter(|y| all || y % 5 == 0 || *y == tall - 1) {
         for x in (0..wide).filter(|x| all || x % 7 == 0 || *x == wide - 1) {
-            if let Some((sx, sy)) = shown.layout.on_screen(x, y) {
-                let (pen, wanted) = (shown.pixel(sx, sy), picture.pixel(x as usize, y as usize) as u32);
+            if let Some((sx, sy)) = shown.view.layout.on_screen(x, y) {
+                let (pen, wanted) = (stage.pixel(sx, sy), picture.pixel(x as usize, y as usize) as u32);
                 ensure!(pen == Some(wanted), "ReadPixel at ({sx}, {sy}) is {pen:?}, the picture has {wanted} at ({x}, {y})");
                 read += 1;
             }
         }
     }
-    if shown.layout.on_screen(0, 0) != Some((0, 0)) {
-        ensure!(shown.pixel(0, 0) == Some(0), "the screen is not clear beside the picture");
+    if shown.view.layout.on_screen(0, 0) != Some((0, 0)) {
+        ensure!(stage.pixel(0, 0) == Some(0), "the screen is not clear beside the picture");
     }
     sys.dos.Delay(25);
-    test.ok(case.name, format_args!("shown on {} (from {}), {}x{} screen, {} colours, {read} pixels read back", shown.mode.name, shown.mode.source, screen.0, screen.1, shown.colours));
+    test.ok(case.name, format_args!("shown on {} (from {}), {}x{} screen, {} colours, {read} pixels read back", stage.mode.name, stage.mode.source, screen.0, screen.1, stage.colours));
 
-    // What `--save` writes: the screen's own bitmap and colours.
-    let grabbed = shown.grab().map_err(|error| format!("grab: {error}"))?;
-    let rect = shown.layout.visible();
+    // What `--save` and `Save As...` write: the screen's own bitmap and colours.
+    let grabbed = stage.grab(&shown.view).map_err(|error| format!("grab: {error}"))?;
+    let rect = shown.view.layout.visible();
     if rect.size == (wide, tall) {
         ensure!(grabbed.same_pixels(picture), "the screen's bitmap differs from the picture");
     } else {
         let same = (0..rect.size.1).step_by(3).all(|y| (0..rect.size.0).step_by(3).all(|x| grabbed.pixel(x as usize, y as usize) == picture.pixel((x + rect.source.0) as usize, (y + rect.source.1) as usize)));
         ensure!(same, "the visible part of the screen's bitmap differs from the picture");
     }
-    ensure!(grabbed.camg == Some(shown.mode.id) && grabbed.palette == palette, "the grabbed picture has the wrong mode or colours");
+    ensure!(grabbed.camg == Some(stage.mode.id) && grabbed.palette == palette, "the grabbed picture has the wrong mode or colours");
     if let Some(iffparse) = sys.iffparse {
         iff::save(&sys, iffparse, GRABBED, &grabbed).map_err(|error| format!("save of the screen: {error}"))?;
         let loaded = iff::load(&sys, iffparse, GRABBED).map_err(|error| format!("reload of the screen: {error}"))?;
@@ -204,35 +266,357 @@ fn displayed(test: &mut Test<'_>, case: &Case, picture: &Picture, shown: &mut Sh
         test.ok(case.name, format_args!("screen bitmap {}x{} grabbed, equal to the picture", grabbed.header.width, grabbed.header.height));
     }
 
-    // Input: the messages Intuition would send, through the same translation and handler.
+    input(test, case, opened, shown)?;
+    menus(test, case, opened, &grabbed, shown)
+}
+
+/// Input: the messages Intuition would send, through the same translation
+/// and handler, with the menu strip attached as in the real loop.
+fn input(test: &mut Test<'_>, case: &Case, opened: &Opened, shown: &mut Shown<'_>) -> Step {
+    let (sys, picture) = (test.sys, &opened.picture);
+    let (wide, tall) = (case.width as i32, case.height as i32);
+    let screen = shown.view.layout.screen;
+    let mut ui = script();
+    let mut context = Context { ui: &mut ui, current: Some(opened) };
     let key = |code: u32, qualifier: u32| display::translate(t::IDCMP_RAWKEY, code as u16, qualifier as u16, screen);
     ensure!(key(t::CURSORDOWN | t::IECODE_UP_PREFIX, 0) == Event::Ignore, "a key release is not ignored");
-    ensure!(!shown.handle(Event::Ignore), "an ignored event quits");
-    let limit = shown.layout.limit();
+    let limit = shown.view.layout.limit();
+    let acted = shown.with_strip(|attached| -> Step {
+        let context = &mut context;
+        let mut act = |attached: &mut Attached<'_, '_>, event: Event| goes_on(session::handle(attached, context, event));
+        ensure!(act(attached, Event::Ignore), "an ignored event ends the show");
+        if limit != (0, 0) {
+            let corner = |attached: &Attached<'_, '_>| attached.stage.pixel(0, 0) == Some(picture.pixel(attached.view.layout.origin.0 as usize, attached.view.layout.origin.1 as usize) as u32);
+            ensure!(act(attached, key(t::CURSORDOWN, 0)) && attached.view.layout.origin == (0, limit.1.min(16)) && corner(attached), "cursor down does not scroll");
+            ensure!(act(attached, key(t::CURSORRIGHT, t::IEQUALIFIER_LSHIFT)) && attached.view.layout.origin.0 == limit.0 && corner(attached), "shift cursor right does not scroll to the edge");
+            ensure!(act(attached, key(t::CURSORDOWN, t::IEQUALIFIER_RSHIFT)) && attached.view.layout.origin == limit && corner(attached), "shift cursor down does not scroll to the end");
+            let last = attached.view.layout.on_screen(wide - 1, tall - 1);
+            ensure!(last.is_some_and(|(x, y)| attached.stage.pixel(x, y) == Some(picture.pixel(wide as usize - 1, tall as usize - 1) as u32)), "the last pixel is not shown after scrolling to the end");
+            ensure!(act(attached, key(t::CURSORLEFT, 0)) && attached.view.layout.origin.0 == (limit.0 - 16).max(0) && corner(attached), "cursor left does not scroll");
+            ensure!(act(attached, key(t::CURSORUP, t::IEQUALIFIER_LSHIFT)) && attached.view.layout.origin.1 == 0 && corner(attached), "shift cursor up does not scroll to the top");
+            ensure!(act(attached, key(t::CURSORLEFT, t::IEQUALIFIER_LSHIFT)) && attached.view.layout.origin == (0, 0) && corner(attached), "shift cursor left does not scroll back");
+        } else {
+            ensure!(act(attached, key(t::CURSORDOWN, 0)) && attached.view.layout.origin == (0, 0), "a picture that fits its screen scrolls");
+        }
+        for (class, code) in [(t::IDCMP_VANILLAKEY, 27), (t::IDCMP_VANILLAKEY, b'q' as u32), (t::IDCMP_MOUSEBUTTONS, t::SELECTDOWN), (t::IDCMP_CLOSEWINDOW, 0)] {
+            let event = display::translate(class, code as u16, 0, screen);
+            ensure!(event == Event::Quit && matches!(session::handle(attached, context, event), Flow::Quit), "event {class:#x}/{code} does not quit");
+        }
+        Ok(())
+    });
+    acted.map_err(menu_error)??;
     if limit != (0, 0) {
-        let corner = |shown: &Shown<'_>| shown.pixel(0, 0) == Some(picture.pixel(shown.layout.origin.0 as usize, shown.layout.origin.1 as usize) as u32);
-        ensure!(!shown.handle(key(t::CURSORDOWN, 0)) && shown.layout.origin == (0, limit.1.min(16)) && corner(shown), "cursor down does not scroll");
-        ensure!(!shown.handle(key(t::CURSORRIGHT, t::IEQUALIFIER_LSHIFT)) && shown.layout.origin.0 == limit.0 && corner(shown), "shift cursor right does not scroll to the edge");
-        ensure!(!shown.handle(key(t::CURSORDOWN, t::IEQUALIFIER_RSHIFT)) && shown.layout.origin == limit && corner(shown), "shift cursor down does not scroll to the end");
-        let last = shown.layout.on_screen(wide - 1, tall - 1);
-        ensure!(last.is_some_and(|(x, y)| shown.pixel(x, y) == Some(picture.pixel(wide as usize - 1, tall as usize - 1) as u32)), "the last pixel is not shown after scrolling to the end");
-        ensure!(!shown.handle(key(t::CURSORLEFT, 0)) && shown.layout.origin.0 == (limit.0 - 16).max(0) && corner(shown), "cursor left does not scroll");
-        ensure!(!shown.handle(key(t::CURSORUP, t::IEQUALIFIER_LSHIFT)) && shown.layout.origin.1 == 0 && corner(shown), "shift cursor up does not scroll to the top");
         sys.dos.Delay(10);
         test.ok(case.name, format_args!("scrolled with cursor key events to ({}, {}) and back; the display followed", limit.0, limit.1));
-    } else {
-        ensure!(!shown.handle(key(t::CURSORDOWN, 0)) && shown.layout.origin == (0, 0), "a picture that fits its screen scrolls");
     }
-    for (class, code) in [(t::IDCMP_VANILLAKEY, 27), (t::IDCMP_VANILLAKEY, b'q' as u32), (t::IDCMP_MOUSEBUTTONS, t::SELECTDOWN), (t::IDCMP_CLOSEWINDOW, 0)] {
-        let event = display::translate(class, code as u16, 0, screen);
-        ensure!(event == Event::Quit && shown.handle(event), "event {class:#x}/{code} does not quit");
+    // Only a press of the left button quits: the right one belongs to the menus.
+    for code in [t::SELECTUP, t::MENUDOWN, t::MENUUP, t::MIDDLEDOWN] {
+        ensure!(display::translate(t::IDCMP_MOUSEBUTTONS, code as u16, 0, screen) == Event::Ignore, "mouse button code {code} is not ignored");
     }
-    ensure!(display::translate(t::IDCMP_MOUSEBUTTONS, t::SELECTUP as u16, 0, screen) == Event::Ignore, "a button release quits");
     // The real loop: Ctrl-C, raised for this task itself, ends it.
     sys.exec.SetSignal(t::SIGBREAKF_CTRL_C, t::SIGBREAKF_CTRL_C);
-    ensure!(shown.run() == Ended::Break, "the event loop does not end on Ctrl-C");
+    let ended = session::run(shown, &mut context).map_err(menu_error)?;
     sys.exec.SetSignal(0, t::SIGBREAKF_CTRL_C);
+    ensure!(matches!(ended, Flow::Break), "the event loop does not end on Ctrl-C");
     Ok(())
+}
+
+/// The menus of a screen that shows a picture: every item where its menu
+/// number says, each command through the handler of a menu selection, the
+/// ghosting and the checkmark following the program's state.
+fn menus(test: &mut Test<'_>, case: &Case, opened: &Opened, grabbed: &Picture, shown: &mut Shown<'_>) -> Step {
+    let (sys, picture, pens) = (test.sys, &opened.picture, shown.stage.pens);
+    let (limit, centre) = (shown.view.layout.limit(), shown.view.layout.centre());
+    let (files, copies) = (sys.asl.is_some(), sys.iffparse.is_some_and(|iffparse| Clipboard::open(iffparse).is_some()));
+    // What is not ghosted, worked out here from what the system has.
+    let expected = |command: Command, origin: (i32, i32)| match command {
+        Command::Open => files,
+        Command::SaveAs => files && sys.iffparse.is_some(),
+        Command::Copy => copies,
+        Command::TopLeft => origin != (0, 0),
+        Command::Centre => origin != centre,
+        Command::About | Command::Quit | Command::Information | Command::TitleBar => true,
+    };
+    let follows = |attached: &Attached<'_, '_>| -> Step {
+        for command in Command::ALL {
+            let (is, wanted) = (enabled(attached, command)?, expected(command, attached.view.layout.origin));
+            ensure!(is == wanted, "{command:?} is {} at {:?}", if is { "not ghosted" } else { "ghosted" }, attached.view.layout.origin);
+        }
+        Ok(())
+    };
+    let mut ui = script();
+    let mut context = Context { ui: &mut ui, current: Some(opened) };
+
+    // The strip as it is attached.
+    let attached = shown.with_strip(|attached| -> Step<usize> {
+        for command in Command::ALL {
+            let item = attached.item(command.number()).ok_or_else(|| format!("the menu number of {command:?} reaches no item"))?;
+            ensure!(Command::from_user_data(item.user_data()) == Some(command), "the menu number of {command:?} reaches another item");
+            if let Some(pen) = pens.text {
+                let written = chip::item_text_pen(&item);
+                ensure!(written == Some(pen), "{command:?} is written in pen {written:?}, not the pen {pen} asked for");
+            }
+        }
+        follows(attached)?;
+        ensure!(attached.item(FULLMENUNUM(0, 1, t::NOSUB as u16)).is_some_and(|bar| bar.user_data() == 0), "the first bar of Project is not where it should be");
+        let beyond = [t::MENUNULL as u16, FULLMENUNUM(3, 0, t::NOSUB as u16), FULLMENUNUM(0, 7, t::NOSUB as u16), FULLMENUNUM(1, 1, t::NOSUB as u16), FULLMENUNUM(2, 0, 0)];
+        ensure!(beyond.iter().all(|number| attached.item(*number).is_none()), "a menu number beyond the menus reaches an item");
+        let toggle = attached.flags(Command::TitleBar).unwrap_or(0) as u32;
+        ensure!(toggle & t::CHECKIT != 0 && toggle & t::MENUTOGGLE != 0 && toggle & t::CHECKED == 0, "Title Bar? is not an unchecked toggle: flags {toggle:#x}");
+        Ok(Command::ALL.into_iter().filter(|command| !expected(*command, (0, 0))).count())
+    });
+    let ghosted = attached.map_err(menu_error)??;
+    let look = match pens.text {
+        Some(pen) => format!("items in pen {pen} on bar pen {}, {} of 255 apart", pens.bar, pens.contrast),
+        None => "items in GadTools' own pen".to_string(),
+    };
+    test.ok(case.name, format_args!("menu strip attached: 9 items at their menu numbers, {ghosted} ghosted; {look}; requesters on {}", if pens.readable { "this screen" } else { "the public screen" }));
+
+    // Each command, as a menu selection of its item.
+    let before = told(context.ui).len();
+    let commands = shown.with_strip(|attached| -> Step<String> {
+        let context = &mut context;
+        let mut did = Vec::new();
+        ensure!(goes_on(pick(attached, context, Command::About)), "About... ends the show");
+        ensure!(told(context.ui).last().is_some_and(|text| text.contains(concat!("iffview ", env!("CARGO_PKG_VERSION"))) && text.contains(&opened.name)), "About... does not show the version and the picture");
+        ensure!(goes_on(pick(attached, context, Command::Information)), "Information... ends the show");
+        ensure!(told(context.ui).last().is_some_and(|text| text.contains("Planes") && text.contains("Display")), "Information... does not show the report");
+        did.push("About... and Information... shown");
+
+        if limit != (0, 0) {
+            ensure!(goes_on(pick(attached, context, Command::Centre)) && attached.view.layout.origin == centre, "Show Centre does not scroll to the centre");
+            follows(attached)?;
+            ensure!(enabled(attached, Command::TopLeft)? && !enabled(attached, Command::Centre)?, "the scroll items do not follow the centre");
+            ensure!(goes_on(pick(attached, context, Command::TopLeft)) && attached.view.layout.origin == (0, 0), "Show Top Left does not scroll back");
+            follows(attached)?;
+            ensure!(goes_on(session::handle(attached, context, Event::Scroll(16, 0))) && enabled(attached, Command::TopLeft)?, "Show Top Left stays ghosted after a cursor key");
+            ensure!(goes_on(session::handle(attached, context, Event::Scroll(-16, 0))) && !enabled(attached, Command::TopLeft)?, "Show Top Left is not ghosted again at the top left");
+            did.push("scroll items scroll, and are ghosted and woken as the picture moves");
+        } else {
+            ensure!(goes_on(pick(attached, context, Command::Centre)) && goes_on(pick(attached, context, Command::TopLeft)) && attached.view.layout.origin == (0, 0), "a ghosted scroll item scrolls");
+            ensure!(!enabled(attached, Command::TopLeft)? && !enabled(attached, Command::Centre)?, "a picture that fits has scroll items");
+            did.push("scroll items ghosted, the picture fits");
+        }
+
+        match (expected(Command::SaveAs, (0, 0)), sys.iffparse) {
+            (true, Some(iffparse)) => {
+                offer(context.ui, GRABBED);
+                ensure!(goes_on(pick(attached, context, Command::SaveAs)), "Save As... ends the show");
+                let saved = iff::load(&sys, iffparse, GRABBED).map_err(|error| format!("Save As... wrote a file that does not load: {error}"))?;
+                ensure!(saved.picture == *grabbed, "Save As... wrote another picture than the screen shows");
+                sys.dos.DeleteFile(GRABBED).map_err(|error| format!("delete: {error}"))?;
+                did.push("Save As... wrote the screen");
+            }
+            _ => {
+                offer(context.ui, GRABBED);
+                ensure!(goes_on(pick(attached, context, Command::SaveAs)) && sys.dos.DeleteFile(GRABBED).is_err(), "a ghosted Save As... writes a file");
+                did.push("Save As... ghosted and idle");
+            }
+        }
+        match sys.iffparse.filter(|_| copies) {
+            Some(iffparse) => {
+                ensure!(goes_on(pick(attached, context, Command::Copy)), "Copy ends the show");
+                let pasted = iff::clipboard_picture(&sys, iffparse).map_err(|error| format!("the clipboard after Copy: {error}"))?;
+                ensure!(pasted == *grabbed, "Copy put another picture on the clipboard than the screen shows");
+                did.push("Copy put the screen on the clipboard");
+            }
+            None => {
+                ensure!(goes_on(pick(attached, context, Command::Copy)), "a ghosted Copy ends the show");
+                did.push("Copy ghosted and idle");
+            }
+        }
+        ensure!(told(context.ui).len() == before + 2, "a command complained: {:?}", told(context.ui).last());
+
+        if files {
+            if sys.iffparse.is_some() {
+                offer(context.ui, SAVED);
+                match pick(attached, context, Command::Open) {
+                    Flow::Replace(other) => ensure!(other.picture == *picture && other.name == SAVED.to_string_lossy(), "Open... read another picture than the file holds"),
+                    _ => return Err("Open... does not replace the picture".to_string()),
+                }
+            }
+            offer(context.ui, DAMAGED);
+            ensure!(goes_on(pick(attached, context, Command::Open)) && told(context.ui).last().is_some_and(|text| text.contains("iffview-selftest-bad")), "Open... of a missing file does not say so and go on");
+            did.push("Open... read a file and refused a missing one");
+        } else {
+            offer(context.ui, SAVED);
+            ensure!(goes_on(pick(attached, context, Command::Open)), "a ghosted Open... opens");
+            did.push("Open... ghosted and idle");
+        }
+        ensure!(goes_on(session::handle(attached, context, Event::Menu(t::MENUNULL as u16))), "leaving the menus without a pick ends the show");
+        // After the requesters, which were other windows and mostly on another screen, the menus are this window's again.
+        sys.dos.Delay(10);
+        ensure!(attached.stage.window().flags() & t::WFLG_WINDOWACTIVE != 0, "the window is not the active one after its requesters");
+        // The click that makes the window active is not a click on the picture; the next one is.
+        let click = |attached: &mut Attached<'_, '_>, time| attached.received(t::IDCMP_MOUSEBUTTONS, t::SELECTDOWN as u16, 0, time);
+        ensure!(attached.received(t::IDCMP_ACTIVEWINDOW, 0, 0, (7, 70)) == Event::Ignore && click(attached, (7, 70)) == Event::Ignore, "the click that activates the window quits");
+        ensure!(click(attached, (7, 90)) == Event::Quit && attached.received(t::IDCMP_MENUPICK, t::MENUNULL as u16, 0, (7, 70)) == Event::Menu(t::MENUNULL as u16), "a click on the picture does not quit");
+        ensure!(matches!(pick(attached, context, Command::Quit), Flow::Quit), "Quit does not quit");
+        Ok(did.join("; "))
+    });
+    let did = commands.map_err(menu_error)??;
+    test.ok(case.name, format_args!("menu commands: {did}; Quit quits"));
+
+    // Two items picked in one go: Intuition chains them, and both are carried out.
+    let before = told(context.ui).len();
+    ensure!(shown.chain(Command::About, Some(Command::Information)), "the items cannot be chained");
+    ensure!(goes_on(shown.with_strip(|attached| pick(attached, &mut context, Command::About)).map_err(menu_error)?), "a chained pick ends the show");
+    let both = told(context.ui);
+    ensure!(both.len() == before + 2 && both[before].contains("iffview ") && both[before + 1].contains("Planes"), "a pick of two items carried out {} of them", both.len() - before);
+    ensure!(shown.chain(Command::About, None), "the chain cannot be ended");
+    ensure!(goes_on(shown.with_strip(|attached| pick(attached, &mut context, Command::About)).map_err(menu_error)?) && told(context.ui).len() == before + 3, "a single pick after a chained one carried out more than one");
+
+    // The checkmark follows the T key, which the menus know nothing of, and the screen follows the checkmark.
+    for on in [true, false] {
+        let flow = shown.with_strip(|attached| session::handle(attached, &mut context, Event::TitleBar)).map_err(menu_error)?;
+        ensure!(matches!(flow, Flow::Recheck) && shown.view.title_bar == on, "the T key does not switch the title bar {}", if on { "on" } else { "off" });
+        // With the title bar over the picture, what is saved is still the picture.
+        ensure!(shown.stage.grab(&shown.view).is_ok_and(|again| again == *grabbed), "the screen grabbed with the title bar {} differs", if on { "on" } else { "off" });
+        let kept = shown.with_strip(|attached| -> Step {
+            ensure!(checked(attached)? == on, "the checkmark of Title Bar? did not follow the T key");
+            // A pick of the item: the handler takes the state from the checkmark Intuition keeps.
+            ensure!(goes_on(pick(attached, &mut context, Command::TitleBar)) && attached.view.title_bar == on, "a pick of Title Bar? does not follow its checkmark");
+            follows(attached)
+        });
+        kept.map_err(menu_error)??;
+        sys.dos.Delay(5);
+    }
+    test.ok(case.name, "a pick of two chained items ran both; the Title Bar? checkmark followed the T key on and off, through ResetMenuStrip");
+    Ok(())
+}
+
+/// The screen that is left when a picture cannot be shown: its menus offer
+/// what needs no picture, and the rest is ghosted and idle.
+fn no_picture(test: &mut Test<'_>) -> Step {
+    let sys = test.sys;
+    let files = sys.asl.is_some();
+    let checked = display::show(sys, None, false, |shown| -> Step<String> {
+        ensure!(!shown.stage.has_picture() && shown.stage.pens.text.is_none() && shown.stage.pens.readable, "the plain screen has a picture's pens");
+        ensure!(matches!(shown.stage.grab(&shown.view), Err(display::Error::NoPicture)), "a screen without a picture can be grabbed");
+        let mut ui = script();
+        let mut context = Context { ui: &mut ui, current: None };
+        let attached = shown.with_strip(|attached| -> Step {
+            for command in Command::ALL {
+                let wanted = match command {
+                    Command::Open => files,
+                    Command::About | Command::Quit => true,
+                    _ => false,
+                };
+                ensure!(enabled(attached, command)? == wanted, "{command:?} is {} without a picture", if wanted { "ghosted" } else { "not ghosted" });
+            }
+            for command in [Command::SaveAs, Command::Copy, Command::TopLeft, Command::Centre, Command::Information, Command::TitleBar] {
+                ensure!(goes_on(pick(attached, &mut context, command)), "{command:?} ends the show");
+            }
+            ensure!(goes_on(session::handle(attached, &mut context, Event::TitleBar)) && goes_on(session::handle(attached, &mut context, Event::Scroll(16, 16))), "a key does something without a picture");
+            ensure!(told(context.ui).is_empty() && !attached.view.title_bar && attached.view.layout.origin == (0, 0), "a ghosted command did something");
+            ensure!(goes_on(pick(attached, &mut context, Command::About)) && told(context.ui).last().is_some_and(|text| text.contains("No picture")), "About... does not say there is no picture");
+            ensure!(matches!(pick(attached, &mut context, Command::Quit), Flow::Quit), "Quit does not quit");
+            Ok(())
+        });
+        attached.map_err(menu_error)??;
+        Ok(format!("{}, {}x{}", shown.stage.mode.name, shown.view.layout.screen.0, shown.view.layout.screen.1))
+    });
+    let screen = checked.map_err(|error| format!("show: {error}"))??;
+    sys.dos.Delay(10);
+    test.ok("no picture", format_args!("plain screen ({screen}): Open...{}, About... and Quit offered, the other six items ghosted and idle", if files { "" } else { " (ghosted, no asl.library)" }));
+    Ok(())
+}
+
+/// Screens opened and closed over and over, each with menus made anew,
+/// attached, updated, taken off and attached again: no memory is lost.
+fn rounds(test: &mut Test<'_>) -> Step {
+    let sys = test.sys;
+    let opened = made(ilbm::test_picture(400, 300, 3, Some(0)).map_err(|error| error.to_string())?, "rounds");
+    let round = || -> Step {
+        let done = display::show(sys, Some(&opened.picture), false, |shown| -> Step {
+            let mut ui = script();
+            let mut context = Context { ui: &mut ui, current: Some(&opened) };
+            for on in [true, false] {
+                let flow = shown.with_strip(|attached| {
+                    let scrolled = goes_on(pick(attached, &mut context, Command::Centre)) && goes_on(session::handle(attached, &mut context, Event::Scroll(16, -16))) && goes_on(pick(attached, &mut context, Command::TopLeft));
+                    (scrolled, session::handle(attached, &mut context, Event::TitleBar))
+                });
+                let (scrolled, flow) = flow.map_err(menu_error)?;
+                ensure!(scrolled && matches!(flow, Flow::Recheck) && shown.view.title_bar == on, "a round went wrong");
+            }
+            Ok(())
+        });
+        done.map_err(|error| format!("show: {error}"))?
+    };
+    let free = || (sys.exec.AvailMem(t::MEMF_ANY), sys.exec.AvailMem(t::MEMF_CHIP));
+    // The first round loads what the system keeps: fonts, the display's own structures.
+    round()?;
+    let before = free();
+    const ROUNDS: usize = 6;
+    for _ in 0..ROUNDS {
+        ensure!(!sys.interrupted(), "interrupted");
+        round()?;
+    }
+    let after = free();
+    ensure!(after.0 >= before.0 && after.1 >= before.1, "{} bytes ({} of chip memory) lost over {ROUNDS} rounds", before.0.saturating_sub(after.0), before.1.saturating_sub(after.1));
+    test.ok("rounds", format_args!("{ROUNDS} screens with menus made, attached, updated, reset and freed: {} bytes free before, {} after", before.0, after.0));
+    Ok(())
+}
+
+/// One picture after another, as `Open...` brings them: each on a screen
+/// of its own mode with menus made anew, the title bar's setting carried
+/// along, and a picture that cannot be shown leaving a plain screen.
+fn pictures(test: &mut Test<'_>, iffparse: &Iffparse) -> Step {
+    let sys = test.sys;
+    let sizes = [(SAVED, 320, 200, 4, Some(0)), (GRABBED, 400, 300, 2, Some(0)), (DAMAGED, 61, 33, 8, None)];
+    for (name, width, height, planes, camg) in sizes {
+        let picture = ilbm::test_picture(width, height, planes, camg).map_err(|error| error.to_string())?;
+        iff::save(&sys, iffparse, name, &picture).map_err(|error| format!("save: {error}"))?;
+    }
+    let first = session::open(&sys, SAVED)?;
+    // The files the user picks, last first.
+    let mut ui = Ui::Script { files: vec![SAVED.to_owned(), DAMAGED.to_owned(), GRABBED.to_owned()], told: Vec::new() };
+    let (mut screens, mut failure) = (Vec::new(), None);
+    let ended = session::pictures(sys, first, &mut ui, |shown, context| {
+        let step = screens.len();
+        screens.push(if shown.stage.has_picture() { format!("{}x{}", shown.view.layout.picture.0, shown.view.layout.picture.1) } else { "none".to_string() });
+        Ok(one_screen(step, shown, context).unwrap_or_else(|why| {
+            failure = Some(format!("screen {}: {why}", step + 1));
+            Flow::Quit
+        }))
+    });
+    for (name, ..) in sizes {
+        sys.dos.DeleteFile(name).map_err(|error| format!("delete: {error}"))?;
+    }
+    if let Some(why) = failure {
+        return Err(why);
+    }
+    ensure!(ended == Ok(Ended::Quit) && screens.len() == 4, "the show ended with {ended:?} after {} screens", screens.len());
+    test.ok("pictures", format_args!("Open... led through {} screens, each with its own menus; the title bar setting was carried along", screens.join(", ")));
+    Ok(())
+}
+
+/// What the scripted user does on each screen of [`pictures`].
+fn one_screen(step: usize, shown: &mut Shown<'_>, context: &mut Context<'_>) -> Step<Flow> {
+    let (size, title_bar) = (shown.view.layout.picture, shown.view.title_bar);
+    match step {
+        0 => {
+            ensure!(size == (320, 200) && !title_bar, "the first picture is not the one opened");
+            let flow = shown.with_strip(|attached| session::handle(attached, context, Event::TitleBar)).map_err(menu_error)?;
+            ensure!(matches!(flow, Flow::Recheck) && shown.view.title_bar, "the T key does not switch the title bar on");
+        }
+        1 => ensure!(size == (400, 300) && title_bar, "the second picture is not the one opened, or the title bar went off"),
+        // Eight planes: a plain screen on the original and enhanced chip sets, the picture on AGA.
+        2 if shown.stage.has_picture() => ensure!(size == (61, 33) && title_bar, "the third picture is not the one opened"),
+        2 => ensure!(told(context.ui).last().is_some_and(|text| text.contains("bitplanes")) && title_bar, "the plain screen does not say why: {:?}", told(context.ui).last()),
+        3 => ensure!(size == (320, 200) && title_bar, "the first picture did not come back"),
+        _ => return Err("more screens than pictures".to_string()),
+    }
+    shown.with_strip(|attached| -> Step<Flow> {
+        // Menus made anew for this screen carry the state of the last.
+        ensure!(checked(attached)? == (title_bar || step == 0) || !attached.stage.has_picture(), "the new menus' checkmark is not the title bar's state");
+        ensure!(enabled(attached, Command::SaveAs)? == attached.stage.has_picture(), "Save As... does not follow the picture");
+        match pick(attached, context, if step == 3 { Command::Quit } else { Command::Open }) {
+            Flow::Continue => Err(format!("the pick did nothing: {:?}", told(context.ui).last())),
+            flow => Ok(flow),
+        }
+    })
+    .map_err(menu_error)?
 }
 
 fn write_file(sys: &Sys<'_>, name: &CStr, bytes: &[u8]) -> Step {

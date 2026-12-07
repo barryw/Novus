@@ -5,8 +5,8 @@ directory utilities, with a batch mode for the shell. It is written in Rust
 with the Novus toolchain and talks to AmigaOS only through the `amiga-sys`
 crate (the NDK 3.2 as typed Rust).
 
-It is a Novus showcase: an ordinary `std` Rust program of about 3,640 lines
-(270 of them unit tests, 510 the unattended test) that builds to a 368 KB
+It is a Novus showcase: an ordinary `std` Rust program of about 4,180 lines
+(280 of them unit tests, 770 the unattended test) that builds to a 444 KB
 executable for a 68020 or better. Its windows are laid out by the
 `amiga-layout` crate. It needs AmigaOS 2.04 (V37) and uses what
 later versions add when it is there. So far it has run only under emulation,
@@ -46,10 +46,59 @@ pane's directory.
 | Select | `s` | by AmigaDOS pattern, such as `#?.info` |
 | Refresh | `f` | read both directories again |
 
-Tab changes the active pane, `+` and `-` select all or nothing. The volume
-buttons come from the DOS list. The menus repeat the commands with Amiga-key
-shortcuts and add "Choose directory..." (the ASL requester), "About..." and
-"Quit". Ctrl-C quits.
+Tab changes the active pane, `+` and `-` select all or nothing, `.` shows
+or hides the `.info` files. The volume buttons come from the DOS list.
+Ctrl-C and the close gadget quit without asking.
+
+## Menus
+
+The menus follow the Amiga User Interface Style Guide: Project first,
+Settings last, the program's own between; `...` on every item that opens a
+requester; items that cannot be used are ghosted, never removed. They are a
+`NewMenu` array given to `CreateMenusA` and `LayoutMenusA` with
+`GTMN_NewLookMenus`, on a window opened with `WA_NewLookMenus`.
+
+| Menu | Item | Right-Amiga | Does | Ghosted when |
+| --- | --- | --- | --- | --- |
+| Project | About... | `?` | name, version, what it is | busy |
+| | Quit Filer... | `Q` | asks, then quits | busy |
+| Files | Copy | `Y` | the chosen entries to the other pane | nothing chosen, busy |
+| | Move | `M` | the same, and removes them here | nothing chosen, busy |
+| | Rename... | `E` | the first chosen entry, with its icon | nothing chosen, busy |
+| | Delete... | `D` | after asking | nothing chosen, busy |
+| | MakeDir... | `K` | in the active pane | busy |
+| | Protect... | `B` | the protection bits | nothing chosen, busy |
+| | Comment... | `G` | the file comment | nothing chosen, busy |
+| | Info... | `I` | the Info window | nothing chosen, busy |
+| Select | All | `H` | every entry of the active pane | the pane is empty, busy |
+| | None | `J` | none | nothing is selected, busy |
+| | Pattern... | `W` | by AmigaDOS pattern | the pane is empty, busy |
+| Panes | Parent | `U` | the directory above | at the root of a volume, busy |
+| | Root | `R` | the volume's root | at the root of a volume, busy |
+| | Choose Directory... | `L` | the ASL requester | no asl.library, busy |
+| | Other Pane | `T` | makes the other pane the active one | busy |
+| | Refresh | `F` | reads both directories again | busy |
+| Settings | Show Icons? | | checkmark: the lists show `.info` files | busy |
+| | Save Settings | | writes `LEFT`, `TOP`, `LEFTDIR`, `RIGHTDIR`, `ICONS` into the tool types of the program's icon, keeping its others | no icon.library, or not started from an icon; busy |
+
+"Chosen" is what a command works on: the selected entries, or the entry
+clicked last. "Busy" is while a requester, the Info window or an operation
+has the program: every item is ghosted then. A ghosted item's button and
+key do nothing either. The ghosting is done with `OnMenu` and `OffMenu`
+after every event, for the items whose state changed. The checkmark of
+"Show Icons?" is Intuition's when the user picks the item; when the `.` key
+changes the setting, the strip is cleared, the item's `CHECKED` flag set
+and the strip put back with `ResetMenuStrip`. A pick of several items in
+one go runs each, in the order picked (`NextSelect`).
+
+There is no Edit menu. The guide's Cut, Copy and Paste work on the system
+Clipboard, and filer has nothing it could put there; a private file
+clipboard would look like the standard items and not be them, and "Copy"
+here already means "to the other pane". Selection is its own menu. There
+is no New, Open or Save because there are no documents. The shortcuts that
+the guide reserves (N O S A P Q X C V Z) are used only for Quit: Copy has
+`Y`, Rename `E`, Protect `B`, Comment `G`, Pattern `W`, All `H`, None `J`.
+The plain keys of the table above are as they were.
 
 The window is laid out for the screen's fonts, whatever they are. Buttons,
 text lines and path fields use the screen's font; the lists, whose rows are
@@ -70,8 +119,9 @@ Copies keep date, protection bits and comment. Errors come as requesters with
 AmigaDOS's own text for the error code.
 
 Started from Workbench, filer reads the tool types of its icon: `LEFT` and
-`TOP` place the window, `LEFTDIR` and `RIGHTDIR` name the start directories;
-icons selected together with it are shown instead. The window is an
+`TOP` place the window, `LEFTDIR` and `RIGHTDIR` name the start directories,
+`ICONS=NO` leaves the `.info` files out of the lists; "Save Settings" writes
+them. Icons selected together with it are shown instead. The window is an
 AppWindow: an icon dropped on a pane makes that pane show the drawer, or the
 drawer the file is in.
 
@@ -104,27 +154,28 @@ cargo test --target aarch64-apple-darwin
 | `src/entry.rs` | A directory entry, sort order, list row (unit-tested) | 0 |
 | `src/layout.rs` | Commands, keys, the layout tree of each window with measured leaves (unit-tested) | 0 |
 | `src/engine.rs` | Read, copy, move, rename, delete, protect, comment, info | 0 |
-| `src/gui.rs` | The window: panes, commands, requesters, progress, events | 0 |
+| `src/gui.rs` | The window: the `NewMenu` array, panes, commands, ghosting, requesters, progress, events, and the session that holds gadgets and strip | 0 |
 | `src/cli.rs` | `COPY`, `LIST`, `DELETE` and their `ReadArgs` templates | 0 |
 | `src/selftest.rs` | The unattended test | 0 |
-| `src/gt.rs` | The fonts; GadTools window with gadgets placed by a layout tree and made again for each new size, menus and AppWindow; requesters | 19 |
-| `src/sys.rs` | The libraries; DOS list, `ExAll`, notification, AppMessages, icons, ASL | 16 |
+| `src/gt.rs` | The fonts; a GadTools window's gadgets placed by a layout tree, with what they show kept from one gadget list to the next; requesters | 3 |
+| `src/sys.rs` | The libraries; DOS list, `ExAll`, notification, AppWindow and AppMessages, icons, ASL | 19 |
 
 ## What it shows of the SDK
 
 Each library is a handle (`amiga_sys::Dos`, `Intuition`, ...) and each vector
-a method under its NDK name. 67 vectors are called through safe methods and
-guards, 35 through `unsafe` methods. All 35 `unsafe` blocks are in `gt.rs`
-and `sys.rs`, each with the reason it is sound; the other 2,530 lines are
-safe Rust.
+a method under its NDK name. 91 vectors are called through safe methods and
+guards, 14 through `unsafe` methods. All 22 `unsafe` blocks are in `gt.rs`
+and `sys.rs`, each with the reason it is sound; the other 3,180 lines are
+safe Rust. No GadTools, gadget-list or menu call is `unsafe`: before the
+crate had its safe GadTools there were 35 blocks, 19 of them in `gt.rs`.
 
 | Library | Safe methods and guards | `unsafe` methods |
 | --- | --- | --- |
 | dos | `Lock` `UnLock` `Examine` `ExNext` `Info` `Open` `Close` `Read` `Write` `CreateDir` `DeleteFile` `Rename` `SetComment` `SetProtection` `SetFileDate` `NameFromLock` `SameLock` `ParentDir` `ParsePatternNoCase` `MatchPatternNoCase` `ReadArgs` `FreeArgs` `Input` `FGetC` `UnGetC` `Fault` `DateToStr` `GetCurrentDirName` `CheckSignal` `IoErr` `Delay` `AllocDosObject` `FreeDosObject` | `ExAll` `LockDosList` `NextDosEntry` `UnLockDosList` `StartNotify` `EndNotify` |
 | exec | `Wait` `SetSignal` `CreateMsgPort` `DeleteMsgPort` `GetMsg` `AvailMem` | `ReplyMsg` `PutMsg` |
-| intuition | `LockPubScreen` `UnlockPubScreen` `OpenWindowTagList` `CloseWindow` `WindowLimits` `RefreshWindowFrame` `ChangeWindowBox` `SizeWindow` (both in the test) `EasyRequestArgs` `DoubleClick` | `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ItemAddress` `BuildEasyRequestArgs` `SysReqHandler` `FreeSysRequest` |
-| graphics | `OpenFont` `CloseFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `EraseRect` | none; reading the screen's fonts and borrowing the window's RastPort is `unsafe` |
-| gadtools | none: the crate has no safe GadTools method | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_RefreshWindow` `GT_SetGadgetAttrsA` `GT_GetGadgetAttrsA` (V39) `GT_GetIMsg` `GT_ReplyIMsg` `GT_BeginRefresh` `GT_EndRefresh` `CreateMenusA` `LayoutMenusA` `FreeMenus` |
+| intuition | `LockPubScreen` `UnlockPubScreen` `OpenWindowTagList` `CloseWindow` `WindowLimits` `RefreshWindowFrame` `ChangeWindowBox` `SizeWindow` (both in the test) `EasyRequestArgs` `DoubleClick` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress` | `BuildEasyRequestArgs` `SysReqHandler` `FreeSysRequest` |
+| graphics | `OpenFont` `CloseFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `EraseRect` | none; reading the font of the screen's RastPort and borrowing the window's RastPort is `unsafe` |
+| gadtools | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_RefreshWindow` `GT_SetGadgetAttrsA` `GT_GetGadgetAttrsA` (V39) `GT_GetIMsg` `GT_ReplyIMsg` `GT_BeginRefresh` `GT_EndRefresh` `CreateMenusA` `LayoutMenusA` `FreeMenus` | none |
 | icon | `GetDiskObject` `GetDefDiskObject` `PutDiskObject` `FindToolType` `FreeDiskObject` | none; reading and filling in a `DiskObject`'s fields is `unsafe` |
 | workbench | `UpdateWorkbench` | `AddAppWindowA` `RemoveAppWindow` |
 | asl | `AllocAslRequest` `FreeAslRequest` | `AslRequest` |
@@ -136,10 +187,21 @@ How the safe side is used:
   windows and message ports are guards. The engine has no cleanup code: an
   error returns with `?` and nothing stays locked, which the test checks by
   deleting its whole tree at the end.
-- `Form` in `gt.rs` is the same idea for GadTools: its `drop` removes the
-  AppWindow, clears the menu strip, closes the window, then frees gadgets
-  and menus, in the order the Autodocs ask for. The strings and lists the
-  gadgets point to live in the `Form`.
+- GadTools and the menus are guards too, and each borrows what it needs:
+  the visual info the screen, a gadget the list it was made in, the list in
+  the window (`AddGList`) the window, the strip the window and the menus.
+  So no struct can own a window together with its gadgets; they are local
+  variables of `Stage::session` in `gui.rs`, as in a C event loop: an
+  outer loop that makes a gadget list for the window's size, an inner one
+  that attaches the strip, and inside both the `Gui` that handles events.
+  Leaving a loop drops the guards in the order the Autodocs ask for. What
+  the gadgets show lives in a `Panel` that outlasts them.
+- What is left `unsafe` in `gt.rs`: the font of the screen's RastPort (the
+  crate has `Screen::font()` for the text font only), a `RastPort` for the
+  window to clear it before new gadgets are made (`Window::rast_port()` is
+  a raw pointer), and the requester that is answered from a script
+  (`BuildEasyRequestArgs`). In `sys.rs` one block is for the test alone: it
+  writes a menu item's `NextSelect` to make a pick of two items.
 - Layout: `layout.rs` builds one `amiga-layout` tree of rows and columns for
   each window. Every leaf is as large as its text measures (`TextLength` in
   the font the gadget is drawn with, plus the frame GadTools draws around
@@ -148,7 +210,7 @@ How the safe side is used:
   the tree for its leaves' smallest sizes (`leaves`) and compare its
   rectangles with `contains` and `intersects`. The tree's `min()` plus the
   borders is the window's `WindowLimits` minimum, set once the window is
-  open and its borders are known. On `IDCMP_NEWSIZE` the `Form` places the
+  open and its borders are known. On `IDCMP_NEWSIZE` the session places the
   tree in the new inner area and does what the GadTools Autodocs ask for:
   `RemoveGList`, `FreeGadgets`, `EraseRect`, `RefreshWindowFrame`,
   `CreateGadgetA` for each leaf's new rectangle, `AddGList`,
@@ -166,8 +228,8 @@ How the safe side is used:
 `filer --selftest` builds a tree in `RAM:` (nested directories, an empty
 file, a 70,000-byte file, a file with comment, protection bits and a date in
 1991, a file with an icon), opens the real window on it and works through
-the program: 50 steps, run twice so that the free memory before and after
-the second pass can be compared. Requesters are opened for real and answered
+the program: 63 steps, run twice so that the free memory before and after
+the second pass and five more windows with their menus can be compared. Requesters are opened for real and answered
 from a script; clicks, keys and menu picks are the events the window would
 deliver. Eight of the steps are about the window's size: the window is
 sized to its minimum with `ChangeWindowBox` and every gadget must be inside
@@ -177,8 +239,23 @@ the layout gave it (a string gadget: centred in it); the widest status line must
 row with `SizeWindow` and to the whole screen and shrinks again, and the
 panes must share the width, the lists take the height, and a typed path, the
 list's rows and its scroll position survive; a size below the minimum must
-be refused; four more rounds of growing and shrinking follow, so each pass
-makes the gadgets 13 times before the memory is compared. It also covers
+be refused; four more rounds of growing and shrinking follow, and the
+program's own event loop is made to leave for a new size and come back, so
+each pass makes the gadgets 13 times for a new size. After every resize the
+menus are checked again. Twelve steps are about the menus: the window has
+its strip (a second `SetMenuStrip` is refused) and each of the 20 items and
+7 bars is found by its menu number with `ItemAddress`; the file commands'
+real `ITEMENABLED` flags go off with nothing chosen, on with a click and
+off again in a new directory, and a ghosted command's button and key do
+nothing; Parent and Root ghost at a volume's root; Choose Directory...
+follows asl.library; `CHECKED` of "Show Icons?" follows the `.` key and a
+pick back, with the lists losing and regaining the `.info` files and the
+gadgets untouched; a pick of two items chained through `NextSelect` runs
+both; About, Refresh, Save Settings (read back from the icon) and Quit
+Filer... (cancelled, then confirmed) are picked; during every requester
+and operation all items were ghosted. Every menu command is driven by the
+menu number a real `IDCMP_MENUPICK` carries, through the same handler. It
+also covers
 selection by pattern, recursive copy compared byte for
 byte with dates, bits and comments, a file made behind the window's back
 appearing through notification, rename with icon, make directory, double
@@ -193,9 +270,9 @@ startup-sequence with no Workbench running:
 
 | System | Result |
 | --- | --- |
-| AmigaOS 3.2 (Kickstart 47) with its disk libraries | `PASS selftest`, 101 of 101 checks, free memory equal before and after the second pass |
-| Kickstart 3.0 (V39) from ROM only, no asl.library | `PASS selftest`, 101 of 101, free memory equal |
-| Kickstart 2.04 (V37) from ROM only, no asl.library | `PASS selftest`, 101 of 101, free memory equal; GadTools V37 cannot say where a list is scrolled to, so that part of one check is skipped |
+| AmigaOS 3.2 (Kickstart 47) with its disk libraries | `PASS selftest`, 127 of 127 checks, free memory equal before the second pass and after it and five more windows |
+| Kickstart 3.0 (V39) from ROM only, no asl.library | `PASS selftest`, 127 of 127, free memory equal; Choose Directory... ghosted |
+| Kickstart 2.04 (V37) from ROM only, no asl.library | `PASS selftest`, 127 of 127, free memory equal; Choose Directory... ghosted; GadTools V37 cannot say where a list is scrolled to, so that part of one check is skipped |
 
 On all three the screen was 640 by 256 with a font 9 pixels high and 10
 wide for both text and lists: the window opened at 636 by 244 and its
@@ -211,13 +288,13 @@ and `SORT`, `COPY` of a file and of a directory with and without `ALL`,
 bad `SORT`, unknown command) with return codes 0, 10, 20 and 5.
 
 The unit tests of `text`, `entry` and `layout` pass on the development
-machine (16 tests). Those of `layout` place the trees with two made-up
+machine (17 tests). Those of `layout` place the trees with two made-up
 fonts, at the minimum size and larger.
 
 ## Limits
 
-- Not yet run with a user: the window's look, the waiting requesters, the
-  ASL requester, a start from Workbench and a real icon drop are untested.
+- Not yet run with a user: the window's look, the menus' look and their
+  shortcuts, the waiting requesters, the ASL requester, a start from Workbench and a real icon drop are untested.
   Workbench was not running in the tests, so `AddAppWindowA` returned NULL
   there and the drop handler was fed a message made by the test.
 - With fonts so large that the smallest layout is larger than the screen,
@@ -236,7 +313,13 @@ fonts, at the minimum size and larger.
 - Copy replaces an existing file after asking; there is no "replace all".
 - Links get no special treatment. Names longer than 107 characters
   are refused.
-- Menus have the old look: `amiga-sys` has no typed tag for
-  `WA_NewLookMenus`.
+- The test picks menu items by delivering the menu number, and makes the
+  two-item pick by writing `NextSelect` itself: no test moves the mouse
+  through a menu, so Intuition's own toggling of the checkmark and its own
+  chaining are not exercised.
+- "Quit Filer..." asks every time, though there is never unsaved work; the
+  close gadget and Ctrl-C do not ask.
+- The setting of "Show Icons?" hides `.info` files from the lists only;
+  commands still take an object's icon along.
 - If memory runs out inside the Rust allocator the program aborts, as any
   `std` program does.

@@ -44,7 +44,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     let arguments: Vec<String> = std::env::args().collect();
-    let window = |settings: gui::Settings| match gui::with_gui(&libs, &settings, None, |gui| gui.run()) {
+    let window = |settings: gui::Settings| match gui::with_gui(&libs, &settings, None, |stage| stage.session(|gui| gui.run())).and_then(|ended| ended) {
         Ok(()) => t::RETURN_OK as u8,
         Err(error) => {
             // From Workbench there is no shell to print to.

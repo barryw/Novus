@@ -54,6 +54,31 @@ messages! {
     Enabled = c"Hotkeys are on.";
     Disabled = c"Hotkeys are off.";
     AlreadyRunning = c"hotkeys is already running; its window has been asked to appear.";
+    MenuProject = c"Project";
+    MenuEdit = c"Edit";
+    MenuSettings = c"Settings";
+    Open = c"Open...";
+    SaveAs = c"Save As...";
+    Hide = c"Hide";
+    About = c"About...";
+    Quit = c"Quit Hotkeys...";
+    Erase = c"Erase";
+    Undo = c"Undo";
+    EnabledItem = c"Enabled?";
+    PopupItem = c"Popup at Start?";
+    SaveSettings = c"Save Settings";
+    OpenTitle = c"Open bindings";
+    SaveTitle = c"Save bindings as";
+    Opened = c"Opened";
+    CannotOpen = c"Cannot open";
+    Undone = c"Undone.";
+    NothingToUndo = c"Nothing to undo.";
+    SettingsSaved = c"Settings saved in the tool types of";
+    CannotSaveSettings = c"Cannot save the settings";
+    AboutText = c"Hotkey launcher and text expander\nA commodity with the ARexx port HOTKEYS";
+    Ok = c"OK";
+    QuitText = c"The bindings have changed\nsince they were saved.";
+    QuitGadgets = c"Save|Discard|Cancel";
 }
 
 /// The texts in the user's language.

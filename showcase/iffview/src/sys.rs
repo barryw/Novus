@@ -1,6 +1,6 @@
 //! The libraries the program uses, opened once.
 
-use amiga_sys::{Asl, Datatypes, Dos, Exec, Graphics, Iffparse, Intuition, OpenError, Utility, graphics};
+use amiga_sys::{Asl, Datatypes, Dos, Exec, Gadtools, Graphics, Iffparse, Intuition, OpenError, Utility, graphics};
 
 /// The open libraries. Those in ROM are required; those on disk are used
 /// when they are there.
@@ -9,6 +9,7 @@ pub struct Libs {
     pub dos: Dos,
     pub gfx: Graphics,
     pub intuition: Intuition,
+    pub gadtools: Gadtools,
     pub utility: Utility,
     pub iffparse: Option<Iffparse>,
     pub asl: Option<Asl>,
@@ -22,6 +23,7 @@ impl Libs {
             dos: Dos::open(37)?,
             gfx: Graphics::open(37)?,
             intuition: Intuition::open(37)?,
+            gadtools: Gadtools::open(37)?,
             utility: Utility::open(37)?,
             iffparse: Iffparse::open(37).ok(),
             asl: Asl::open(37).ok(),
@@ -41,6 +43,7 @@ pub struct Sys<'a> {
     /// The vectors graphics.library has from version 39 on, if it is that new.
     pub gfx39: Option<&'a graphics::V39<'a>>,
     pub intuition: &'a Intuition,
+    pub gadtools: &'a Gadtools,
     pub utility: &'a Utility,
     pub iffparse: Option<&'a Iffparse>,
     pub asl: Option<&'a Asl>,
@@ -55,6 +58,7 @@ impl<'a> Sys<'a> {
             gfx: &libs.gfx,
             gfx39,
             intuition: &libs.intuition,
+            gadtools: &libs.gadtools,
             utility: &libs.utility,
             iffparse: libs.iffparse.as_ref(),
             asl: libs.asl.as_ref(),

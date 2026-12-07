@@ -4,17 +4,18 @@
 
 use crate::command::{self, Command, Failure, Reply};
 use crate::config::{self, Action, Binding, c_string, from_latin1, to_latin1};
-use crate::gadgets::{Control, Panel, PanelError, PanelEvent, PanelText};
+use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelError, PanelEvent, PanelText, Shell};
 use crate::keys::{self, Stroke};
 use crate::options::Options;
 use crate::os::{self, Broker, BrokerError, CxEvent, HostError, RexxClient, RexxHost, RexxOutcome, SendError};
 use crate::strings::{Msg, Strings};
 use amiga_sys::amigaguide::{AmigaGuide, NewAmigaGuide};
 use amiga_sys::dos::Access;
-use amiga_sys::intuition::Screen;
+use amiga_sys::icon::IconType;
+use amiga_sys::intuition::EasyStruct;
 use amiga_sys::types as t;
-use amiga_sys::{Amigaguide, Commodities, Dos, Exec, Gadtools, Graphics, Icon, Intuition, Keymap, Locale, OpenError, Rexxsyslib, Utility};
-use std::ffi::CStr;
+use amiga_sys::{Amigaguide, Asl, Commodities, Dos, Exec, Gadtools, Graphics, Icon, Intuition, Keymap, Locale, OpenError, Rexxsyslib, Utility};
+use std::ffi::{CStr, CString};
 use std::fmt;
 
 pub const BROKER_NAME: &CStr = c"hotkeys";
@@ -38,6 +39,8 @@ pub struct Libs {
     pub icon: Option<Icon>,
     pub locale: Option<Locale>,
     pub guide: Option<Amigaguide>,
+    /// The file requester of Open and Save As, which is asked with V38 tags.
+    pub asl: Option<Asl>,
 }
 
 impl Libs {
@@ -55,8 +58,15 @@ impl Libs {
             icon: Icon::open(37).ok(),
             locale: Locale::open(38).ok(),
             guide: Amigaguide::open(37).ok(),
+            asl: Asl::open(38).ok(),
         })
     }
+}
+
+/// The icon whose tool types are the program's settings.
+pub fn program_icon(libs: &Libs) -> String {
+    let program = std::env::args().next().unwrap_or_default();
+    format!("PROGDIR:{}", libs.dos.FilePart(&c_string(&program)).to_string_lossy())
 }
 
 /// The key presses that type `text` with the current key map.
@@ -104,6 +114,26 @@ pub fn panel_text<'s>(strings: &'s Strings<'_>) -> PanelText<'s> {
         save: strings.get(Msg::Save),
         help: strings.get(Msg::Help),
         statuses: [Msg::PressKey, Msg::KeyHasNoName, Msg::Added, Msg::Removed, Msg::BadHotkey, Msg::SelectFirst, Msg::NoHelp, Msg::HelpOpened, Msg::Enabled, Msg::Disabled].map(|msg| strings.get(msg)),
+        menus: [Msg::MenuProject, Msg::MenuEdit, Msg::Hotkey, Msg::MenuSettings].map(|msg| strings.get(msg)),
+        items: Menu::ALL.map(|item| {
+            strings.get(match item {
+                Menu::Open => Msg::Open,
+                Menu::Save => Msg::Save,
+                Menu::SaveAs => Msg::SaveAs,
+                Menu::Hide => Msg::Hide,
+                Menu::About => Msg::About,
+                Menu::Quit => Msg::Quit,
+                Menu::Erase => Msg::Erase,
+                Menu::Undo => Msg::Undo,
+                Menu::Add => Msg::Add,
+                Menu::Remove => Msg::Remove,
+                Menu::Test => Msg::Test,
+                Menu::Capture => Msg::Capture,
+                Menu::Enabled => Msg::EnabledItem,
+                Menu::Popup => Msg::PopupItem,
+                Menu::SaveSettings => Msg::SaveSettings,
+            })
+        }),
     }
 }
 
@@ -149,6 +179,18 @@ struct Arexx<'l> {
     client: RexxClient<'l>,
 }
 
+/// What the self-test answers where the user would be asked: the program's
+/// requesters wait for somebody.
+#[derive(Clone, Debug, Default)]
+pub struct Script {
+    /// The file a file requester gives; `None` as if it was cancelled.
+    pub file: Option<String>,
+    /// The gadget of a requester that is chosen.
+    pub answer: i32,
+    /// The texts of the requesters that would have been shown.
+    pub asked: Vec<String>,
+}
+
 const NO_AREXX: &str = "no ARexx: rexxsyslib.library version 37 or later is not installed";
 
 pub struct App<'l> {
@@ -172,6 +214,14 @@ pub struct App<'l> {
     pub status: String,
     /// The last reply to an ARexx command this program sent.
     pub last_reply: Option<RexxOutcome>,
+    /// True when the bindings are not what the configuration file holds.
+    pub dirty: bool,
+    /// The bindings before they were last changed, for Undo.
+    undo: Option<Vec<Binding>>,
+    /// The icon Save Settings writes the settings to.
+    pub icon: String,
+    /// `Some` in the self-test: nobody is asked anything.
+    pub script: Option<Script>,
 }
 
 impl<'l> App<'l> {
@@ -217,6 +267,10 @@ impl<'l> App<'l> {
             stale: false,
             status: String::new(),
             last_reply: None,
+            dirty: false,
+            undo: None,
+            icon: program_icon(libs),
+            script: None,
         };
         if app.broker.set_popkey(&c_string(&app.options.popkey)).is_err() {
             eprintln!("hotkeys: CX_POPKEY \"{}\": {}", app.options.popkey, strings.text(Msg::BadHotkey));
@@ -226,39 +280,96 @@ impl<'l> App<'l> {
         Ok(app)
     }
 
-    /// Reads the configuration file. A file that is not there means no
-    /// bindings yet; lines that cannot be used are reported and left out.
-    fn load(&mut self) {
-        let path = self.options.config.clone();
-        let text = match std::fs::read(&path) {
-            Ok(bytes) => from_latin1(&bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(error) => return eprintln!("hotkeys: cannot read {path}: {error}"),
-        };
-        let (bindings, errors) = config::parse(&text);
+    /// Reads a file of bindings; lines that cannot be used are reported
+    /// and left out.
+    fn read(path: &str) -> std::io::Result<Vec<Binding>> {
+        let (bindings, errors) = config::parse(&from_latin1(&std::fs::read(path)?));
         for (line, error) in errors {
             eprintln!("hotkeys: {path} line {line}: {error}");
         }
+        Ok(bindings)
+    }
+
+    /// Reads the configuration file. A file that is not there means no
+    /// bindings yet.
+    fn load(&mut self) {
+        let path = self.options.config.clone();
+        match Self::read(&path) {
+            Ok(bindings) => self.install(bindings),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("hotkeys: cannot read {path}: {error}"),
+        }
+        (self.dirty, self.undo) = (false, None);
+    }
+
+    /// Makes these the bindings, without those whose hotkey commodities
+    /// cannot read.
+    fn install(&mut self, bindings: Vec<Binding>) {
+        self.broker.clear_hotkeys();
+        self.bindings.clear();
         for binding in bindings {
-            if self.add_binding(&binding.keys, binding.action).is_err() {
-                eprintln!("hotkeys: {path}: \"{}\": {}", binding.keys, self.strings.text(Msg::BadHotkey));
+            if self.attach(&binding.keys, binding.action).is_err() {
+                eprintln!("hotkeys: \"{}\": {}", binding.keys, self.strings.text(Msg::BadHotkey));
             }
+        }
+        (self.selected, self.stale) = (None, true);
+    }
+
+    /// Reads another file of bindings and makes it the configuration file.
+    /// The result is a line for the user.
+    pub fn open(&mut self, path: &str) -> String {
+        match Self::read(path) {
+            Ok(bindings) => {
+                let before = self.bindings.clone();
+                self.install(bindings);
+                self.options.config = path.to_string();
+                (self.dirty, self.undo) = (false, Some(before));
+                format!("{} {path}", self.strings.text(Msg::Opened))
+            }
+            Err(error) => format!("{} {path}: {error}", self.strings.text(Msg::CannotOpen)),
         }
     }
 
     /// Writes the configuration file.
-    pub fn save(&self) -> std::io::Result<()> {
+    pub fn save(&mut self) -> std::io::Result<()> {
         // dos.library has the time, utility.library the calendar.
         let stamp = self.libs.dos.DateStamp();
         let seconds = stamp.ds_Days as u32 * 86400 + stamp.ds_Minute as u32 * 60 + stamp.ds_Tick as u32 / t::TICKS_PER_SECOND;
         let mut date = t::ClockData { sec: 0, min: 0, hour: 0, mday: 0, month: 0, year: 0, wday: 0 };
         self.libs.utility.Amiga2Date(seconds, &mut date);
         let header = format!("{VERSION}, saved {}-{:02}-{:02} {:02}:{:02}", date.year, date.month, date.mday, date.hour, date.min);
-        std::fs::write(&self.options.config, to_latin1(&config::format(&self.bindings, &header)))
+        std::fs::write(&self.options.config, to_latin1(&config::format(&self.bindings, &header)))?;
+        self.dirty = false;
+        Ok(())
     }
 
-    /// Adds a binding and its hotkey.
-    pub fn add_binding(&mut self, keys: &str, action: Action) -> Result<(), Failure> {
+    /// Saves and keeps the outcome as the status line.
+    fn save_and_tell(&mut self) -> bool {
+        let result = self.save();
+        self.status = match &result {
+            Ok(()) => format!("{} {}", self.strings.text(Msg::Saved), self.options.config),
+            Err(error) => format!("{} {}: {error}", self.strings.text(Msg::CannotSave), self.options.config),
+        };
+        result.is_ok()
+    }
+
+    /// Writes the settings to the tool types of the program's icon, where
+    /// they are read at the start; its other tool types stay.
+    pub fn save_settings(&self) -> Result<(), String> {
+        let icon = self.libs.icon.as_ref().ok_or("icon.library version 37 or later is not installed")?;
+        let path = c_string(&self.icon);
+        let mut object = icon.GetDiskObject(path.as_c_str()).or_else(|| icon.GetDefDiskObject(IconType::Tool)).ok_or("no icon")?;
+        let options = &self.options;
+        let settings = [("CX_PRIORITY", options.priority.to_string()), ("CX_POPKEY", options.popkey.clone()), ("CX_POPUP", if options.popup { "YES" } else { "NO" }.to_string()), ("CONFIG", options.config.clone())];
+        let is_setting = |text: &CStr| settings.iter().any(|(name, _)| text.to_bytes().split(|&byte| byte == b'=').next().is_some_and(|known| known.eq_ignore_ascii_case(name.as_bytes())));
+        let mut types: Vec<CString> = os::tool_types(&object).into_iter().filter(|text| !is_setting(text)).collect();
+        types.extend(settings.iter().map(|(name, value)| c_string(&format!("{name}={value}"))));
+        let types: Vec<&CStr> = types.iter().map(CString::as_c_str).collect();
+        os::with_tool_types(&mut object, &types, |object| icon.PutDiskObject(&path, object)).map_err(|error| error.to_string())
+    }
+
+    /// Attaches a hotkey and adds its binding.
+    fn attach(&mut self, keys: &str, action: Action) -> Result<(), Failure> {
         let keys = keys.trim();
         let description = c_string(keys);
         // ParseIX says whether the description can be read; the filter made
@@ -268,7 +379,20 @@ impl<'l> App<'l> {
             return Err(Failure::BadHotkey);
         }
         self.bindings.push(Binding { keys: keys.to_string(), action });
-        self.stale = true;
+        Ok(())
+    }
+
+    /// The bindings are no longer `before`: Undo can bring those back, and
+    /// there is something to save.
+    fn changed(&mut self, before: Vec<Binding>) {
+        (self.undo, self.dirty, self.stale) = (Some(before), true, true);
+    }
+
+    /// Adds a binding and its hotkey.
+    pub fn add_binding(&mut self, keys: &str, action: Action) -> Result<(), Failure> {
+        let before = self.bindings.clone();
+        self.attach(keys, action)?;
+        self.changed(before);
         Ok(())
     }
 
@@ -277,6 +401,7 @@ impl<'l> App<'l> {
         if index >= self.bindings.len() {
             return Err(Failure::NoSuchBinding);
         }
+        let before = self.bindings.clone();
         self.bindings.remove(index);
         self.broker.clear_hotkeys();
         for binding in &self.bindings {
@@ -286,8 +411,35 @@ impl<'l> App<'l> {
             }
         }
         self.selected = None;
-        self.stale = true;
+        self.changed(before);
         Ok(())
+    }
+
+    /// Takes back the last change of the bindings; Undo again brings it
+    /// back. False if nothing was changed.
+    pub fn undo(&mut self) -> bool {
+        let Some(before) = self.undo.take() else { return false };
+        let now = self.bindings.clone();
+        self.install(before);
+        self.changed(now);
+        true
+    }
+
+    /// Which menu items can be used now, and which toggles are on.
+    pub fn menu_state(&self) -> MenuState {
+        let nothing = self.selected.is_none();
+        MenuState::default()
+            .ghost(Menu::Open, self.libs.asl.is_none() && self.script.is_none())
+            .ghost(Menu::SaveAs, self.libs.asl.is_none() && self.script.is_none())
+            .ghost(Menu::Save, !self.dirty)
+            .ghost(Menu::Erase, nothing)
+            .ghost(Menu::Remove, nothing)
+            .ghost(Menu::Test, nothing)
+            .ghost(Menu::Undo, self.undo.is_none())
+            .ghost(Menu::Capture, self.capturing)
+            .ghost(Menu::SaveSettings, self.libs.icon.is_none())
+            .check(Menu::Enabled, self.enabled)
+            .check(Menu::Popup, self.options.popup)
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -373,13 +525,89 @@ impl<'l> App<'l> {
         self.bindings.iter().map(Binding::to_string).collect()
     }
 
-    /// Opens the settings window on a locked public screen.
-    pub fn open_panel<'s>(&self, screen: &'s Screen<'_>) -> Result<Panel<'s>, PanelError>
-    where
-        'l: 's,
-    {
-        let libs = self.libs;
-        Panel::open(&libs.intuition, &libs.gadtools, &libs.graphics, screen, &panel_text(self.strings), None, &self.rows())
+    /// Opens the settings window on the default public screen and calls
+    /// `scope` with it.
+    pub fn with_shell<R>(&mut self, scope: impl FnOnce(&mut Self, &mut Shell<'_>) -> R) -> Result<R, PanelError> {
+        let (libs, text, rows) = (self.libs, panel_text(self.strings), self.rows());
+        gadgets::with_shell(&libs.intuition, &libs.gadtools, &libs.graphics, &text, None, &rows, |shell| {
+            shell.set_menu(self.menu_state());
+            scope(self, shell)
+        })
+    }
+
+    /// Asks the user for a file of bindings. `None` if there is nobody to
+    /// ask, or the user gave none.
+    fn ask_file(&mut self, panel: &Panel<'_, '_, '_>, save: bool) -> Option<String> {
+        if let Some(script) = &self.script {
+            return script.file.clone();
+        }
+        let title = self.strings.get(if save { Msg::SaveTitle } else { Msg::OpenTitle });
+        os::ask_file(self.libs.asl.as_ref()?, panel.frame().window(), title, save, &c_string(&self.options.config))
+    }
+
+    /// Shows a requester on the settings window and waits for the answer:
+    /// the number of the gadget chosen, 0 for the last.
+    fn request(&mut self, panel: &Panel<'_, '_, '_>, text: &str, gadgets: &CStr) -> i32 {
+        if let Some(script) = &mut self.script {
+            script.asked.push(text.to_string());
+            return script.answer;
+        }
+        // ponytail: the commodity does not serve its ports while the
+        // requester waits; BuildEasyRequestArgs if that ever matters.
+        let request = EasyStruct { title: Some(self.strings.get(Msg::BrokerTitle)), text: &c_string(text), gadgets };
+        self.libs.intuition.EasyRequestArgs(panel.frame().window(), &request, None::<&mut u32>).unwrap_or(0)
+    }
+
+    /// What a menu item does.
+    fn menu(&mut self, panel: &mut Panel<'_, '_, '_>, item: Menu) -> Option<Flow> {
+        let strings = self.strings;
+        match item {
+            Menu::Save => return self.panel_event(panel, PanelEvent::Used(Control::Save, 0)),
+            Menu::Add => return self.panel_event(panel, PanelEvent::Used(Control::Add, 0)),
+            Menu::Remove | Menu::Erase => return self.panel_event(panel, PanelEvent::Used(Control::Remove, 0)),
+            Menu::Test => return self.panel_event(panel, PanelEvent::Used(Control::Test, 0)),
+            Menu::Capture => return self.panel_event(panel, PanelEvent::Used(Control::Capture, 0)),
+            Menu::Hide => return Some(Flow::Hide),
+            Menu::Open => match self.ask_file(panel, false) {
+                Some(path) => self.status = self.open(&path),
+                None => return None,
+            },
+            Menu::SaveAs => match self.ask_file(panel, true) {
+                Some(path) => {
+                    self.options.config = path;
+                    self.save_and_tell();
+                }
+                None => return None,
+            },
+            Menu::About => {
+                self.request(panel, &format!("{VERSION}\n{}", strings.text(Msg::AboutText)), strings.get(Msg::Ok));
+                return None;
+            }
+            Menu::Quit => {
+                // Only bindings that were not saved are a reason to ask.
+                let answer = if self.dirty { self.request(panel, &strings.text(Msg::QuitText), strings.get(Msg::QuitGadgets)) } else { 2 };
+                match answer {
+                    1 if self.save_and_tell() => return Some(Flow::Quit),
+                    1 => {}
+                    2 => return Some(Flow::Quit),
+                    _ => return None,
+                }
+            }
+            Menu::Undo => self.status = strings.text(if self.undo() { Msg::Undone } else { Msg::NothingToUndo }),
+            Menu::Enabled => self.set_enabled(!self.enabled),
+            Menu::Popup => {
+                self.options.popup = !self.options.popup;
+                return None;
+            }
+            Menu::SaveSettings => {
+                self.status = match self.save_settings() {
+                    Ok(()) => format!("{} {}", strings.text(Msg::SettingsSaved), self.icon),
+                    Err(error) => format!("{}: {error}", strings.text(Msg::CannotSaveSettings)),
+                }
+            }
+        }
+        panel.set_status(&self.status);
+        None
     }
 
     /// Stops waiting for a key press for the hotkey gadget. While the tap
@@ -435,10 +663,11 @@ impl<'l> App<'l> {
     }
 
     /// What the user did in the settings window.
-    pub fn panel_event(&mut self, panel: &mut Panel<'_>, event: PanelEvent) -> Option<Flow> {
+    pub fn panel_event(&mut self, panel: &mut Panel<'_, '_, '_>, event: PanelEvent) -> Option<Flow> {
         let strings = self.strings;
         match event {
             PanelEvent::Close => return Some(Flow::Hide),
+            PanelEvent::Menu(item) => return self.menu(panel, item),
             PanelEvent::Used(Control::List, line) => {
                 if let Some(binding) = self.bindings.get(usize::from(line)) {
                     self.selected = Some(line.into());
@@ -469,12 +698,7 @@ impl<'l> App<'l> {
                 Ok(action) => drop(self.perform_and_tell(&action)),
                 Err(error) => self.status = format!("{}: {error}", strings.text(Msg::BadAction)),
             },
-            PanelEvent::Used(Control::Save, _) => {
-                self.status = match self.save() {
-                    Ok(()) => format!("{} {}", strings.text(Msg::Saved), self.options.config),
-                    Err(error) => format!("{} {}: {error}", strings.text(Msg::CannotSave), self.options.config),
-                };
-            }
+            PanelEvent::Used(Control::Save, _) => drop(self.save_and_tell()),
             PanelEvent::Used(Control::Help, _) => drop(self.show_help()),
             PanelEvent::Used(Control::Hotkey | Control::Action | Control::Status, _) => return None,
         }
@@ -483,10 +707,10 @@ impl<'l> App<'l> {
     }
 
     /// What arrived at the broker's port.
-    pub fn cx_event(&mut self, event: CxEvent, panel: Option<&mut Panel<'_>>) -> Option<Flow> {
+    pub fn cx_event(&mut self, event: CxEvent, panel: Option<&mut Panel<'_, '_, '_>>) -> Option<Flow> {
         match event {
             CxEvent::PopKey | CxEvent::Command(t::CXCMD_APPEAR | t::CXCMD_UNIQUE) => match panel {
-                Some(panel) => panel.to_front(),
+                Some(panel) => panel.frame().to_front(),
                 None => return Some(Flow::Show),
             },
             CxEvent::Command(t::CXCMD_DISAPPEAR) => return panel.map(|_| Flow::Hide),
@@ -517,7 +741,7 @@ impl<'l> App<'l> {
 
     /// Deals with everything that has arrived at the broker's port, the
     /// ARexx ports, the window and the help viewer, without waiting.
-    pub fn poll(&mut self, mut panel: Option<&mut Panel<'_>>) -> Option<Flow> {
+    pub fn poll(&mut self, mut panel: Option<&mut Panel<'_, '_, '_>>) -> Option<Flow> {
         let mut flow = None;
         let before = self.status.clone();
         while let Some(event) = self.broker.next_event() {
@@ -552,42 +776,41 @@ impl<'l> App<'l> {
             if self.status != before {
                 panel.set_status(&self.status);
             }
+            // Whatever happened, by whatever route: the menus say what can
+            // be done now.
+            panel.set_menu(self.menu_state());
         }
         flow
     }
 
-    /// The one event loop: waits on the broker's port, both ARexx ports,
-    /// the window, the help viewer and Ctrl-C until there is a reason to
-    /// stop or to open or close the window.
-    fn serve(&mut self, mut panel: Option<&mut Panel<'_>>) -> Flow {
-        loop {
-            if let Some(flow) = self.poll(panel.as_deref_mut()) {
-                return flow;
-            }
-            let help = match (&self.libs.guide, &self.guide) {
-                (Some(library), Some(guide)) => library.AmigaGuideSignal(guide),
-                _ => 0,
-            };
-            let window = panel.as_ref().map_or(0, |panel| panel.signal_mask());
-            let arexx = self.arexx.as_ref().map_or(0, |arexx| arexx.host.signal_mask() | arexx.client.signal_mask());
-            let signals = self.broker.signal_mask() | arexx | window | help | t::SIGBREAKF_CTRL_C;
-            if self.libs.exec.Wait(signals) & t::SIGBREAKF_CTRL_C != 0 {
-                return Flow::Quit;
-            }
+    /// One turn of the one event loop: deals with what has arrived, then
+    /// waits on the broker's port, both ARexx ports, the window, the help
+    /// viewer and Ctrl-C. `Some` when there is a reason to stop or to open
+    /// or close the window.
+    fn turn(&mut self, mut panel: Option<&mut Panel<'_, '_, '_>>) -> Option<Flow> {
+        if let Some(flow) = self.poll(panel.as_deref_mut()) {
+            return Some(flow);
         }
+        if panel.as_ref().is_some_and(|panel| panel.stopping()) {
+            // The window's gadgets or checkmarks are replaced first.
+            return None;
+        }
+        let help = match (&self.libs.guide, &self.guide) {
+            (Some(library), Some(guide)) => library.AmigaGuideSignal(guide),
+            _ => 0,
+        };
+        let window = panel.as_ref().map_or(0, |panel| panel.frame().signal_mask());
+        let arexx = self.arexx.as_ref().map_or(0, |arexx| arexx.host.signal_mask() | arexx.client.signal_mask());
+        let signals = self.broker.signal_mask() | arexx | window | help | t::SIGBREAKF_CTRL_C;
+        (self.libs.exec.Wait(signals) & t::SIGBREAKF_CTRL_C != 0).then_some(Flow::Quit)
     }
 
     /// Serves with the settings window open.
     fn serve_shown(&mut self) -> Flow {
-        let libs = self.libs;
-        let Some(screen) = libs.intuition.LockPubScreen(None) else {
-            eprintln!("hotkeys: no public screen for the settings window");
-            return Flow::Hide;
-        };
-        match self.open_panel(&screen) {
-            Ok(mut panel) => self.serve(Some(&mut panel)),
-            Err(error) => {
-                eprintln!("hotkeys: cannot open the settings window ({error:?})");
+        match self.with_shell(|app, shell| shell.drive(|panel| app.turn(Some(panel)))) {
+            Ok(Ok(flow)) => flow,
+            Err(error) | Ok(Err(error)) => {
+                eprintln!("hotkeys: cannot show the settings window ({error:?})");
                 Flow::Hide
             }
         }
@@ -597,7 +820,15 @@ impl<'l> App<'l> {
     pub fn run(&mut self) {
         let mut shown = self.options.popup;
         loop {
-            let flow = if shown { self.serve_shown() } else { self.serve(None) };
+            let flow = if shown {
+                self.serve_shown()
+            } else {
+                loop {
+                    if let Some(flow) = self.turn(None) {
+                        break flow;
+                    }
+                }
+            };
             self.stop_capture();
             match flow {
                 Flow::Quit => return,

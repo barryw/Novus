@@ -16,9 +16,45 @@ gadget chooses one of nine pages; a listview shows the rows:
 | Volumes and assigns | the DOS list; size, used and free from `Info` for each mounted volume |
 | Hardware | CPU and FPU from `AttnFlags`, chip set, clock rates, uptime, system and battery clock time, expansion boards, display modes |
 
-Menus: Project (Save snapshot as text... `S`, About... `?`, Quit `Q`) and
-Settings (Update rate: 1s `1`, 2s `2`, 5s `5`, Paused `0`). `timer.device`
-wakes the program in the same `Wait` as the window. Ctrl-C quits.
+`timer.device` wakes the program in the same `Wait` as the window. Ctrl-C
+quits.
+
+## Menus
+
+Laid out after the Amiga User Interface Style Guide, built the C way from a
+`NewMenu` array (`CreateMenusA`, `LayoutMenusA`, `SetMenuStrip`), new-look
+on V39 and later. Shortcuts are Right-Amiga and the letter.
+
+| Menu | Item | Key | What it does | Ghosted |
+| --- | --- | --- | --- | --- |
+| Project | Save | S | writes every page as text to the file last saved to; `RAM:sysmon.txt` until Save As chose another | never |
+| | Save As... | A | asks for a file with the ASL requester, writes the report there and remembers the name | without `asl.library` V38 |
+| | About... | ? | requester with the name, the version (0.1.0) and what it is | never |
+| | Quit Sysmon... | Q | quits; there is nothing unsaved to ask about | never |
+| View | Tasks ... Hardware | | nine items, one checked: shows that page; the cycle gadget follows, and choosing a page with the gadget moves the checkmark | never |
+| | Update Now | U | reads the page and samples memory at once, as the Update button | never |
+| | Clear Graph | | forgets the memory history and starts the graph again | on every page but Memory |
+| Settings | Update Rate > Every Second, Every 2 Seconds, Every 5 Seconds, Paused | 1 2 5 0 | four sub-items, one checked: the time between updates | never |
+
+The menus change while the program runs. Items are ghosted and brought back
+in the attached strip with `OffMenu` and `OnMenu` as the page changes. A
+checkmark the user did not move himself (the cycle gadget chose the page)
+is moved the way Intuition asks: `ClearMenuStrip`, the `CHECKED` flags
+through `MenuItemMut::set_flags`, `ResetMenuStrip`. The strip itself is read
+after every event (`ItemAddress`, `MenuItem::flags`) and only touched where
+it differs from the program's state. An `IDCMP_MENUPICK` is followed along
+its `NextSelect` chain, so every item picked in one go is done; the item's
+command is the number GadTools keeps with it (`nm_UserData`).
+
+Left out, and why: **Edit** has no item, since Copy would need the clipboard
+and `amiga-sys` has only `unsafe` methods for `OpenClipboard`,
+`InitIFFasClip` and `CloseClipboard`. **Print** is not offered because it
+could not be seen to print on the test systems. Settings has no Save
+Settings: nothing is kept between runs. Where the Style Guide is silent:
+the name and place of the program's own menu (View, between Project and
+Settings), mutually exclusive items in a sub-menu, and shortcuts other than
+its ten letters. Its table gives Quit an ellipsis; sysmon follows it, though
+Quit never asks.
 
 ## The window's layout
 
@@ -62,16 +98,30 @@ shown may run into the list's edge.
 
 On `IDCMP_NEWSIZE` the tree is placed in the new inner area: the gadgets
 are removed and freed, the area cleared, new gadgets made in the new
-rectangles (`RemoveGList`, `EraseRect`, `FreeGadgets`, `CreateGadgetA`,
-`AddGList`, `RefreshGList`, `GT_RefreshWindow`), the cycle gadget on its
-page and the list with its rows at the row it showed. Intuition also sends
-the event for a size it refused; nothing is rebuilt then.
+rectangles (`RemoveGList`, `FreeGadgets`, `EraseRect`, `CreateContext`,
+`CreateGadgetA`, `AddGList`, `RefreshGList`, `GT_RefreshWindow`), the cycle
+gadget on its page and the list with its rows at the row it showed. The
+menu strip stays attached meanwhile. Intuition also sends the event for a
+size it refused; nothing is rebuilt then.
+
+## How the safe GadTools API shapes the program
+
+`amiga-sys` gives GadTools and Intuition's gadget and menu vectors as safe
+methods with guards: `VisualInfo`, `GadgetList`, `WindowGadgets` (the list
+in the window), `Menus`, `MenuStrip` (the menus as the window's strip). A
+guard borrows what it was made from, so these cannot be fields of one
+structure. `app::run` and the self-test declare them as locals in the order
+C makes them: `Stage` (window, `VisualInfo`, fonts, timer), `Menus`, `Bar`
+(strip), the slot of the `GadgetList`, `Gadgets`. Replacing the gadgets or
+changing a checkmark means dropping a guard, changing what it borrowed and
+making the guard again, which only the function owning both can do; the
+`dispatch!` macro of `src/app.rs` is those few lines, used by both.
 
 **Minimum system:** AmigaOS 2.04 (V37), 68020. With `locale.library` (V38,
 on disk) numbers are grouped as the locale says; without it they are plain.
-With `asl.library` V38 Save asks for a name; without it Save writes
-`RAM:sysmon.txt`. Under V37 the listview goes back to the top on each update
-and each resize (keeping its place needs `GT_GetGadgetAttrsA`, V39). If a library that is
+Save As needs `asl.library` V38 and is ghosted without it; Save writes
+`RAM:sysmon.txt` then. Under V37 the listview goes back to the top on each update
+and each resize (keeping its place needs `GT_GetGadgetAttrsA`, V39), and the menus have the old look. If a library that is
 needed does not open, sysmon says which and exits with code 20.
 
 ## Run
@@ -89,11 +139,13 @@ From the Novus tree, with the toolchain's `cargo` wrapper for
 
 ## Test
 
-Pure logic (formatting, tables, sorting, layout, menu numbers, graph history)
-has host tests: `cargo test --target aarch64-apple-darwin`. 18 tests pass;
-four of them place the layout tree (minimum size, every part inside the
-area and apart from the minimum up, where spare room goes, titles over the
-list's text) and two cut tables and the status line to a width.
+Pure logic (formatting, tables, sorting, layout, the menu table, graph
+history) has host tests: `cargo test --target aarch64-apple-darwin`. 19
+tests pass; four of them place the layout tree (minimum size, every part
+inside the area and apart from the minimum up, where spare room goes, titles
+over the list's text), two cut tables and the status line to a width, and
+two check the menus (where Intuition counts each item, the number kept with
+it, which items exclude which, what a state checks and ghosts).
 
 `--selftest` runs on the target. It opens the real window, shows every page
 and checks what must be on it (its own task running, `exec.library`,
@@ -105,18 +157,38 @@ timer ticks, scrolls the list and sizes the window six times with
 `SizeWindow` (smallest, opening size, between; with and without the graph),
 checking after each that the gadgets' boxes are the layout's, the cycle
 gadget shows its page, and the list has its rows and its place; asks for a
-size below the minimum and sees the window keep its size, chooses each
-update rate by menu number, saves the report to `RAM:` and reads it back,
-sends itself Ctrl-C, closes everything, then does it all again and compares
-free memory.
+size below the minimum and sees the window keep its size, saves the report
+to `RAM:` and reads it back, sends itself Ctrl-C, closes everything, then
+does it all three times more and compares free memory after each.
+
+The menus in it. The strip is read through `ItemAddress` with
+`FULLMENUNUM` of each item's place: all 23 items and bars are found and
+carry their own number, four numbers the strip does not have find nothing,
+the page and the rate in use are the only items with `CHECKED`, and
+`ITEMENABLED` is clear exactly on the items that cannot be used. That check
+runs 34 times in a run: when the window opens, after each of the nine pages
+chosen through the cycle gadget's handler (the checkmark follows; Clear
+Graph is enabled on Memory and ghosted again after it), after each of the
+seven resizes, and after each pick. Picks go through the handler of a real
+`IDCMP_MENUPICK`: the items are linked by `NextSelect` as Intuition links
+them and the first number is followed. Picked so: each page (the cycle
+gadget is then asked, V39), each rate, rate 5 and Memory in one go (both
+done), Update Now, Clear Graph on Memory (one sample left) and on Tasks
+(ghosted; nothing happens), three items in one go, Save (the file is read
+and deleted), Save As where it is ghosted (nothing happens), Quit (quits).
+A pick staged this way does not move the checkmark as Intuition would for a
+user, so each page or rate picked also takes the program through
+`ClearMenuStrip`, `set_flags`, `ResetMenuStrip`. About, and Save As where
+`asl.library` is there, open requesters that wait for a user and are not
+picked.
 
 Results seen in FS-UAE (emulated; not run on real hardware):
 
 | System | `--selftest` | `--report` | Notes |
 | --- | --- | --- | --- |
-| A1200 68020, Kickstart 3.2 (47.x) with disk libraries | PASS, rc 0, 28 lines | rc 0, 8554 bytes | locale grouping; ASL requester allocates; free memory identical after runs 1 and 2 |
-| A1200 68020, Kickstart 3.0 (39.x), ROM only | PASS, rc 0, 28 lines | rc 0, 8286 bytes | no locale, no asl: plain numbers, fixed save name |
-| A3000 68030/68882, Kickstart 2.04 (37.x), ROM only | PASS, rc 0, 28 lines | rc 0, 8136 bytes | as 3.0; `AttnFlags` 0077 decoded as 68030 with 68882; cycle page and list row not readable (V37), so not checked after a resize |
+| A1200 68020, Kickstart 3.2 (47.x) with disk libraries | PASS, rc 0, 34 lines | rc 0, 8554 bytes | locale grouping; ASL requester allocates, Save As enabled; new-look menus asked for |
+| A1200 68020, Kickstart 3.0 (39.x), ROM only | PASS, rc 0, 34 lines | rc 0, 8286 bytes | no locale, no asl: plain numbers, Save As ghosted |
+| A3000 68030/68882, Kickstart 2.04 (37.x), ROM only | PASS, rc 0, 34 lines | rc 0, 8136 bytes | as 3.0; `AttnFlags` decoded as 68030 with 68882; cycle page and list row not readable (V37), so not checked after a resize or a pick |
 
 On all three (640 by 256 screen, topaz 9): the window opened 640 by 202, its
 minimum was 372 by 148, and the narrow-screen rule applied (Tasks showed 5
@@ -126,18 +198,21 @@ or 6 of its 9 columns in 60 characters). The six resizes went 372 by 148,
 time (356 by 76, 624 by 130, 493 by 103: 8, 14 and 11 whole rows); under
 V39 and later the list stayed at row 5 of 62 through every resize. Sizing
 the smallest window by (-8, -8) left it 372 by 148; Intuition sent a size
-event all the same. Free memory was identical after the first and second run,
-each with seven resizes.
+event all the same. Free memory was identical after each of the four runs
+on every system; each run makes and frees the menus once, makes the gadgets
+anew more than a dozen times (seven resizes, every change to or from the
+Memory page) and detaches and attaches the strip more than twenty times.
 
 Also seen on 3.2: an unknown argument prints the usage and returns 20;
 `--report SYS:nodir/x` prints `cannot write SYS:nodir/x: AmigaDOS error 205`
 and returns 20.
 
 Not tested: the window under a real user (mouse, the modal About and ASL
-requesters, menu picks through Intuition), non-topaz or proportional screen
-fonts, screens other than 640 by 256, real hardware. Nobody has looked at
-the window since the layout changed: the self-test reads boxes, attributes
-and the graph's pixels, not the picture. A screen wide enough for every
+requesters, menu picks and shortcuts through Intuition, the checkmarks
+Intuition moves itself), non-topaz or proportional screen fonts, screens
+other than 640 by 256, real hardware. Nobody has looked at the window or
+its menus: the self-test reads boxes, attributes, menu item flags and the
+graph's pixels, not the picture. A screen wide enough for every
 page's text, where the minimum is the whole text, has only been placed by
 the host tests.
 
@@ -145,38 +220,56 @@ the host tests.
 
 | File | Lines | What |
 | --- | --- | --- |
-| `src/main.rs` | 90 | arguments, exit codes |
+| `src/main.rs` | 88 | arguments, exit codes |
 | `src/fmt.rs` | 314 | numbers, sizes, times, ISO 8859-1, aligned tables cut to the columns that fit; tests |
 | `src/model.rs` | 739 | what each page holds and how it becomes a table; the status line's fields; the report; tests |
-| `src/layout.rs` | 352 | the `amiga-layout` tree, its measured sizes and the check of a placement; menus and menu numbers; tests |
-| `src/graph.rs` | 91 | graph history and scaling; tests |
+| `src/layout.rs` | 467 | the `amiga-layout` tree, its measured sizes and the check of a placement; the menu table, where each item is, what a state checks and ghosts; tests |
+| `src/graph.rs` | 95 | graph history and scaling; tests |
 | `src/sys.rs` | 733 | **unsafe**: reads Exec lists, the DOS list, hardware; clocks and dates |
-| `src/ui.rs` | 1003 | **unsafe**: measuring, the window, gadgets and their re-creation, menus, timer request, drawing, requesters |
-| `src/app.rs` | 353 | which page, when to update, the graph, saving |
-| `src/selftest.rs` | 266 | `--selftest` |
+| `src/ui.rs` | 836 | **unsafe**: measuring, the window, gadgets and their re-creation, menus, timer request, drawing, requesters |
+| `src/app.rs` | 441 | which page, when to update, the graph, saving, what the menus must show; the event loop |
+| `src/selftest.rs` | 403 | `--selftest` |
 
-3,941 lines in all (3,121 without blank and comment lines; 342 are tests).
-All `unsafe` is in `sys.rs` (27 blocks, 5 `unsafe fn`) and `ui.rs` (28
-blocks); the other seven files have none. `amiga-layout` is the one crate
-used besides `amiga-sys`; it makes no system call.
+4,116 lines in all (3,222 without blank and comment lines; 369 are tests).
+All `unsafe` is in `sys.rs` (27 blocks, 5 `unsafe fn`) and `ui.rs` (10
+blocks, down from 28); the other seven files have none. `amiga-layout` is
+the one crate used besides `amiga-sys`; it makes no system call.
+
+No GadTools vector and no gadget-list or menu vector of Intuition is called
+through `unsafe` any more, and no field of a `Window`, `Screen`, `Gadget`,
+`Menu` or `IntuiMessage` is read through a raw pointer. The ten blocks left
+in `ui.rs`:
+
+| Blocks | What | Why `amiga-sys` needs it |
+| --- | --- | --- |
+| 5 | `timer.device` request: `CreateIORequest`, `OpenDevice`, `SendIO`, `AbortIO`/`WaitIO`, `CloseDevice`/`DeleteIORequest` | no safe device I/O |
+| 1 | `GfxBase->DefaultFont` read under `Forbid` | no accessor for the system default font |
+| 2 | `RastPort::from_raw` on the window's RastPort, raw `SetFont` on it | a window gives its RastPort as a pointer; the safe `SetFont` refuses a borrowed RastPort |
+| 1 | `AslRequest` and reading the `FileRequester` | `unsafe` in `amiga-sys` |
+| 1 | writing `NextSelect` of menu items, for the self-test's chained pick | only Intuition sets it; nothing safe writes it |
 
 ## Libraries and vectors
 
-56 vectors are called through safe `amiga-sys` methods, 35 through `unsafe`.
+81 vectors are called through safe `amiga-sys` methods, 13 through `unsafe`
+(before the move to the safe GadTools API: 56 and 35).
 
 | Library | Safe | Unsafe |
 | --- | --- | --- |
 | exec | `AvailMem` `CreateMsgPort` `FindTask` `Forbid` `GetMsg` `SetSignal` `Wait` | `Disable` `CreateIORequest` `DeleteIORequest` `OpenDevice` `CloseDevice` `SendIO` `AbortIO` `WaitIO`; reading `ExecBase` and its lists |
 | dos | `Open` `Read` `Write` `Close` `DeleteFile` `Lock` `Info` `NameFromLock` `AddPart` `FilePart` `GetProgramName` `DateStamp` `DateToStr` | `LockDosList` `NextDosEntry` `UnLockDosList`; `pr_WindowPtr` |
 | graphics | `OpenFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `Text` `Move` `Draw` `RectFill` `EraseRect` `ScrollRaster` `SetAPen` `SetBPen` `SetDrMd` `ReadPixel` `NextDisplayInfo` `ModeNotAvailable` `GetDisplayInfoData` | raw `SetFont` on the window's RastPort; reading `GfxBase` |
-| intuition | `LockPubScreen` `GetScreenDrawInfo` `OpenWindowTagList` `WindowLimits` `SizeWindow` `RefreshWindowFrame` `EasyRequestArgs` `DisplayBeep` | `SetMenuStrip` `ClearMenuStrip` `ItemAddress` `AddGList` `RemoveGList` `RefreshGList` |
-| gadtools | none | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_SetGadgetAttrsA` `GT_GetGadgetAttrsA` (V39) `CreateMenusA` `LayoutMenusA` `FreeMenus` `GT_GetIMsg` `GT_ReplyIMsg` `GT_RefreshWindow` `GT_BeginRefresh` `GT_EndRefresh` `DrawBevelBoxA` |
+| intuition | `LockPubScreen` `GetScreenDrawInfo` `OpenWindowTagList` `WindowLimits` `SizeWindow` `RefreshWindowFrame` `EasyRequestArgs` `DisplayBeep` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress`; accessors `Window::border_*`, `inner_width`, `inner_height`, `Screen::font` | none |
+| gadtools | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_SetGadgetAttrsA` `GT_GetGadgetAttrsA` (V39) `CreateMenusA` `LayoutMenusA` `FreeMenus` `GT_GetIMsg` `GT_ReplyIMsg` `GT_RefreshWindow` `GT_BeginRefresh` `GT_EndRefresh` `DrawBevelBoxA` | none (one field write, `NextSelect`, for the self-test) |
 | timer | `ReadEClock` `GetSysTime` `SubTime` `CmpTime` | (the request itself is exec I/O) |
 | utility | `Amiga2Date` | |
 | locale | `OpenLocale` | reading the `Locale` structure |
 | expansion | `FindConfigDev` | |
 | battclock | `ReadBattClock` | |
 | asl | `AllocAslRequest` | `AslRequest`; reading the `FileRequester` |
+
+`RemoveGList`, `ClearMenuStrip`, `FreeGadgets`, `FreeMenus`,
+`FreeVisualInfo`, `GT_ReplyIMsg` and `GT_EndRefresh` happen when their guard
+is dropped.
 
 layers.library is not called: the window is smart refresh and Intuition does
 the clipping.

@@ -84,7 +84,5 @@ fn write_report(system: &sys::System, file: &str) -> Result<(), String> {
 fn run_window(system: &sys::System) -> Result<(), String> {
     let libs = ui::UiLibs::open().map_err(|error| error.to_string())?;
     let screen = libs.intuition.LockPubScreen(None).ok_or("there is no public screen to open on")?;
-    let window = ui::Ui::open(system, &libs, &screen)?;
-    app::App::new(system, window, libs.has_requester()).run();
-    Ok(())
+    app::run(system, &libs, &screen)
 }

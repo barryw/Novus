@@ -27,6 +27,26 @@ pub enum Command {
     OtherPane,
     About,
     Quit,
+    /// Shows or hides `.info` files in the lists.
+    Icons,
+    /// Saves the settings in the program's icon.
+    Save,
+}
+
+impl Command {
+    pub const ALL: [Command; 20] = {
+        use Command::*;
+        [Copy, Move, Rename, Delete, MakeDir, Protect, Comment, Info, Parent, Root, Select, Refresh, All, Clear, Choose, OtherPane, About, Quit, Icons, Save]
+    };
+
+    /// The number a menu item carries for the command; 0 is no command.
+    pub const fn code(self) -> u32 {
+        self as u32 + 1
+    }
+
+    pub fn from_code(code: u32) -> Option<Command> {
+        Command::ALL.into_iter().find(|command| command.code() == code)
+    }
 }
 
 /// The button bank: command, label (`_` marks the key) and key.
@@ -46,7 +66,8 @@ pub const BUTTONS: [(Command, &str, u8); 12] = [
 ];
 
 /// The command a plain key stands for: a button's letter, Tab for the other
-/// pane, Del to delete, `/` for the parent, `+` and `-` to select all or none.
+/// pane, Del to delete, `/` for the parent, `+` and `-` to select all or
+/// none, `.` to show or hide the `.info` files.
 pub fn for_key(key: u8) -> Option<Command> {
     match key {
         b'\t' => Some(Command::OtherPane),
@@ -54,6 +75,7 @@ pub fn for_key(key: u8) -> Option<Command> {
         b'/' => Some(Command::Parent),
         b'+' => Some(Command::All),
         b'-' => Some(Command::Clear),
+        b'.' => Some(Command::Icons),
         _ => BUTTONS.iter().find(|button| button.2 == key.to_ascii_lowercase()).map(|button| button.0),
     }
 }
@@ -315,6 +337,9 @@ mod tests {
         assert_eq!(for_key(b'C'), Some(Command::Copy));
         assert_eq!(for_key(b'\t'), Some(Command::OtherPane));
         assert_eq!(for_key(b'x'), None);
+        assert_eq!(for_key(b'.'), Some(Command::Icons));
+        assert!(Command::ALL.into_iter().all(|command| Command::from_code(command.code()) == Some(command)));
+        assert_eq!(Command::from_code(0), None);
         let mut keys: Vec<u8> = BUTTONS.iter().map(|b| b.2).collect();
         keys.dedup();
         keys.sort();

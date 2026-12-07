@@ -4,15 +4,19 @@
 
 // The development machine builds only what its unit tests use.
 #![cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
-// Unsafe code is allowed in the two modules that wrap what the system hands out raw.
+// Unsafe code is allowed in the three modules that wrap what the system hands out raw.
 #![deny(unsafe_code)]
 
 mod ilbm;
 mod layout;
+mod legible;
 
 #[cfg(target_os = "amigaos")]
 #[allow(unsafe_code)]
 mod chip;
+#[cfg(target_os = "amigaos")]
+#[allow(unsafe_code)]
+mod clip;
 #[cfg(target_os = "amigaos")]
 #[allow(unsafe_code)]
 mod datatype;
@@ -21,7 +25,11 @@ mod display;
 #[cfg(target_os = "amigaos")]
 mod iff;
 #[cfg(target_os = "amigaos")]
+mod menu;
+#[cfg(target_os = "amigaos")]
 mod selftest;
+#[cfg(target_os = "amigaos")]
+mod session;
 #[cfg(target_os = "amigaos")]
 mod sys;
 
@@ -32,8 +40,10 @@ const USAGE: &str = "Usage: iffview [FILE] [--info] [--save OUT.iff]
 
 Shows an IFF ILBM picture, or any picture the system has a data type for,
 on a screen of its own. Without FILE a file requester asks for one.
-A click, Esc or Q quits; the cursor keys scroll a picture larger than the
-screen, a screenful at a time with Shift.
+The right mouse button has the menus: open another picture, save or copy
+what is shown, scroll, read about the picture. A click of the left button,
+Esc or Q quits; T switches the title bar; the cursor keys scroll a picture
+larger than the screen, a screenful at a time with Shift.
 --info      prints what the file holds and does not show it.
 --save OUT  shows the picture, writes the screen's bitmap to OUT as an
             ILBM and quits.
@@ -106,43 +116,11 @@ fn same_name(sys: &sys::Sys<'_>, a: &std::ffi::CStr, b: &std::ffi::CStr) -> bool
 
 #[cfg(target_os = "amigaos")]
 mod amiga {
-    use crate::display::{self, Ended};
-    use crate::ilbm::{Header, Picture, Report};
+    use crate::session::{self, Ended, Ui};
     use crate::sys::{Libs, Sys};
-    use crate::{Options, datatype, iff, selftest};
-    use amiga_sys::dos::Access;
-    use std::ffi::{CStr, CString};
+    use crate::{Options, datatype, display, iff, selftest};
+    use std::ffi::CString;
     use std::process::ExitCode;
-
-    /// A picture and where it came from.
-    struct Opened {
-        picture: Picture,
-        kind: String,
-        header: Header,
-        file_size: Option<u32>,
-        body_size: Option<usize>,
-    }
-
-    /// Reads a picture: as an ILBM with iffparse.library, and when the file
-    /// is none, with whatever data type the system has for it.
-    fn open(sys: &Sys<'_>, path: &CStr) -> Result<Opened, String> {
-        // A missing file is reported as such, whichever library would have read it.
-        drop(sys.dos.Lock(path, Access::Read).map_err(|error| sys.fault(error.code))?);
-        if let Some(iffparse) = sys.iffparse {
-            match iff::load(sys, iffparse, path) {
-                Ok(loaded) => {
-                    return Ok(Opened { picture: loaded.picture, kind: "IFF ILBM".to_string(), header: loaded.header, file_size: Some(loaded.file_size), body_size: Some(loaded.body_size) });
-                }
-                Err(iff::Error::NotIlbm) => {}
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        match datatype::load(sys, path) {
-            Ok(loaded) => Ok(Opened { header: loaded.picture.header, kind: format!("{} picture, read by its data type", loaded.kind), picture: loaded.picture, file_size: None, body_size: None }),
-            Err(datatype::Error::NoLibrary) if sys.iffparse.is_none() => Err("neither iffparse.library nor datatypes.library 39 is available to read pictures".to_string()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
 
     pub fn run(options: &Options) -> Result<ExitCode, String> {
         let libs = Libs::open().map_err(|error| error.to_string())?;
@@ -155,7 +133,7 @@ mod amiga {
         let c_string = |name: &str| CString::new(name).map_err(|_| format!("{name:?} is not a file name"));
         let path = match &options.file {
             Some(name) => c_string(name)?,
-            None => match datatype::ask_file(&sys)? {
+            None => match datatype::ask_file(&sys, None, false)? {
                 Some(path) => path,
                 None => return Ok(ExitCode::SUCCESS),
             },
@@ -172,29 +150,24 @@ mod amiga {
             None => None,
         };
 
-        let opened = open(&sys, &path).map_err(|why| format!("{name}: {why}"))?;
-        let picture = &opened.picture;
+        let opened = session::open(&sys, &path).map_err(|why| format!("{name}: {why}"))?;
         if options.info {
-            println!("{}", Report { name: &name, kind: &opened.kind, file_size: opened.file_size, header: opened.header, picture, body_size: opened.body_size });
-            match display::choose_mode(&sys, picture) {
-                Ok(mode) => println!("  Display      {}, chosen from {}", mode.name, mode.source),
-                Err(error) => println!("  Display      none: {error}"),
-            }
+            println!("{}", session::information(&sys, &opened));
             if save.is_none() {
                 return Ok(ExitCode::SUCCESS);
             }
         }
 
-        let ended = display::show(sys, picture, |shown| match &save {
-            Some((out, iffparse)) => {
-                let grabbed = shown.grab().map_err(|error| error.to_string())?;
-                let body = iff::save(&sys, iffparse, out, &grabbed).map_err(|error| format!("{}: {error}", out.to_string_lossy()))?;
+        let ended = match save {
+            Some((out, iffparse)) => display::show(sys, Some(&opened.picture), false, |shown| {
+                let grabbed = shown.stage.grab(&shown.view).map_err(|error| error.to_string())?;
+                let body = iff::save(&sys, iffparse, &out, &grabbed).map_err(|error| format!("{}: {error}", out.to_string_lossy()))?;
                 println!("{}: {} x {} pixels, {} planes, body {body} bytes", out.to_string_lossy(), grabbed.header.width, grabbed.header.height, grabbed.header.planes);
                 Ok::<_, String>(Ended::Quit)
-            }
-            None => Ok(shown.run()),
-        })
-        .map_err(|error| format!("{name}: {error}"))??;
+            })
+            .map_err(|error| format!("{name}: {error}"))??,
+            None => session::pictures(sys, opened, &mut Ui::User, session::run)?,
+        };
         Ok(match ended {
             Ended::Quit => ExitCode::SUCCESS,
             Ended::Break => {

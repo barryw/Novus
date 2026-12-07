@@ -40,6 +40,18 @@ impl Layout {
         moved
     }
 
+    /// The origin that shows the middle of the picture.
+    pub fn centre(&self) -> (i32, i32) {
+        let limit = self.limit();
+        (limit.0 / 2, limit.1 / 2)
+    }
+
+    /// Moves the visible part to this origin, as far as the picture goes.
+    /// True when it moved.
+    pub fn scroll_to(&mut self, origin: (i32, i32)) -> bool {
+        self.scroll(origin.0.saturating_sub(self.origin.0), origin.1.saturating_sub(self.origin.1))
+    }
+
     /// What to copy to show the picture.
     pub fn visible(&self) -> Rect {
         let size = (self.picture.0.min(self.screen.0), self.picture.1.min(self.screen.1));
@@ -80,5 +92,10 @@ mod tests {
         assert_eq!(layout.on_screen(79, 44), None);
         assert!(layout.scroll(i32::MIN, -10));
         assert_eq!(layout.origin, (0, 34));
+        assert_eq!(layout.centre(), (40, 22));
+        assert!(layout.scroll_to(layout.centre()) && layout.origin == (40, 22));
+        assert!(!layout.scroll_to((40, 22)));
+        assert!(layout.scroll_to((0, 0)) && layout.origin == (0, 0));
+        assert_eq!(Layout::new((320, 256), (37, 21)).centre(), (0, 0));
     }
 }

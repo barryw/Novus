@@ -83,3 +83,78 @@ Hotkeys are off.
 MSG_ALREADY_RUNNING (27//)
 hotkeys is already running; its window has been asked to appear.
 ;
+MSG_MENU_PROJECT (28//)
+Project
+;
+MSG_MENU_EDIT (29//)
+Edit
+;
+MSG_MENU_SETTINGS (30//)
+Settings
+;
+MSG_OPEN (31//)
+Open...
+;
+MSG_SAVE_AS (32//)
+Save As...
+;
+MSG_HIDE (33//)
+Hide
+;
+MSG_ABOUT (34//)
+About...
+;
+MSG_QUIT (35//)
+Quit Hotkeys...
+;
+MSG_ERASE (36//)
+Erase
+;
+MSG_UNDO (37//)
+Undo
+;
+MSG_ENABLED_ITEM (38//)
+Enabled?
+;
+MSG_POPUP_ITEM (39//)
+Popup at Start?
+;
+MSG_SAVE_SETTINGS (40//)
+Save Settings
+;
+MSG_OPEN_TITLE (41//)
+Open bindings
+;
+MSG_SAVE_TITLE (42//)
+Save bindings as
+;
+MSG_OPENED (43//)
+Opened
+;
+MSG_CANNOT_OPEN (44//)
+Cannot open
+;
+MSG_UNDONE (45//)
+Undone.
+;
+MSG_NOTHING_TO_UNDO (46//)
+Nothing to undo.
+;
+MSG_SETTINGS_SAVED (47//)
+Settings saved in the tool types of
+;
+MSG_CANNOT_SAVE_SETTINGS (48//)
+Cannot save the settings
+;
+MSG_ABOUT_TEXT (49//)
+Hotkey launcher and text expander\nA commodity with the ARexx port HOTKEYS
+;
+MSG_OK (50//)
+OK
+;
+MSG_QUIT_TEXT (51//)
+The bindings have changed\nsince they were saved.
+;
+MSG_QUIT_GADGETS (52//)
+Save|Discard|Cancel
+;

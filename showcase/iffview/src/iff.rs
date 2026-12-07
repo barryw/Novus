@@ -1,5 +1,7 @@
-//! Reading and writing ILBM files with iffparse.library.
+//! Reading and writing ILBM pictures with iffparse.library: in files, and
+//! on the clipboard.
 
+use crate::clip::Clipboard;
 use crate::ilbm::{self, BMHD, BODY, CAMG, CMAP, FORM, Header, ILBM, Picture};
 use crate::sys::Sys;
 use amiga_sys::dos::{self, OpenMode};
@@ -23,6 +25,8 @@ pub enum Error {
     ShortWrite,
     /// Ctrl-C.
     Break,
+    /// The clipboard could not be opened.
+    NoClipboard,
 }
 
 impl fmt::Display for Error {
@@ -43,6 +47,7 @@ impl fmt::Display for Error {
             Error::Picture(error) => write!(f, "{error}"),
             Error::ShortWrite => f.write_str("the file took fewer bytes than the picture has"),
             Error::Break => f.write_str("interrupted"),
+            Error::NoClipboard => f.write_str("the clipboard is not available (it needs iffparse.library 39 and clipboard.device)"),
         }
     }
 }
@@ -81,32 +86,40 @@ pub fn load(sys: &Sys<'_>, iffparse: &Iffparse, path: &CStr) -> Result<Loaded, E
     let file_size = dos.ExamineFH(&file).map_err(|error| dos_error(sys, error))?.fib_Size.max(0) as u32;
     let mut iff = iffparse.AllocIFF().ok_or(iffparse::Error::NOMEM)?;
     iffparse.InitIFFasDOS(&mut iff, &file)?;
-    match iffparse.OpenIFF(&mut iff, Mode::Read) {
+    let (picture, header, body_size) = read(sys, iffparse, &mut iff, file_size as usize)?;
+    Ok(Loaded { picture, header, file_size, body_size })
+}
+
+/// Reads the first ILBM form of a handle's stream: the picture, its header
+/// as the stream has it, and the size its `BODY` claims. No more than `most`
+/// bytes of body are read.
+fn read(sys: &Sys<'_>, iffparse: &Iffparse, iff: &mut iffparse::Handle<'_>, most: usize) -> Result<(Picture, Header, usize), Error> {
+    match iffparse.OpenIFF(iff, Mode::Read) {
         Err(iffparse::Error::NOTIFF) => return Err(Error::NotIlbm),
         opened => opened?,
     }
-    iffparse.PropChunks(&mut iff, &[[ILBM, BMHD], [ILBM, CMAP], [ILBM, CAMG]])?;
-    iffparse.StopChunk(&mut iff, ILBM, BODY)?;
+    iffparse.PropChunks(iff, &[[ILBM, BMHD], [ILBM, CMAP], [ILBM, CAMG]])?;
+    iffparse.StopChunk(iff, ILBM, BODY)?;
     // Leaving the form without having met a BODY also ends the scan, while
     // the form's properties can still be asked for.
-    iffparse.StopOnExit(&mut iff, ILBM, FORM)?;
-    let body_found = match iffparse.ParseIFF(&mut iff, Control::Scan) {
+    iffparse.StopOnExit(iff, ILBM, FORM)?;
+    let body_found = match iffparse.ParseIFF(iff, Control::Scan) {
         Ok(()) => true,
         Err(iffparse::Error::EOC) => false,
-        // No ILBM form anywhere in the file, or no IFF at all.
+        // No ILBM form anywhere in the stream, or no IFF at all.
         Err(iffparse::Error::EOF | iffparse::Error::NOTIFF) => return Err(Error::NotIlbm),
         Err(error) => return Err(error.into()),
     };
-    let header = Header::parse(iffparse.FindProp(&iff, ILBM, BMHD).ok_or(ilbm::Error::NoHeader)?)?;
+    let header = Header::parse(iffparse.FindProp(iff, ILBM, BMHD).ok_or(ilbm::Error::NoHeader)?)?;
     if !body_found {
         return Err(ilbm::Error::NoBody.into());
     }
-    let palette = iffparse.FindProp(&iff, ILBM, CMAP).map(ilbm::palette_from_cmap).unwrap_or_default();
-    let camg = iffparse.FindProp(&iff, ILBM, CAMG).and_then(|chunk| chunk.first_chunk::<4>()).map(|bytes| u32::from_be_bytes(*bytes));
+    let palette = iffparse.FindProp(iff, ILBM, CMAP).map(ilbm::palette_from_cmap).unwrap_or_default();
+    let camg = iffparse.FindProp(iff, ILBM, CAMG).and_then(|chunk| chunk.first_chunk::<4>()).map(|bytes| u32::from_be_bytes(*bytes));
 
-    // The chunk says how long it is; the file says how long it can be.
-    let claimed = iffparse.CurrentChunk(&iff).map_or(0, |chunk| chunk.size.max(0) as usize);
-    let size = claimed.min(file_size as usize);
+    // The chunk says how long it is; the stream says how long it can be.
+    let claimed = iffparse.CurrentChunk(iff).map_or(0, |chunk| chunk.size.max(0) as usize);
+    let size = claimed.min(most);
     let mut body = Vec::new();
     body.try_reserve_exact(size).map_err(|_| ilbm::Error::NoMemory)?;
     body.resize(size, 0);
@@ -115,15 +128,14 @@ pub fn load(sys: &Sys<'_>, iffparse: &Iffparse, path: &CStr) -> Result<Loaded, E
         if sys.interrupted() {
             return Err(Error::Break);
         }
-        // A megabyte at a time, so that Ctrl-C is noticed in a large file.
+        // A megabyte at a time, so that Ctrl-C is noticed in a large picture.
         let end = size.min(read + (1 << 20));
-        match iffparse.ReadChunkBytes(&iff, &mut body[read..end])? {
+        match iffparse.ReadChunkBytes(iff, &mut body[read..end])? {
             0 => break,
             count => read += count,
         }
     }
-    let picture = Picture::decode(header, palette, camg, &body[..read])?;
-    Ok(Loaded { picture, header, file_size, body_size: claimed })
+    Ok((Picture::decode(header, palette, camg, &body[..read])?, header, claimed))
 }
 
 /// Writes one chunk of known size.
@@ -135,29 +147,52 @@ fn chunk(iffparse: &Iffparse, iff: &mut iffparse::Handle<'_>, id: u32, data: &[u
     Ok(iffparse.PopChunk(iff)?)
 }
 
-/// Writes the form into a file just created.
-fn write(iffparse: &Iffparse, file: &dos::File<'_>, picture: &Picture, body: &[u8]) -> Result<(), Error> {
-    let mut iff = iffparse.AllocIFF().ok_or(iffparse::Error::NOMEM)?;
-    iffparse.InitIFFasDOS(&mut iff, file)?;
-    iffparse.OpenIFF(&mut iff, Mode::Write)?;
+/// Writes the form to a handle's stream: a file just created, or the clipboard.
+fn write(iffparse: &Iffparse, iff: &mut iffparse::Handle<'_>, picture: &Picture, body: &[u8]) -> Result<(), Error> {
+    iffparse.OpenIFF(iff, Mode::Write)?;
     // The form and the body are pushed without a size: iffparse seeks back
     // and fills it in when they are popped.
-    iffparse.PushChunk(&mut iff, ILBM, FORM, None)?;
-    chunk(iffparse, &mut iff, BMHD, &picture.header.to_bytes())?;
+    iffparse.PushChunk(iff, ILBM, FORM, None)?;
+    chunk(iffparse, iff, BMHD, &picture.header.to_bytes())?;
     if !picture.palette.is_empty() {
-        chunk(iffparse, &mut iff, CMAP, &ilbm::cmap_from_palette(&picture.palette))?;
+        chunk(iffparse, iff, CMAP, &ilbm::cmap_from_palette(&picture.palette))?;
     }
     if let Some(camg) = picture.camg {
-        chunk(iffparse, &mut iff, CAMG, &camg.to_be_bytes())?;
+        chunk(iffparse, iff, CAMG, &camg.to_be_bytes())?;
     }
-    iffparse.PushChunk(&mut iff, ILBM, BODY, None)?;
-    if iffparse.WriteChunkBytes(&iff, body)? != body.len() {
+    iffparse.PushChunk(iff, ILBM, BODY, None)?;
+    if iffparse.WriteChunkBytes(iff, body)? != body.len() {
         return Err(Error::ShortWrite);
     }
-    iffparse.PopChunk(&mut iff)?;
-    iffparse.PopChunk(&mut iff)?;
-    iffparse.CloseIFF(&mut iff);
+    iffparse.PopChunk(iff)?;
+    iffparse.PopChunk(iff)?;
+    iffparse.CloseIFF(iff);
     Ok(())
+}
+
+/// Writes the form into a file just created.
+fn write_file(iffparse: &Iffparse, file: &dos::File<'_>, picture: &Picture, body: &[u8]) -> Result<(), Error> {
+    let mut iff = iffparse.AllocIFF().ok_or(iffparse::Error::NOMEM)?;
+    iffparse.InitIFFasDOS(&mut iff, file)?;
+    write(iffparse, &mut iff, picture, body)
+}
+
+/// Puts a picture on the clipboard as an ILBM form, for other programs to
+/// paste. Returns the size of its body.
+pub fn copy(iffparse: &Iffparse, picture: &Picture) -> Result<usize, Error> {
+    let body = picture.encode_body()?;
+    let mut clipboard = Clipboard::open(iffparse).ok_or(Error::NoClipboard)?;
+    let mut iff = clipboard.stream().ok_or(iffparse::Error::NOMEM)?;
+    write(iffparse, &mut iff, picture, &body)?;
+    Ok(body.len())
+}
+
+/// The picture on the clipboard, if what it holds is an ILBM form.
+pub fn clipboard_picture(sys: &Sys<'_>, iffparse: &Iffparse) -> Result<Picture, Error> {
+    let mut clipboard = Clipboard::open(iffparse).ok_or(Error::NoClipboard)?;
+    let mut iff = clipboard.stream().ok_or(iffparse::Error::NOMEM)?;
+    // A clip is in memory: its chunk cannot claim more than is there.
+    read(sys, iffparse, &mut iff, usize::MAX).map(|(picture, ..)| picture)
 }
 
 /// Writes a picture as an ILBM file, its body as the picture's header says
@@ -167,7 +202,7 @@ pub fn save(sys: &Sys<'_>, iffparse: &Iffparse, path: &CStr, picture: &Picture) 
     let body = picture.encode_body()?;
     let file = sys.dos.Open(path, OpenMode::New).map_err(|error| dos_error(sys, error))?;
     // Close reports what a buffered write could not.
-    let written = write(iffparse, &file, picture, &body).and_then(|()| sys.dos.Close(file).map_err(|error| dos_error(sys, error)));
+    let written = write_file(iffparse, &file, picture, &body).and_then(|()| sys.dos.Close(file).map_err(|error| dos_error(sys, error)));
     if written.is_err() {
         // Nothing more can be done if the wreck cannot be removed either.
         let _ = sys.dos.DeleteFile(path);

@@ -186,9 +186,25 @@ pub fn request_text(message: &str) -> String {
     lines.join("\n")
 }
 
+/// The tool types of an icon with each `KEY=value` of `set` put in: the
+/// entries of `old` for other keys stay, in their order.
+pub fn tool_types(old: &[String], set: &[(&str, String)]) -> Vec<String> {
+    let key = |entry: &str| entry.split('=').next().unwrap_or("").trim().to_ascii_uppercase();
+    let mut all: Vec<String> = old.iter().filter(|entry| !set.iter().any(|(name, _)| key(entry) == *name)).cloned().collect();
+    all.extend(set.iter().map(|(name, value)| format!("{name}={value}")));
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_types_merge() {
+        let old = ["DONOTWAIT".to_string(), "left = 3".to_string(), "(TOP=9)".to_string(), "TOP=1".to_string()];
+        assert_eq!(tool_types(&old, &[("LEFT", "40".to_string()), ("TOP", "20".to_string())]), ["DONOTWAIT", "(TOP=9)", "LEFT=40", "TOP=20"]);
+        assert_eq!(tool_types(&[], &[("ICONS", "NO".to_string())]), ["ICONS=NO"]);
+    }
 
     #[test]
     fn latin1_round_trip() {

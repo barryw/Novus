@@ -6,13 +6,14 @@
 //! makes, so its callers need no `unsafe`.
 
 use crate::fonts::{self, Snapshot};
-use crate::sys::{Libs, WindowRef};
-use amiga_sys::intuition::Screen;
+use crate::sys::Libs;
+use amiga_sys::intuition::{Screen, Window as IWindow};
 use amiga_sys::types as t;
 use amiga_sys::{OpenError, Tags};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_void};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
 /// The class libraries, open while any object of theirs exists.
@@ -94,14 +95,6 @@ impl Value {
     }
 }
 
-/// One entry of a menu strip.
-pub enum Menu {
-    Title(&'static CStr),
-    /// An item and its Amiga-key shortcut.
-    Item(&'static CStr, &'static CStr),
-    Bar,
-}
-
 /// How a gadget sits in its layout group.
 #[derive(Clone, Copy)]
 pub struct Child<'o> {
@@ -154,12 +147,11 @@ pub struct Toolkit<'a> {
     orphans: RefCell<Vec<NonNull<c_void>>>,
     lists: RefCell<Vec<Labels>>,
     columns: RefCell<Vec<NonNull<t::ColumnInfo>>>,
-    menus: RefCell<Vec<Box<[t::NewMenu]>>>,
 }
 
 impl<'a> Toolkit<'a> {
     pub fn new(libs: &'a Libs, classes: &'a Classes, screen: &'a Screen<'a>) -> Self {
-        Self { libs, classes, screen, orphans: RefCell::default(), lists: RefCell::default(), columns: RefCell::default(), menus: RefCell::default() }
+        Self { libs, classes, screen, orphans: RefCell::default(), lists: RefCell::default(), columns: RefCell::default() }
     }
 
     /// Creates an object. `adopts` are the objects in `tags` that the class
@@ -178,15 +170,19 @@ impl<'a> Toolkit<'a> {
     }
 
     /// Sets attributes of a gadget and redraws it if its class asks for that.
-    fn set(&self, gadget: Obj<'_>, window: Option<WindowRef<'_>>, tags: &Tags<'_>) {
+    fn set(&self, gadget: Obj<'_>, window: Option<&IWindow<'_>>, tags: &Tags<'_>) {
         let (gadget, window) = (gadget.ptr.as_ptr().cast::<t::Gadget>(), window.map(|window| window.as_raw()));
         // SAFETY: `gadget` is a live gadget object of this toolkit, `window`
         // is the open window it is in or NULL, and the tags are attributes of
         // its class built in this module. A nonzero result asks for a refresh
         // of this one gadget, which is in that window's list.
+        // L1 gap: the safe `RefreshGList` takes only a GadTools list
+        // (`WindowGadgets`), so one BOOPSI gadget is refreshed by the raw vector.
         unsafe {
-            if self.libs.intuition.SetGadgetAttrsA(gadget, window, None::<NonNull<t::Requester>>, tags) != 0 && window.is_some() {
-                self.libs.intuition.RefreshGList(gadget, window, None::<NonNull<t::Requester>>, 1);
+            if self.libs.intuition.SetGadgetAttrsA(gadget, window, None::<NonNull<t::Requester>>, tags) != 0 {
+                if let Some(window) = window {
+                    amiga_sys::intuition::RefreshGList(self.libs.intuition.as_raw(), gadget, window.as_ptr(), std::ptr::null_mut(), 1);
+                }
             }
         }
     }
@@ -406,22 +402,10 @@ impl<'a> Toolkit<'a> {
     }
 
     /// A window on the toolkit's screen showing `root`, with a close, depth,
-    /// size and iconify gadget and the menus of `menu`. `port` receives
-    /// nothing from the window: window.class wants one before it shows the
-    /// iconify gadget.
-    pub fn window<'o>(&'o self, title: &'static CStr, at: Option<Snapshot>, menu: &[Menu], port: &'a amiga_sys::exec::MsgPort<'a>, root: Obj<'o>) -> Option<WindowObject<'o, 'a>> {
-        let entry = |kind: u32, label: *const u8, key: *const u8| t::NewMenu { nm_Type: kind as u8, nm_Label: label, nm_CommKey: key, nm_Flags: 0, nm_MutualExclude: 0, nm_UserData: std::ptr::null_mut() };
-        let mut entries: Vec<t::NewMenu> = menu
-            .iter()
-            .map(|menu| match menu {
-                Menu::Title(text) => entry(t::NM_TITLE, text.as_ptr().cast(), std::ptr::null()),
-                Menu::Item(text, key) => entry(t::NM_ITEM, text.as_ptr().cast(), key.as_ptr().cast()),
-                // NM_BARLABEL: a separator bar.
-                Menu::Bar => entry(t::NM_ITEM, usize::MAX as *const u8, std::ptr::null()),
-            })
-            .collect();
-        entries.push(entry(t::NM_END, std::ptr::null(), std::ptr::null()));
-        let entries = entries.into_boxed_slice();
+    /// size and iconify gadget, for new-look menus. `port` receives nothing
+    /// from the window: window.class wants one before it shows the iconify
+    /// gadget. The menu strip is the program's own: see [`Shown`].
+    pub fn window<'o>(&'o self, title: &'static CStr, at: Option<Snapshot>, port: &'a amiga_sys::exec::MsgPort<'a>, root: Obj<'o>) -> Option<WindowObject<'o, 'a>> {
         let (screen_width, screen_height) = (self.screen.width().max(320) as u32, self.screen.height().max(200) as u32);
         let place = match at {
             Some(at) => Tags::new().tag(t::WA_Left, at.left).tag(t::WA_Top, at.top).tag(t::WA_InnerWidth, at.width).tag(t::WA_InnerHeight, at.height),
@@ -440,17 +424,15 @@ impl<'a> Toolkit<'a> {
             .tag(t::WA_SmartRefresh, true)
             .tag(t::WA_IDCMP, t::IDCMP_GADGETUP | t::IDCMP_CLOSEWINDOW | t::IDCMP_MENUPICK | t::IDCMP_NEWSIZE)
             .tag(t::WINDOW_IconifyGadget, true)
+            .tag(t::WA_NewLookMenus, true)
             .tag(t::WINDOW_AppPort, port.as_raw())
-            .tag(t::WINDOW_NewMenu, entries.as_ptr())
             .tag(t::WINDOW_Layout, root.ptr)
             .more(&place);
-        // The menu array is referenced every time the window opens.
-        self.menus.borrow_mut().push(entries);
         let object = self.create(self.classes.window.WINDOW_GetClass(), &tags, &[root])?;
         Some(WindowObject { toolkit: self, object })
     }
 
-    pub fn set_value(&self, gadget: Obj<'_>, window: Option<WindowRef<'_>>, which: Value, value: u32) {
+    pub fn set_value(&self, gadget: Obj<'_>, window: Option<&IWindow<'_>>, which: Value, value: u32) {
         self.set(gadget, window, &Tags::new().tag(which.tag(), value));
     }
 
@@ -459,13 +441,13 @@ impl<'a> Toolkit<'a> {
     }
 
     /// Replaces the text of a string gadget, which copies it.
-    pub fn set_text(&self, string: Obj<'_>, window: Option<WindowRef<'_>>, text: &str) {
+    pub fn set_text(&self, string: Obj<'_>, window: Option<&IWindow<'_>>, text: &str) {
         let text = self.c_string(text);
         self.set(string, window, &Tags::new().tag(t::STRINGA_TextVal, text.as_c_str()));
     }
 
     /// Replaces the file name of a getfile gadget, which copies it.
-    pub fn set_path(&self, getfile: Obj<'_>, window: Option<WindowRef<'_>>, path: &str) {
+    pub fn set_path(&self, getfile: Obj<'_>, window: Option<&IWindow<'_>>, path: &str) {
         let path = self.c_string(path);
         self.set(getfile, window, &Tags::new().tag(t::GETFILE_FullFile, path.as_c_str()));
     }
@@ -491,7 +473,7 @@ impl<'a> Toolkit<'a> {
     }
 
     /// Shows new choices in a chooser and frees the old ones.
-    pub fn set_choices(&self, chooser: Obj<'_>, window: Option<WindowRef<'_>>, choices: &[String], selected: u32) {
+    pub fn set_choices(&self, chooser: Obj<'_>, window: Option<&IWindow<'_>>, choices: &[String], selected: u32) {
         let Some(labels) = self.labels(Kind::Chooser, &choices.iter().map(|choice| vec![choice.clone()]).collect::<Vec<_>>()) else { return };
         // The documented way to change labels: take the list away, then give the new one.
         self.set(chooser, window, &Tags::new().tag(t::CHOOSER_Labels, u32::MAX));
@@ -556,7 +538,7 @@ impl<'a> Toolkit<'a> {
     }
 
     /// Sorts a listbrowser by a column, as a click on its title does (`LBM_SORT`).
-    pub fn sort(&self, list: Obj<'_>, window: Option<WindowRef<'_>>, column: u32, reverse: bool) -> bool {
+    pub fn sort(&self, list: Obj<'_>, window: Option<&IWindow<'_>>, column: u32, reverse: bool) -> bool {
         let Some(v39) = self.libs.intuition.v39() else { return false };
         // struct lbSort: the method, room for the GadgetInfo, column, direction, compare hook.
         let mut message = [t::LBM_SORT, 0, column, if reverse { t::LBMSORT_REVERSE } else { t::LBMSORT_FORWARD }, 0];
@@ -567,7 +549,7 @@ impl<'a> Toolkit<'a> {
 
     /// Opens the file requester of a getfile gadget (`GFILE_REQUEST`). True
     /// if the user chose a file.
-    pub fn request_file(&self, getfile: Obj<'_>, window: WindowRef<'_>) -> bool {
+    pub fn request_file(&self, getfile: Obj<'_>, window: &IWindow<'_>) -> bool {
         self.method(getfile, &mut [t::GFILE_REQUEST, window.as_raw().as_ptr() as u32]) != 0
     }
 
@@ -608,8 +590,8 @@ pub enum Event {
     Close,
     /// A gadget was released: its ID and the message's code.
     Gadget(u16, u16),
-    /// A menu item was picked: the menu and item numbers.
-    Menu(u16, u16),
+    /// Menu items were picked: the menu number of the first.
+    Menu(u16),
     Resized,
     Iconify,
     Other,
@@ -621,26 +603,58 @@ pub struct WindowObject<'o, 'a> {
     object: Obj<'o>,
 }
 
-impl WindowObject<'_, '_> {
-    /// Opens the window if it is not open (`WM_OPEN`). False if it cannot be opened.
-    pub fn open(&mut self) -> bool {
-        self.toolkit.method(self.object, &mut [t::WM_OPEN]) != 0
-    }
-
-    /// Closes the window and keeps the gadgets (`WM_CLOSE`).
-    pub fn close(&mut self) {
-        self.toolkit.method(self.object, &mut [t::WM_CLOSE]);
-    }
-
-    /// The Intuition window while it is open.
-    pub fn window(&self) -> Option<WindowRef<'_>> {
+impl<'a> WindowObject<'_, 'a> {
+    /// Opens the window (`WM_OPEN`); it closes when the result is dropped.
+    /// `None` if it cannot be opened.
+    pub fn open(&mut self) -> Option<Shown<'_, 'a>> {
+        if self.toolkit.method(self.object, &mut [t::WM_OPEN]) == 0 {
+            return None;
+        }
         let window = NonNull::new(self.toolkit.get(self.object, t::WINDOW_Window) as *mut t::Window)?;
-        // SAFETY: the window stays open until `open` or `close` is called,
-        // which need `&mut self` and so end this borrow.
-        Some(unsafe { WindowRef::new(window) })
+        // L1 gap: `intuition::Window` is the only thing `SetMenuStrip` and
+        // the window accessors take, and it can only be made from a window
+        // the guard may close. window.class closes this one, so the guard is
+        // never dropped.
+        // SAFETY: WINDOW_Window is the window WM_OPEN opened for this task. It has
+        // no menu strip (the object is given no WINDOW_MenuStrip or
+        // WINDOW_NewMenu) and the port Intuition made for it (no
+        // WINDOW_SharedPort); its messages are taken and replied inside
+        // WM_HANDLEINPUT, so none is held between calls. The title is
+        // 'static and the screen stays locked longer than the toolkit. Only
+        // WM_CLOSE closes the window, in `Shown::drop`, after everything that
+        // borrowed the guard has gone; the object cannot be disposed of or
+        // opened again while `Shown` borrows it.
+        let window = ManuallyDrop::new(unsafe { IWindow::from_raw(&self.toolkit.libs.intuition, window) });
+        Some(Shown { toolkit: self.toolkit, object: self.object, window, object_borrowed: PhantomData })
     }
 
-    /// The signals to wait for before calling [`WindowObject::next_event`].
+    /// True while the object has a window open.
+    pub fn is_open(&self) -> bool {
+        self.toolkit.get(self.object, t::WINDOW_Window) != 0
+    }
+}
+
+/// The open window of a [`WindowObject`], closed when dropped (`WM_CLOSE`,
+/// which keeps the gadgets). It is Intuition's window through `amiga-sys`'s
+/// guard, so the program's menu strip is attached to it with the safe
+/// `SetMenuStrip`; the strip borrows this value and so is cleared first.
+pub struct Shown<'s, 'a> {
+    toolkit: &'s Toolkit<'a>,
+    object: Obj<'s>,
+    window: ManuallyDrop<IWindow<'s>>,
+    object_borrowed: PhantomData<&'s mut ()>,
+}
+
+impl<'s> std::ops::Deref for Shown<'s, '_> {
+    type Target = IWindow<'s>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.window
+    }
+}
+
+impl Shown<'_, '_> {
+    /// The signals to wait for before calling [`Shown::next_event`].
     pub fn signal_mask(&self) -> u32 {
         self.toolkit.get(self.object, t::WINDOW_SigMask)
     }
@@ -657,11 +671,16 @@ impl WindowObject<'_, '_> {
         Some(match result & t::WMHI_CLASSMASK {
             t::WMHI_CLOSEWINDOW => Event::Close,
             t::WMHI_GADGETUP => Event::Gadget(low, code),
-            // A menu number packs the menu in five bits and the item in six; MENUNULL picks nothing.
-            t::WMHI_MENUPICK if low as u32 != t::MENUNULL => Event::Menu(low & 31, low >> 5 & 63),
+            t::WMHI_MENUPICK => Event::Menu(low),
             t::WMHI_NEWSIZE => Event::Resized,
             t::WMHI_ICONIFY => Event::Iconify,
             _ => Event::Other,
         })
+    }
+}
+
+impl Drop for Shown<'_, '_> {
+    fn drop(&mut self) {
+        self.toolkit.method(self.object, &mut [t::WM_CLOSE]);
     }
 }

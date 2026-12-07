@@ -5,8 +5,8 @@ Novus toolchain. Its window is built entirely from the ReAction classes of
 AmigaOS 3.2; its shell commands work from AmigaOS 2.04.
 
 It is a Novus showcase: an ordinary `std` Rust program that talks to AmigaOS
-only through the SDK's `amiga-sys` crate. It is about 2,400 lines of code
-(3,100 with comments and tests).
+only through the SDK's `amiga-sys` crate. It is about 2,800 lines of code
+(3,600 with comments and tests).
 
 **Minimum system.** The window needs AmigaOS 3.2 (`window.class`,
 `layout.gadget` and `listbrowser.gadget` version 47). `LIST` needs AmigaOS
@@ -38,13 +38,46 @@ With no arguments the window opens on the default public screen:
 - a size chooser, number and slider, Bold/Italic/Underline, the sample text,
   a file name with a requester, **Export** and **Print list**.
 
-The Project menu has Print list, Export specimen, Snapshot window, Iconify
-and Quit; the View menu picks a tab. The iconify gadget or menu item hides
-the window behind an AppIcon on the Workbench; a double click on it brings
-the window back. Snapshot saves the window's place and size in
-`ENV:fontbook.prefs` (and `ENVARC:`); without that file the `LEFT`, `TOP`,
-`WIDTH` and `HEIGHT` tool types of the program's icon are used. Ctrl-C quits.
-The shell commands switch the "Please insert volume" requester off.
+The iconify gadget or menu item hides the window behind an AppIcon on the
+Workbench; a double click on it brings the window back. Save Settings saves
+the window's place and size in `ENV:fontbook.prefs` (and `ENVARC:`); without
+that file the `LEFT`, `TOP`, `WIDTH` and `HEIGHT` tool types of the program's
+icon are used. Ctrl-C quits. The shell commands switch the "Please insert
+volume" requester off.
+
+### Menus
+
+The menus follow the Amiga User Interface Style Guide: Project, the
+program's own View menu, Settings. They are new-look menus, built the C way
+from one `NewMenu` array with `CreateMenusA` and `LayoutMenusA`, and attached
+with `SetMenuStrip` each time the window opens.
+
+| Menu | Item | Key | What it does | Ghosted when |
+| --- | --- | --- | --- | --- |
+| Project | Save As... | A | Asks for a file name (the File gadget's requester) and exports the specimen to it as an ILBM picture | no font is selected, or there is no `iffparse.library` |
+| | Print | P | Writes the font list beside the export file, as `name.txt` | no font is selected |
+| | About... | | Name and version in a requester | |
+| | Quit Fontbook... | Q | Quits; there is nothing unsaved to ask about | |
+| View | Specimen, Character Map, Details | 1 2 3 | Picks the tab; the one shown is checked | |
+| | Bold, Italic, Underline | | Toggles the style; checked while it is on | |
+| | Sort By > Family, Sizes, Kind, Style | | Sorts the list by that column; the column is checked | |
+| | Sort By > Reversed | | Toggles the direction of the sort | |
+| | Iconify | I | Hides the window behind an AppIcon | there is no `workbench.library` or `icon.library` |
+| Settings | Save Settings | | Saves the window's place and size | |
+
+The menus are kept in step with the program as it runs. After every event
+the item flags are compared with what the program's state asks for: an item
+that cannot be used is ghosted with `OffMenu` and brought back with `OnMenu`;
+if a checkmark is wrong (the tab was changed with the clicktab, a style with
+its checkbox, the sort by a click on a column title) the strip is cleared
+with `ClearMenuStrip`, the `CHECKED` flags are set and it is attached again
+with `ResetMenuStrip`. The other way round, a menu item sets its gadget.
+When the user picks several items in one go, every one is run, following
+`NextSelect`.
+
+Changed from the earlier menus: Export specimen (E) is Save As... (A), the
+guide's letter; Snapshot window (S) is Save Settings without a key, because
+S belongs to Save; Print, Iconify, Quit and 1 2 3 keep their keys.
 
 `LIST` prints the catalogue to the shell. `SPECIMEN` draws the specimen page
 off screen, 640 by 256 in the Workbench screen's depth and colours, and
@@ -76,20 +109,31 @@ step, ending in `PASS selftest` or `FAIL selftest: why`. It lists the fonts
 tables, draws each page off screen and checks that it has pixels and that
 the outer two are untouched, asks the outline engine for a glyph, opens the
 real window and works it as a user would (tabs, list, size, styles, text,
-sorting, a click in the character map, snapshot, iconify, export, the event
-loop ending on Ctrl-C), reads the exported picture's `BMHD` back, and then
-checks that every font has the accessor count it started with and that
-repeating the whole round does not use memory up.
+sorting, a click in the character map, export, the event loop ending on
+Ctrl-C), reads the exported picture's `BMHD` back, and then checks that
+every font has the accessor count it started with and that repeating the
+whole round, menus included, does not use memory up.
+
+The menus are tested on the real window: every command's item is found by
+its menu number with `ItemAddress`; every command is run through the handler
+the event loop gives a `WMHI_MENUPICK` to; an `IDCMP_MENUPICK` message put at
+the window's port comes out of `WM_HANDLEINPUT` and runs its command; with
+the selection taken away `ITEMENABLED` is clear on Save As... and Print, and
+set again with a font selected; `CHECKED` follows the clicktab, the
+checkboxes and the sort, and the gadgets follow the menu; a pick whose
+`NextSelect` names a second item runs both; the strip still works after the
+window is resized, and after it is closed and opened again as Iconify does.
+In the test About... prints its text and Save As... takes the file name as
+it stands, since nobody is there to answer a requester.
 
 Results seen, all under emulation (FS-UAE, 68020); it has not run on real
 hardware:
 
 | System | Result |
 | --- | --- |
-| A1200, Kickstart 3.2, AmigaOS 3.2 disk: 97 fonts in 40 families | `PASS selftest`; iconify skipped, Workbench not being loaded |
-| The same after `LoadWB` | `PASS selftest`, iconify included (seen once with a temporary call to `LoadWB` in the test, since removed) |
-| A1200, Kickstart 3.0, ROM only | `PASS selftest`; disk fonts, outline engine, window and export skipped, each with its reason |
-| A3000, Kickstart 2.04, ROM only | `PASS selftest`; the same steps skipped |
+| A1200, Kickstart 3.2, AmigaOS 3.2 disk: 97 fonts in 40 families | `PASS selftest`, 30 steps; no AppIcon, Workbench not being loaded |
+| A1200, Kickstart 3.0, ROM only | `PASS selftest`, 8 steps; disk fonts, outline engine, window (with its menus) and export skipped, each with its reason |
+| A3000, Kickstart 2.04, ROM only | `PASS selftest`, 8 steps; the same steps skipped |
 
 On both ROM-only systems `LIST` prints topaz, `SPECIMEN` says it needs
 `iffparse.library`, and no arguments says the window needs AmigaOS 3.2.
@@ -109,10 +153,11 @@ and not in the others.
 
 | Library | Safe methods | `unsafe` vectors |
 | --- | --- | --- |
-| exec | `Wait`, `SetSignal`, `FindTask`, `Forbid`, `CreateMsgPort`, `GetMsg`, `AllocMem`, `AvailMem` | `AddTail`, `RemHead`, `ReplyMsg`, `Signal` |
-| dos | `Open`, `Close`, `Write`, `Output`, `Lock`, `GetVar`, `SetVar`, `DeleteVar` | |
+| exec | `Wait`, `SetSignal`, `FindTask`, `Forbid`, `CreateMsgPort`, `GetMsg`, `AllocMem`, `AvailMem` | `AddTail`, `RemHead`, `ReplyMsg`, `Signal`, `PutMsg` (self-test) |
+| dos | `Open`, `Close`, `Write`, `Output`, `Lock`, `GetVar`, `SetVar`, `DeleteVar`, `Delay` (self-test) | |
 | graphics | `InitBitMap`, `InitRastPort`, `OpenFont`, `SetFont`, `SetAPen`, `SetBPen`, `SetDrMd`, `SetRast`, `Move`, `Text`, `TextExtent`, `FontExtent`, `AskSoftStyle`, `SetSoftStyle`, `RectFill`, `ReadPixel`, `BltBitMap`, `BltBitMapRastPort`, `ScalerDiv`, `GetBitMapAttr`, `GetRGB4`, `WaitBlit` | `BitMapScale` |
-| intuition | `LockPubScreen`, `GetScreenDrawInfo`, `DisplayBeep` | `NewObjectA`, `DisposeObject`, `SetAttrsA`, `GetAttr`, `SetGadgetAttrsA`, `RefreshGList`, `DoGadgetMethodA` |
+| intuition | `LockPubScreen`, `GetScreenDrawInfo`, `DisplayBeep`, `SetMenuStrip`, `ResetMenuStrip`, `OnMenu`, `OffMenu`, `ItemAddress`, `EasyRequestArgs`, `SizeWindow` (self-test) | `NewObjectA`, `DisposeObject`, `SetAttrsA`, `GetAttr`, `SetGadgetAttrsA`, `RefreshGList` (raw vector, for one BOOPSI gadget), `DoGadgetMethodA` |
+| gadtools | `GetVisualInfoA`, `CreateMenusA`, `LayoutMenusA` | |
 | utility | | `CallHookPkt` (sends a method to an object) |
 | diskfont | `AvailFonts`, `OpenDiskFont`, `NewFontContents` | `OpenDiskFont` (for a scaled or outline size) |
 | bullet | `OpenEngine` | `SetInfoA`, `ObtainInfoA`, `ReleaseInfoA` |
@@ -123,11 +168,25 @@ and not in the others.
 | chooser, clicktab | `CHOOSER_GetClass`, `AllocChooserNodeA`, `CLICKTAB_GetClass`, `AllocClickTabNodeA` | `FreeChooserNode`, `FreeClickTabNode` |
 | window, layout, button, string, integer, slider, checkbox, label, bevel, space, getfile | each one's `_GetClass` | |
 
-76 vectors are called through safe methods and 26 through `unsafe` ones.
-Closing, unlocking and freeing is done by the SDK's guards. All 39 `unsafe`
-blocks are in two modules, each behind a safe interface, and each says why
-it is sound: 21 in `sys.rs` and 18 in `boopsi.rs`. The other six modules
-have none.
+87 vectors are called through safe methods and 27 through `unsafe` ones.
+Closing, unlocking and freeing is done by the SDK's guards, `ClearMenuStrip`,
+`FreeMenus` and `FreeVisualInfo` among them. All 41 `unsafe` blocks are in
+two modules, each behind a safe interface, and each says why it is sound: 23
+in `sys.rs` and 18 in `boopsi.rs`. The other six modules have none. Before
+the menus moved to the SDK's menu API there were 39, and one `unsafe fn`.
+
+The menus need no `unsafe` of their own: every menu call above is a safe
+method. What they need is the window as `amiga_sys::intuition::Window`, and
+window.class opens the window. `boopsi::Shown` therefore makes that guard
+with `Window::from_raw` (one `unsafe` block) and never drops it, because
+window.class closes the window; the strip borrows `Shown`, so it is cleared
+before `WM_CLOSE`. window.class is given no `WINDOW_MenuStrip` or
+`WINDOW_NewMenu`: the strip is the program's, set after `WM_OPEN` and cleared
+before `WM_CLOSE`, and `WM_HANDLEINPUT` reports its picks all the same. The
+same guard gives the window's borders, inner size and mouse position through
+accessors, which took two raw reads away. Four of the blocks in `sys.rs` are
+for the self-test only: one writes `NextSelect` to chain two picks and three
+send the window an `IDCMP_MENUPICK` message, since only a user can do either.
 
 ## Layout
 
@@ -135,16 +194,24 @@ have none.
 | --- | --- |
 | `src/fonts.rs` | Font lists, families, metric tables, `.otag` files, the catalogue, window snapshots: plain data, tested on the development machine |
 | `src/ilbm.rs` | `BMHD`, ByteRun1 and planar pictures; writing and reading the file with iffparse |
-| `src/sys.rs` | The libraries, and the operations `amiga-sys` leaves `unsafe`: font tables, bitmap planes, scaling, the outline engine, the AppIcon |
-| `src/boopsi.rs` | A safe toolkit over the ReAction classes: objects, label lists, attributes, methods |
+| `src/sys.rs` | The libraries, and the operations `amiga-sys` leaves `unsafe`: font tables, bitmap planes, scaling, the outline engine, the AppIcon, a window's RastPort, the self-test's menu picks |
+| `src/boopsi.rs` | A safe toolkit over the ReAction classes: objects, label lists, attributes, methods, the open window |
 | `src/render.rs` | The three pages, drawn off screen; export and catalogue |
-| `src/gui.rs` | The window, its events, snapshot and iconify |
+| `src/gui.rs` | The gadgets and the menus, what they do, the event loop, settings and iconify |
 | `src/selftest.rs` | `--selftest` |
 
 ## Limits
 
-- The window has not been looked at by a person: the self-test checks that
-  the gadgets work and that pages are drawn, not that the layout is pretty.
+- Neither the window nor the menus have been looked at by a person: the
+  self-test checks that the gadgets and menu items work and that pages are
+  drawn, not how they look. No menu was pulled down with the mouse and no
+  shortcut key pressed; the pick the test sends is a message it makes itself.
+- There is no Edit menu: Copy would need the clipboard, and `amiga-sys` has
+  `OpenClipboard` and `InitIFFasClip` only as `unsafe` vectors.
+- Quit Fontbook... has the guide's dots but asks nothing: there is never
+  anything unsaved. Print writes a text file; nothing goes to a printer.
+- A click on a column title sorts twice, by the gadget and then by the
+  program, which keeps the direction it shows in the menu.
 - A page is drawn off screen and copied into the window, because the
   render hook of `space.gadget` needs a callback with arguments in
   registers.
@@ -155,6 +222,6 @@ have none.
 - The outline engine is asked for one glyph at 72 dots an inch; kerning
   pairs and the width list are not shown.
 - Sorting is the gadget's own, by text: the Sizes column sorts as text.
-- The file requester is not covered by the self-test, nor is a double click
-  on the AppIcon.
+- The file requester and the About requester are not covered by the
+  self-test, nor is a double click on the AppIcon.
 - Without Workbench running, Iconify beeps and says why in the shell.

@@ -30,6 +30,26 @@ the two fields below, where you can change them into a new binding.
     @{b}Save@{ub}     Writes the bindings to the configuration file.
 
 The line at the bottom says what happened last.
+
+The window's menus do the same and more. An item that cannot be used now
+is ghosted.
+
+    @{b}Project@{ub}   Open... reads another file of bindings, Save and Save As...
+              write them, Hide closes the window and leaves Hotkeys
+              running, About... shows the version, Quit Hotkeys... ends
+              the program and asks first if bindings are not saved.
+    @{b}Edit@{ub}      Erase removes the binding chosen in the list. Undo takes
+              back the last change to the bindings; Undo again brings it
+              back.
+    @{b}Hotkey@{ub}    Add, Remove, Test and Capture as the buttons; Enabled?
+              switches all hotkeys off and on.
+    @{b}Settings@{ub}  Popup at Start? says whether the window opens when
+              Hotkeys starts; Save Settings writes it, the pop key, the
+              priority and the name of the file of bindings to the tool
+              types of the program's icon.
+
+Right-Amiga O, S, A, Q and Z are Open, Save, Save As, Quit and Undo. While
+the cursor is in one of the two fields, the field takes these keys.
 @endnode
 
 @node KEYS "Hotkeys"

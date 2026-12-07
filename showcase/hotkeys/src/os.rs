@@ -10,7 +10,9 @@ use amiga_sys::dos::{self, OpenMode};
 use amiga_sys::rexxsyslib::Argstring;
 use amiga_sys::types as t;
 use amiga_sys::locale::Catalog;
-use amiga_sys::{Commodities, Dos, Exec, Intuition, Locale, Rexxsyslib, Tags, exec, icon, intuition};
+use amiga_sys::asl::RequestType;
+use amiga_sys::intuition::Window;
+use amiga_sys::{Asl, Commodities, Dos, Exec, Intuition, Locale, Rexxsyslib, Tags, exec, icon, intuition};
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::ptr::{NonNull, null_mut};
@@ -711,6 +713,64 @@ pub fn with_tool_types<R>(icon: &mut icon::DiskObject<'_>, types: &[&CStr], scop
     // SAFETY: as above.
     unsafe { (*object).do_ToolTypes = own };
     result
+}
+
+/// The tool types of an icon.
+pub fn tool_types(icon: &icon::DiskObject<'_>) -> Vec<CString> {
+    let mut types = Vec::new();
+    // SAFETY: the icon is alive. Its `do_ToolTypes` is NULL or an array of
+    // pointers to NUL-terminated strings that ends with NULL, all of them
+    // the icon's own; they are copied before the borrow ends.
+    unsafe {
+        let mut next = (*icon.as_raw().as_ptr()).do_ToolTypes;
+        while !next.is_null() && !(*next).is_null() {
+            types.push(CStr::from_ptr((*next).cast()).to_owned());
+            next = next.add(1);
+        }
+    }
+    types
+}
+
+/// Asks the user for a file with the ASL file requester (V38), on the
+/// screen of `window`, which sleeps meanwhile. `None` if the user cancels
+/// or names no file, and without memory.
+pub fn ask_file(asl: &Asl, window: &Window<'_>, title: &CStr, save: bool, initial: &CStr) -> Option<String> {
+    let request = asl.AllocAslRequest(RequestType::File)?;
+    // The requester starts in the directory and with the name of `initial`.
+    let bytes = initial.to_bytes();
+    let split = bytes.iter().rposition(|&byte| byte == b'/' || byte == b':').map_or(0, |at| at + 1);
+    let drawer = CString::new(&bytes[..split]).ok()?;
+    let file = CString::new(&bytes[split..]).ok()?;
+    let tags = Tags::new()
+        .tag(t::ASLFR_Window, window.as_raw())
+        .tag(t::ASLFR_SleepWindow, true)
+        .tag(t::ASLFR_PrivateIDCMP, true)
+        .tag(t::ASLFR_TitleText, title)
+        .tag(t::ASLFR_InitialDrawer, drawer.as_c_str())
+        .tag(t::ASLFR_InitialFile, file.as_c_str())
+        .tag(t::ASLFR_DoSaveMode, save)
+        .tag(t::ASLFR_RejectIcons, true);
+    // L1 gap: `AslRequest` and what the user chose have no safe form.
+    // SAFETY: this is a process (`AllocAslRequest` checked that). The
+    // requester is alive and used by this call alone; the tags are those of
+    // a V38 file requester, and the library was opened as V38. The window
+    // is borrowed, so it stays open, and it gets a port of the requester's
+    // own. The strings outlive the requester, which is freed at the end of
+    // this function. After a true result `fr_Drawer` and `fr_File` are
+    // NUL-terminated strings of the requester's, copied before it is freed.
+    let (drawer, file) = unsafe {
+        if !asl.AslRequest(request.as_raw().as_ptr(), &tags) {
+            return None;
+        }
+        let chosen = request.as_raw().cast::<t::FileRequester>().as_ptr();
+        let text = |pointer: *const u8| if pointer.is_null() { String::new() } else { from_latin1(CStr::from_ptr(pointer.cast()).to_bytes()) };
+        (text((*chosen).fr_Drawer.cast()), text((*chosen).fr_File.cast()))
+    };
+    if file.is_empty() {
+        return None;
+    }
+    // What AddPart does: a separator unless the directory ends with one.
+    Some(if drawer.is_empty() || drawer.ends_with([':', '/']) { format!("{drawer}{file}") } else { format!("{drawer}/{file}") })
 }
 
 /// Opens this program's catalog of translated strings, if the user's

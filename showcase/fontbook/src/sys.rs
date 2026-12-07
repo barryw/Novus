@@ -320,50 +320,62 @@ pub fn palette(libs: &Libs, screen: &Screen<'_>, count: usize) -> Vec<[u8; 3]> {
     (0..count).map(colour).collect()
 }
 
-/// An open Intuition window that belongs to a window.class object. Made by
-/// `boopsi::WindowObject::open` and valid until that object closes the
-/// window, which its `&mut self` methods do: the borrow keeps them apart.
-#[derive(Clone, Copy)]
-pub struct WindowRef<'w> {
-    window: NonNull<t::Window>,
-    open: std::marker::PhantomData<&'w ()>,
+/// Runs `draw` with a window's RastPort, which clips to the window.
+pub fn with_rast_port<R>(libs: &Libs, window: &amiga_sys::intuition::Window<'_>, draw: impl FnOnce(&RastPort<'_>) -> R) -> R {
+    // SAFETY: an open window's RPort is an initialised RastPort with the
+    // window's layer, its bitmap and an open font, all valid while the
+    // window's guard is borrowed; this is the only guard for it, it lasts
+    // for this call, and only this task draws into the window meanwhile.
+    let port = unsafe { RastPort::from_raw(&libs.gfx, window.rast_port()) };
+    draw(&port)
 }
 
-impl<'w> WindowRef<'w> {
-    /// # Safety
-    /// `window` must stay open for `'w`, and be used by this task only.
-    pub unsafe fn new(window: NonNull<t::Window>) -> Self {
-        Self { window, open: std::marker::PhantomData }
+/// Links menu items as Intuition does when the user picks several in one
+/// go: each one's `NextSelect` names the next, the last one's `MENUNULL`.
+/// False, with nothing changed, if a number selects no item. For the
+/// self-test, which has no user to pick two items.
+pub fn chain_picks(libs: &Libs, menus: &mut amiga_sys::gadtools::Menus<'_>, picks: &[u16]) -> bool {
+    let Some(items) = picks.iter().map(|&pick| libs.intuition.ItemAddress(menus, pick)).collect::<Option<Vec<_>>>() else { return false };
+    for (index, item) in items.iter().enumerate() {
+        // L1 gap: no method writes `NextSelect`; only Intuition does, for a real pick.
+        // SAFETY: the item lives as long as its menus, which are borrowed
+        // exclusively: no strip guard exists, so they are no window's strip
+        // and Intuition does not read or write them now. `NextSelect` is a
+        // word any menu number or MENUNULL may be in.
+        unsafe { (*item.as_raw().as_ptr()).NextSelect = picks.get(index + 1).copied().unwrap_or(t::MENUNULL as u16) };
     }
+    true
+}
 
-    pub fn as_raw(&self) -> NonNull<t::Window> {
-        self.window
+/// Sends a window the message Intuition sends when the user picks a menu
+/// item (`IDCMP_MENUPICK` with the first item's menu number), runs `handle`,
+/// which must take and reply everything at the window's port, and takes the
+/// message back. For the self-test, which has no user to hold the mouse
+/// button down. `None` if the window has no port or the message did not
+/// come back; it and its reply port are then never freed.
+pub fn with_menu_pick<R>(libs: &Libs, window: &amiga_sys::intuition::Window<'_>, code: u16, handle: impl FnOnce() -> R) -> Option<R> {
+    let (port, reply) = (window.user_port()?, libs.exec.CreateMsgPort()?);
+    // SAFETY: an ExtIntuiMessage is integers and pointers, for which all zeroes are valid.
+    let mut message: Box<t::ExtIntuiMessage> = Box::new(unsafe { std::mem::zeroed() });
+    let pick = &mut message.eim_IntuiMessage;
+    pick.ExecMessage.mn_ReplyPort = reply.as_raw().as_ptr();
+    pick.ExecMessage.mn_Length = size_of::<t::ExtIntuiMessage>() as u16;
+    (pick.Class, pick.Code, pick.IDCMPWindow) = (t::IDCMP_MENUPICK, code, window.as_raw().as_ptr());
+    let message = Box::into_raw(message);
+    // L1 gap: only a user makes a MENUPICK; no method sends a window an event.
+    // SAFETY: the port is that of the open window, whose owner takes every
+    // message as an IntuiMessage and replies it. The message is a whole
+    // ExtIntuiMessage in memory that stays allocated and untouched until it
+    // has come back to the reply port, which lives until then too.
+    unsafe { libs.exec.PutMsg(port, message.cast::<t::Message>()) };
+    let result = handle();
+    if libs.exec.GetMsg(&reply).is_none() {
+        std::mem::forget(reply);
+        return None;
     }
-
-    /// Left edge, top edge, and the width and height inside the borders.
-    pub fn inner_box(&self) -> fonts::Snapshot {
-        // SAFETY: the window is open for 'w; Intuition updates these words
-        // atomically, and a value one move old is harmless.
-        let window = unsafe { self.window.as_ref() };
-        let (across, down) = (window.BorderLeft as i16 + window.BorderRight as i16, window.BorderTop as i16 + window.BorderBottom as i16);
-        fonts::Snapshot { left: window.LeftEdge, top: window.TopEdge, width: (window.Width - across).max(0) as u16, height: (window.Height - down).max(0) as u16 }
-    }
-
-    /// The mouse position relative to the window's top left corner.
-    pub fn mouse(&self) -> (i16, i16) {
-        // SAFETY: as for `inner_box`.
-        unsafe { (self.window.as_ref().MouseX, self.window.as_ref().MouseY) }
-    }
-
-    /// Runs `draw` with the window's RastPort, which clips to the window.
-    pub fn with_rast_port<R>(&self, libs: &Libs, draw: impl FnOnce(&RastPort<'_>) -> R) -> R {
-        // SAFETY: an open window's RPort is an initialised RastPort with the
-        // window's layer, its bitmap and an open font, all valid while the
-        // window is open; this is the only guard for it, it lasts for this
-        // call, and only this task draws into the window meanwhile.
-        let port = unsafe { RastPort::from_raw(&libs.gfx, NonNull::new_unchecked(self.window.as_ref().RPort)) };
-        draw(&port)
-    }
+    // SAFETY: the message came back, so it is this function's again; it is the box made above.
+    drop(unsafe { Box::from_raw(message) });
+    Some(result)
 }
 
 /// What an outline font engine made of one character at one size.

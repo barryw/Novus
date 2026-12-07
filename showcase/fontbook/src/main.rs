@@ -60,7 +60,7 @@ fn run(command: Command) -> Result<(), String> {
         // From the shell a volume that is not there is an error, not a requester to wait at.
         return sys::without_requesters(&libs, || command_line(&libs, command));
     }
-    match gui::with_gui(&libs, &fonts::families(&sys::enumerate(&libs)?), |gui| gui.open().and_then(|()| gui.run())) {
+    match gui::with_gui(&libs, &fonts::families(&sys::enumerate(&libs)?), |app| app.run()) {
         Ok(result) => result,
         Err(gui::Unavailable::Classes(error)) => Err(format!("the window needs the ReAction classes of AmigaOS 3.2 ({error}); LIST and SPECIMEN work without them")),
         Err(gui::Unavailable::Failed(fault)) => Err(fault),

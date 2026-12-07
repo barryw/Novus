@@ -7,6 +7,7 @@ mod command;
 mod config;
 mod keys;
 mod layout;
+mod menus;
 
 #[cfg(target_os = "amigaos")]
 mod app;
@@ -48,16 +49,13 @@ fn main() -> ExitCode {
             return ExitCode::from(FAIL);
         }
     };
-    let mut arguments = std::env::args();
-    let program = arguments.next().unwrap_or_default();
-    let mut selftest = arguments.any(|argument| argument == "--selftest");
+    let mut selftest = std::env::args().skip(1).any(|argument| argument == "--selftest");
 
     // The tool types of the program's icon are the settings, from Workbench
     // and from the shell alike; shell arguments then replace them.
     let mut options = Options::default();
     if let Some(icon) = &libs.icon {
-        let name = libs.dos.FilePart(&config::c_string(&program)).to_string_lossy().into_owned();
-        if let Some(object) = icon.GetDiskObject(config::c_string(&format!("PROGDIR:{name}")).as_c_str()) {
+        if let Some(object) = icon.GetDiskObject(config::c_string(&app::program_icon(&libs)).as_c_str()) {
             options.apply_icon(icon, &object);
         }
     }

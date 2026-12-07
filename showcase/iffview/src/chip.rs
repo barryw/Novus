@@ -4,7 +4,8 @@
 //! the rest is safe.
 
 use crate::ilbm::{Rgb, row_bytes};
-use amiga_sys::Graphics;
+use amiga_sys::{Graphics, Intuition};
+use amiga_sys::gadtools::{MenuItem, Menus};
 use amiga_sys::graphics::{self, BitMap, ColorMap, RastPort, V39};
 use amiga_sys::intuition::{Screen, Window};
 use amiga_sys::types as t;
@@ -215,4 +216,45 @@ pub fn screen_palette(gfx: &Graphics, gfx39: Option<&V39<'_>>, screen: &Screen<'
             .map(|colour| [8, 4, 0].map(|shift| (colour >> shift & 15) as u8 * 17))
             .collect(),
     }
+}
+
+/// The pen a menu item's text is written in; `None` for an item that is
+/// not a text. The self test uses it to see which pen GadTools took.
+pub fn item_text_pen(item: &MenuItem<'_>) -> Option<u8> {
+    // L1 gap: `MenuItem` has no accessor for its `ItemFill`.
+    // SAFETY: the item belongs to menus that are borrowed, so it and what
+    // it points to are allocated; with `ITEMTEXT` its `ItemFill` is NULL or
+    // an `IntuiText`, which GadTools made and nothing writes.
+    unsafe {
+        let item = item.as_raw().as_ref();
+        (item.Flags as u32 & t::ITEMTEXT != 0).then(|| item.ItemFill.cast::<t::IntuiText>().as_ref()).flatten().map(|text| text.FrontPen)
+    }
+}
+
+/// Makes one menu item name another as the next of a multiple selection
+/// (`NextSelect`), which otherwise only a user does by picking several
+/// items in one go; `MENUNULL` ends the chain. For the self test. False if
+/// the menus are attached or have no such item.
+pub fn chain_items(intuition: &Intuition, menus: &mut Menus<'_>, item: u16, next: u16) -> bool {
+    // Only detached menus hand out an item to change.
+    if menus.item_mut(item).is_none() {
+        return false;
+    }
+    let Some(item) = intuition.ItemAddress(menus, item) else { return false };
+    // L1 gap: nothing writes `NextSelect`; `MenuItemMut` has no setter for it.
+    // SAFETY: the menus are borrowed exclusively and are no window's strip,
+    // as the check above saw, so Intuition neither reads nor writes them;
+    // the item is one of theirs, and one word of it is written.
+    unsafe { (*item.as_raw().as_ptr()).NextSelect = next };
+    true
+}
+
+/// Makes a window the active one again (`ActivateWindow`), after a
+/// requester elsewhere took the user's input: menus belong to the active
+/// window. Intuition does it a moment later.
+pub fn activate(intuition: &Intuition, window: &Window<'_>) {
+    // L1 gap: no safe `ActivateWindow`, though a window guard is all it needs.
+    // SAFETY: the window is open, which its guard says; this is called once
+    // for each requester the user has answered, not in a loop.
+    unsafe { intuition.ActivateWindow(window.as_raw().as_ptr()) };
 }

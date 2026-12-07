@@ -9,6 +9,7 @@ use crate::sys::Sys;
 use amiga_sys::asl::RequestType;
 use amiga_sys::datatypes::{self, DTObject, DataSource};
 use amiga_sys::dos::Access;
+use amiga_sys::intuition::Window;
 use amiga_sys::types as t;
 use amiga_sys::{Datatypes, Tags};
 use core::ptr::NonNull;
@@ -156,22 +157,27 @@ unsafe fn copy(text: t::STRPTR) -> CString {
     if text.is_null() { CString::default() } else { unsafe { CStr::from_ptr(text.cast()) }.to_owned() }
 }
 
-/// Asks for a picture file with the ASL file requester. `Ok(None)` when the
-/// user cancelled.
-pub fn ask_file(sys: &Sys<'_>) -> Result<Option<CString>, &'static str> {
+/// Asks for a picture file with the ASL file requester: one to open, or
+/// with `save` one to write. The requester opens on the screen of `window`
+/// if there is one, and on the default public screen otherwise. `Ok(None)`
+/// when the user cancelled.
+pub fn ask_file(sys: &Sys<'_>, window: Option<&Window<'_>>, save: bool) -> Result<Option<CString>, &'static str> {
     let asl = sys.asl.ok_or("no file name, and no asl.library to ask for one")?;
     let request = asl.AllocAslRequest(RequestType::File).ok_or("no memory for a file requester")?;
-    let tags = Tags::new()
-        .tag(t::ASLFR_TitleText, c"Select a picture")
-        .tag(t::ASLFR_InitialPattern, c"#?.(iff|ilbm|lbm|pic)")
-        .tag(t::ASLFR_DoPatterns, true)
-        .tag(t::ASLFR_RejectIcons, true);
-    // The ASLFR tags are asl.library 38's; version 37 gets its defaults.
-    let tags = (asl.version() >= 38).then_some(&tags);
+    // These two have the numbers of asl.library 37's `ASL_Hail` and `ASL_Window`.
+    let mut tags = Tags::new().tag(t::ASLFR_TitleText, if save { c"Save the picture as" } else { c"Select a picture" });
+    if let Some(window) = window {
+        tags = tags.tag(t::ASLFR_Window, window.as_raw());
+    }
+    // The others are asl.library 38's; version 37 has its defaults.
+    if asl.version() >= 38 {
+        tags = tags.tag(t::ASLFR_InitialPattern, c"#?.(iff|ilbm|lbm|pic)").tag(t::ASLFR_DoPatterns, true).tag(t::ASLFR_RejectIcons, true).tag(t::ASLFR_DoSaveMode, save);
+    }
     // SAFETY: the program is a process; the requester is live and used by
-    // this call alone; the tags are file requester tags of this version and
-    // their strings are static; it opens on the default public screen.
-    if !unsafe { asl.AslRequest(request.as_raw().as_ptr(), tags) } {
+    // this call alone; the tags are file requester tags of this version,
+    // their strings are static, and the window, if any, is open and stays
+    // so through the call, which its borrow ensures.
+    if !unsafe { asl.AslRequest(request.as_raw().as_ptr(), Some(&tags)) } {
         return Ok(None);
     }
     // SAFETY: after a true result the requester is a `FileRequester` whose

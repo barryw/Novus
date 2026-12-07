@@ -39,7 +39,7 @@ impl Page {
     ];
 
     /// The page's name, as the cycle gadget needs it.
-    pub fn label(self) -> &'static CStr {
+    pub const fn label(self) -> &'static CStr {
         match self {
             Page::Tasks => c"Tasks",
             Page::Memory => c"Memory",

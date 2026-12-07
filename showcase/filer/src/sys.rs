@@ -1,6 +1,7 @@
 //! The libraries the program uses, and the DOS, Exec, icon and ASL calls that
 //! `amiga-sys` offers only as `unsafe` methods, each behind a safe function.
-//! The other module with `unsafe` blocks is `gt`, for GadTools and Intuition.
+//! The other module with `unsafe` blocks is `gt`: three, for a font, a
+//! window's RastPort and the requester that does not wait.
 
 use crate::entry::{Entry, Stamp};
 use crate::text::{join, latin1, to_cstring};
@@ -14,6 +15,7 @@ use amiga_sys::{Asl, Dos, Exec, Gadtools, Graphics, Icon, Intuition, OpenError, 
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
 
 /// Every library of the program, opened once. The first six are in the
 /// Kickstart 2.04 ROM; the others may be missing and the program does
@@ -225,6 +227,51 @@ pub fn drops(exec: &Exec, dos: &Dos, port: &MsgPort<'_>) -> Vec<Dropped> {
     dropped
 }
 
+/// A window Workbench sends AppMessages for: icons dropped on it arrive at
+/// the port. When dropped, Workbench stops sending and what still waits at
+/// the port is replied.
+pub struct AppWindow<'w> {
+    workbench: &'w Workbench,
+    exec: &'w Exec,
+    dos: &'w Dos,
+    port: &'w MsgPort<'w>,
+    app: NonNull<t::AppWindow>,
+    _window: PhantomData<&'w Window<'w>>,
+}
+
+impl<'w> AppWindow<'w> {
+    /// `None` if Workbench is not running.
+    pub fn add(workbench: &'w Workbench, exec: &'w Exec, dos: &'w Dos, window: &'w Window<'_>, port: &'w MsgPort<'w>) -> Option<AppWindow<'w>> {
+        // SAFETY: the window's guard and the port are borrowed for as long
+        // as the result lives, and `drop` removes the AppWindow and replies
+        // every message that arrived; no tags.
+        let app = unsafe { workbench.AddAppWindowA(0, 0, window.as_raw(), port.as_raw(), None) }?;
+        Some(AppWindow { workbench, exec, dos, port, app, _window: PhantomData })
+    }
+}
+
+impl Drop for AppWindow<'_> {
+    fn drop(&mut self) {
+        // SAFETY: AddAppWindowA returned it and it is removed once, while
+        // the window is still open.
+        unsafe { self.workbench.RemoveAppWindow(self.app) };
+        // Workbench has stopped sending; its last messages are answered.
+        drops(self.exec, self.dos, self.port);
+    }
+}
+
+/// Makes `next` the menu number that follows `item` in a multiple selection,
+/// as Intuition does when the user picks several items in one go: for the
+/// unattended test, which has no user to pick them.
+pub fn chain(item: &amiga_sys::gadtools::MenuItem<'_>, next: u16) {
+    // L1 gap: only Intuition writes `NextSelect`; a test of the chain has
+    // to write it too.
+    // SAFETY: the item belongs to menus that are borrowed and alive; one
+    // word of it is written, which Intuition itself writes only while the
+    // user has the menus down, and no user is there in the test.
+    unsafe { (*item.as_raw().as_ptr()).NextSelect = next };
+}
+
 /// An AppMessage made here and sent as Workbench would send it, so that the
 /// drop handler can be tested without a user.
 pub struct FakeDrop<'a> {
@@ -294,11 +341,13 @@ pub fn icon_info(icon: &Icon, path: &str) -> Option<IconInfo> {
     }
 }
 
-/// Writes a project icon for `path` with a default tool and tool types: the
-/// system's default project icon with those put in.
-pub fn write_icon(icon: &Icon, path: &str, default_tool: &str, tool_types: &[&str]) -> Result<(), Error> {
-    let object = icon.GetDefDiskObject(IconType::Project).ok_or(error(t::ERROR_OBJECT_NOT_FOUND))?;
-    let tool = to_cstring(default_tool);
+/// Writes the icon of `path` with these tool types and, if one is given,
+/// this default tool: the icon the object has, or else the system's default
+/// project icon.
+pub fn write_icon(icon: &Icon, path: &str, default_tool: Option<&str>, tool_types: &[&str]) -> Result<(), Error> {
+    let name = to_cstring(path);
+    let object = icon.GetDiskObject(&*name).or_else(|| icon.GetDefDiskObject(IconType::Project)).ok_or(error(t::ERROR_OBJECT_NOT_FOUND))?;
+    let tool = default_tool.map(to_cstring);
     let types: Vec<CString> = tool_types.iter().map(|text| to_cstring(text)).collect();
     let mut pointers: Vec<t::STRPTR> = types.iter().map(|text| text.as_ptr().cast_mut().cast()).collect();
     pointers.push(core::ptr::null_mut());
@@ -308,9 +357,11 @@ pub fn write_icon(icon: &Icon, path: &str, default_tool: &str, tool_types: &[&st
     // own pointers back before icon.library frees it.
     unsafe {
         let saved = ((*raw).do_DefaultTool, (*raw).do_ToolTypes);
-        (*raw).do_DefaultTool = tool.as_ptr().cast_mut().cast();
+        if let Some(tool) = &tool {
+            (*raw).do_DefaultTool = tool.as_ptr().cast_mut().cast();
+        }
         (*raw).do_ToolTypes = pointers.as_mut_ptr();
-        let written = icon.PutDiskObject(&to_cstring(path), &object);
+        let written = icon.PutDiskObject(&name, &object);
         ((*raw).do_DefaultTool, (*raw).do_ToolTypes) = saved;
         written
     }
