@@ -132,10 +132,15 @@ Emulator runs can be made on a Linux host (FS-UAE under Xvfb). The launcher
 used for that is a scratch script, not in the repository.
 
 Stacks: main and spawned threads default to 256 KB since 2026-12-07;
-`-C link-arg=--stack=BYTES` sets the main thread's.
+`-C link-arg=--stack=BYTES` sets the main thread's. Rust functions check the
+stack on entry (target feature `stack-check`, on by default, stripped with
+`-Ctarget-feature=-stack-check`); an overflow ends the program with a report
+and exit code 20. Each link writes `<program>.stack` and fails if one frame
+is as large as the main stack. See "Stacks" in `toolchain/README.md`.
 
-Open: no stack check on function entry, so an overflow still corrupts
-memory; static constructors unverified; keys typed while `zmachine` loads can be
+Open: outside `std` programs a failed stack check is an unhandled TRAPV
+(Software Failure); the SDK's entry points must run on stacks they own and
+return an error instead. Static constructors unverified; keys typed while `zmachine` loads can be
 lost.
 
 ## AmigaOS 2.04 support in `std`

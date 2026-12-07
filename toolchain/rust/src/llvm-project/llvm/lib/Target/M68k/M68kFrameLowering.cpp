@@ -38,6 +38,10 @@
 
 using namespace llvm;
 
+/// A function that calls nothing and needs less stack than this runs inside
+/// the margin the stack probe keeps free, and does not call the probe.
+static const uint64_t UnprobedLeafStack = 512;
+
 #define DEBUG_TYPE "m68k-frame"
 
 M68kFrameLowering::M68kFrameLowering(const M68kSubtarget &STI, Align Alignment)
@@ -549,6 +553,27 @@ void M68kFrameLowering::emitPrologue(MachineFunction &MF,
   // Debug location must be unknown since the first debug location is used
   // to determine the end of the prologue.
   DebugLoc DL;
+
+  // A function built with stack probes hands the stack it needs, its frame
+  // and the largest argument block it pushes, to the probe routine before it
+  // allocates anything. The routine pops that argument and preserves every
+  // register, so incoming register arguments survive it. Every function that
+  // makes a call is checked, even one without a frame: recursion grows the
+  // stack by return addresses alone. Stack taken by a dynamic alloca is not
+  // checked.
+  // A reserved call frame is already part of the stack size.
+  uint64_t StackNeeded =
+      StackSize + (hasReservedCallFrame(MF) ? 0 : MFI.getMaxCallFrameSize());
+  if (STI.useStackCheck() && MF.getFunction().hasFnAttribute("probe-stack") &&
+      (MFI.hasCalls() || StackNeeded >= UnprobedLeafStack)) {
+    BuildMI(MBB, MBBI, DL, TII.get(M68k::MOV32ei))
+        .addReg(StackPtr)
+        .addImm(StackNeeded)
+        .setMIFlag(MachineInstr::FrameSetup);
+    BuildMI(MBB, MBBI, DL, TII.get(M68k::CALLb))
+        .addExternalSymbol("__amiga_stack_probe")
+        .setMIFlag(MachineInstr::FrameSetup);
+  }
 
   // Add RETADDR move area to callee saved frame size.
   int TailCallReturnAddrDelta = MMFI->getTCReturnAddrDelta();

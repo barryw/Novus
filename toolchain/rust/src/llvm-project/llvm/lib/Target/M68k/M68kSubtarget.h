@@ -105,6 +105,9 @@ protected:
   /// Opt-in inline FPU code generation for f32/f64 (see useInlineFPU()).
   bool InlineFPU = false;
 
+  /// Check the task's stack bounds on function entry.
+  bool StackCheck = false;
+
   std::bitset<M68k::NUM_TARGET_REGS> UserReservedRegister;
 
   InstrItineraryData InstrItins;
@@ -151,6 +154,8 @@ public:
   bool hasFPU() const { return FPUKind.has_value(); }
   bool atLeastM68881() const { return hasFPU() && *FPUKind >= M881; }
   bool atLeastM68882() const { return hasFPU() && *FPUKind >= M882; }
+
+  bool useStackCheck() const { return StackCheck; }
 
   /// Inline f32/f64 FPU code. The feature is ignored below 68040: only the
   /// 68040/68060 have the rounding-exact FSADD/FDADD family, plain FADD would

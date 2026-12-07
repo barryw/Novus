@@ -3727,6 +3727,26 @@ fn main() {
         fs::write(RESULT_FILE, line).expect("cannot write result file");
         return;
     }
+    if args.get(1).is_some_and(|arg| arg == "--novus-stack-overflow") {
+        // Recursion that outgrows any stack. The entry check must end the
+        // program with a stack overflow report before a frame leaves the stack.
+        #[inline(never)]
+        fn recurse(depth: u32) -> u32 {
+            if std::hint::black_box(depth) == 0 {
+                return 0;
+            }
+            let mut bytes = [depth as u8; 50_000];
+            std::hint::black_box(&mut bytes);
+            recurse(depth + 1) + bytes[49_999] as u32
+        }
+        let value = if args.get(2).is_some_and(|arg| arg == "thread") {
+            std::thread::spawn(|| recurse(1)).join().unwrap_or(0)
+        } else {
+            recurse(1)
+        };
+        println!("FAIL stack overflow not caught: {value}");
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "--novus-check") {
         let (name, check): (&str, fn() -> Check) = match args.get(2).map(String::as_str) {
             Some("args") => ("args", arguments),

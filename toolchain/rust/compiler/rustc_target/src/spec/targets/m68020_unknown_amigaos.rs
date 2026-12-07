@@ -1,8 +1,8 @@
 use rustc_abi::Endian;
 
 use crate::spec::{
-    Arch, Cc, CodeModel, LinkerFlavor, Lld, Os, RelocModel, Target, TargetMetadata,
-    TargetOptions,
+    Arch, Cc, CodeModel, LinkerFlavor, Lld, Os, RelocModel, StackProbeType, Target,
+    TargetMetadata, TargetOptions,
 };
 
 pub(crate) fn target() -> Target {
@@ -11,7 +11,7 @@ pub(crate) fn target() -> Target {
         cpu: "M68020".into(),
         // Chip RAM cannot be trusted with CAS bus cycles. Atomics call
         // interrupt-masked helpers in compiler_builtins instead.
-        features: "+no-cas".into(),
+        features: "+no-cas,+stack-check".into(),
         max_atomic_width: Some(32),
         endian: Endian::Big,
         // The LLVM-backed linker driver produces Amiga Hunk executables.
@@ -22,6 +22,9 @@ pub(crate) fn target() -> Target {
         code_model: Some(CodeModel::Large),
         relocation_model: RelocModel::Static,
         disable_redzone: true,
+        // AmigaOS has no guard page. The backend makes functions call
+        // `__amiga_stack_probe`, in the startup objects, on entry.
+        stack_probes: StackProbeType::Call,
         eh_frame_header: false,
         has_rpath: false,
         llvm_floatabi: None,

@@ -116,8 +116,8 @@ core: `coretests` takes about 18 minutes instead of two hours. FS-UAE
 sometimes stalls on its directory drive, with or without Novus code on it, so
 the runner boots again from a stalled test and fails only if the same test
 stalls twice; look for `stalled at` lines in its output.
-Rust threads get a 256 KiB stack unless `RUST_MIN_STACK` is set, and a stack
-overflow can hang silently. `--min-stack BYTES` sets that variable in the test
+Rust threads get a 256 KiB stack unless `RUST_MIN_STACK` is set.
+`--min-stack BYTES` sets that variable in the test
 Shell; the portable SIMD suite needs `--min-stack 1000000`.
 Doctests run in three passes because rustdoc starts one process per example.
 Set `NOVUS_DOCTEST_DIR` to an empty directory and
@@ -149,3 +149,46 @@ builders also fingerprint packaged library sources and host tools into Cargo
 flags so cached binaries rebuild after toolchain edits. Builds retain host-only `.sym`
 files for crash report symbolization. Native lifecycle status
 and remaining gates are in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).
+
+Stacks. The main thread and spawned threads get 256 KiB each;
+`-C link-arg=--stack=BYTES` sets the main thread's and
+`std::thread::Builder::stack_size` a thread's. AmigaOS has no guard pages, so
+Rust code checks the stack itself: a function that calls another function, or
+needs 512 bytes or more, first asks `__amiga_stack_probe` whether its frame
+fits the running task's stack. If not, the program prints
+`*** Stack overflow: a function needs N bytes of stack and M are free` with a
+crash report and exits with code 20, before anything is written outside the
+stack. The check is on in every profile. It costs about 2% in size and, in
+the crate benchmarks, 12% in time overall: nothing in tight loops, 10-30% in
+call-heavy code such as `serde_json` and `regex`, and up to 64% for an
+uncontended `Mutex` lock.
+
+Every link writes `<program>.stack` beside `<program>.sym`: the main stack
+size and the 20 largest frames by function. The link fails if one frame alone
+is as large as the main stack. The report gives frame sizes, not the depth of
+a call chain; recursion is caught only when the program runs.
+
+To strip the check once a program's limits are known, add to its
+`.cargo/config.toml` either, for every build:
+
+```toml
+[target.m68020-unknown-amigaos]
+rustflags = ["-Ctarget-feature=-stack-check"]
+```
+
+or, for release builds only:
+
+```toml
+[unstable]
+profile-rustflags = true
+
+[profile.release]
+rustflags = ["-Ctarget-feature=-stack-check"]
+```
+
+`std` is compiled with the same flags, so this strips it there too, and the
+report then lists no functions. Not checked in any build: C and assembly code,
+dynamically sized stack allocations, and code that runs on a stack other than
+its task's own. Outside a `std` program (libraries, devices, hooks called on
+another task) a failed check raises TRAPV with nothing to catch it, which
+AmigaOS shows as a Software Failure.

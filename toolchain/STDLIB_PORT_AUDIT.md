@@ -827,12 +827,16 @@ run again for the result above. The launcher is not in the repository.
 Open after this work:
 
 - Stack overflow detection. Since 2026-12-07 the main thread and spawned
-  threads default to 256 KB (they were 64 KB and 32 KB), and `--stack=BYTES`
-  at link time sets the main thread's. `stdcheck` runs a 150 KB frame on both;
-  linked with `--stack=65536` that check hangs FS-UAE. Nothing checks the
-  stack when a function is entered, so an overflow still corrupts memory.
-  The `heapless`, `arrayvec`, and `miniz_oxide` tests that overflowed the old
-  defaults have not been rerun.
+  threads default to 256 KB (they were 64 KB and 32 KB), `--stack=BYTES` at
+  link time sets the main thread's, and Rust functions check the stack on
+  entry (see "Stacks" in `README.md`). `stdcheck` runs a 150 KB frame on both
+  kinds of thread, and `--novus-stack-overflow [thread]` recurses until the
+  check ends the program: both report the overflow and exit 20 on FS-UAE
+  68020. A build with `-Ctarget-feature=-stack-check` passes the default
+  `stdcheck` run. Not run on Miggy1200. Still unchecked: C and assembly code,
+  dynamic stack allocations, and Rust code outside a `std` program, where a
+  failed check is an unhandled TRAPV. The `heapless`, `arrayvec`, and
+  `miniz_oxide` tests that overflowed the old defaults have not been rerun.
 - Static constructors (`inventory`, `ctor`, `linkme`) are not verified on
   this target.
 - Miggy1200 has not run the tuned `stdcheck` Hunks. It has run a program

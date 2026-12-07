@@ -42,7 +42,16 @@ unsafe extern "C" {
     static __amiga_rebase_metadata: [u32; 7];
     static mut __amiga_crash_hook: Option<unsafe extern "C" fn(*const CrashInfo)>;
     fn __amiga_trap_handler();
+    /// The routine Rust functions call on entry. It raises TRAPV, with the
+    /// stack the function needs in D0, when that does not fit the stack.
+    fn __amiga_stack_probe();
+    fn __amiga_stack_probe_end();
 }
+
+const TRAPV: u32 = 7;
+/// What the probe routine has pushed when it traps: D0, A0, its return
+/// address, and the stack the function needs.
+const PROBE_FRAME: u32 = 16;
 
 fn stack_base() -> usize {
     // SAFETY: FindTask(NULL) returns this task, whose stack bounds exec maintains.
@@ -57,8 +66,10 @@ fn stack_guard_damaged() -> bool {
     })
 }
 
-/// Reports an overflow at most once. It cannot be caught when it happens because
-/// the 68020 has no stack limit and AmigaOS does not map a guard page.
+/// Reports an overflow at most once. Rust functions check the stack on
+/// entry and never get here; code in other languages can still overflow, and
+/// that cannot be caught when it happens because the 68020 has no stack limit
+/// and AmigaOS does not map a guard page.
 pub(crate) fn check_stack(stack_pointer_below_base: bool) {
     if (stack_pointer_below_base || stack_guard_damaged())
         && STACK_OVERFLOW_REPORTED.swap(1, Ordering::AcqRel) == 0
@@ -344,7 +355,18 @@ fn write_address(out: &mut impl Write, address: u32) -> io::Result<()> {
 }
 
 fn write_report(out: &mut impl Write, info: &CrashInfo) -> io::Result<()> {
-    writeln!(out, "\n*** Program crashed: {} (exception {})", describe(info.trap), info.trap)?;
+    let probe = __amiga_stack_probe as unsafe extern "C" fn() as usize as u32
+        ..__amiga_stack_probe_end as unsafe extern "C" fn() as usize as u32;
+    if info.trap == TRAPV && probe.contains(&info.pc) {
+        let free = (info.registers[15] + PROBE_FRAME).saturating_sub(stack_base() as u32);
+        writeln!(
+            out,
+            "\n*** Stack overflow: a function needs {} bytes of stack and {free} are free",
+            info.registers[0],
+        )?;
+    } else {
+        writeln!(out, "\n*** Program crashed: {} (exception {})", describe(info.trap), info.trap)?;
+    }
     out.write_all(b"Thread: ")?;
     out.write_all(crate::sys::thread::current_name())?;
     writeln!(out)?;

@@ -69,6 +69,12 @@ def FeatureInlineFPU
                      "Use inline 68040/68060 FPU instructions for f32/f64 "
                      "(soft-float ABI, FP0/FP1 only)">;
 
+// On by default for AmigaOS: tasks have fixed stacks and no guard pages.
+def FeatureStackCheck
+  : SubtargetFeature<"stack-check", "StackCheck", "true",
+                     "Check the task's stack bounds on entry to functions "
+                     "marked probe-stack">;
+
 foreach i = {0-6} in
   def FeatureReserveA#i :
       SubtargetFeature<"reserve-a"#i, "UserReservedRegister[M68k::A"#i#"]",

@@ -7,10 +7,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/BinaryFormat/ELF.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/Object/ELFObjectFile.h"
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
@@ -156,6 +158,48 @@ int main(int argc, char **argv) {
         splitBss = false;
     }
   }
+  // Stack report: every stack-checked function passes the stack it needs to
+  // __amiga_stack_probe, so the call sites give the frame sizes.
+  uint64_t probeAddress = 0;
+  uint64_t mainStack = 0;
+  for (const ELFSymbolRef symbol : elf->symbols()) {
+    auto name = symbol.getName();
+    if (!name)
+      return fail(toString(name.takeError()));
+    if (*name == "__amiga_stack_probe") {
+      auto address = symbol.getAddress();
+      if (!address)
+        return fail(toString(address.takeError()));
+      probeAddress = *address;
+    } else if (*name == "STACK_SIZE") {
+      auto value = symbol.getValue();
+      if (!value)
+        return fail(toString(value.takeError()));
+      mainStack = *value;
+    }
+  }
+  // The function containing an address in the load image.
+  auto functionAt = [&](uint64_t address) -> Expected<std::string> {
+    uint64_t best = 0;
+    std::string found = "?";
+    for (const SymbolRef &symbol : elf->symbols()) {
+      auto type = symbol.getType();
+      if (!type)
+        return type.takeError();
+      auto start = symbol.getAddress();
+      if (!start)
+        return start.takeError();
+      if (*type != SymbolRef::ST_Function || *start > address || *start < best)
+        continue;
+      auto name = symbol.getName();
+      if (!name)
+        return name.takeError();
+      best = *start;
+      found = demangle(*name);
+    }
+    return found;
+  };
+  std::vector<std::pair<uint32_t, uint64_t>> frames;
   const uint64_t codeSize = splitBss ? fileCodeSize : totalSize;
   const uint32_t bssWords = (totalSize - codeSize) / 4;
   image.resize(codeSize);
@@ -211,6 +255,11 @@ int main(int argc, char **argv) {
         return fail(Twine("absolute relocation target outside load image: site=") +
                     Twine(address) + " target=" + Twine(target) +
                     " base=" + Twine(base) + " end=" + Twine(end));
+      // move.l #need,-(sp); jsr __amiga_stack_probe
+      if (probeAddress && target == probeAddress && offset >= 8 &&
+          read16be(image.data() + offset - 8) == 0x2f3c &&
+          read16be(image.data() + offset - 2) == 0x4eb9)
+        frames.emplace_back(read32be(image.data() + offset - 6), address);
       const unsigned targetHunk = bssWords && target >= base + codeSize;
       write32be(image.data() + offset,
                 target - base - (targetHunk ? codeSize : 0));
@@ -218,6 +267,16 @@ int main(int argc, char **argv) {
       if (!segmentHeader && requiredAlignment > 8)
         rebaseSites.push_back(offset);
     }
+  }
+  std::sort(frames.rbegin(), frames.rend());
+  if (mainStack && !frames.empty() && frames[0].first >= mainStack) {
+    auto name = functionAt(frames[0].second);
+    if (!name)
+      return fail(toString(name.takeError()));
+    return fail(Twine("`") + *name + "` needs " + Twine(frames[0].first) +
+                " bytes of stack and the main stack is " + Twine(mainStack) +
+                " bytes; raise it with the link argument --stack=BYTES or "
+                "move the data to the heap");
   }
   for (auto &group : relocations) {
     std::sort(group.begin(), group.end());
@@ -306,6 +365,25 @@ int main(int argc, char **argv) {
     const unsigned hunk = bssWords && *address >= base + codeSize;
     functionSymbols[hunk].emplace_back(*address - base - (hunk ? codeSize : 0), name->str());
   }
+
+  raw_fd_ostream stackOut(std::string(argv[2]) + ".stack", error);
+  if (error)
+    return fail(error.message());
+  stackOut << "main stack: " << mainStack << " bytes\n";
+  if (frames.empty())
+    stackOut << "no stack-checked functions (built with -stack-check)\n";
+  else
+    stackOut << "largest stack frames of " << frames.size()
+             << " checked functions (bytes, function):\n";
+  for (size_t i = 0; i != std::min<size_t>(frames.size(), 20); ++i) {
+    auto name = functionAt(frames[i].second);
+    if (!name)
+      return fail(toString(name.takeError()));
+    stackOut << format("%8u  ", frames[i].first) << *name << '\n';
+  }
+  stackOut.close();
+  if (stackOut.has_error())
+    return fail("failed to write stack report");
 
   const std::string symbolPath = std::string(argv[2]) + ".sym";
   raw_fd_ostream symbolsOut(symbolPath, error, sys::fs::OF_None);

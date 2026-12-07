@@ -1037,6 +1037,8 @@ static M68K_FEATURES: &[(&str, Stability, ImpliedFeatures)] = &[
     // FPU
     ("isa-68881", Unstable(sym::m68k_target_feature), &[]),
     ("isa-68882", Unstable(sym::m68k_target_feature), &["isa-68881"]),
+    // Check the task's stack bounds on function entry.
+    ("stack-check", Unstable(sym::m68k_target_feature), &[]),
     // tidy-alphabetical-end
 ];
 

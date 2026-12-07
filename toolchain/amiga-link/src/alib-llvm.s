@@ -57,3 +57,42 @@ strlen:
     bra .strlen_next
 .strlen_done:
     rts
+
+; Rust function prologues call this with the stack the function needs on the
+; stack. It pops that argument and preserves every register; only the flags
+; change. If the function would leave less than STACK_MARGIN bytes on the
+; running task's stack it raises TRAPV with the need in D0, before the frame
+; can overwrite memory below the stack. The margin holds what is not checked:
+; functions that call nothing and need under 512 bytes, and the registers
+; exec saves on a task switch. A stack pointer outside tc_SPLower..tc_SPUpper
+; is not the task's own stack (supervisor mode, or a stack exec was not told
+; about) and is not checked.
+    .globl __amiga_stack_probe
+    .globl __amiga_stack_probe_end
+    .set STACK_MARGIN, 1024
+__amiga_stack_probe:
+    move.l %a0,-(%sp)
+    move.l 4,%a0
+    move.l (276,%a0),%a0
+    .short 0xbfe8, 62           ; cmpa.l (62,%a0),%sp
+    bhi .probe_done
+    move.l (58,%a0),%a0
+    adda.l (8,%sp),%a0
+    lea (STACK_MARGIN-12,%a0),%a0
+    .short 0xbfc8               ; cmpa.l %a0,%sp
+    bcc .probe_done
+    ; Too little room, or a stack pointer below the task's stack.
+    move.l 4,%a0
+    move.l (276,%a0),%a0
+    .short 0xbfe8, 58           ; cmpa.l (58,%a0),%sp
+    bcs .probe_done
+    move.l %d0,-(%sp)
+    move.l (12,%sp),%d0
+    ; move #2,%ccr and trapv: set the overflow flag and trap on it.
+    .short 0x44fc, 0x0002, 0x4e76
+    move.l (%sp)+,%d0
+.probe_done:
+    move.l (%sp)+,%a0
+    move.l (%sp)+,(%sp)
+    rts
+__amiga_stack_probe_end:

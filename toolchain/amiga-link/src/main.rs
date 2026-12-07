@@ -161,6 +161,10 @@ fn link(request: &LinkRequest) -> Result<(), String> {
             fs::copy(&symbols, &destination).map_err(|error| {
                 format!("{}: {error}", Path::new(&destination).display())
             })?;
+            // The stack report goes wherever the symbols go.
+            let report = Path::new(&destination).with_extension("stack");
+            fs::copy(with_suffix(&output, ".stack"), &report)
+                .map_err(|error| format!("{}: {error}", report.display()))?;
         }
         Ok(())
     });
