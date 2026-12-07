@@ -55,7 +55,11 @@ pub(crate) unsafe fn allocate(layout: Layout, requirements: u32) -> *mut u8 {
 pub(crate) unsafe fn deallocate(pointer: *mut u8) {
     // SAFETY: the caller passes a live allocation, which has a header before it.
     unsafe {
-        let block = pointer.cast::<Block>().sub(1);
+        // The header lies outside the object that `__rust_alloc` returned. Reached
+        // through `pointer` itself, LLVM may treat this read as undefined behaviour
+        // once it is inlined beside the allocation, and delete the code after it.
+        let block =
+            ptr::with_exposed_provenance_mut::<Block>(pointer.expose_provenance() - HEADER);
         sys::forbid();
         let Block { previous, next, raw, size } = block.read();
         if previous.is_null() {
@@ -121,39 +125,49 @@ unsafe fn free_list(class: usize) -> *mut *mut u8 {
 
 unsafe fn alloc_small(class: usize) -> *mut u8 {
     let size = (class + 1) * 8;
-    // SAFETY: the lists and the bump pointer are only touched under Forbid.
+    // SAFETY: the lists and the bump pointer are only touched with interrupts
+    // disabled, and no OS call is made in that state.
     unsafe {
-        sys::forbid();
         let list = free_list(class);
+        let state = sys::disable();
         let head = list.read();
         if !head.is_null() {
             list.write(head.cast::<*mut u8>().read());
-            sys::permit();
+            sys::enable(state);
             return head;
         }
-        let mut created = false;
-        if BUMP_LEFT < size {
-            // The unused tail of the old chunk, under `SMALL_MAX` bytes, is dropped.
-            let raw = sys::alloc_mem(CHUNK_SIZE as u32, MEMF_PUBLIC);
-            let raw = ptr::with_exposed_provenance_mut::<u8>(raw as usize);
-            if raw.is_null() {
-                sys::permit();
-                return null_mut();
-            }
-            // The first 8 bytes link the chunk for `release_all`.
-            raw.cast::<*mut u8>().write(CHUNKS);
-            CHUNKS = raw;
-            BUMP = raw.add(EXEC_ALIGNMENT);
-            BUMP_LEFT = CHUNK_SIZE - EXEC_ALIGNMENT;
-            created = true;
+        if BUMP_LEFT >= size {
+            let pointer = BUMP;
+            BUMP = pointer.add(size);
+            BUMP_LEFT -= size;
+            sys::enable(state);
+            return pointer;
         }
-        let pointer = BUMP;
-        BUMP = BUMP.add(size);
-        BUMP_LEFT -= size;
-        sys::permit();
-        if created {
-            crate::sys::pal::register_exit_handler();
+        sys::enable(state);
+        new_chunk(size)
+    }
+}
+
+/// Starts a new chunk and returns its first block of `size` bytes. The unused
+/// tail of the previous chunk, under `SMALL_MAX` bytes, is dropped.
+#[cold]
+unsafe fn new_chunk(size: usize) -> *mut u8 {
+    // SAFETY: as in `alloc_small`.
+    unsafe {
+        let raw = sys::alloc_mem(CHUNK_SIZE as u32, MEMF_PUBLIC);
+        let raw = ptr::with_exposed_provenance_mut::<u8>(raw as usize);
+        if raw.is_null() {
+            return null_mut();
         }
+        let pointer = raw.add(EXEC_ALIGNMENT);
+        let state = sys::disable();
+        // The first 8 bytes link the chunk for `release_all`.
+        raw.cast::<*mut u8>().write(CHUNKS);
+        CHUNKS = raw;
+        BUMP = pointer.add(size);
+        BUMP_LEFT = CHUNK_SIZE - EXEC_ALIGNMENT - size;
+        sys::enable(state);
+        crate::sys::pal::register_exit_handler();
         pointer
     }
 }
@@ -191,11 +205,11 @@ pub unsafe fn dealloc(pointer: *mut u8, layout: Layout) {
         let Some(class) = class(layout) else {
             return deallocate(pointer);
         };
-        sys::forbid();
         let list = free_list(class);
+        let state = sys::disable();
         pointer.cast::<*mut u8>().write(list.read());
         list.write(pointer);
-        sys::permit();
+        sys::enable(state);
     }
 }
 

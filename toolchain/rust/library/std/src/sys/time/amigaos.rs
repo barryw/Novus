@@ -1,3 +1,4 @@
+use crate::sync::atomic::{AtomicU32, Ordering};
 use crate::sys::pal::syscall::{self as sys, DateStamp, addr};
 use crate::time::Duration;
 
@@ -11,15 +12,10 @@ const TICKS_PER_SECOND: u64 = 50;
 const NANOS_PER_TICK: u32 = 20_000_000;
 
 static mut LAST_INSTANT: Duration = Duration::ZERO;
-// CreateMsgPort owns a signal in the calling task, so the handle is thread-local.
-crate::thread_local! {
-    static ECLOCK: EClock = open_eclock().expect("timer.device unavailable for Instant");
-}
 
 struct EClock {
     port: u32,
     request: u32,
-    base: u32,
 }
 
 impl Drop for EClock {
@@ -32,20 +28,100 @@ impl Drop for EClock {
     }
 }
 
-impl EClock {
-    fn read(&self) -> Option<Duration> {
-        let mut ticks = [0u32; 2];
-        let frequency = unsafe { sys::read_eclock(self.base, addr(ticks.as_mut_ptr())) };
-        if frequency == 0 {
-            return None;
+// `ReadEClock` needs only the device base, so one open of timer.device serves
+// every task. The request has no reply port: it is never sent.
+static CLOCK_BASE: AtomicU32 = AtomicU32::new(0);
+static mut CLOCK_REQUEST: u32 = 0;
+const CLOCK_REQUEST_SIZE: u32 = 40;
+
+#[inline]
+fn clock_base() -> u32 {
+    match CLOCK_BASE.load(Ordering::Relaxed) {
+        0 => open_clock(),
+        base => base,
+    }
+}
+
+#[cold]
+fn open_clock() -> u32 {
+    // MEMF_PUBLIC | MEMF_CLEAR
+    let request = unsafe { sys::alloc_mem(CLOCK_REQUEST_SIZE, 0x10001) };
+    if request == 0 {
+        return 0;
+    }
+    if unsafe { sys::open_device(addr(c"timer.device".as_ptr()), 0, request, 0) } != 0 {
+        unsafe { sys::free_mem(request, CLOCK_REQUEST_SIZE) };
+        return 0;
+    }
+    // IORequest.io_Device is at byte offset 20 on 32-bit AmigaOS.
+    let base = unsafe { crate::ptr::with_exposed_provenance::<u32>(request as usize + 20).read() };
+    // SAFETY: Forbid serializes the first store.
+    let lost = unsafe {
+        sys::forbid();
+        let lost = CLOCK_BASE.load(Ordering::Relaxed) != 0;
+        if !lost {
+            CLOCK_REQUEST = request;
+            CLOCK_BASE.store(base, Ordering::Relaxed);
         }
-        let ticks = (u64::from(ticks[0]) << 32) | u64::from(ticks[1]);
+        sys::permit();
+        lost
+    };
+    if lost {
+        unsafe {
+            sys::close_device(request);
+            sys::free_mem(request, CLOCK_REQUEST_SIZE);
+        }
+    } else {
+        crate::sys::pal::register_exit_handler();
+    }
+    base
+}
+
+/// Closes the shared timer.device request at process exit.
+pub(crate) unsafe fn release_clock() {
+    // SAFETY: called once by the exit handler, when no other thread remains.
+    unsafe {
+        if CLOCK_REQUEST != 0 {
+            CLOCK_BASE.store(0, Ordering::Relaxed);
+            sys::close_device(CLOCK_REQUEST);
+            sys::free_mem(CLOCK_REQUEST, CLOCK_REQUEST_SIZE);
+            CLOCK_REQUEST = 0;
+        }
+    }
+}
+
+/// E-clock ticks to a duration. The 68020 divides 64 bits by 32 in one
+/// instruction; the generic 64-bit division routine takes hundreds. The
+/// 68060 traps on that instruction, so code selected for it divides in
+/// software.
+fn eclock_duration(high: u32, low: u32, frequency: u32) -> Duration {
+    // A quotient over 32 bits means more than 136 years of uptime.
+    if cfg!(target_feature = "isa-68060") || high >= frequency {
+        let ticks = (u64::from(high) << 32) | u64::from(low);
         let frequency = u64::from(frequency);
-        Some(Duration::new(
+        return Duration::new(
             ticks / frequency,
             ((ticks % frequency) * 1_000_000_000 / frequency) as u32,
-        ))
+        );
     }
+    let (seconds, nanos): (u32, u32);
+    // SAFETY: both quotients fit 32 bits: `high < frequency`, and the remainder
+    // is below `frequency`, so remainder * 10^9 / frequency is below 10^9.
+    unsafe {
+        crate::arch::asm!(
+            "divu.l {frequency}, {high}:{low}",
+            "move.l {low}, {seconds}",
+            "move.l {high}, {low}",
+            "mulu.l {billion}, {high}:{low}",
+            "divu.l {frequency}, {high}:{low}",
+            frequency = in(reg_data) frequency,
+            billion = in(reg_data) 1_000_000_000u32,
+            high = inout(reg_data) high => _,
+            low = inout(reg_data) low => nanos,
+            seconds = out(reg_data) seconds,
+        );
+    }
+    Duration::new(u64::from(seconds), nanos)
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
@@ -69,7 +145,7 @@ fn since_amiga_epoch(date: &DateStamp) -> Duration {
 /// Read once per program. Without locale.library in memory every lookup is a disk
 /// search, and concurrent searches from several threads can stall ramlib.
 fn gmt_offset_minutes() -> i32 {
-    use crate::sync::atomic::{AtomicI32, Ordering};
+    use crate::sync::atomic::AtomicI32;
     static OFFSET: AtomicI32 = AtomicI32::new(i32::MIN);
     match OFFSET.load(Ordering::Relaxed) {
         i32::MIN => {
@@ -128,9 +204,7 @@ fn open_eclock() -> Option<EClock> {
         }
         return None;
     }
-    // IORequest.io_Device is at byte offset 20 on 32-bit AmigaOS.
-    let base = unsafe { crate::ptr::with_exposed_provenance::<u32>(request as usize + 20).read() };
-    Some(EClock { port, request, base })
+    Some(EClock { port, request })
 }
 
 /// Reuses one timer request across timed waits on a bare Exec task.
@@ -138,9 +212,7 @@ pub(crate) struct SleepTimer(EClock);
 
 impl SleepTimer {
     pub(crate) fn new() -> SleepTimer {
-        SleepTimer(
-            open_eclock().unwrap_or_else(|| rtabort!("timer.device unavailable for sleep")),
-        )
+        SleepTimer(open_eclock().unwrap_or_else(|| rtabort!("timer.device unavailable for sleep")))
     }
 
     pub(crate) fn sleep(&self, duration: Duration) {
@@ -173,26 +245,25 @@ pub(crate) fn sleep_without_dos(duration: Duration) {
     }
 }
 
-fn current_eclock() -> Option<Duration> {
-    // Foreign Exec tasks have no std TLS destructor; close their handle after each read.
-    if !crate::sys::thread_local::key::has_task() {
-        return open_eclock()?.read();
-    }
-    ECLOCK.with(EClock::read)
-}
-
 impl Instant {
     /// ReadEClock is monotonic across wall-clock changes.
     pub fn now() -> Instant {
-        let current = current_eclock().expect("timer.device unavailable for Instant");
-        // SAFETY: Forbid serializes access to the shared high-water mark.
+        let base = clock_base();
+        let mut ticks = [0u32; 2];
+        let frequency =
+            if base == 0 { 0 } else { unsafe { sys::read_eclock(base, addr(ticks.as_mut_ptr())) } };
+        if frequency == 0 {
+            panic!("timer.device unavailable for Instant");
+        }
+        let current = eclock_duration(ticks[0], ticks[1], frequency);
+        // SAFETY: interrupts are off around the shared high-water mark.
         unsafe {
-            sys::forbid();
+            let state = sys::disable();
             if current > LAST_INSTANT {
                 LAST_INSTANT = current;
             }
             let value = LAST_INSTANT;
-            sys::permit();
+            sys::enable(state);
             Instant(value + INSTANT_EPOCH_OFFSET)
         }
     }
@@ -236,17 +307,14 @@ impl SystemTime {
         } else {
             self.0.checked_sub(difference)?
         };
-        let since = local.checked_sub(UNIX_EPOCH.0 + Duration::from_secs(SECONDS_TO_AMIGA_EPOCH))?;
+        let since =
+            local.checked_sub(UNIX_EPOCH.0 + Duration::from_secs(SECONDS_TO_AMIGA_EPOCH))?;
         let seconds = since.as_secs();
         let days = i32::try_from(seconds / SECONDS_PER_DAY).ok()?;
         let day_seconds = seconds % SECONDS_PER_DAY;
         let tick = (day_seconds % 60) * TICKS_PER_SECOND
             + u64::from(since.subsec_nanos() / NANOS_PER_TICK);
-        Some(DateStamp {
-            days,
-            minute: (day_seconds / 60) as i32,
-            tick: tick as i32,
-        })
+        Some(DateStamp { days, minute: (day_seconds / 60) as i32, tick: tick as i32 })
     }
 
     pub fn sub_time(&self, other: &SystemTime) -> Result<Duration, Duration> {

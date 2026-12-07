@@ -14,6 +14,53 @@ fn exec_base() -> u32 {
     unsafe { crate::ptr::with_exposed_provenance::<u32>(4).read_volatile() }
 }
 
+/// Interrupt state saved by [`disable`]: ExecBase and the address of `INTENA`.
+#[derive(Clone, Copy)]
+pub struct Disabled(*mut u8, *mut u16);
+
+/// The `DISABLE` macro of `exec/ables.i`, inline. A library call to `Forbid`
+/// or `Disable` costs more than the few instructions a free-list update
+/// needs. No OS call may be made before the matching [`enable`].
+///
+/// # Safety
+/// Must be paired with [`enable`], and the code between must be short.
+#[inline(always)]
+pub unsafe fn disable() -> Disabled {
+    let exec: *mut u8;
+    let intena: *mut u16;
+    // SAFETY: ExecBase is at address 4; byte 294 is `IDNestCnt`.
+    unsafe {
+        crate::arch::asm!(
+            "move.l 4, {exec}",
+            "lea 0xdff09a, {intena}",
+            "move.w #0x4000, ({intena})",
+            "add.b #1, (294,{exec})",
+            exec = out(reg_addr) exec,
+            intena = out(reg_addr) intena,
+        );
+    }
+    Disabled(exec, intena)
+}
+
+/// The `ENABLE` macro of `exec/ables.i`, inline.
+///
+/// # Safety
+/// `state` must come from the matching [`disable`].
+#[inline(always)]
+pub unsafe fn enable(state: Disabled) {
+    // SAFETY: restores the nesting count `disable` raised.
+    unsafe {
+        crate::arch::asm!(
+            "sub.b #1, (294,{exec})",
+            "bge 2f",
+            "move.w #0xc000, ({intena})",
+            "2:",
+            exec = in(reg_addr) state.0,
+            intena = in(reg_addr) state.1,
+        );
+    }
+}
+
 #[inline(always)]
 fn dos_base() -> u32 {
     // SAFETY: the startup object opens dos.library before Rust code runs.

@@ -75,6 +75,7 @@ unsafe extern "C" fn release_process_resources() {
             ORIGINAL_DIRECTORY = None;
         }
         crate::sys::thread::shutdown_main();
+        crate::sys::time::release_clock();
         crate::sys::alloc::amigaos::release_all();
         crate::sys::stdio::close_workbench_console();
     }

@@ -490,6 +490,69 @@ fn collections_and_sync() -> Check {
     ensure!(map.remove(&199) == Some(39_601) && !map.contains_key(&199));
     map.entry(199).or_insert(39_601);
     ensure!(map.len() == 200);
+    // The default hasher must spread consecutive and aligned keys over the
+    // low bits a table takes its bucket from and the high bits of its tag.
+    let state = std::hash::RandomState::new();
+    for step in [1u32, 8, 0x1_0000] {
+        let (mut buckets, mut tags) = (HashSet::new(), HashSet::new());
+        for index in 0..4096u32 {
+            let hash = std::hash::BuildHasher::hash_one(&state, index * step) as u32;
+            buckets.insert(hash & 0xff);
+            tags.insert(hash >> 25);
+        }
+        ensure!(buckets.len() >= 250 && tags.len() >= 126);
+    }
+    ensure!(
+        std::hash::BuildHasher::hash_one(&state, "ab")
+            != std::hash::BuildHasher::hash_one(&state, "ab\0")
+    );
+    // A frame over 32 KB: its stack offsets do not fit a 16-bit displacement,
+    // and the registers it saves sit beyond that range.
+    #[inline(never)]
+    fn big_frame(seed: u32) -> u32 {
+        let mut bytes = [0u8; 40_000];
+        let mut words = [0u32; 8];
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = std::hint::black_box(seed + index as u32);
+        }
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = (index as u32 ^ seed) as u8;
+        }
+        std::hint::black_box(&mut bytes);
+        std::hint::black_box(&mut words);
+        words.iter().sum::<u32>() + bytes[39_999] as u32 + bytes[0] as u32
+    }
+    let seed = std::hint::black_box(5u32);
+    let (before, after) = (std::hint::black_box(0x1234_5678u32), std::hint::black_box(0x9abc_def0u32));
+    let framed = std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(move || (before, big_frame(seed), after))
+        .map_err(|error| error.to_string())?
+        .join()
+        .map_err(|_| "big frame thread panicked".to_string())?;
+    ensure!(framed == (0x1234_5678, 8 * seed + 28 + ((39_999 ^ seed) & 0xff) + (seed & 0xff), 0x9abc_def0));
+    // A large allocation whose contents the optimizer can discard, freed in the
+    // function that made it: the allocator's header read must not be taken for
+    // an out-of-bounds access, which would delete the code after it.
+    #[inline(always)]
+    fn after_dead_table(noise: &[u8], run: impl FnOnce(&[u8]) -> u32) -> (u32, bool) {
+        let sum = run(noise);
+        (sum, std::hint::black_box(true))
+    }
+    let noise: Vec<u8> = (0..4096u32).map(|index| (index * 7) as u8).collect();
+    let (sum, reached) = after_dead_table(&noise, |noise| {
+        let table: Vec<u32> = (0..256u32).map(|n| n.rotate_left(7) ^ 0xedb8_8320).collect();
+        let mut sum = 0u32;
+        for _ in 0..2 {
+            let mut crc = !0u32;
+            for &byte in std::hint::black_box(noise) {
+                crc = table[((crc ^ byte as u32) & 0xff) as usize] ^ crc >> 8;
+            }
+            sum ^= !crc;
+        }
+        sum
+    });
+    ensure!(sum == 0 && reached);
     let mut drained = map.clone();
     ensure!(drained.drain().count() == 200);
     ensure!(drained.is_empty());
@@ -566,7 +629,9 @@ fn collections_and_sync() -> Check {
     ensure!(((half * 6.0).mul_add(4.0, 5.0) - 17.0).abs() < 1e-10);
     ensure!((half * 6.0).powi(3) == 27.0 && half.powi(-1) == 2.0);
     let large64 = std::hint::black_box(f64::from_bits((1023 + 96) << 52));
-    ensure!(large64.powi(-11).to_bits() == 1 << 18);
+    // A constant exponent lets LLVM expand the power inline as 1 / x^11, which
+    // overflows to zero. Hide it so the check exercises the runtime routine.
+    ensure!(large64.powi(std::hint::black_box(-11)).to_bits() == 1 << 18);
     ensure!((half * 5.0).round() == 3.0 && (half * -5.0).round() == -3.0);
     ensure!((-half).ceil().to_bits() == (-0.0f64).to_bits());
     ensure!((-half).trunc().to_bits() == (-0.0f64).to_bits());
@@ -620,7 +685,7 @@ fn collections_and_sync() -> Check {
     ensure!((-0.0f32).is_sign_negative() && f32::NAN.is_nan() && f32::INFINITY.is_infinite());
     ensure!(x.powi(-1) == 2.0 && (x * 5.0).round() == 3.0 && (x * -5.0).round() == -3.0);
     let large32 = std::hint::black_box(f32::from_bits((127 + 32) << 23));
-    ensure!(large32.powi(-4).to_bits() == 1 << 21);
+    ensure!(large32.powi(std::hint::black_box(-4)).to_bits() == 1 << 21);
     ensure!((-x).ceil().to_bits() == (-0.0f32).to_bits());
     ensure!((-x).trunc().to_bits() == (-0.0f32).to_bits());
     let zero32 = x - x;
@@ -641,7 +706,7 @@ fn collections_and_sync() -> Check {
     ensure!(f16::NAN.is_nan() && f16::INFINITY.is_infinite());
     ensure!((-0.0f16).is_sign_negative());
     let large16 = std::hint::black_box(f16::from_bits((15 + 8) << 10));
-    ensure!(large16.powi(-2).to_bits() == 1 << 8);
+    ensure!(large16.powi(std::hint::black_box(-2)).to_bits() == 1 << 8);
     let near_negative_one16 = std::hint::black_box(f16::from_bits((-1.0f16).to_bits() - 1));
     ensure!(near_negative_one16.atanh().is_finite());
     ensure!(near_negative_one16.atanh() == -(-near_negative_one16).atanh());
@@ -667,7 +732,7 @@ fn collections_and_sync() -> Check {
     ensure!((wide_zero / wide_zero).is_nan());
     ensure!((-0.0f128).is_sign_negative());
     let large128 = std::hint::black_box(f128::from_bits(((0x3fff + 1024) as u128) << 112));
-    ensure!(large128.powi(-16).to_bits() == 1u128 << 110);
+    ensure!(large128.powi(std::hint::black_box(-16)).to_bits() == 1u128 << 110);
     let near_negative_one128 = std::hint::black_box(f128::from_bits((-1.0f128).to_bits() - 1));
     ensure!(near_negative_one128.atanh().is_finite());
     ensure!(near_negative_one128.atanh() == -(-near_negative_one128).atanh());
