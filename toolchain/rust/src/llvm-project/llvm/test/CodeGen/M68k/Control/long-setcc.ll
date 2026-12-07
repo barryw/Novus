@@ -16,7 +16,7 @@ define i1 @t1(i64 %x) nounwind {
 define i1 @t2(i64 %x) nounwind {
 ; CHECK-LABEL: t2:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    cmpi.l #0, (4,%sp)
+; CHECK-NEXT:    tst.l (4,%sp)
 ; CHECK-NEXT:    seq %d0
 ; CHECK-NEXT:    rts
   %tmp = icmp ult i64 %x, 4294967296

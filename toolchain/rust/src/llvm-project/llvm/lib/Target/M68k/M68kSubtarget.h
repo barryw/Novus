@@ -38,6 +38,54 @@ class StringRef;
 
 class M68kTargetMachine;
 
+namespace M68k {
+/// Code generation refinements that -m68k-tuning-off=<mask> switches off one
+/// by one, to find which of them a miscompiled program depends on.
+enum Tuning : unsigned {
+  /// SUB whose result is unused becomes CMP.
+  TuneCompareForSub = 1u << 0,
+  /// ADD of -8..-1 feeding a zero or sign test becomes SUBQ.
+  TuneSubForNegativeAdd = 1u << 1,
+  /// MOVEM of one register becomes MOVE.
+  TuneSingleMOVEM = 1u << 2,
+  /// TST after an instruction that already set the flags is removed.
+  TuneRedundantTST = 1u << 3,
+  /// Stack adjustment folds into MOVEM predecrement or postincrement.
+  TuneStackAdjustFold = 1u << 4,
+  /// Zero-extending register copy is MOVEQ #0 plus a narrow MOVE.
+  TuneZeroExtendRegisterCopy = 1u << 5,
+  /// Zero-extending load is MOVEQ #0 plus a narrow MOVE.
+  TuneZeroExtendMemoryLoad = 1u << 6,
+  /// Stack adjustment beyond 8 bytes uses LEA.
+  TuneStackAdjustLEA = 1u << 7,
+  /// Test of one bit uses BTST.
+  TuneSingleBitTest = 1u << 8,
+  /// Branch on carry or overflow directly after checked arithmetic.
+  TuneOverflowBranch = 1u << 9,
+  /// Flag-preserving copy uses EXG.
+  TuneCopyByEXG = 1u << 10,
+  /// Copy between compare and branch moves above the compare.
+  TuneCopyBeforeCompare = 1u << 11,
+  /// Promoted boolean is tested with BTST or TST.
+  TuneBooleanTest = 1u << 12,
+  /// CMPI #1..8 of a dying register becomes SUBQ.
+  TuneCompareBySUBQ = 1u << 13,
+  /// Words and longs may be read and written at odd addresses.
+  TuneMisalignedAccess = 1u << 14,
+  /// Functions and loops prefer four-byte alignment.
+  TuneCodeAlignment = 1u << 15,
+  /// Index registers are scaled by 2, 4, or 8.
+  TuneScaledIndex = 1u << 16,
+  /// Loop and address optimizations see the real addressing modes.
+  TuneAddressingLegality = 1u << 17,
+  /// Flag-preserving copy goes through a free address register.
+  TuneCopyByAddressRegister = 1u << 18,
+  /// Load and store of a register that then dies is one memory-to-memory MOVE.
+  TuneLoadStoreFold = 1u << 19,
+};
+bool tuningOff(Tuning Bit);
+} // namespace M68k
+
 class M68kSubtarget : public M68kGenSubtargetInfo {
   virtual void anchor();
 
@@ -72,7 +120,10 @@ protected:
 
   /// The minimum alignment known to hold of the stack frame on
   /// entry to the function and which must be maintained by every function.
-  unsigned stackAlignment = 8;
+  /// The 68k ABIs align the stack to two bytes; this backend keeps four so
+  /// longword accesses stay aligned. Eight, the earlier value, held on no
+  /// 68k system and padded the frame of every function that makes a call.
+  unsigned stackAlignment = 4;
 
   Triple TargetTriple;
 

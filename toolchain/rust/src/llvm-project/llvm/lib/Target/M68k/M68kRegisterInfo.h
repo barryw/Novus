@@ -89,6 +89,11 @@ public:
 
   bool requiresRegisterScavenging(const MachineFunction &MF) const override;
 
+  /// True when \p Offset fits the displacement field of the memory operand
+  /// whose base is operand \p FIOperandNum of \p MI.
+  static bool isFrameOffsetLegal(const MachineInstr &MI, unsigned FIOperandNum,
+                                 int64_t Offset);
+
   bool trackLivenessAfterRegAlloc(const MachineFunction &MF) const override;
 
   /// FrameIndex represent objects inside a abstract stack. We must replace

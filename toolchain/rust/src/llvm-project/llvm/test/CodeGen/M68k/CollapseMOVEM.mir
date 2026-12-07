@@ -42,14 +42,15 @@ body: |
 ...
 # This async reg/mem order is impossible to store with MOVEM
 # CHECK-LABEL: CollapseMOVEM_RM_ReversedStoreOrder
-# CHECK:       movem.l (0,%sp), %a5
-# CHECK:       movem.l (4,%sp), %a3
-# CHECK:       movem.l (8,%sp), %a2
-# CHECK:       movem.l (12,%sp), %a1
-# CHECK:       movem.l (16,%sp), %d7
-# CHECK:       movem.l (20,%sp), %d2
-# CHECK:       movem.l (24,%sp), %d1
-# CHECK:       movem.l (28,%sp), %d0
+# Single-register MOVEMs become MOVEs: the condition codes are dead here.
+# CHECK:       move.l (%sp), %a5
+# CHECK:       move.l (4,%sp), %a3
+# CHECK:       move.l (8,%sp), %a2
+# CHECK:       move.l (12,%sp), %a1
+# CHECK:       move.l (16,%sp), %d7
+# CHECK:       move.l (20,%sp), %d2
+# CHECK:       move.l (24,%sp), %d1
+# CHECK:       move.l (28,%sp), %d0
 name: CollapseMOVEM_RM_ReversedStoreOrder
 body: |
   bb.0:
@@ -66,7 +67,7 @@ body: |
 # A later register must not be merged before an earlier register in memory.
 # CHECK-LABEL: CollapseMOVEM_RM_IntermixedMask
 # CHECK:       movem.l (20,%sp), %d7/%a6
-# CHECK:       movem.l (16,%sp), %a2
+# CHECK:       move.l (16,%sp), %a2
 name: CollapseMOVEM_RM_IntermixedMask
 body: |
   bb.0:
@@ -81,7 +82,7 @@ body: |
 # A multi-register transfer occupies more than one four-byte slot.
 # CHECK-LABEL: CollapseMOVEM_RM_MultiRegister
 # CHECK:       movem.l (0,%sp), %d0-%d1
-# CHECK:       movem.l (4,%sp), %d2
+# CHECK:       move.l (4,%sp), %d2
 name: CollapseMOVEM_RM_MultiRegister
 body: |
   bb.0:
@@ -112,8 +113,8 @@ body: |
 # CHECK:       movem.l %d0-%d1, (0,%sp)
 # CHECK:       movem.l (8,%sp), %d2/%d7
 # CHECK:       movem.l %a1-%a2, (16,%sp)
-# CHECK:       movem.l (24,%sp), %a3
-# CHECK:       movem.l %a5, (28,%sp)
+# CHECK:       move.l (24,%sp), %a3
+# CHECK:       move.l %a5, (28,%sp)
 name: CollapseMOVEM_Mixed
 body: |
   bb.0:
@@ -143,9 +144,9 @@ body: |
 ...
 #
 # CHECK-LABEL: CollapseMOVEM_Zero_Mixed
-# CHECK:       movem.l %d3, (4,%sp)
+# CHECK:       move.l %d3, (4,%sp)
 # CHECK:       movem.l %d0-%d2, (-8,%sp)
-# CHECK:       movem.l %d4, (8,%sp)
+# CHECK:       move.l %d4, (8,%sp)
 name: CollapseMOVEM_Zero_Mixed
 body: |
   bb.0:
@@ -172,11 +173,11 @@ body: |
 ...
 #
 # CHECK-LABEL: CollapseMOVEM_Zero_ReversedStoreOrder
-# CHECK:       movem.l %d0, (8,%sp)
-# CHECK:       movem.l %d1, (4,%sp)
-# CHECK:       movem.l %d2, (0,%sp)
-# CHECK:       movem.l %d3, (-4,%sp)
-# CHECK:       movem.l %d4, (-8,%sp)
+# CHECK:       move.l %d0, (8,%sp)
+# CHECK:       move.l %d1, (4,%sp)
+# CHECK:       move.l %d2, (%sp)
+# CHECK:       move.l %d3, (-4,%sp)
+# CHECK:       move.l %d4, (-8,%sp)
 name: CollapseMOVEM_Zero_ReversedStoreOrder
 body: |
   bb.0:
@@ -191,12 +192,84 @@ body: |
 #
 # CHECK-LABEL: CollapseMOVEM_Overlapping_Regs
 # CHECK:       movem.l %d1-%d2, (0,%sp)
-# CHECK-NEXT:  movem.l %d2, (-4,%sp)
+# CHECK-NEXT:  move.l %d2, (-4,%sp)
 name: CollapseMOVEM_Overlapping_Regs
 body: |
   bb.0:
     MOVM32pm 0, $sp, 2
     MOVM32pm 4, $sp, 4
     MOVM32pm -4, $sp, 4
+
+...
+--- # Single-register MOVEM lowering
+#
+# A MOVE would destroy condition codes that a later branch reads. Only a load
+# into an address register (MOVEA) leaves them alone.
+# CHECK-LABEL: SingleMOVEM_FlagsLive
+# CHECK:       cmp.l %d1, %d0
+# CHECK-NEXT:  movem.l %d2, (4,%sp)
+# CHECK-NEXT:  movem.l (8,%sp), %d3
+# CHECK-NEXT:  move.l (20,%sp), %a1
+# CHECK-NEXT:  bne
+name: SingleMOVEM_FlagsLive
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $d0, $d1, $d2
+    CMP32dr $d1, $d0, implicit-def $ccr
+    MOVM32pm 4, $sp, 4, implicit $d2
+    MOVM32mp 8, 8, $sp, implicit-def $d3
+    MOVM32mp 512, 20, $sp, implicit-def $a1
+    Bne8 %bb.1, implicit $ccr
+    BRA8 %bb.2
+  bb.1:
+    RTS
+  bb.2:
+    RTS
+
+...
+# The same spills once the branch has consumed the condition codes.
+# CHECK-LABEL: SingleMOVEM_FlagsDead
+# CHECK:       move.l %d2, (4,%sp)
+# CHECK-NEXT:  move.l (8,%sp), %d3
+# CHECK-NEXT:  rts
+name: SingleMOVEM_FlagsDead
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $d2
+    MOVM32pm 4, $sp, 4, implicit $d2
+    MOVM32mp 8, 8, $sp, implicit-def $d3
+    RTS
+
+...
+# A compare can feed conditional branches in two blocks. The reload sits
+# between them, followed by a MOVEA that is described as writing the condition
+# codes but does not: the reload must stay a MOVEM.
+# CHECK-LABEL: SingleMOVEM_FlagsLiveAcrossBlocks
+# CHECK:       cmp.l %d1, %d0
+# CHECK:       movem.l (8,%sp), %d3
+# CHECK-NEXT:  move.l %d3, %a1
+# CHECK:       bhi
+name: SingleMOVEM_FlagsLiveAcrossBlocks
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $d0, $d1
+    CMP32dr $d1, $d0, implicit-def $ccr
+    Bcs8 %bb.2, implicit $ccr
+  bb.1:
+    successors: %bb.2
+    liveins: $ccr
+    MOVM32mp 8, 8, $sp, implicit-def $d3
+    $a1 = MOV32ar $d3, implicit-def $ccr
+  bb.2:
+    liveins: $ccr
+    Bhi8 %bb.3, implicit $ccr
+    RTS
+  bb.3:
+    RTS
 
 ...

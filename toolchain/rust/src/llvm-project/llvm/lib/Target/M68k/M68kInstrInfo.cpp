@@ -13,6 +13,8 @@
 
 #include "M68kInstrInfo.h"
 
+#include "M68kSubtarget.h"
+
 #include "M68kInstrBuilder.h"
 #include "M68kMachineFunction.h"
 #include "M68kTargetMachine.h"
@@ -499,6 +501,23 @@ bool M68kInstrInfo::ExpandMOVSZX_RR(MachineInstrBuilder &MIB, bool IsSigned,
   MachineBasicBlock &MBB = *MIB->getParent();
   DebugLoc DL = MIB->getDebugLoc();
 
+  // Zero extension to 32 bits into another register: MOVEQ #0 and a narrow
+  // move are four bytes; a long move and a mask are eight.
+  if (!M68k::tuningOff(M68k::TuneZeroExtendRegisterCopy) && !IsSigned &&
+      Dst != SSrc && MVTDst == MVT::i32 && M68k::DR32RegClass.contains(Dst)) {
+    unsigned SubDst =
+        RI.getSubReg(Dst, MVTSrc == MVT::i8 ? M68k::MxSubRegIndex8Lo
+                                            : M68k::MxSubRegIndex16Lo);
+    BuildMI(MBB, MIB.getInstr(), DL, get(M68k::MOVQ), Dst).addImm(0);
+    BuildMI(MBB, MIB.getInstr(), DL,
+            get(MVTSrc == MVT::i8 ? M68k::MOV8dd : M68k::MOV16rr), SubDst)
+        .addReg(Src)
+        .addReg(Dst, RegState::Implicit)
+        .addReg(Dst, RegState::ImplicitDefine);
+    MIB->eraseFromParent();
+    return true;
+  }
+
   if (Dst != SSrc) {
     LLVM_DEBUG(dbgs() << "Move and " << '\n');
     BuildMI(MBB, MIB.getInstr(), DL, get(Move), Dst).addReg(SSrc);
@@ -539,9 +558,26 @@ bool M68kInstrInfo::ExpandMOVSZX_RM(MachineInstrBuilder &MIB, bool IsSigned,
   MIB->getOperand(0).setReg(SubDst);
 
   MachineBasicBlock::iterator I = MIB.getInstr();
-  I++;
   MachineBasicBlock &MBB = *MIB->getParent();
   DebugLoc DL = MIB->getDebugLoc();
+
+  // Zero extension to 32 bits: clear the register with MOVEQ first, unless
+  // the address needs it. That is two bytes; masking afterwards is six.
+  if (!M68k::tuningOff(M68k::TuneZeroExtendMemoryLoad) && !IsSigned &&
+      MVTDst == MVT::i32 && M68k::DR32RegClass.contains(Dst)) {
+    bool AddressUsesDst = false;
+    for (const MachineOperand &MO : llvm::drop_begin(MIB->operands()))
+      if (MO.isReg() && MO.getReg() && RI.regsOverlap(MO.getReg(), Dst))
+        AddressUsesDst = true;
+    if (!AddressUsesDst) {
+      BuildMI(MBB, I, DL, get(M68k::MOVQ), Dst).addImm(0);
+      // The move now reads the upper part of Dst that MOVEQ cleared.
+      MIB.addReg(Dst, RegState::Implicit);
+      MIB.addReg(Dst, RegState::ImplicitDefine);
+      return true;
+    }
+  }
+  I++;
 
   if (IsSigned) {
     LLVM_DEBUG(dbgs() << "Sign Extend" << '\n');
@@ -659,7 +695,15 @@ bool M68kInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
     MachineBasicBlock &MBB = *MI.getParent();
     DebugLoc DL = MI.getDebugLoc();
     MachineOperand &LHS = MI.getOperand(0);
-    if (IsZero) {
+    // A value compared with itself for "is it a NaN" needs one operand.
+    // FTST sets the NAN flag exactly as FCMP would. (FS-UAE also gets FCMP
+    // of an infinity with itself wrong, and reports it unordered.)
+    bool IsNaNTest = false;
+    if (!IsZero && LHS.getReg() == MI.getOperand(1).getReg()) {
+      int64_t Cond = MI.getOperand(2).getImm();
+      IsNaNTest = Cond == M68k::FCOND_UN || Cond == M68k::FCOND_OR;
+    }
+    if (IsZero || IsNaNTest) {
       BuildMI(MBB, MI, DL, get(M68k::FTST80fp))
           .addReg(LHS.getReg(), getKillRegState(LHS.isKill()));
     } else {
@@ -712,6 +756,50 @@ bool M68kInstrInfo::isPCRelRegisterOperandLegal(
   return false;
 }
 
+/// True when \p MI really writes the condition codes. Instructions whose
+/// result goes to an address register (MOVEA, ADDA, SUBA, ADDQ, SUBQ) are
+/// described as defining CCR but leave it alone, and code generation relies on
+/// that: a compare can stay live across such a copy into the next block.
+static bool writesCCR(const MachineInstr &MI, const TargetRegisterInfo &TRI) {
+  if (!MI.modifiesRegister(M68k::CCR, &TRI))
+    return false;
+  if (MI.isCall() || MI.getNumExplicitDefs() == 0)
+    return true;
+  const MachineOperand &Def = MI.getOperand(0);
+  return !(Def.isReg() && (M68k::AR32RegClass.contains(Def.getReg()) ||
+                           M68k::AR16RegClass.contains(Def.getReg())));
+}
+
+static bool isCCRDeadFrom(MachineBasicBlock &MBB,
+                          MachineBasicBlock::iterator Start,
+                          const TargetRegisterInfo &TRI,
+                          SmallPtrSetImpl<MachineBasicBlock *> &Visited) {
+  for (auto I = Start; I != MBB.end(); ++I) {
+    if (I->isDebugInstr())
+      continue;
+    if (I->readsRegister(M68k::CCR, &TRI))
+      return false;
+    if (writesCCR(*I, TRI))
+      return true;
+  }
+  for (MachineBasicBlock *Successor : MBB.successors()) {
+    if (!Visited.insert(Successor).second)
+      continue;
+    // Give up on long chains rather than search the whole function. The
+    // limit has to cover the successors of an ordinary jump table.
+    if (Visited.size() > 64 ||
+        !isCCRDeadFrom(*Successor, Successor->begin(), TRI, Visited))
+      return false;
+  }
+  return true;
+}
+
+bool M68kInstrInfo::isCCRDead(MachineBasicBlock &MBB,
+                              MachineBasicBlock::iterator Start) const {
+  SmallPtrSet<MachineBasicBlock *, 16> Visited;
+  return isCCRDeadFrom(MBB, Start, RI, Visited);
+}
+
 void M68kInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                 MachineBasicBlock::iterator MI,
                                 const DebugLoc &DL, Register DstReg,
@@ -726,9 +814,82 @@ void M68kInstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                       M68k::DR16RegClass.contains(DstReg) ||
                       M68k::DR8RegClass.contains(DstReg)) &&
                      SrcReg != M68k::CCR && SrcReg != M68k::SR &&
-                     MBB.computeRegisterLiveness(&RI, M68k::CCR, MI) !=
-                         MachineBasicBlock::LQR_Dead;
+                     !isCCRDead(MBB, MI);
+
+  // A copy between the compare and its branch can usually go in front of the
+  // compare instead, where the flags are not yet live.
+  auto FlagWriter = [&]() -> MachineInstr * {
+    if (M68k::tuningOff(M68k::TuneCopyBeforeCompare))
+      return nullptr;
+    for (auto I = MI; I != MBB.begin();) {
+      --I;
+      if (I->isDebugInstr())
+        continue;
+      if (I->isCall() || I->readsRegister(DstReg, &RI) ||
+          I->modifiesRegister(DstReg, &RI) || I->modifiesRegister(SrcReg, &RI))
+        return nullptr;
+      if (writesCCR(*I, RI))
+        return I->readsRegister(M68k::CCR, &RI) ? nullptr : &*I;
+    }
+    return nullptr;
+  };
+  MachineInstr *Writer = PreserveCCR ? FlagWriter() : nullptr;
+
+  // EXG leaves the condition codes alone. It moves a register the copy kills
+  // for free, and an address register at the cost of a MOVEA to put it back;
+  // both beat saving CCR on the stack. Not with SP, which must stay valid.
+  if (PreserveCCR && !Writer && !M68k::tuningOff(M68k::TuneCopyByEXG) &&
+      M68k::DR32RegClass.contains(DstReg) &&
+      M68k::XR32RegClass.contains(SrcReg) && SrcReg != M68k::SP &&
+      DstReg != SrcReg) {
+    bool FromAddress = M68k::AR32RegClass.contains(SrcReg);
+    if (KillSrc || FromAddress) {
+      BuildMI(MBB, MI, DL, get(FromAddress ? M68k::EXG32da : M68k::EXG32dd))
+          .addReg(DstReg, RegState::Define)
+          .addReg(SrcReg, RegState::Define | getDeadRegState(KillSrc))
+          .addReg(DstReg, RegState::Undef)
+          .addReg(SrcReg, RegState::Kill);
+      if (!KillSrc)
+        BuildMI(MBB, MI, DL, get(M68k::MOV32ar), SrcReg).addReg(DstReg);
+      return;
+    }
+  }
+
+  // Data register to data register with the source still needed: go through
+  // a free address register, since MOVEA and EXG both leave the flags alone.
+  if (PreserveCCR && !Writer &&
+      !M68k::tuningOff(M68k::TuneCopyByAddressRegister) &&
+      M68k::DR32RegClass.contains(DstReg, SrcReg) && DstReg != SrcReg) {
+    const MachineFunction &MF = *MBB.getParent();
+    const MachineFrameInfo &MFI = MF.getFrameInfo();
+    const MachineRegisterInfo &MRI = MF.getRegInfo();
+    for (MCPhysReg Scratch :
+         {M68k::A0, M68k::A1, M68k::A2, M68k::A3, M68k::A4, M68k::A5}) {
+      if (MRI.isReserved(Scratch))
+        continue;
+      // A callee-saved register is free only if this function saves it.
+      bool Saved = !RI.isCalleeSavedPhysReg(Scratch, MF);
+      if (!Saved && MFI.isCalleeSavedInfoValid())
+        for (const CalleeSavedInfo &Info : MFI.getCalleeSavedInfo())
+          Saved |= Info.getReg() == Scratch;
+      if (!Saved || MBB.computeRegisterLiveness(&RI, Scratch, MI, 16) !=
+                        MachineBasicBlock::LQR_Dead)
+        continue;
+      BuildMI(MBB, MI, DL, get(M68k::MOV32ar), Scratch).addReg(SrcReg);
+      BuildMI(MBB, MI, DL, get(M68k::EXG32da))
+          .addReg(DstReg, RegState::Define)
+          .addReg(Scratch, RegState::Define | RegState::Dead)
+          .addReg(DstReg, RegState::Undef)
+          .addReg(Scratch, RegState::Kill);
+      return;
+    }
+  }
+
   auto EmitMove = [&](unsigned MoveOpc) {
+    if (Writer) {
+      BuildMI(MBB, Writer, DL, get(MoveOpc), DstReg).addReg(SrcReg);
+      return;
+    }
     if (PreserveCCR) {
       bool HasMoveFromCCR = Subtarget.atLeastM68010();
       BuildMI(MBB, MI, DL, get(HasMoveFromCCR ? M68k::MOV16ec : M68k::MOV16es))
@@ -849,7 +1010,7 @@ unsigned getLoadStoreRegOpcode(unsigned Reg, const TargetRegisterClass *RC,
     if (M68k::XR16RegClass.hasSubClassEq(RC))
       return load ? M68k::MOVM16mp_P : M68k::MOVM16pm_P;
     if (M68k::DR8RegClass.hasSubClassEq(RC))
-      return load ? M68k::MOVM16mp_P : M68k::MOVM16pm_P;
+      return load ? M68k::MOVM8mp_P : M68k::MOVM8pm_P;
     if (M68k::CCRCRegClass.hasSubClassEq(RC))
       return load ? M68k::MOVM16mp_P : M68k::MOVM16pm_P;
     llvm_unreachable("Unknown 2-byte regclass");

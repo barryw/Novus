@@ -8,16 +8,13 @@ define i32 @compare_exchange(ptr %pointer, i32 %expected, i32 %replacement) {
 ; CHECK-LABEL: compare_exchange:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #12, %sp
+; CHECK-NEXT:    lea (-12,%sp), %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 16
-; CHECK-NEXT:    move.l (24,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (8,%sp)
-; CHECK-NEXT:    move.l (20,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (4,%sp)
-; CHECK-NEXT:    move.l (16,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    move.l (24,%sp), (8,%sp)
+; CHECK-NEXT:    move.l (20,%sp), (4,%sp)
+; CHECK-NEXT:    move.l (16,%sp), (%sp)
 ; CHECK-NEXT:    jsr __sync_val_compare_and_swap_4
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    lea (12,%sp), %sp
 ; CHECK-NEXT:    rts
   %pair = cmpxchg ptr %pointer, i32 %expected, i32 %replacement seq_cst seq_cst
   %previous = extractvalue { i32, i1 } %pair, 0
@@ -28,14 +25,12 @@ define i32 @fetch_add(ptr %pointer, i32 %value) {
 ; CHECK-LABEL: fetch_add:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 16
-; CHECK-NEXT:    move.l (20,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (4,%sp)
-; CHECK-NEXT:    move.l (16,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 12
+; CHECK-NEXT:    move.l (16,%sp), (4,%sp)
+; CHECK-NEXT:    move.l (12,%sp), (%sp)
 ; CHECK-NEXT:    jsr __sync_fetch_and_add_4
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    addq.l #8, %sp
 ; CHECK-NEXT:    rts
   %previous = atomicrmw add ptr %pointer, i32 %value seq_cst
   ret i32 %previous
@@ -45,15 +40,14 @@ define i8 @swap_byte(ptr %pointer, i8 %value) {
 ; CHECK-LABEL: swap_byte:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 16
-; CHECK-NEXT:    move.b (23,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 12
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (19,%sp), %d0
 ; CHECK-NEXT:    move.l %d0, (4,%sp)
-; CHECK-NEXT:    move.l (16,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    move.l (12,%sp), (%sp)
 ; CHECK-NEXT:    jsr __sync_lock_test_and_set_1
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    addq.l #8, %sp
 ; CHECK-NEXT:    rts
   %previous = atomicrmw xchg ptr %pointer, i8 %value seq_cst
   ret i8 %previous

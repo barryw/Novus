@@ -465,6 +465,7 @@ void M68kOperand::addARIIOperands(MCInst &Inst, unsigned N) const {
   M68kOperand::addExpr(Inst, MemOp.OuterDisp);
   Inst.addOperand(MCOperand::createReg(MemOp.OuterReg));
   Inst.addOperand(MCOperand::createReg(MemOp.InnerReg));
+  Inst.addOperand(MCOperand::createImm(MemOp.Scale));
 }
 
 // ARIPD

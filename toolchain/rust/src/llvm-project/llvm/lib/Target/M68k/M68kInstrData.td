@@ -169,6 +169,28 @@ foreach AM = MxMoveDstAMs in {
                                  MxEncAddrMode_i<"src", TYPE.Size>>>;
 } // foreach AM
 
+// CLR: store zero. Two bytes plus the address; MOVE #0 adds two to four more
+// for the immediate. From the 68010 on CLR does not read its destination, so
+// it is safe for write-only hardware registers.
+let Defs = [CCR], mayStore = 1, AddedComplexity = 10,
+    Predicates = [AtLeastM68020] in
+class MxClr_M<MxType TYPE, MxOpBundle DST, MxEncMemOp DST_ENC>
+    : MxInst<(outs), (ins DST.Op:$dst), "clr."#TYPE.Prefix#"\t$dst",
+             [(store (TYPE.VT 0), DST.Pat:$dst)]> {
+  let Inst = (ascend
+    (descend 0b01000010, !cast<MxEncSize>("MxEncSize"#TYPE.Size).Value,
+             DST_ENC.EA),
+    DST_ENC.Supplement
+  );
+}
+
+foreach AM = MxMoveDstAMs in {
+  foreach TYPE = [MxType8, MxType16, MxType32] in
+  def CLR # TYPE.Size # AM
+      : MxClr_M<TYPE, !cast<MxOpBundle>("MxOp"#TYPE.Size#"AddrMode_"#AM),
+                !cast<MxEncMemOp>("MxMoveDstOpEnc_"#AM)>;
+} // foreach AM
+
 // R <- I
 // No pattern, as all immediate -> register moves are matched to the MOVI pseudo
 class MxMove_RI<MxType TYPE, string DST_REG, MxMoveEncoding ENC,
@@ -291,6 +313,19 @@ def MOVQ : MxInst<(outs MxDRD32:$dst), (ins Mxi8imm:$imm),
 }
 
 //===----------------------------------------------------------------------===//
+// EXG
+// Swaps two registers without touching the condition codes.
+class MxExg<MxOperand X, MxOperand Y, bits<5> MODE>
+    : MxInst<(outs X:$dx, Y:$dy), (ins X:$x, Y:$y), "exg\t$x, $y", []> {
+  let Constraints = "$x = $dx, $y = $dy";
+  let Inst = (descend 0b1100, (operand "$x", 3), 0b1, MODE, (operand "$y", 3));
+}
+
+def EXG32dd : MxExg<MxDRD32, MxDRD32, 0b01000>;
+def EXG32aa : MxExg<MxARD32, MxARD32, 0b01001>;
+def EXG32da : MxExg<MxDRD32, MxARD32, 0b10001>;
+
+//===----------------------------------------------------------------------===//
 // MOVE16
 // The postincrement form moves one 16-byte cache line on 68040+.
 // Both addresses must be line-aligned when used for an exact byte copy.
@@ -384,6 +419,8 @@ class MxMOVEM_RM_Pseudo<MxType TYPE, MxOperand MEMOp>
 def MOVM16jm_P : MxMOVEM_MR_Pseudo<MxType16r, MxType16.JOp>;
 def MOVM32jm_P : MxMOVEM_MR_Pseudo<MxType32r, MxType32.JOp>;
 
+// A byte register spills as a word: its slot is two bytes.
+def MOVM8pm_P  : MxMOVEM_MR_Pseudo<MxType8d, MxType16.POp>;
 def MOVM16pm_P : MxMOVEM_MR_Pseudo<MxType16r, MxType16.POp>;
 def MOVM32pm_P : MxMOVEM_MR_Pseudo<MxType32r, MxType32.POp>;
 
@@ -391,6 +428,7 @@ def MOVM32pm_P : MxMOVEM_MR_Pseudo<MxType32r, MxType32.POp>;
 def MOVM16mj_P : MxMOVEM_RM_Pseudo<MxType16r, MxType16.JOp>;
 def MOVM32mj_P : MxMOVEM_RM_Pseudo<MxType32r, MxType32.JOp>;
 
+def MOVM8mp_P  : MxMOVEM_RM_Pseudo<MxType8d, MxType16.POp>;
 def MOVM16mp_P : MxMOVEM_RM_Pseudo<MxType16r, MxType16.POp>;
 def MOVM32mp_P : MxMOVEM_RM_Pseudo<MxType32r, MxType32.POp>;
 
@@ -724,8 +762,9 @@ def: Pat<(MxZExtLoadi32i16 MxCP_ARII:$src), (MOVZXd32f16 MxARII16:$src)>;
 def: Pat<(MxZExtLoadi32i16 MxCP_PCD :$src), (MOVZXd32q16 MxPCD16 :$src)>;
 
 // i16 <- anyext i8
+// Register to register needs no instruction: the upper bits may hold anything.
 def: Pat<(i16 (anyext i8:$src)),
-          (EXTRACT_SUBREG (MOVZXd32d8 MxDRD8:$src), MxSubRegIndex16Lo)>;
+          (INSERT_SUBREG (i16 (IMPLICIT_DEF)), MxDRD8:$src, MxSubRegIndex8Lo)>;
 def: Pat<(MxExtLoadi16i8 MxCP_ARI:$src),
           (EXTRACT_SUBREG (MOVZXd32j8 MxARI8:$src), MxSubRegIndex16Lo)>;
 def: Pat<(MxExtLoadi16i8 MxCP_ARID:$src),
@@ -736,14 +775,16 @@ def: Pat<(MxExtLoadi16i8 MxCP_PCD:$src),
           (EXTRACT_SUBREG (MOVZXd32q8 MxPCD8:$src), MxSubRegIndex16Lo)>;
 
 // i32 <- anyext i8
-def: Pat<(i32 (anyext i8:$src)), (MOVZXd32d8 MxDRD8:$src)>;
+def: Pat<(i32 (anyext i8:$src)),
+          (INSERT_SUBREG (i32 (IMPLICIT_DEF)), MxDRD8:$src, MxSubRegIndex8Lo)>;
 def: Pat<(MxExtLoadi32i8 MxCP_ARI :$src), (MOVZXd32j8 MxARI8 :$src)>;
 def: Pat<(MxExtLoadi32i8 MxCP_ARID:$src), (MOVZXd32p8 MxARID8:$src)>;
 def: Pat<(MxExtLoadi32i8 MxCP_ARII:$src), (MOVZXd32f8 MxARII8:$src)>;
 def: Pat<(MxExtLoadi32i8 MxCP_PCD:$src), (MOVZXd32q8 MxPCD8:$src)>;
 
 // i32 <- anyext i16
-def: Pat<(i32 (anyext i16:$src)), (MOVZXd32d16 MxDRD16:$src)>;
+def: Pat<(i32 (anyext i16:$src)),
+          (INSERT_SUBREG (i32 (IMPLICIT_DEF)), MxXRD16:$src, MxSubRegIndex16Lo)>;
 def: Pat<(MxExtLoadi32i16 MxCP_ARI :$src), (MOVZXd32j16 MxARI16 :$src)>;
 def: Pat<(MxExtLoadi32i16 MxCP_ARID:$src), (MOVZXd32p16 MxARID16:$src)>;
 def: Pat<(MxExtLoadi32i16 MxCP_ARII:$src), (MOVZXd32f16 MxARII16:$src)>;

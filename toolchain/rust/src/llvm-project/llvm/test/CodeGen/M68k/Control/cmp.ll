@@ -5,7 +5,7 @@ define i32 @test1(ptr %y) nounwind {
 ; CHECK-LABEL: test1:
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    move.l (4,%sp), %a0
-; CHECK-NEXT:    cmpi.l #0, (%a0)
+; CHECK-NEXT:    tst.l (%a0)
 ; CHECK-NEXT:    beq .LBB0_2
 ; CHECK-NEXT:  ; %bb.1: ; %cond_false
 ; CHECK-NEXT:    moveq #0, %d0
@@ -30,7 +30,6 @@ define i32 @test2(ptr %y) nounwind {
 ; CHECK-NEXT:    move.l (4,%sp), %a0
 ; CHECK-NEXT:    move.l (%a0), %d0
 ; CHECK-NEXT:    and.l #536870911, %d0
-; CHECK-NEXT:    cmpi.l #0, %d0
 ; CHECK-NEXT:    beq .LBB1_2
 ; CHECK-NEXT:  ; %bb.1: ; %cond_false
 ; CHECK-NEXT:    moveq #0, %d0
@@ -56,7 +55,6 @@ define i8 @test2b(ptr %y) nounwind {
 ; CHECK-NEXT:    move.l (4,%sp), %a0
 ; CHECK-NEXT:    move.b (%a0), %d0
 ; CHECK-NEXT:    and.b #31, %d0
-; CHECK-NEXT:    cmpi.b #0, %d0
 ; CHECK-NEXT:    beq .LBB2_2
 ; CHECK-NEXT:  ; %bb.1: ; %cond_false
 ; CHECK-NEXT:    moveq #0, %d0
@@ -81,9 +79,7 @@ define i64 @test3(i64 %x) nounwind {
 ; CHECK:       ; %bb.0:
 ; CHECK-NEXT:    move.l (8,%sp), %d0
 ; CHECK-NEXT:    or.l (4,%sp), %d0
-; CHECK-NEXT:    seq %d0
-; CHECK-NEXT:    move.l %d0, %d1
-; CHECK-NEXT:    and.l #255, %d1
+; CHECK-NEXT:    seq %d1
 ; CHECK-NEXT:    and.l #1, %d1
 ; CHECK-NEXT:    moveq #0, %d0
 ; CHECK-NEXT:    rts
@@ -95,18 +91,15 @@ define i64 @test3(i64 %x) nounwind {
 define i64 @test4(i64 %x) nounwind {
 ; CHECK-LABEL: test4:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    subq.l #4, %sp
-; CHECK-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    move.l %d2, -(%sp)
 ; CHECK-NEXT:    move.l (8,%sp), %d1
 ; CHECK-NEXT:    moveq #0, %d0
 ; CHECK-NEXT:    move.l (12,%sp), %d2
 ; CHECK-NEXT:    subq.l #1, %d2
 ; CHECK-NEXT:    subx.l %d0, %d1
 ; CHECK-NEXT:    slt %d1
-; CHECK-NEXT:    and.l #255, %d1
 ; CHECK-NEXT:    and.l #1, %d1
-; CHECK-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    addq.l #4, %sp
+; CHECK-NEXT:    move.l (%sp)+, %d2
 ; CHECK-NEXT:    rts
   %t = icmp slt i64 %x, 1
   %r = zext i1 %t to i64
@@ -116,17 +109,20 @@ define i64 @test4(i64 %x) nounwind {
 define i32 @test6() nounwind align 2 {
 ; CHECK-LABEL: test6:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    suba.l #20, %sp
+; CHECK-NEXT:    link.w %a6, #-16
+; CHECK-NEXT:    move.l %sp, %d0
+; CHECK-NEXT:    and.l #-8, %d0
+; CHECK-NEXT:    move.l %d0, %sp
 ; CHECK-NEXT:    move.l (12,%sp), %d0
 ; CHECK-NEXT:    or.l (8,%sp), %d0
 ; CHECK-NEXT:    beq .LBB5_1
 ; CHECK-NEXT:  ; %bb.2: ; %F
 ; CHECK-NEXT:    moveq #0, %d0
-; CHECK-NEXT:    adda.l #20, %sp
+; CHECK-NEXT:    unlk %a6
 ; CHECK-NEXT:    rts
 ; CHECK-NEXT:  .LBB5_1: ; %T
 ; CHECK-NEXT:    moveq #1, %d0
-; CHECK-NEXT:    adda.l #20, %sp
+; CHECK-NEXT:    unlk %a6
 ; CHECK-NEXT:    rts
   %A = alloca {i64, i64}, align 8
   %B = getelementptr inbounds {i64, i64}, ptr %A, i64 0, i32 1
@@ -143,9 +139,8 @@ F:
 define i32 @test7(i64 %res) nounwind {
 ; CHECK-LABEL: test7:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    cmpi.l #0, (4,%sp)
+; CHECK-NEXT:    tst.l (4,%sp)
 ; CHECK-NEXT:    seq %d0
-; CHECK-NEXT:    and.l #255, %d0
 ; CHECK-NEXT:    and.l #1, %d0
 ; CHECK-NEXT:    rts
 entry:
@@ -157,10 +152,8 @@ entry:
 define i32 @test8(i64 %res) nounwind {
 ; CHECK-LABEL: test8:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    move.l (4,%sp), %d0
-; CHECK-NEXT:    subq.l #3, %d0
+; CHECK-NEXT:    cmpi.l #3, (4,%sp)
 ; CHECK-NEXT:    scs %d0
-; CHECK-NEXT:    and.l #255, %d0
 ; CHECK-NEXT:    and.l #1, %d0
 ; CHECK-NEXT:    rts
 entry:
@@ -174,9 +167,8 @@ define i32 @test11(i64 %l) nounwind {
 ; CHECK:       ; %bb.0: ; %entry
 ; CHECK-NEXT:    move.l (4,%sp), %d0
 ; CHECK-NEXT:    and.l #-32768, %d0
-; CHECK-NEXT:    sub.l #32768, %d0
+; CHECK-NEXT:    cmpi.l #32768, %d0
 ; CHECK-NEXT:    seq %d0
-; CHECK-NEXT:    and.l #255, %d0
 ; CHECK-NEXT:    and.l #1, %d0
 ; CHECK-NEXT:    rts
 entry:
@@ -191,8 +183,7 @@ define i32 @test13(i32 %mask, i32 %base, i32 %intra) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    move.l (4,%sp), %d0
-; CHECK-NEXT:    and.l #8, %d0
-; CHECK-NEXT:    cmpi.l #0, %d0
+; CHECK-NEXT:    btst #3, %d0
 ; CHECK-NEXT:    bne .LBB9_1
 ; CHECK-NEXT:  ; %bb.2:
 ; CHECK-NEXT:    lea (8,%sp), %a0
@@ -214,7 +205,7 @@ define i32 @test14(i32 %mask, i32 %base, i32 %intra) #0 {
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    move.l (4,%sp), %d0
 ; CHECK-NEXT:    lsr.l #7, %d0
-; CHECK-NEXT:    cmpi.l #0, %d0
+; CHECK-NEXT:    tst.l %d0
 ; CHECK-NEXT:    bpl .LBB10_1
 ; CHECK-NEXT:  ; %bb.2:
 ; CHECK-NEXT:    lea (8,%sp), %a0
@@ -234,18 +225,19 @@ define zeroext i1 @test15(i32 %bf.load, i32 %n) {
 ; CHECK-LABEL: test15:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
+; CHECK-NEXT:    move.l %d2, -(%sp)
+; CHECK-NEXT:    .cfi_offset %d2, -8
 ; CHECK-NEXT:    moveq #16, %d0
-; CHECK-NEXT:    move.l (4,%sp), %d1
+; CHECK-NEXT:    move.l (8,%sp), %d1
 ; CHECK-NEXT:    lsr.l %d0, %d1
-; CHECK-NEXT:    move.l %d1, %d0
-; CHECK-NEXT:    sub.l (8,%sp), %d0
-; CHECK-NEXT:    scc %d0
-; CHECK-NEXT:    cmpi.l #0, %d1
-; CHECK-NEXT:    seq %d1
-; CHECK-NEXT:    or.b %d0, %d1
-; CHECK-NEXT:    move.l %d1, %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    cmp.l (12,%sp), %d1
+; CHECK-NEXT:    scc %d2
+; CHECK-NEXT:    tst.l %d1
+; CHECK-NEXT:    seq %d0
+; CHECK-NEXT:    or.b %d2, %d0
 ; CHECK-NEXT:    and.l #1, %d0
+; CHECK-NEXT:    move.l (%sp)+, %d2
 ; CHECK-NEXT:    rts
   %bf.lshr = lshr i32 %bf.load, 16
   %cmp2 = icmp eq i32 %bf.lshr, 0
@@ -292,29 +284,26 @@ define void @test20(i32 %bf.load, i8 %x1, ptr %b_addr) {
 ; CHECK-LABEL: test20:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 8
-; CHECK-NEXT:    movem.l %d2, (0,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    move.l %d2, -(%sp)
 ; CHECK-NEXT:    .cfi_offset %d2, -8
 ; CHECK-NEXT:    move.l #16777215, %d0
 ; CHECK-NEXT:    and.l (8,%sp), %d0
 ; CHECK-NEXT:    sne %d1
-; CHECK-NEXT:    and.l #255, %d1
 ; CHECK-NEXT:    and.l #1, %d1
+; CHECK-NEXT:    moveq #0, %d2
 ; CHECK-NEXT:    move.b (15,%sp), %d2
-; CHECK-NEXT:    and.l #255, %d2
 ; CHECK-NEXT:    add.l %d1, %d2
 ; CHECK-NEXT:    sne %d1
 ; CHECK-NEXT:    and.b #1, %d1
 ; CHECK-NEXT:    move.l (16,%sp), %a0
 ; CHECK-NEXT:    move.b %d1, (%a0)
-; CHECK-NEXT:    cmpi.l #0, %d0
+; CHECK-NEXT:    tst.l %d0
 ; CHECK-NEXT:    sne %d0
 ; CHECK-NEXT:    and.b #1, %d0
 ; CHECK-NEXT:    lea (d,%pc), %a0
 ; CHECK-NEXT:    move.b %d0, (%a0)
-; CHECK-NEXT:    movem.l (0,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    addq.l #4, %sp
+; CHECK-NEXT:    move.l (%sp)+, %d2
 ; CHECK-NEXT:    rts
   %bf.shl = shl i32 %bf.load, 8
   %bf.ashr = ashr exact i32 %bf.shl, 8

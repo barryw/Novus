@@ -16,19 +16,18 @@ declare float @double_arg(double)
 define float @float_arg_test(ptr %inout) nounwind {
 ; CHECK-LABEL: float_arg_test:
 ; CHECK:       ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    movem.l %a2, (8,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    lea (-12,%sp), %sp
+; CHECK-NEXT:    move.l %a2, (8,%sp)
 ; CHECK-NEXT:    move.l #0, (%sp)
 ; CHECK-NEXT:    jsr float_arg
 ; CHECK-NEXT:    move.l (16,%sp), %a2
-; CHECK-NEXT:    move.l (%a2), %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    move.l (%a2), (%sp)
 ; CHECK-NEXT:    move.l #0, (4,%sp)
 ; CHECK-NEXT:    jsr __mulsf3
 ; CHECK-NEXT:    move.l %d0, (%a2)
 ; CHECK-NEXT:    moveq #0, %d0
-; CHECK-NEXT:    movem.l (8,%sp), %a2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    move.l (8,%sp), %a2
+; CHECK-NEXT:    lea (12,%sp), %sp
 ; CHECK-NEXT:    rts
 start:
   %_58 = call float @float_arg(float 0.000000e+00)
@@ -42,20 +41,19 @@ start:
 define float @double_arg_test(ptr %inout) nounwind {
 ; CHECK-LABEL: double_arg_test:
 ; CHECK:       ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    movem.l %a2, (8,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    lea (-12,%sp), %sp
+; CHECK-NEXT:    move.l %a2, (8,%sp)
 ; CHECK-NEXT:    move.l #0, (4,%sp)
 ; CHECK-NEXT:    move.l #0, (%sp)
 ; CHECK-NEXT:    jsr double_arg
 ; CHECK-NEXT:    move.l (16,%sp), %a2
-; CHECK-NEXT:    move.l (%a2), %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    move.l (%a2), (%sp)
 ; CHECK-NEXT:    move.l #0, (4,%sp)
 ; CHECK-NEXT:    jsr __mulsf3
 ; CHECK-NEXT:    move.l %d0, (%a2)
 ; CHECK-NEXT:    moveq #0, %d0
-; CHECK-NEXT:    movem.l (8,%sp), %a2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    move.l (8,%sp), %a2
+; CHECK-NEXT:    lea (12,%sp), %sp
 ; CHECK-NEXT:    rts
 start:
   %_58 = call float @double_arg(double 0.000000e+00)

@@ -35,7 +35,7 @@ define i32 @fib(i32 %a, i32 %b) {
 ; NO-FP-LABEL: fib:
 ; NO-FP:         .cfi_startproc
 ; NO-FP-NEXT:  ; %bb.0: ; %entry
-; NO-FP-NEXT:    suba.l #32, %sp
+; NO-FP-NEXT:    lea (-32,%sp), %sp
 ; NO-FP-NEXT:    .cfi_def_cfa_offset 36
 ; NO-FP-NEXT:    move.l (36,%sp), %d1
 ; NO-FP-NEXT:    move.l %d1, (0,%sp)
@@ -53,7 +53,7 @@ define i32 @fib(i32 %a, i32 %b) {
 ; NO-FP-NEXT:    move.l %d1, (24,%sp)
 ; NO-FP-NEXT:    add.l %d1, %d0
 ; NO-FP-NEXT:    move.l %d0, (28,%sp)
-; NO-FP-NEXT:    adda.l #32, %sp
+; NO-FP-NEXT:    lea (32,%sp), %sp
 ; NO-FP-NEXT:    rts
 entry:
   %arr = alloca [8 x i32], align 4
@@ -112,12 +112,12 @@ define i32 @test_gep() {
 ; NO-FP-LABEL: test_gep:
 ; NO-FP:         .cfi_startproc
 ; NO-FP-NEXT:  ; %bb.0: ; %entry
-; NO-FP-NEXT:    suba.l #256, %sp
+; NO-FP-NEXT:    lea (-256,%sp), %sp
 ; NO-FP-NEXT:    .cfi_def_cfa_offset 260
 ; NO-FP-NEXT:    move.l #21, (252,%sp)
 ; NO-FP-NEXT:    move.l #12, (0,%sp)
 ; NO-FP-NEXT:    moveq #0, %d0
-; NO-FP-NEXT:    adda.l #256, %sp
+; NO-FP-NEXT:    lea (256,%sp), %sp
 ; NO-FP-NEXT:    rts
 entry:
   %arr = alloca [8 x [8 x i32]]

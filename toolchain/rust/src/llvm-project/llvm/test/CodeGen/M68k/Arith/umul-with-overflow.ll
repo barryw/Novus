@@ -4,11 +4,42 @@
 
 define zeroext i8 @umul_i8(i8 signext %a, i8 signext %b) nounwind ssp {
 ; CHECK-LABEL: umul_i8:
-; CHECK:         jsr __mulsi3
-; CHECK:         sub.l #255, %d1
-; CHECK:         shi %d1
-; CHECK:         beq
-; CHECK:         moveq #42, %d0
+; CHECK:       ; %bb.0: ; %entry
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (19,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (4,%sp)
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (15,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    jsr __mulsi3
+; CHECK-NEXT:    cmpi.l #255, %d0
+; CHECK-NEXT:    shi %d1
+; CHECK-NEXT:    tst.b %d1
+; CHECK-NEXT:    beq .LBB0_2
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    moveq #42, %d0
+; CHECK-NEXT:  .LBB0_2: ; %entry
+; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    addq.l #8, %sp
+; CHECK-NEXT:    rts
+;
+; M020-LABEL: umul_i8:
+; M020:       ; %bb.0: ; %entry
+; M020-NEXT:    moveq #0, %d1
+; M020-NEXT:    move.b (11,%sp), %d1
+; M020-NEXT:    moveq #0, %d0
+; M020-NEXT:    move.b (7,%sp), %d0
+; M020-NEXT:    muls.l %d1, %d0
+; M020-NEXT:    cmpi.l #255, %d0
+; M020-NEXT:    shi %d1
+; M020-NEXT:    tst.b %d1
+; M020-NEXT:    beq .LBB0_2
+; M020-NEXT:  ; %bb.1:
+; M020-NEXT:    moveq #42, %d0
+; M020-NEXT:  .LBB0_2: ; %entry
+; M020-NEXT:    and.l #255, %d0
+; M020-NEXT:    rts
 entry:
   %umul = tail call { i8, i1 } @llvm.umul.with.overflow.i8(i8 %a, i8 %b)
   %cmp = extractvalue { i8, i1 } %umul, 1
@@ -19,11 +50,42 @@ entry:
 
 define zeroext i8 @umul_i8_no_ovf(i8 signext %a, i8 signext %b) nounwind ssp {
 ; CHECK-LABEL: umul_i8_no_ovf:
-; CHECK:         jsr __mulsi3
-; CHECK:         sub.l #255, %d1
-; CHECK:         shi %d1
-; CHECK:         bne
-; CHECK:         moveq #42, %d0
+; CHECK:       ; %bb.0: ; %entry
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (19,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (4,%sp)
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (15,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    jsr __mulsi3
+; CHECK-NEXT:    cmpi.l #255, %d0
+; CHECK-NEXT:    shi %d1
+; CHECK-NEXT:    tst.b %d1
+; CHECK-NEXT:    bne .LBB1_2
+; CHECK-NEXT:  ; %bb.1: ; %entry
+; CHECK-NEXT:    moveq #42, %d0
+; CHECK-NEXT:  .LBB1_2: ; %entry
+; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    addq.l #8, %sp
+; CHECK-NEXT:    rts
+;
+; M020-LABEL: umul_i8_no_ovf:
+; M020:       ; %bb.0: ; %entry
+; M020-NEXT:    moveq #0, %d1
+; M020-NEXT:    move.b (11,%sp), %d1
+; M020-NEXT:    moveq #0, %d0
+; M020-NEXT:    move.b (7,%sp), %d0
+; M020-NEXT:    muls.l %d1, %d0
+; M020-NEXT:    cmpi.l #255, %d0
+; M020-NEXT:    shi %d1
+; M020-NEXT:    tst.b %d1
+; M020-NEXT:    bne .LBB1_2
+; M020-NEXT:  ; %bb.1: ; %entry
+; M020-NEXT:    moveq #42, %d0
+; M020-NEXT:  .LBB1_2: ; %entry
+; M020-NEXT:    and.l #255, %d0
+; M020-NEXT:    rts
 entry:
   %umul = tail call { i8, i1 } @llvm.umul.with.overflow.i8(i8 %a, i8 %b)
   %cmp = extractvalue { i8, i1 } %umul, 1
@@ -36,16 +98,42 @@ declare { i8, i1 } @llvm.umul.with.overflow.i8(i8, i8) nounwind readnone
 
 define zeroext i16 @umul_i16(i16 signext %a, i16 signext %b) nounwind ssp {
 ; CHECK-LABEL: umul_i16:
-; CHECK:         jsr __mulsi3
-; CHECK:         sub.l #65535, %d1
-; CHECK:         shi %d1
-; CHECK:         beq
-; CHECK:         moveq #42, %d0
+; CHECK:       ; %bb.0: ; %entry
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.w (18,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (4,%sp)
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.w (14,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    jsr __mulsi3
+; CHECK-NEXT:    cmpi.l #65535, %d0
+; CHECK-NEXT:    shi %d1
+; CHECK-NEXT:    tst.b %d1
+; CHECK-NEXT:    beq .LBB2_2
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    moveq #42, %d0
+; CHECK-NEXT:  .LBB2_2: ; %entry
+; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    addq.l #8, %sp
+; CHECK-NEXT:    rts
+;
 ; M020-LABEL: umul_i16:
-; M020-NOT:     __mulsi3
-; M020:         muls.l
-; M020:         shi
-; M020:         beq
+; M020:       ; %bb.0: ; %entry
+; M020-NEXT:    moveq #0, %d1
+; M020-NEXT:    move.w (10,%sp), %d1
+; M020-NEXT:    moveq #0, %d0
+; M020-NEXT:    move.w (6,%sp), %d0
+; M020-NEXT:    muls.l %d1, %d0
+; M020-NEXT:    cmpi.l #65535, %d0
+; M020-NEXT:    shi %d1
+; M020-NEXT:    tst.b %d1
+; M020-NEXT:    beq .LBB2_2
+; M020-NEXT:  ; %bb.1:
+; M020-NEXT:    moveq #42, %d0
+; M020-NEXT:  .LBB2_2: ; %entry
+; M020-NEXT:    and.l #65535, %d0
+; M020-NEXT:    rts
 entry:
   %umul = tail call { i16, i1 } @llvm.umul.with.overflow.i16(i16 %a, i16 %b)
   %cmp = extractvalue { i16, i1 } %umul, 1
@@ -58,9 +146,30 @@ declare { i16, i1 } @llvm.umul.with.overflow.i16(i16, i16) nounwind readnone
 
 define i1 @umul_i16_overflow(i16 %a, i16 %b) nounwind {
 ; CHECK-LABEL: umul_i16_overflow:
-; CHECK:         jsr __mulsi3
-; CHECK:         sub.l #65535, %d0
-; CHECK:         shi %d0
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.w (18,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (4,%sp)
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.w (14,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    jsr __mulsi3
+; CHECK-NEXT:    cmpi.l #65535, %d0
+; CHECK-NEXT:    shi %d0
+; CHECK-NEXT:    addq.l #8, %sp
+; CHECK-NEXT:    rts
+;
+; M020-LABEL: umul_i16_overflow:
+; M020:       ; %bb.0:
+; M020-NEXT:    moveq #0, %d0
+; M020-NEXT:    move.w (10,%sp), %d0
+; M020-NEXT:    moveq #0, %d1
+; M020-NEXT:    move.w (6,%sp), %d1
+; M020-NEXT:    muls.l %d0, %d1
+; M020-NEXT:    cmpi.l #65535, %d1
+; M020-NEXT:    shi %d0
+; M020-NEXT:    rts
   %res = call { i16, i1 } @llvm.umul.with.overflow.i16(i16 %a, i16 %b)
   %overflow = extractvalue { i16, i1 } %res, 1
   ret i1 %overflow
@@ -68,9 +177,30 @@ define i1 @umul_i16_overflow(i16 %a, i16 %b) nounwind {
 
 define i1 @umul_i8_overflow(i8 %a, i8 %b) nounwind {
 ; CHECK-LABEL: umul_i8_overflow:
-; CHECK:         jsr __mulsi3
-; CHECK:         sub.l #255, %d0
-; CHECK:         shi %d0
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (19,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (4,%sp)
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:    move.b (15,%sp), %d0
+; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    jsr __mulsi3
+; CHECK-NEXT:    cmpi.l #255, %d0
+; CHECK-NEXT:    shi %d0
+; CHECK-NEXT:    addq.l #8, %sp
+; CHECK-NEXT:    rts
+;
+; M020-LABEL: umul_i8_overflow:
+; M020:       ; %bb.0:
+; M020-NEXT:    moveq #0, %d0
+; M020-NEXT:    move.b (11,%sp), %d0
+; M020-NEXT:    moveq #0, %d1
+; M020-NEXT:    move.b (7,%sp), %d1
+; M020-NEXT:    muls.l %d0, %d1
+; M020-NEXT:    cmpi.l #255, %d1
+; M020-NEXT:    shi %d0
+; M020-NEXT:    rts
   %res = call { i8, i1 } @llvm.umul.with.overflow.i8(i8 %a, i8 %b)
   %overflow = extractvalue { i8, i1 } %res, 1
   ret i1 %overflow
@@ -78,12 +208,38 @@ define i1 @umul_i8_overflow(i8 %a, i8 %b) nounwind {
 
 define i1 @smul_i16_overflow(i16 %a, i16 %b) nounwind {
 ; CHECK-LABEL: smul_i16_overflow:
-; CHECK:         jsr __mulsi3
-; CHECK:         sub.l #-32768, %d1
-; CHECK:         slt %d1
-; CHECK:         sub.l #32767, %d0
-; CHECK:         sgt %d0
-; CHECK:         or.b %d1, %d0
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    move.w (18,%sp), %d0
+; CHECK-NEXT:    ext.l %d0
+; CHECK-NEXT:    move.l %d0, (4,%sp)
+; CHECK-NEXT:    move.w (14,%sp), %d0
+; CHECK-NEXT:    ext.l %d0
+; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    jsr __mulsi3
+; CHECK-NEXT:    cmpi.l #-32768, %d0
+; CHECK-NEXT:    slt %d1
+; CHECK-NEXT:    cmpi.l #32767, %d0
+; CHECK-NEXT:    sgt %d0
+; CHECK-NEXT:    or.b %d1, %d0
+; CHECK-NEXT:    addq.l #8, %sp
+; CHECK-NEXT:    rts
+;
+; M020-LABEL: smul_i16_overflow:
+; M020:       ; %bb.0:
+; M020-NEXT:    move.l %d2, -(%sp)
+; M020-NEXT:    move.w (14,%sp), %d0
+; M020-NEXT:    ext.l %d0
+; M020-NEXT:    move.w (10,%sp), %d1
+; M020-NEXT:    ext.l %d1
+; M020-NEXT:    muls.l %d0, %d1
+; M020-NEXT:    cmpi.l #-32768, %d1
+; M020-NEXT:    slt %d2
+; M020-NEXT:    cmpi.l #32767, %d1
+; M020-NEXT:    sgt %d0
+; M020-NEXT:    or.b %d2, %d0
+; M020-NEXT:    move.l (%sp)+, %d2
+; M020-NEXT:    rts
   %res = call { i16, i1 } @llvm.smul.with.overflow.i16(i16 %a, i16 %b)
   %overflow = extractvalue { i16, i1 } %res, 1
   ret i1 %overflow
@@ -101,6 +257,14 @@ define i1 @a(i32 %x)  nounwind {
 ; CHECK-NEXT:    mulu.l %d0, %d1
 ; CHECK-NEXT:    svs %d0
 ; CHECK-NEXT:    rts
+;
+; M020-LABEL: a:
+; M020:       ; %bb.0:
+; M020-NEXT:    moveq #3, %d0
+; M020-NEXT:    move.l (4,%sp), %d1
+; M020-NEXT:    mulu.l %d0, %d1
+; M020-NEXT:    svs %d0
+; M020-NEXT:    rts
   %res = call {i32, i1} @llvm.umul.with.overflow.i32(i32 %x, i32 3)
   %obil = extractvalue {i32, i1} %res, 1
   ret i1 %obil
@@ -113,6 +277,13 @@ define i32 @test2(i32 %a, i32 %b) nounwind readnone {
 ; CHECK-NEXT:    add.l (4,%sp), %d0
 ; CHECK-NEXT:    add.l %d0, %d0
 ; CHECK-NEXT:    rts
+;
+; M020-LABEL: test2:
+; M020:       ; %bb.0: ; %entry
+; M020-NEXT:    move.l (8,%sp), %d0
+; M020-NEXT:    add.l (4,%sp), %d0
+; M020-NEXT:    add.l %d0, %d0
+; M020-NEXT:    rts
 entry:
 	%tmp0 = add i32 %b, %a
 	%tmp1 = call { i32, i1 } @llvm.umul.with.overflow.i32(i32 %tmp0, i32 2)
@@ -130,6 +301,14 @@ define i32 @test3(i32 %a, i32 %b) nounwind readnone {
 ; CHECK-NEXT:    moveq #4, %d1
 ; CHECK-NEXT:    mulu.l %d1, %d0
 ; CHECK-NEXT:    rts
+;
+; M020-LABEL: test3:
+; M020:       ; %bb.0: ; %entry
+; M020-NEXT:    move.l (8,%sp), %d0
+; M020-NEXT:    add.l (4,%sp), %d0
+; M020-NEXT:    moveq #4, %d1
+; M020-NEXT:    mulu.l %d1, %d0
+; M020-NEXT:    rts
 entry:
 	%tmp0 = add i32 %b, %a
 	%tmp1 = call { i32, i1 } @llvm.umul.with.overflow.i32(i32 %tmp0, i32 4)

@@ -8,11 +8,11 @@ define dso_local void @foo1() {
 ; CHECK-NEXT:    subq.l #2, %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 6
 ; CHECK-NEXT:    moveq #0, %d0
-; CHECK-NEXT:    movem.w %d0, (0,%sp)
+; CHECK-NEXT:    move.w %d0, (%sp)
 ; CHECK-NEXT:  .LBB0_1: ; %do.body
 ; CHECK-NEXT:    ; =>This Inner Loop Header: Depth=1
-; CHECK-NEXT:    movem.w (0,%sp), %d0
-; CHECK-NEXT:    cmpi.b #0, %d0
+; CHECK-NEXT:    move.w (%sp), %d0
+; CHECK-NEXT:    tst.b %d0
 ; CHECK-NEXT:    bne .LBB0_1
 ; CHECK-NEXT:  ; %bb.2: ; %do.end
 ; CHECK-NEXT:    addq.l #2, %sp
@@ -39,24 +39,24 @@ define i32 @foo2(ptr noundef %0) {
 ; CHECK-NEXT:    .cfi_def_cfa_offset 8
 ; CHECK-NEXT:    move.l (8,%sp), %a0
 ; CHECK-NEXT:    move.b (%a0), %d0
-; CHECK-NEXT:    movem.w %d0, (0,%sp)
+; CHECK-NEXT:    move.w %d0, (%sp)
 ; CHECK-NEXT:    and.b #1, %d0
-; CHECK-NEXT:    movem.w %d0, (2,%sp)
-; CHECK-NEXT:    subq.b #1, %d0
+; CHECK-NEXT:    move.w %d0, (2,%sp)
+; CHECK-NEXT:    cmpi.b #1, %d0
 ; CHECK-NEXT:    bgt .LBB1_2
 ; CHECK-NEXT:  ; %bb.1: ; %if
-; CHECK-NEXT:    movem.w (2,%sp), %d0
-; CHECK-NEXT:    movem.w (0,%sp), %d1
+; CHECK-NEXT:    move.w (2,%sp), %d0
+; CHECK-NEXT:    move.w (%sp), %d1
 ; CHECK-NEXT:    add.b %d1, %d0
 ; CHECK-NEXT:    bra .LBB1_3
 ; CHECK-NEXT:  .LBB1_2: ; %else
-; CHECK-NEXT:    movem.w (2,%sp), %d1
-; CHECK-NEXT:    movem.w (0,%sp), %d0
+; CHECK-NEXT:    move.w (2,%sp), %d1
+; CHECK-NEXT:    move.w (%sp), %d0
 ; CHECK-NEXT:    sub.b %d1, %d0
-; CHECK-NEXT:    movem.w %d0, (0,%sp)
+; CHECK-NEXT:    move.w %d0, (%sp)
 ; CHECK-NEXT:  .LBB1_3: ; %cont
-; CHECK-NEXT:    movem.w %d0, (2,%sp)
-; CHECK-NEXT:    movem.w (2,%sp), %d0
+; CHECK-NEXT:    move.w %d0, (2,%sp)
+; CHECK-NEXT:    move.w (2,%sp), %d0
 ; CHECK-NEXT:    ext.w %d0
 ; CHECK-NEXT:    ext.l %d0
 ; CHECK-NEXT:    addq.l #4, %sp

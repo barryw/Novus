@@ -9,15 +9,15 @@ define i1 @pointer_argument(i32 %offset, ptr %arg) {
 ; CHECK-LABEL: pointer_argument:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #36, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 40
-; CHECK-NEXT:    movem.l %d2-%d3/%a2, (24,%sp) ; 16-byte Folded Spill
+; CHECK-NEXT:    lea (-32,%sp), %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 36
+; CHECK-NEXT:    movem.l %d2-%d3/%a2, (20,%sp) ; 16-byte Folded Spill
 ; CHECK-NEXT:    .cfi_offset %d2, -16
 ; CHECK-NEXT:    .cfi_offset %d3, -12
 ; CHECK-NEXT:    .cfi_offset %a2, -8
-; CHECK-NEXT:    lea (14,%sp), %a2
+; CHECK-NEXT:    lea (10,%sp), %a2
 ; CHECK-NEXT:    move.l %a2, (%sp)
-; CHECK-NEXT:    move.l (40,%sp), %d2
+; CHECK-NEXT:    move.l (36,%sp), %d2
 ; CHECK-NEXT:    moveq #10, %d3
 ; CHECK-NEXT:    sub.l %d2, %d3
 ; CHECK-NEXT:    jsr use
@@ -25,13 +25,13 @@ define i1 @pointer_argument(i32 %offset, ptr %arg) {
 ; CHECK-NEXT:    move.l %a2, %d0
 ; CHECK-NEXT:    add.l %d2, %d0
 ; CHECK-NEXT:    move.l %d0, (%sp)
-; CHECK-NEXT:    move.l (44,%sp), %a0
+; CHECK-NEXT:    move.l (40,%sp), %a0
 ; CHECK-NEXT:    move.w #1, %a1
 ; CHECK-NEXT:    moveq #0, %d1
 ; CHECK-NEXT:    move.l %a1, %d0
 ; CHECK-NEXT:    jsr sink
-; CHECK-NEXT:    movem.l (24,%sp), %d2-%d3/%a2 ; 16-byte Folded Reload
-; CHECK-NEXT:    adda.l #36, %sp
+; CHECK-NEXT:    movem.l (20,%sp), %d2-%d3/%a2 ; 16-byte Folded Reload
+; CHECK-NEXT:    lea (32,%sp), %sp
 ; CHECK-NEXT:    rts
   %buffer = alloca [10 x i8], align 1
   call void @use(ptr %buffer)
@@ -46,19 +46,19 @@ define i32 @load_with_displacement(i32 %index) {
 ; CHECK-LABEL: load_with_displacement:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #44, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 48
-; CHECK-NEXT:    movem.l %a2, (40,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    lea (-40,%sp), %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 44
+; CHECK-NEXT:    move.l %a2, (36,%sp)
 ; CHECK-NEXT:    .cfi_offset %a2, -8
-; CHECK-NEXT:    lea (8,%sp), %a2
+; CHECK-NEXT:    lea (4,%sp), %a2
 ; CHECK-NEXT:    move.l %a2, (%sp)
 ; CHECK-NEXT:    jsr use
-; CHECK-NEXT:    move.l (48,%sp), %d0
+; CHECK-NEXT:    move.l (44,%sp), %d0
 ; CHECK-NEXT:    and.l #12, %d0
 ; CHECK-NEXT:    move.l %d0, %a0
 ; CHECK-NEXT:    move.l (8,%a0,%a2), %d0
-; CHECK-NEXT:    movem.l (40,%sp), %a2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #44, %sp
+; CHECK-NEXT:    move.l (36,%sp), %a2
+; CHECK-NEXT:    lea (40,%sp), %sp
 ; CHECK-NEXT:    rts
   %buffer = alloca [32 x i8], align 2
   call void @use(ptr %buffer)

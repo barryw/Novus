@@ -312,6 +312,43 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
       {MVT::i8, MVT::i16, MVT::i32}, LibCall);
 
   setMinFunctionAlignment(Align(2));
+  // The 68020 and later fetch instructions a longword at a time: a call or
+  // loop entry at an address that is not a multiple of four wastes half of
+  // the first fetch.
+  if (Subtarget.atLeastM68020() && !M68k::tuningOff(M68k::TuneCodeAlignment)) {
+    setPrefFunctionAlignment(Align(4));
+    setPrefLoopAlignment(Align(4));
+  }
+}
+
+bool M68kTargetLowering::allowsMisalignedMemoryAccesses(
+    EVT VT, unsigned, Align, MachineMemOperand::Flags, unsigned *Fast) const {
+  if (M68k::tuningOff(M68k::TuneMisalignedAccess) ||
+      !Subtarget.atLeastM68020() || VT.isVector())
+    return false;
+  if (Fast)
+    *Fast = 1;
+  return true;
+}
+
+bool M68kTargetLowering::isLegalAddressingMode(const DataLayout &DL,
+                                               const AddrMode &AM, Type *Ty,
+                                               unsigned AddrSpace,
+                                               Instruction *I) const {
+  if (M68k::tuningOff(M68k::TuneAddressingLegality))
+    return TargetLowering::isLegalAddressingMode(DL, AM, Ty, AddrSpace, I);
+  // A symbol is an absolute address and takes no register.
+  if (AM.BaseGV)
+    return !AM.HasBaseReg && AM.Scale == 0;
+  if (AM.Scale == 0)
+    return !AM.HasBaseReg || isInt<16>(AM.BaseOffs);
+  // One unscaled register on its own is a base.
+  if (!AM.HasBaseReg)
+    return AM.Scale == 1 && isInt<16>(AM.BaseOffs);
+  bool Scaled = AM.Scale == 2 || AM.Scale == 4 || AM.Scale == 8;
+  if (AM.Scale != 1 && !(Scaled && Subtarget.atLeastM68020()))
+    return false;
+  return isInt<8>(AM.BaseOffs);
 }
 
 bool M68kTargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
@@ -1991,10 +2028,11 @@ static SDValue LowerAndToBTST(SDValue And, ISD::CondCode CC, const SDLoc &DL,
     if (AndRHSVal == 1 && AndLHS.getOpcode() == ISD::SRL) {
       LHS = AndLHS.getOperand(0);
       RHS = AndLHS.getOperand(1);
-    }
-
-    // Use BTST if the immediate can't be encoded in a TEST instruction.
-    if (!isUInt<32>(AndRHSVal) && isPowerOf2_64(AndRHSVal)) {
+    } else if (!M68k::tuningOff(M68k::TuneSingleBitTest) && And.hasOneUse() &&
+               isPowerOf2_64(AndRHSVal)) {
+      // A single-bit mask compared with zero is BTST #n: it reads the
+      // register in place, where AND needs a copy to destroy and a longer
+      // immediate.
       LHS = AndLHS;
       RHS = DAG.getConstant(Log2_64_Ceil(AndRHSVal), DL, LHS.getValueType());
     }
@@ -2415,6 +2453,22 @@ SDValue M68kTargetLowering::EmitCmp(SDValue Op0, SDValue Op1, unsigned M68kCC,
 
 /// Result of 'and' or 'trunc to i1' is compared against zero.
 /// Change to a BTST node if possible.
+static bool isBooleanSignExtend(SDValue Op) {
+  return !M68k::tuningOff(M68k::TuneBooleanTest) &&
+         Op.getOpcode() == ISD::SIGN_EXTEND_INREG &&
+         cast<VTSDNode>(Op.getOperand(1))->getVT() == MVT::i1;
+}
+
+/// A sign-extended i1 whose source is already 0 or 1 tests the same as the
+/// source itself.
+static SDValue skipBooleanSignExtend(SDValue Op, SelectionDAG &DAG) {
+  if (!isBooleanSignExtend(Op))
+    return Op;
+  SDValue Src = Op.getOperand(0);
+  APInt High = ~APInt(Src.getScalarValueSizeInBits(), 1);
+  return DAG.MaskedValueIsZero(Src, High) ? Src : Op;
+}
+
 SDValue M68kTargetLowering::LowerToBTST(SDValue Op, ISD::CondCode CC,
                                         const SDLoc &DL,
                                         SelectionDAG &DAG) const {
@@ -2422,6 +2476,10 @@ SDValue M68kTargetLowering::LowerToBTST(SDValue Op, ISD::CondCode CC,
     return LowerAndToBTST(Op, CC, DL, DAG);
   if (Op.getOpcode() == ISD::TRUNCATE && Op.getValueType() == MVT::i1)
     return LowerTruncateToBTST(Op, CC, DL, DAG);
+  // A promoted i1 arrives as sign_extend_inreg: zero exactly when bit 0 is.
+  if (isBooleanSignExtend(Op))
+    return getBitTestCondition(Op.getOperand(0),
+                               DAG.getConstant(0, DL, MVT::i32), CC, DL, DAG);
   return SDValue();
 }
 
@@ -2774,7 +2832,9 @@ SDValue M68kTargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
 
     // We know the result of AND is compared against zero. Try to match
     // it to BT.
-    if (Cond.getOpcode() == ISD::AND && Cond.hasOneUse()) {
+    Cond = skipBooleanSignExtend(Cond, DAG);
+    if ((Cond.getOpcode() == ISD::AND && Cond.hasOneUse()) ||
+        isBooleanSignExtend(Cond)) {
       if (SDValue NewSetCC = LowerToBTST(Cond, ISD::SETNE, DL, DAG)) {
         CC = NewSetCC.getOperand(0);
         Cond = NewSetCC.getOperand(1);
@@ -2874,6 +2934,29 @@ SDValue M68kTargetLowering::LowerBRCOND(SDValue Op, SelectionDAG &DAG) const {
 
   if (useInlineFPCompare(Cond))
     return LowerFPBRCOND(Op, DAG);
+
+  // Type legalization turns a branch on an overflow bit into
+  // setcc (and Flag, 1), 0. A boolean is 0 or -1, so the mask changes nothing:
+  // compare the flag itself and let the code below branch on the carry or
+  // overflow condition directly.
+  if (!M68k::tuningOff(M68k::TuneOverflowBranch) &&
+      Cond.getOpcode() == ISD::SETCC && isNullConstant(Cond.getOperand(1))) {
+    ISD::CondCode CondCode = cast<CondCodeSDNode>(Cond.getOperand(2))->get();
+    SDValue Masked = Cond.getOperand(0);
+    if ((CondCode == ISD::SETEQ || CondCode == ISD::SETNE) &&
+        Masked.getOpcode() == ISD::AND && isOneConstant(Masked.getOperand(1))) {
+      SDValue Flag = Masked.getOperand(0);
+      if (Flag.getResNo() == 1 && isOverflowArithmetic(Flag.getOpcode()) &&
+          !isNarrowMultiplyOverflow(Flag)) {
+        if (CondCode == ISD::SETNE)
+          Cond = Flag;
+        else
+          Cond = DAG.getSetCC(DL, Cond.getValueType(), Flag,
+                              DAG.getConstant(0, DL, Flag.getValueType()),
+                              ISD::SETEQ);
+      }
+    }
+  }
 
   if (Cond.getOpcode() == ISD::SETCC) {
     // Check for setcc([su]{add,sub}o == 0).
@@ -3003,6 +3086,8 @@ SDValue M68kTargetLowering::LowerBRCOND(SDValue Op, SelectionDAG &DAG) const {
     // Look pass the truncate if the high bits are known zero.
     if (isTruncWithZeroHighBitsInput(Cond, DAG))
       Cond = Cond.getOperand(0);
+
+    Cond = skipBooleanSignExtend(Cond, DAG);
 
     // We know the result is compared against zero. Try to match it to BT.
     if (Cond.hasOneUse()) {

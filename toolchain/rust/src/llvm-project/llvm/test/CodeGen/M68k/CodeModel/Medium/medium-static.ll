@@ -59,11 +59,9 @@ declare ptr @afoo(...)
 define void @test3() nounwind {
 ; CHECK-LABEL: test3:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    jsr afoo
 ; CHECK-NEXT:    move.l %a0, pfoo
 ; CHECK-NEXT:    jsr (%a0)
-; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
     %tmp = call ptr(...) @afoo()
@@ -78,9 +76,7 @@ declare void @foo(...)
 define void @test4() nounwind {
 ; CHECK-LABEL: test4:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    jsr foo
-; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
     call void(...) @foo()
@@ -109,8 +105,7 @@ define void @test7(i32 %n.u) nounwind {
 ; CHECK:       ; %bb.0: ; %entry
 ; CHECK-NEXT:    move.l (4,%sp), %d0
 ; CHECK-NEXT:    subq.l #1, %d0
-; CHECK-NEXT:    move.l %d0, %d1
-; CHECK-NEXT:    sub.l #12, %d1
+; CHECK-NEXT:    cmpi.l #12, %d0
 ; CHECK-NEXT:    bhi .LBB6_12
 ; CHECK-NEXT:  ; %bb.1: ; %entry
 ; CHECK-NEXT:    lsl.l #2, %d0

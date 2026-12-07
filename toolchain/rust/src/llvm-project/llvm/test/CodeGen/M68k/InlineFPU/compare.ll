@@ -6,7 +6,7 @@ define i32 @br_false_f32(float %a, float %b) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    moveq #-1, %d0
-; CHECK-NEXT:    cmpi.b #0, %d0
+; CHECK-NEXT:    tst.b %d0
 ; CHECK-NEXT:    bne .LBB0_2
 ; CHECK-NEXT:  ; %bb.1: ; %t
 ; CHECK-NEXT:    moveq #1, %d0
@@ -335,7 +335,7 @@ define i32 @br_true_f32(float %a, float %b) {
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
 ; CHECK-NEXT:    moveq #0, %d0
-; CHECK-NEXT:    cmpi.b #0, %d0
+; CHECK-NEXT:    tst.b %d0
 ; CHECK-NEXT:    bne .LBB15_2
 ; CHECK-NEXT:  ; %bb.1: ; %t
 ; CHECK-NEXT:    moveq #1, %d0
@@ -749,25 +749,34 @@ define double @sel_f64(double %a, double %b, double %x, double %y) {
 ; CHECK-LABEL: sel_f64:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #20, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 24
-; CHECK-NEXT:    fmove.d (32,%sp), %fp0
-; CHECK-NEXT:    fmove.d (24,%sp), %fp1
-; CHECK-NEXT:    lea (40,%sp), %a0
+; CHECK-NEXT:    fmove.d (12,%sp), %fp0
+; CHECK-NEXT:    fmove.d (4,%sp), %fp1
+; CHECK-NEXT:    lea (20,%sp), %a0
 ; CHECK-NEXT:    fcmp.x %fp0, %fp1
 ; CHECK-NEXT:    fbuge .LBB39_2
 ; CHECK-NEXT:  ; %bb.1:
-; CHECK-NEXT:    lea (48,%sp), %a0
+; CHECK-NEXT:    lea (28,%sp), %a0
 ; CHECK-NEXT:  .LBB39_2:
-; CHECK-NEXT:    move.l (4,%a0), (4,%sp)
-; CHECK-NEXT:    move.l (%a0), (0,%sp)
-; CHECK-NEXT:    fmove.d (0,%sp), %fp0
-; CHECK-NEXT:    fmove.d %fp0, (8,%sp)
-; CHECK-NEXT:    move.l (8,%sp), %d0
-; CHECK-NEXT:    move.l (12,%sp), %d1
-; CHECK-NEXT:    adda.l #20, %sp
+; CHECK-NEXT:    move.l (%a0), %d0
+; CHECK-NEXT:    move.l (4,%a0), %d1
 ; CHECK-NEXT:    rts
   %c = fcmp uge double %a, %b
   %r = select i1 %c, double %x, double %y
   ret double %r
+}
+
+; A value compared with itself is a NaN test: FTST, one operand.
+define i1 @is_nan(double %x) nounwind {
+; CHECK-LABEL: is_nan:
+; CHECK:       ; %bb.0:
+; CHECK-NEXT:    fmove.d (4,%sp), %fp0
+; CHECK-NEXT:    moveq #-1, %d0
+; CHECK-NEXT:    ftst.x %fp0
+; CHECK-NEXT:    fbun .LBB40_2
+; CHECK-NEXT:  ; %bb.1:
+; CHECK-NEXT:    moveq #0, %d0
+; CHECK-NEXT:  .LBB40_2:
+; CHECK-NEXT:    rts
+  %c = fcmp uno double %x, %x
+  ret i1 %c
 }

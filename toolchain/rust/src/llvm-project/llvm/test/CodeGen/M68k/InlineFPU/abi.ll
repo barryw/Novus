@@ -12,21 +12,20 @@ define float @live(float %a, float %b) {
 ; CHECK-LABEL: live:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 16
-; CHECK-NEXT:    movem.l %d2, (8,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    subq.l #8, %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 12
+; CHECK-NEXT:    move.l %d2, (4,%sp)
 ; CHECK-NEXT:    .cfi_offset %d2, -8
-; CHECK-NEXT:    fmove.s (16,%sp), %fp0
-; CHECK-NEXT:    fmove.s %fp0, %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
-; CHECK-NEXT:    fmove.s (20,%sp), %fp1
+; CHECK-NEXT:    fmove.s (12,%sp), %fp0
+; CHECK-NEXT:    fmove.s %fp0, (%sp)
+; CHECK-NEXT:    fmove.s (16,%sp), %fp1
 ; CHECK-NEXT:    fsadd.x %fp1, %fp0
 ; CHECK-NEXT:    fsmul.x %fp1, %fp0
 ; CHECK-NEXT:    fmove.s %fp0, %d2
 ; CHECK-NEXT:    jsr use
 ; CHECK-NEXT:    move.l %d2, %d0
-; CHECK-NEXT:    movem.l (8,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    move.l (4,%sp), %d2
+; CHECK-NEXT:    addq.l #8, %sp
 ; CHECK-NEXT:    rts
 ; NOFP27-LABEL: live:
 ; NOFP27:         .cfi_startproc
@@ -57,29 +56,30 @@ define double @liveD(double %a) {
 ; CHECK-LABEL: liveD:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #52, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 56
+; CHECK-NEXT:    link.w %a6, #-32
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
+; CHECK-NEXT:    .cfi_offset %a6, -8
+; CHECK-NEXT:    .cfi_def_cfa_register %a6
+; CHECK-NEXT:    move.l %sp, %d0
+; CHECK-NEXT:    and.l #-8, %d0
+; CHECK-NEXT:    move.l %d0, %sp
 ; CHECK-NEXT:    jsr getd
-; CHECK-NEXT:    move.l %d0, (8,%sp)
-; CHECK-NEXT:    move.l %d1, (12,%sp)
-; CHECK-NEXT:    move.l %d1, (48,%sp)
-; CHECK-NEXT:    move.l %d0, (44,%sp)
-; CHECK-NEXT:    fmove.d (56,%sp), %fp0
-; CHECK-NEXT:    fmove.d (8,%sp), %fp1
-; CHECK-NEXT:    fdadd.x %fp0, %fp1
-; CHECK-NEXT:    fmove.d %fp1, (0,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    move.l %d0, (24,%sp)
+; CHECK-NEXT:    move.l %d1, (28,%sp)
+; CHECK-NEXT:    fmove.d (24,%sp), %fp0
+; CHECK-NEXT:    fmove.d %fp0, (0,%sp) ; 8-byte Folded Spill
 ; CHECK-NEXT:    jsr getd
 ; CHECK-NEXT:    move.l %d0, (16,%sp)
 ; CHECK-NEXT:    move.l %d1, (20,%sp)
-; CHECK-NEXT:    fmove.d (16,%sp), %fp0
+; CHECK-NEXT:    fmove.d (8,%a6), %fp0
 ; CHECK-NEXT:    fmove.d (0,%sp), %fp1 ; 8-byte Folded Reload
-; CHECK-NEXT:    fdmul.x %fp1, %fp0
-; CHECK-NEXT:    fmove.d %fp0, (24,%sp)
-; CHECK-NEXT:    move.l %d1, (40,%sp)
-; CHECK-NEXT:    move.l %d0, (36,%sp)
-; CHECK-NEXT:    move.l (24,%sp), %d0
-; CHECK-NEXT:    move.l (28,%sp), %d1
-; CHECK-NEXT:    adda.l #52, %sp
+; CHECK-NEXT:    fdadd.x %fp1, %fp0
+; CHECK-NEXT:    fmove.d (16,%sp), %fp1
+; CHECK-NEXT:    fdmul.x %fp0, %fp1
+; CHECK-NEXT:    fmove.d %fp1, (8,%sp)
+; CHECK-NEXT:    move.l (8,%sp), %d0
+; CHECK-NEXT:    move.l (12,%sp), %d1
+; CHECK-NEXT:    unlk %a6
 ; CHECK-NEXT:    rts
 ; NOFP27-LABEL: liveD:
 ; NOFP27:         .cfi_startproc
@@ -119,13 +119,10 @@ define float @callret() {
 ; CHECK-LABEL: callret:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    subq.l #4, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 8
 ; CHECK-NEXT:    jsr getf
 ; CHECK-NEXT:    fmove.s %d0, %fp0
 ; CHECK-NEXT:    fsadd.x %fp0, %fp0
 ; CHECK-NEXT:    fmove.s %fp0, %d0
-; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 ; NOFP27-LABEL: callret:
 ; NOFP27:         .cfi_startproc
@@ -148,8 +145,15 @@ define fastcc float @fast(float %a, double %b) {
 ; CHECK-LABEL: fast:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 16
+; CHECK-NEXT:    link.w %a6, #-8
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
+; CHECK-NEXT:    .cfi_offset %a6, -8
+; CHECK-NEXT:    .cfi_def_cfa_register %a6
+; CHECK-NEXT:    move.l %d0, -(%sp)
+; CHECK-NEXT:    move.l %sp, %d0
+; CHECK-NEXT:    and.l #-8, %d0
+; CHECK-NEXT:    move.l %d0, %sp
+; CHECK-NEXT:    move.l (-12,%a6), %d0
 ; CHECK-NEXT:    move.l %a0, (4,%sp)
 ; CHECK-NEXT:    move.l %d1, (0,%sp)
 ; CHECK-NEXT:    fmove.s %d0, %fp0
@@ -157,7 +161,7 @@ define fastcc float @fast(float %a, double %b) {
 ; CHECK-NEXT:    fsmove.x %fp1, %fp1
 ; CHECK-NEXT:    fsadd.x %fp0, %fp1
 ; CHECK-NEXT:    fmove.s %fp1, %d0
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    unlk %a6
 ; CHECK-NEXT:    rts
 ; NOFP27-LABEL: fast:
 ; NOFP27:         .cfi_startproc

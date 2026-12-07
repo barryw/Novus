@@ -139,10 +139,13 @@ let RegInfos = RegInfoByHwMode<[DefaultMode], [RegInfo<80,128,32>]> in
 def FPDR80 : MxRegClass<[f80], 32, (add FPDR32)>;
 
 let CopyCost = -1 in {
+  // Status registers hold no values for the register allocator to place.
+  let isAllocatable = 0 in {
   let RegInfos = RegInfoByHwMode<[DefaultMode], [RegInfo<8,16,16>]> in
   def CCRC : MxRegClass<[i8],  16, (add CCR)>;
   let RegInfos = RegInfoByHwMode<[DefaultMode], [RegInfo<16,16,16>]> in
   def SRC  : MxRegClass<[i16], 16, (add SR)>;
+  }
 
   // Float Point System Control Registers
   let RegInfos = RegInfoByHwMode<[DefaultMode], [RegInfo<32,32,32>]> in {

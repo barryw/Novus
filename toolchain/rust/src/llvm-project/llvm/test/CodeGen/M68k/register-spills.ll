@@ -10,26 +10,22 @@ define void @test_edge_detection_conditional_branch() {
 ; CHECK-LABEL: test_edge_detection_conditional_branch:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #12, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 16
-; CHECK-NEXT:    movem.l %d2, (8,%sp) ; 8-byte Folded Spill
-; CHECK-NEXT:    .cfi_offset %d2, -8
+; CHECK-NEXT:    subq.l #4, %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
 ; CHECK-NEXT:    bra .LBB0_1
 ; CHECK-NEXT:  .LBB0_1: ; %condition_check
 ; CHECK-NEXT:    ; =>This Inner Loop Header: Depth=1
 ; CHECK-NEXT:    jsr get1
-; CHECK-NEXT:    move.b (7,%sp), %d2
-; CHECK-NEXT:    and.b #1, %d2
-; CHECK-NEXT:    move.b %d0, %d1
-; CHECK-NEXT:    sub.b %d2, %d1
-; CHECK-NEXT:    movem.w %d0, (4,%sp)
+; CHECK-NEXT:    move.b (3,%sp), %d1
+; CHECK-NEXT:    and.b #1, %d1
+; CHECK-NEXT:    cmp.b %d1, %d0
+; CHECK-NEXT:    movem.w %d0, (0,%sp)
 ; CHECK-NEXT:    bne .LBB0_1
 ; CHECK-NEXT:    bra .LBB0_2
 ; CHECK-NEXT:  .LBB0_2: ; %do_something
-; CHECK-NEXT:    movem.w (4,%sp), %d0
-; CHECK-NEXT:    move.b %d0, (7,%sp)
-; CHECK-NEXT:    movem.l (8,%sp), %d2 ; 8-byte Folded Reload
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    move.w (%sp), %d0
+; CHECK-NEXT:    move.b %d0, (3,%sp)
+; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 start:
   %prev_state = alloca [1 x i8], align 1
@@ -52,7 +48,7 @@ define void @test_force_spill_8() {
 ; CHECK-LABEL: test_force_spill_8:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #108, %sp
+; CHECK-NEXT:    lea (-108,%sp), %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 112
 ; CHECK-NEXT:    movem.l %d2-%d7, (84,%sp) ; 28-byte Folded Spill
 ; CHECK-NEXT:    .cfi_offset %d2, -28
@@ -62,9 +58,7 @@ define void @test_force_spill_8() {
 ; CHECK-NEXT:    .cfi_offset %d6, -12
 ; CHECK-NEXT:    .cfi_offset %d7, -8
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (82,%sp)
-; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (66,%sp)
+; CHECK-NEXT:    move.w %d0, (82,%sp)
 ; CHECK-NEXT:    jsr get8
 ; CHECK-NEXT:    move.b %d0, %d2
 ; CHECK-NEXT:    jsr get8
@@ -78,65 +72,84 @@ define void @test_force_spill_8() {
 ; CHECK-NEXT:    jsr get8
 ; CHECK-NEXT:    move.b %d0, %d7
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (80,%sp)
+; CHECK-NEXT:    move.w %d0, (80,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (78,%sp)
+; CHECK-NEXT:    move.w %d0, (78,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (76,%sp)
+; CHECK-NEXT:    move.w %d0, (76,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (74,%sp)
+; CHECK-NEXT:    move.w %d0, (74,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (72,%sp)
+; CHECK-NEXT:    move.w %d0, (72,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (70,%sp)
+; CHECK-NEXT:    move.w %d0, (70,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (68,%sp)
+; CHECK-NEXT:    move.w %d0, (68,%sp)
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w (66,%sp), %d1
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    move.w %d0, (66,%sp)
+; CHECK-NEXT:    jsr get8
+; CHECK-NEXT:    move.b %d0, %d1
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (66,%sp), %d1
 ; CHECK-NEXT:    move.l %sp, %a0
 ; CHECK-NEXT:    move.l %d0, (60,%a0)
-; CHECK-NEXT:    movem.w (68,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (68,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (56,%a0)
-; CHECK-NEXT:    movem.w (70,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (70,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (52,%a0)
-; CHECK-NEXT:    movem.w (72,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (72,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (48,%a0)
-; CHECK-NEXT:    movem.w (74,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (74,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (44,%a0)
-; CHECK-NEXT:    movem.w (76,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (76,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (40,%a0)
-; CHECK-NEXT:    movem.w (78,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (78,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (36,%a0)
-; CHECK-NEXT:    movem.w (80,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (80,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (32,%a0)
-; CHECK-NEXT:    movem.w (82,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d7
-; CHECK-NEXT:    move.l %d7, (28,%a0)
-; CHECK-NEXT:    and.l #255, %d6
-; CHECK-NEXT:    move.l %d6, (24,%a0)
-; CHECK-NEXT:    and.l #255, %d5
-; CHECK-NEXT:    move.l %d5, (20,%a0)
-; CHECK-NEXT:    and.l #255, %d4
-; CHECK-NEXT:    move.l %d4, (16,%a0)
-; CHECK-NEXT:    and.l #255, %d3
-; CHECK-NEXT:    move.l %d3, (12,%a0)
-; CHECK-NEXT:    and.l #255, %d2
-; CHECK-NEXT:    move.l %d2, (8,%a0)
-; CHECK-NEXT:    and.l #255, %d1
-; CHECK-NEXT:    move.l %d1, (4,%a0)
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (82,%sp), %d1
+; CHECK-NEXT:    move.l %d0, (28,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d7, %d0
+; CHECK-NEXT:    move.l %d0, (24,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d6, %d0
+; CHECK-NEXT:    move.l %d0, (20,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d5, %d0
+; CHECK-NEXT:    move.l %d0, (16,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d4, %d0
+; CHECK-NEXT:    move.l %d0, (12,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d3, %d0
+; CHECK-NEXT:    move.l %d0, (8,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d2, %d0
+; CHECK-NEXT:    move.l %d0, (4,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
 ; CHECK-NEXT:    move.l %d0, (%a0)
 ; CHECK-NEXT:    jsr test_force_spill_8_consumer
 ; CHECK-NEXT:    movem.l (84,%sp), %d2-%d7 ; 28-byte Folded Reload
-; CHECK-NEXT:    adda.l #108, %sp
+; CHECK-NEXT:    lea (108,%sp), %sp
 ; CHECK-NEXT:    rts
   start:
     %r0 = call i8 @get8()
@@ -165,19 +178,24 @@ define void @test_force_spill_16() {
 ; CHECK-LABEL: test_force_spill_16:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #108, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 112
-; CHECK-NEXT:    movem.l %d2-%d7, (84,%sp) ; 28-byte Folded Spill
-; CHECK-NEXT:    .cfi_offset %d2, -28
-; CHECK-NEXT:    .cfi_offset %d3, -24
-; CHECK-NEXT:    .cfi_offset %d4, -20
-; CHECK-NEXT:    .cfi_offset %d5, -16
-; CHECK-NEXT:    .cfi_offset %d6, -12
-; CHECK-NEXT:    .cfi_offset %d7, -8
+; CHECK-NEXT:    lea (-116,%sp), %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 120
+; CHECK-NEXT:    movem.l %d2-%d7/%a2-%a6, (72,%sp) ; 48-byte Folded Spill
+; CHECK-NEXT:    .cfi_offset %d2, -48
+; CHECK-NEXT:    .cfi_offset %d3, -44
+; CHECK-NEXT:    .cfi_offset %d4, -40
+; CHECK-NEXT:    .cfi_offset %d5, -36
+; CHECK-NEXT:    .cfi_offset %d6, -32
+; CHECK-NEXT:    .cfi_offset %d7, -28
+; CHECK-NEXT:    .cfi_offset %a2, -24
+; CHECK-NEXT:    .cfi_offset %a3, -20
+; CHECK-NEXT:    .cfi_offset %a4, -16
+; CHECK-NEXT:    .cfi_offset %a5, -12
+; CHECK-NEXT:    .cfi_offset %a6, -8
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (82,%sp)
+; CHECK-NEXT:    move.w %d0, (70,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (66,%sp)
+; CHECK-NEXT:    move.w %d0, (66,%sp)
 ; CHECK-NEXT:    jsr get16
 ; CHECK-NEXT:    move.w %d0, %d2
 ; CHECK-NEXT:    jsr get16
@@ -191,65 +209,77 @@ define void @test_force_spill_16() {
 ; CHECK-NEXT:    jsr get16
 ; CHECK-NEXT:    move.w %d0, %d7
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (80,%sp)
+; CHECK-NEXT:    move.w %d0, %a2
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (78,%sp)
+; CHECK-NEXT:    move.w %d0, %a3
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (76,%sp)
+; CHECK-NEXT:    move.w %d0, %a4
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (74,%sp)
+; CHECK-NEXT:    move.w %d0, %a5
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (72,%sp)
+; CHECK-NEXT:    move.w %d0, %a6
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (70,%sp)
+; CHECK-NEXT:    move.w %d0, (68,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (68,%sp)
+; CHECK-NEXT:    move.w %d0, (64,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w (66,%sp), %d1
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    move.w (64,%sp), %d1
+; CHECK-NEXT:    movem.w (66,%sp), %a1
+; CHECK-NEXT:    move.w %d0, %a0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a0, %d0
 ; CHECK-NEXT:    move.l %sp, %a0
 ; CHECK-NEXT:    move.l %d0, (60,%a0)
-; CHECK-NEXT:    movem.w (68,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d1, %d0
+; CHECK-NEXT:    move.w (68,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (56,%a0)
-; CHECK-NEXT:    movem.w (70,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d1, %d0
+; CHECK-NEXT:    move.w (70,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (52,%a0)
-; CHECK-NEXT:    movem.w (72,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a6, %d0
 ; CHECK-NEXT:    move.l %d0, (48,%a0)
-; CHECK-NEXT:    movem.w (74,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a5, %d0
 ; CHECK-NEXT:    move.l %d0, (44,%a0)
-; CHECK-NEXT:    movem.w (76,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a4, %d0
 ; CHECK-NEXT:    move.l %d0, (40,%a0)
-; CHECK-NEXT:    movem.w (78,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a3, %d0
 ; CHECK-NEXT:    move.l %d0, (36,%a0)
-; CHECK-NEXT:    movem.w (80,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a2, %d0
 ; CHECK-NEXT:    move.l %d0, (32,%a0)
-; CHECK-NEXT:    movem.w (82,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d7
-; CHECK-NEXT:    move.l %d7, (28,%a0)
-; CHECK-NEXT:    and.l #65535, %d6
-; CHECK-NEXT:    move.l %d6, (24,%a0)
-; CHECK-NEXT:    and.l #65535, %d5
-; CHECK-NEXT:    move.l %d5, (20,%a0)
-; CHECK-NEXT:    and.l #65535, %d4
-; CHECK-NEXT:    move.l %d4, (16,%a0)
-; CHECK-NEXT:    and.l #65535, %d3
-; CHECK-NEXT:    move.l %d3, (12,%a0)
-; CHECK-NEXT:    and.l #65535, %d2
-; CHECK-NEXT:    move.l %d2, (8,%a0)
-; CHECK-NEXT:    and.l #65535, %d1
-; CHECK-NEXT:    move.l %d1, (4,%a0)
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d7, %d0
+; CHECK-NEXT:    move.l %d0, (28,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d6, %d0
+; CHECK-NEXT:    move.l %d0, (24,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d5, %d0
+; CHECK-NEXT:    move.l %d0, (20,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d4, %d0
+; CHECK-NEXT:    move.l %d0, (16,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d3, %d0
+; CHECK-NEXT:    move.l %d0, (12,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d2, %d0
+; CHECK-NEXT:    move.l %d0, (8,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a1, %d0
+; CHECK-NEXT:    move.l %d0, (4,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %d1, %d0
 ; CHECK-NEXT:    move.l %d0, (%a0)
 ; CHECK-NEXT:    jsr test_force_spill_16_consumer
-; CHECK-NEXT:    movem.l (84,%sp), %d2-%d7 ; 28-byte Folded Reload
-; CHECK-NEXT:    adda.l #108, %sp
+; CHECK-NEXT:    movem.l (72,%sp), %d2-%d7/%a2-%a6 ; 48-byte Folded Reload
+; CHECK-NEXT:    lea (116,%sp), %sp
 ; CHECK-NEXT:    rts
   start:
     %r0 = call i16 @get16()
@@ -278,7 +308,7 @@ define void @test_force_spill_32() {
 ; CHECK-LABEL: test_force_spill_32:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #124, %sp
+; CHECK-NEXT:    lea (-124,%sp), %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 128
 ; CHECK-NEXT:    movem.l %d2-%d7/%a2-%a6, (80,%sp) ; 48-byte Folded Spill
 ; CHECK-NEXT:    .cfi_offset %d2, -48
@@ -293,11 +323,11 @@ define void @test_force_spill_32() {
 ; CHECK-NEXT:    .cfi_offset %a5, -12
 ; CHECK-NEXT:    .cfi_offset %a6, -8
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    movem.l %d0, (76,%sp)
+; CHECK-NEXT:    move.l %d0, (76,%sp)
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    movem.l %d0, (68,%sp)
+; CHECK-NEXT:    move.l %d0, (68,%sp)
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    movem.l %d0, (64,%sp)
+; CHECK-NEXT:    move.l %d0, (64,%sp)
 ; CHECK-NEXT:    jsr get32
 ; CHECK-NEXT:    move.l %d0, %d2
 ; CHECK-NEXT:    jsr get32
@@ -321,15 +351,14 @@ define void @test_force_spill_32() {
 ; CHECK-NEXT:    jsr get32
 ; CHECK-NEXT:    move.l %d0, %a6
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    movem.l %d0, (72,%sp)
+; CHECK-NEXT:    move.l %d0, (72,%sp)
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    movem.l (64,%sp), %a1
-; CHECK-NEXT:    movem.l (68,%sp), %d1
+; CHECK-NEXT:    move.l (64,%sp), %a1
+; CHECK-NEXT:    move.l (68,%sp), %d1
 ; CHECK-NEXT:    move.l %sp, %a0
 ; CHECK-NEXT:    move.l %d0, (60,%a0)
-; CHECK-NEXT:    movem.l (72,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (56,%a0)
-; CHECK-NEXT:    movem.l (76,%sp), %d0
+; CHECK-NEXT:    move.l (72,%sp), (56,%a0)
+; CHECK-NEXT:    move.l (76,%sp), %d0
 ; CHECK-NEXT:    move.l %a6, (52,%a0)
 ; CHECK-NEXT:    move.l %a5, (48,%a0)
 ; CHECK-NEXT:    move.l %a4, (44,%a0)
@@ -346,7 +375,7 @@ define void @test_force_spill_32() {
 ; CHECK-NEXT:    move.l %d0, (%a0)
 ; CHECK-NEXT:    jsr test_force_spill_32_consumer
 ; CHECK-NEXT:    movem.l (80,%sp), %d2-%d7/%a2-%a6 ; 48-byte Folded Reload
-; CHECK-NEXT:    adda.l #124, %sp
+; CHECK-NEXT:    lea (124,%sp), %sp
 ; CHECK-NEXT:    rts
   start:
     %r0 = call i32 @get32()
@@ -375,106 +404,121 @@ define void @test_force_spill_mixed() {
 ; CHECK-LABEL: test_force_spill_mixed:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #140, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 144
-; CHECK-NEXT:    movem.l %d2-%d7/%a2-%a4, (104,%sp) ; 40-byte Folded Spill
-; CHECK-NEXT:    .cfi_offset %d2, -40
-; CHECK-NEXT:    .cfi_offset %d3, -36
-; CHECK-NEXT:    .cfi_offset %d4, -32
-; CHECK-NEXT:    .cfi_offset %d5, -28
-; CHECK-NEXT:    .cfi_offset %d6, -24
-; CHECK-NEXT:    .cfi_offset %d7, -20
-; CHECK-NEXT:    .cfi_offset %a2, -16
-; CHECK-NEXT:    .cfi_offset %a3, -12
-; CHECK-NEXT:    .cfi_offset %a4, -8
+; CHECK-NEXT:    lea (-148,%sp), %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 152
+; CHECK-NEXT:    movem.l %d2-%d7/%a2-%a6, (104,%sp) ; 48-byte Folded Spill
+; CHECK-NEXT:    .cfi_offset %d2, -48
+; CHECK-NEXT:    .cfi_offset %d3, -44
+; CHECK-NEXT:    .cfi_offset %d4, -40
+; CHECK-NEXT:    .cfi_offset %d5, -36
+; CHECK-NEXT:    .cfi_offset %d6, -32
+; CHECK-NEXT:    .cfi_offset %d7, -28
+; CHECK-NEXT:    .cfi_offset %a2, -24
+; CHECK-NEXT:    .cfi_offset %a3, -20
+; CHECK-NEXT:    .cfi_offset %a4, -16
+; CHECK-NEXT:    .cfi_offset %a5, -12
+; CHECK-NEXT:    .cfi_offset %a6, -8
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (102,%sp)
+; CHECK-NEXT:    move.w %d0, (96,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (86,%sp)
+; CHECK-NEXT:    move.w %d0, (82,%sp)
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    movem.l %d0, (80,%sp)
+; CHECK-NEXT:    move.l %d0, (100,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    move.w %d0, %d2
+; CHECK-NEXT:    move.w %d0, %d3
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    move.b %d0, %d3
+; CHECK-NEXT:    move.b %d0, %d4
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    move.w %d0, %d4
+; CHECK-NEXT:    move.w %d0, %d5
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    move.l %d0, %d5
+; CHECK-NEXT:    move.l %d0, %d2
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    move.w %d0, %d6
+; CHECK-NEXT:    move.w %d0, %d7
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    move.b %d0, %d7
+; CHECK-NEXT:    move.w %d0, (98,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (100,%sp)
+; CHECK-NEXT:    move.w %d0, %a2
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    move.l %d0, %a2
+; CHECK-NEXT:    move.l %d0, %d6
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (98,%sp)
+; CHECK-NEXT:    move.w %d0, %a4
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (96,%sp)
+; CHECK-NEXT:    move.w %d0, (90,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (94,%sp)
+; CHECK-NEXT:    move.w %d0, %a3
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    move.l %d0, %a3
+; CHECK-NEXT:    move.l %d0, (92,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (92,%sp)
+; CHECK-NEXT:    move.w %d0, %a6
 ; CHECK-NEXT:    jsr get8
-; CHECK-NEXT:    movem.w %d0, (90,%sp)
+; CHECK-NEXT:    move.w %d0, (80,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.w %d0, (88,%sp)
+; CHECK-NEXT:    move.w %d0, %a5
 ; CHECK-NEXT:    jsr get32
-; CHECK-NEXT:    move.l %d0, %a4
+; CHECK-NEXT:    move.l %d0, (84,%sp)
 ; CHECK-NEXT:    jsr get16
-; CHECK-NEXT:    movem.l (80,%sp), %a1
-; CHECK-NEXT:    movem.w (86,%sp), %d1
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    move.w (80,%sp), %d1
+; CHECK-NEXT:    movem.w (82,%sp), %a1
+; CHECK-NEXT:    move.w %d0, %a0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a0, %d0
 ; CHECK-NEXT:    move.l %sp, %a0
 ; CHECK-NEXT:    move.l %d0, (76,%a0)
-; CHECK-NEXT:    movem.w (88,%sp), %d0
-; CHECK-NEXT:    move.l %a4, (72,%a0)
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    move.l (84,%sp), (72,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a5, %d0
 ; CHECK-NEXT:    move.l %d0, (68,%a0)
-; CHECK-NEXT:    movem.w (90,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (90,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (64,%a0)
-; CHECK-NEXT:    movem.w (92,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
-; CHECK-NEXT:    move.l %d0, (60,%a0)
-; CHECK-NEXT:    movem.w (94,%sp), %d0
-; CHECK-NEXT:    move.l %a3, (56,%a0)
-; CHECK-NEXT:    and.l #65535, %d0
+; CHECK-NEXT:    move.l (92,%sp), %d0
+; CHECK-NEXT:    ; implicit-def: $a5
+; CHECK-NEXT:    move.w %a6, %a5
+; CHECK-NEXT:    move.l %a5, (60,%a0)
+; CHECK-NEXT:    move.l %d0, (56,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a3, %d0
 ; CHECK-NEXT:    move.l %d0, (52,%a0)
-; CHECK-NEXT:    movem.w (96,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
+; CHECK-NEXT:    move.w (96,%sp), %d1
 ; CHECK-NEXT:    move.l %d0, (48,%a0)
-; CHECK-NEXT:    movem.w (98,%sp), %d0
-; CHECK-NEXT:    and.l #65535, %d0
-; CHECK-NEXT:    move.l %d0, (44,%a0)
-; CHECK-NEXT:    movem.w (100,%sp), %d0
-; CHECK-NEXT:    move.l %a2, (40,%a0)
-; CHECK-NEXT:    and.l #65535, %d0
-; CHECK-NEXT:    move.l %d0, (36,%a0)
-; CHECK-NEXT:    movem.w (102,%sp), %d0
-; CHECK-NEXT:    and.l #255, %d7
-; CHECK-NEXT:    move.l %d7, (32,%a0)
-; CHECK-NEXT:    and.l #65535, %d6
+; CHECK-NEXT:    move.w (98,%sp), %d0
+; CHECK-NEXT:    ; implicit-def: $a3
+; CHECK-NEXT:    move.w %a4, %a3
+; CHECK-NEXT:    move.l %a3, (44,%a0)
+; CHECK-NEXT:    move.l %d6, (40,%a0)
+; CHECK-NEXT:    ; implicit-def: $d6
+; CHECK-NEXT:    move.w %a2, %d6
+; CHECK-NEXT:    move.l %d6, (36,%a0)
+; CHECK-NEXT:    ; implicit-def: $d6
+; CHECK-NEXT:    move.b %d0, %d6
+; CHECK-NEXT:    move.l (100,%sp), %d0
+; CHECK-NEXT:    move.l %d6, (32,%a0)
+; CHECK-NEXT:    ; implicit-def: $d6
+; CHECK-NEXT:    move.w %d7, %d6
 ; CHECK-NEXT:    move.l %d6, (28,%a0)
-; CHECK-NEXT:    move.l %d5, (24,%a0)
-; CHECK-NEXT:    and.l #65535, %d4
-; CHECK-NEXT:    move.l %d4, (20,%a0)
-; CHECK-NEXT:    and.l #255, %d3
-; CHECK-NEXT:    move.l %d3, (16,%a0)
-; CHECK-NEXT:    and.l #65535, %d2
+; CHECK-NEXT:    move.l %d2, (24,%a0)
+; CHECK-NEXT:    ; implicit-def: $d2
+; CHECK-NEXT:    move.w %d5, %d2
+; CHECK-NEXT:    move.l %d2, (20,%a0)
+; CHECK-NEXT:    ; implicit-def: $d2
+; CHECK-NEXT:    move.b %d4, %d2
+; CHECK-NEXT:    move.l %d2, (16,%a0)
+; CHECK-NEXT:    ; implicit-def: $d2
+; CHECK-NEXT:    move.w %d3, %d2
 ; CHECK-NEXT:    move.l %d2, (12,%a0)
-; CHECK-NEXT:    move.l %a1, (8,%a0)
-; CHECK-NEXT:    and.l #65535, %d1
-; CHECK-NEXT:    move.l %d1, (4,%a0)
-; CHECK-NEXT:    and.l #255, %d0
+; CHECK-NEXT:    move.l %d0, (8,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.w %a1, %d0
+; CHECK-NEXT:    move.l %d0, (4,%a0)
+; CHECK-NEXT:    ; implicit-def: $d0
+; CHECK-NEXT:    move.b %d1, %d0
 ; CHECK-NEXT:    move.l %d0, (%a0)
 ; CHECK-NEXT:    jsr test_force_spill_mixed_consumer
-; CHECK-NEXT:    movem.l (104,%sp), %d2-%d7/%a2-%a4 ; 40-byte Folded Reload
-; CHECK-NEXT:    adda.l #140, %sp
+; CHECK-NEXT:    movem.l (104,%sp), %d2-%d7/%a2-%a6 ; 48-byte Folded Reload
+; CHECK-NEXT:    lea (148,%sp), %sp
 ; CHECK-NEXT:    rts
   start:
     %r0 = call i8 @get8()

@@ -6,10 +6,9 @@ define fastcc i16 @switch_to_btst(i16 %a) nounwind {
 ; CHECK:       ; %bb.0: ; %entry
 ; CHECK-NEXT:    move.l %d0, %d1
 ; CHECK-NEXT:    and.l #65535, %d1
-; CHECK-NEXT:    sub.l #11, %d1
+; CHECK-NEXT:    cmpi.l #11, %d1
 ; CHECK-NEXT:    bhi .LBB0_3
 ; CHECK-NEXT:  ; %bb.1: ; %entry
-; CHECK-NEXT:    and.l #65535, %d0
 ; CHECK-NEXT:    move.l #3612, %d1
 ; CHECK-NEXT:    btst %d0, %d1
 ; CHECK-NEXT:    beq .LBB0_3

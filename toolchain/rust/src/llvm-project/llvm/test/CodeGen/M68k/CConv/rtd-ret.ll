@@ -8,7 +8,7 @@ define dso_local m68k_rtdcc i32 @ret(i32 noundef %a, i32 noundef %b, i32 noundef
 ; CHECK-NEXT:    add.l (4,%sp), %d0
 ; CHECK-NEXT:    add.l (12,%sp), %d0
 ; CHECK-NEXT:    move.l (%sp), %a1
-; CHECK-NEXT:    adda.l #12, %sp
+; CHECK-NEXT:    lea (12,%sp), %sp
 ; CHECK-NEXT:    move.l %a1, (%sp)
 ; CHECK-NEXT:    rts
 entry:

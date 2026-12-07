@@ -94,6 +94,14 @@ public:
   void determineCalleeSaves(MachineFunction &MF, BitVector &SavedRegs,
                             RegScavenger *RS = nullptr) const override;
 
+  /// Reserve a spill slot for the register scavenger when a frame offset may
+  /// not fit its instruction and need a scratch register.
+  void processFunctionBeforeFrameFinalized(MachineFunction &MF,
+                                           RegScavenger *RS) const override;
+
+  bool allocateScavengingFrameIndexesNearIncomingSP(
+      const MachineFunction &MF) const override;
+
   /// Allows target to override spill slot assignment logic.  If implemented,
   /// assignCalleeSavedSpillSlots() should assign frame slots to all CSI
   /// entries and return true.  If this method returns false, spill slots will

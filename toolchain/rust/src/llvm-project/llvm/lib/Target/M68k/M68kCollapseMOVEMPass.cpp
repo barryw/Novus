@@ -185,27 +185,389 @@ public:
       return;
     }
 
-    // Delete all the MOVEM instruction till the end
+    // Delete all the MOVEM instruction till the end. Their implicit operands
+    // name the registers moved; the unified instruction must keep them, or
+    // later passes see those registers as neither read nor written here.
+    SmallVector<MachineOperand, 8> Registers;
     while (MI != End) {
       auto Next = std::next(MI);
+      for (const MachineOperand &MO : MI->implicit_operands())
+        if (MO.isReg())
+          Registers.push_back(MO);
       MBB.erase(MI);
       MI = Next;
     }
 
     // Add a unified one
+    MachineInstrBuilder Unified;
     if (State.isLoad()) {
-      BuildMI(MBB, End, DL, TII->get(M68k::MOVM32mp))
-          .addImm(State.getMask())
-          .addImm(State.getFinalOffset())
-          .addReg(State.getBase());
+      Unified = BuildMI(MBB, End, DL, TII->get(M68k::MOVM32mp))
+                    .addImm(State.getMask())
+                    .addImm(State.getFinalOffset())
+                    .addReg(State.getBase());
     } else {
-      BuildMI(MBB, End, DL, TII->get(M68k::MOVM32pm))
-          .addImm(State.getFinalOffset())
-          .addReg(State.getBase())
-          .addImm(State.getMask());
+      Unified = BuildMI(MBB, End, DL, TII->get(M68k::MOVM32pm))
+                    .addImm(State.getFinalOffset())
+                    .addReg(State.getBase())
+                    .addImm(State.getMask());
     }
+    for (const MachineOperand &MO : Registers)
+      Unified.add(MO);
 
     State = MOVEMState();
+  }
+
+  /// A long loaded into a register only to be stored by the next instruction
+  /// is one memory-to-memory MOVE. Register allocation leaves many of these:
+  /// a reloaded spill or a large constant on its way to an argument slot.
+  /// MOVE sets the flags from the value either way.
+  bool foldLoadIntoStore(MachineBasicBlock &MBB) {
+    if (M68k::tuningOff(M68k::TuneLoadStoreFold))
+      return false;
+    // Addressing mode of a source or destination: (An), (d16,An),
+    // (d8,An,Xn), or an immediate. -1 for anything else.
+    auto LoadMode = [](unsigned Opcode) {
+      switch (Opcode) {
+      case M68k::MOV32rj:
+      case M68k::MOV32aj:
+        return 0;
+      case M68k::MOV32rp:
+      case M68k::MOV32ap:
+        return 1;
+      case M68k::MOV32rf:
+      case M68k::MOV32af:
+        return 2;
+      case M68k::MOV32ri:
+      case M68k::MOV32ai:
+        return 3;
+      }
+      return -1;
+    };
+    auto StoreMode = [](unsigned Opcode) {
+      switch (Opcode) {
+      case M68k::MOV32jr:
+      case M68k::MOV32ja:
+        return 0;
+      case M68k::MOV32pr:
+      case M68k::MOV32pa:
+        return 1;
+      case M68k::MOV32fr:
+      case M68k::MOV32fa:
+        return 2;
+      }
+      return -1;
+    };
+    static const unsigned Folded[3][4] = {
+        {M68k::MOV32jj, M68k::MOV32jp, M68k::MOV32jf, M68k::MOV32ji},
+        {M68k::MOV32pj, M68k::MOV32pp, M68k::MOV32pf, M68k::MOV32pi},
+        {M68k::MOV32fj, M68k::MOV32fp, M68k::MOV32ff, M68k::MOV32fi}};
+
+    bool Modified = false;
+    // Folding erases the instruction after the current one as well.
+    for (auto I = MBB.begin(); I != MBB.end();) {
+      MachineInstr &Load = *I++;
+      int Source = LoadMode(Load.getOpcode());
+      if (Source < 0)
+        continue;
+      auto Next = next_nodbg(MachineBasicBlock::iterator(Load), MBB.end());
+      if (Next == MBB.end())
+        continue;
+      MachineInstr &Store = *Next;
+      int Destination = StoreMode(Store.getOpcode());
+      if (Destination < 0)
+        continue;
+      Register Reg = Load.getOperand(0).getReg();
+      unsigned StoreOperands = Store.getNumExplicitOperands();
+      const MachineOperand &Stored = Store.getOperand(StoreOperands - 1);
+      if (!Stored.isReg() || Stored.getReg() != Reg)
+        continue;
+      // The destination address must not need the register, and nothing
+      // later may read it.
+      bool AddressUsesReg = false;
+      for (unsigned I = 0; I != StoreOperands - 1; ++I) {
+        const MachineOperand &MO = Store.getOperand(I);
+        AddressUsesReg |= MO.isReg() && MO.getReg().isValid() &&
+                          TRI->regsOverlap(MO.getReg(), Reg);
+      }
+      if (AddressUsesReg ||
+          MBB.computeRegisterLiveness(
+              TRI, Reg, std::next(MachineBasicBlock::const_iterator(Store)),
+              32) != MachineBasicBlock::LQR_Dead)
+        continue;
+
+      MachineInstrBuilder New = BuildMI(MBB, Store, Store.getDebugLoc(),
+                                        TII->get(Folded[Destination][Source]));
+      for (unsigned I = 0; I != StoreOperands - 1; ++I)
+        New.add(Store.getOperand(I));
+      for (unsigned I = 1, E = Load.getNumExplicitOperands(); I != E; ++I)
+        New.add(Load.getOperand(I));
+      if (Store.registerDefIsDead(M68k::CCR, /*TRI=*/nullptr))
+        New->findRegisterDefOperand(M68k::CCR, /*TRI=*/nullptr)->setIsDead();
+      New.cloneMergedMemRefs({&Load, &Store});
+      I = std::next(MachineBasicBlock::iterator(Store));
+      Load.eraseFromParent();
+      Store.eraseFromParent();
+      Modified = true;
+    }
+    return Modified;
+  }
+
+  /// CMPI.L #1..8 with a register that dies there is SUBQ: the same
+  /// subtraction and flags in two bytes instead of six.
+  bool shrinkCompare(MachineBasicBlock &MBB) {
+    bool Modified = false;
+    for (MachineInstr &MI : make_early_inc_range(MBB)) {
+      if (MI.getOpcode() != M68k::CMP32di || !MI.getOperand(0).isImm())
+        continue;
+      int64_t Imm = MI.getOperand(0).getImm();
+      Register Reg = MI.getOperand(1).getReg();
+      if (Imm < 1 || Imm > 8 ||
+          MBB.computeRegisterLiveness(
+              TRI, Reg, std::next(MachineBasicBlock::const_iterator(MI)), 32) !=
+              MachineBasicBlock::LQR_Dead)
+        continue;
+      BuildMI(MBB, MI, MI.getDebugLoc(), TII->get(M68k::SUBQ32ri), Reg)
+          .addReg(Reg, RegState::Kill)
+          .addImm(Imm)
+          ->findRegisterDefOperand(Reg, /*TRI=*/nullptr)
+          ->setIsDead();
+      MI.eraseFromParent();
+      Modified = true;
+    }
+    return Modified;
+  }
+
+  /// MOVE and the logical operations already set N and Z from their result
+  /// and clear V and C, exactly as TST would. Remove a TST of a data register
+  /// when the instruction that last wrote the register was one of those and
+  /// nothing between them changed the condition codes.
+  bool removeRedundantTST(MachineBasicBlock &MBB) {
+    bool Modified = false;
+    for (MachineInstr &Test : make_early_inc_range(MBB)) {
+      unsigned Opcode = Test.getOpcode();
+      if (Opcode != M68k::TST8d && Opcode != M68k::TST16d &&
+          Opcode != M68k::TST32d)
+        continue;
+      Register Reg = Test.getOperand(0).getReg();
+      MachineBasicBlock::reverse_iterator I(Test.getIterator());
+      for (; I != MBB.rend(); ++I) {
+        if (I->isDebugInstr())
+          continue;
+        bool WritesReg = I->modifiesRegister(Reg, TRI);
+        if (!WritesReg && !I->modifiesRegister(M68k::CCR, TRI))
+          continue;
+        StringRef Name = TII->getName(I->getOpcode());
+        bool SetsTestFlags =
+            (Name.starts_with("MOV8") || Name.starts_with("MOV16") ||
+             Name.starts_with("MOV32") || Name == "MOVQ" ||
+             Name.starts_with("AND") || Name.starts_with("OR") ||
+             Name.starts_with("XOR")) &&
+            !I->isCall() && I->getNumExplicitDefs() == 1;
+        // The result must be the tested register itself, at the tested
+        // width, and the instruction must write nothing else of it.
+        if (WritesReg && SetsTestFlags && I->getOperand(0).isReg() &&
+            I->getOperand(0).getReg() == Reg &&
+            I->definesRegister(M68k::CCR, TRI) &&
+            none_of(I->implicit_operands(), [&](const MachineOperand &MO) {
+              return MO.isReg() && MO.isDef() && MO.getReg() != M68k::CCR;
+            })) {
+          I->findRegisterDefOperand(M68k::CCR, /*TRI=*/nullptr)
+              ->setIsDead(false);
+          Test.eraseFromParent();
+          Modified = true;
+        }
+        break;
+      }
+    }
+    return Modified;
+  }
+
+  /// The signed change \p MI makes to the stack pointer, or zero when it is
+  /// not a plain stack adjustment.
+  int64_t stackAdjustment(const MachineInstr &MI) const {
+    Register SP = TRI->getStackRegister();
+    switch (MI.getOpcode()) {
+    default:
+      return 0;
+    case M68k::LEA32p:
+      if (MI.getOperand(0).getReg() != SP || MI.getOperand(2).getReg() != SP)
+        return 0;
+      return MI.getOperand(1).getImm();
+    case M68k::ADDQ32ai:
+    case M68k::ADD32ai:
+    case M68k::SUBQ32ai:
+    case M68k::SUB32ai: {
+      if (MI.getOperand(0).getReg() != SP || !MI.getOperand(2).isImm())
+        return 0;
+      int64_t Amount = MI.getOperand(2).getImm();
+      bool IsSub =
+          MI.getOpcode() == M68k::SUBQ32ai || MI.getOpcode() == M68k::SUB32ai;
+      return IsSub ? -Amount : Amount;
+    }
+    }
+  }
+
+  /// When a frame holds nothing but saved registers, the stack adjustment
+  /// and the MOVEM at offset zero are one instruction: MOVEM with
+  /// predecrement to save, with postincrement to restore.
+  bool foldStackAdjustment(MachineBasicBlock &MBB) {
+    Register SP = TRI->getStackRegister();
+    bool Modified = false;
+    auto NextReal = [&](MachineBasicBlock::iterator I) {
+      ++I;
+      while (I != MBB.end() && (I->isCFIInstruction() || I->isDebugInstr()))
+        ++I;
+      return I;
+    };
+    for (auto I = MBB.begin(); I != MBB.end();) {
+      MachineInstr &First = *I;
+      auto NextI = NextReal(I);
+      ++I;
+      if (NextI == MBB.end())
+        break;
+      MachineInstr &Second = *NextI;
+      // Save: SP -= 4n, then MOVEM of n registers to (SP).
+      int64_t Down = stackAdjustment(First);
+      bool IsStore = (Second.getOpcode() == M68k::MOVM32pm &&
+                      Second.getOperand(0).getImm() == 0 &&
+                      Second.getOperand(1).getReg() == SP) ||
+                     (Second.getOpcode() == M68k::MOVM32jm &&
+                      Second.getOperand(0).getReg() == SP);
+      if (Down < 0 && IsStore) {
+        uint64_t Mask =
+            Second.getOperand(Second.getNumExplicitOperands() - 1).getImm();
+        if (-Down != 4 * (int64_t)popcount(Mask))
+          continue;
+        BuildMI(MBB, Second, Second.getDebugLoc(), TII->get(M68k::MOVM32em))
+            .addReg(SP)
+            .addImm(Mask)
+            .setMIFlags(First.getFlags());
+        I = NextReal(NextI);
+        // Keep the CFI between the two after the combined instruction.
+        Second.eraseFromParent();
+        First.eraseFromParent();
+        Modified = true;
+        continue;
+      }
+      // Restore: MOVEM of n registers from (SP), then SP += 4n.
+      int64_t Up = stackAdjustment(Second);
+      bool IsLoad = (First.getOpcode() == M68k::MOVM32mp &&
+                     First.getOperand(1).getImm() == 0 &&
+                     First.getOperand(2).getReg() == SP) ||
+                    (First.getOpcode() == M68k::MOVM32mj &&
+                     First.getOperand(1).getReg() == SP);
+      if (Up > 0 && IsLoad) {
+        uint64_t Mask = First.getOperand(0).getImm();
+        // Loading the stack pointer itself would make the increment wrong.
+        if (Up != 4 * (int64_t)popcount(Mask) || (Mask & 0x8000))
+          continue;
+        BuildMI(MBB, First, First.getDebugLoc(), TII->get(M68k::MOVM32mo))
+            .addImm(Mask)
+            .addReg(SP)
+            .setMIFlags(Second.getFlags());
+        I = NextReal(NextI);
+        Second.eraseFromParent();
+        First.eraseFromParent();
+        Modified = true;
+      }
+    }
+    return Modified;
+  }
+
+  /// A MOVEM of one register costs about twice a MOVE. Register spills use
+  /// MOVEM because it leaves the condition codes alone; where they are dead,
+  /// or the destination is an address register (MOVEA does not set them), a
+  /// MOVE does the same job.
+  bool lowerSingleRegisterMOVEM(MachineBasicBlock &MBB) {
+    bool Modified = false;
+    for (MachineInstr &MI : make_early_inc_range(MBB)) {
+      bool IsLoad, HasOffset, Stepping = false;
+      unsigned Opcode = MI.getOpcode();
+      // A word MOVEM is the spill of a word or byte register: nothing reads
+      // the upper half MOVEM.W would sign-extend into on a load.
+      bool IsWord = Opcode == M68k::MOVM16jm || Opcode == M68k::MOVM16pm ||
+                    Opcode == M68k::MOVM16mj || Opcode == M68k::MOVM16mp;
+      switch (Opcode) {
+      default:
+        continue;
+      case M68k::MOVM16jm:
+      case M68k::MOVM32jm:
+        IsLoad = false;
+        HasOffset = false;
+        break;
+      case M68k::MOVM16pm:
+      case M68k::MOVM32pm:
+        IsLoad = false;
+        HasOffset = true;
+        break;
+      case M68k::MOVM16mj:
+      case M68k::MOVM32mj:
+        IsLoad = true;
+        HasOffset = false;
+        break;
+      case M68k::MOVM16mp:
+      case M68k::MOVM32mp:
+        IsLoad = true;
+        HasOffset = true;
+        break;
+      // Predecrement store and postincrement load.
+      case M68k::MOVM32em:
+        IsLoad = false;
+        HasOffset = false;
+        Stepping = true;
+        break;
+      case M68k::MOVM32mo:
+        IsLoad = true;
+        HasOffset = false;
+        Stepping = true;
+        break;
+      }
+      unsigned MaskIndex = IsLoad ? 0 : (HasOffset ? 2 : 1);
+      unsigned BaseIndex = IsLoad ? (HasOffset ? 2 : 1) : (HasOffset ? 1 : 0);
+      uint64_t Mask = MI.getOperand(MaskIndex).getImm();
+      if (!isPowerOf2_64(Mask))
+        continue;
+      Register Base = MI.getOperand(BaseIndex).getReg();
+      int64_t Offset = HasOffset ? MI.getOperand(IsLoad ? 1 : 0).getImm() : 0;
+      Register Reg = M68k::SPILLRegClass.getRegister(countr_zero(Mask));
+      if (TRI->getSpillRegisterOrder(Reg) != (int)countr_zero(Mask))
+        continue;
+      bool IsAddress = M68k::AR32RegClass.contains(Reg);
+      // ponytail: word moves to and from address registers stay MOVEM.
+      if (IsWord && IsAddress)
+        continue;
+      bool SetsCCR = !(IsLoad && IsAddress);
+      if (SetsCCR && !TII->isCCRDead(MBB, std::next(MI.getIterator())))
+        continue;
+      if (IsWord) {
+        Reg = TRI->getSubReg(Reg, M68k::MxSubRegIndex16Lo);
+        if (IsLoad)
+          Opcode = Offset ? M68k::MOV16rp : M68k::MOV16rj;
+        else
+          Opcode = Offset ? M68k::MOV16pr : M68k::MOV16jr;
+      } else if (Stepping)
+        Opcode = IsLoad ? (IsAddress ? M68k::MOV32ao : M68k::MOV32ro)
+                        : M68k::MOV32er;
+      else if (IsLoad)
+        Opcode = Offset ? (IsAddress ? M68k::MOV32ap : M68k::MOV32rp)
+                        : (IsAddress ? M68k::MOV32aj : M68k::MOV32rj);
+      else
+        Opcode = Offset ? M68k::MOV32pr : M68k::MOV32jr;
+      MachineInstrBuilder New =
+          BuildMI(MBB, MI, MI.getDebugLoc(), TII->get(Opcode));
+      if (IsLoad)
+        New.addReg(Reg, RegState::Define);
+      if (Offset)
+        New.addImm(Offset);
+      New.addReg(Base);
+      if (!IsLoad)
+        New.addReg(Reg);
+      if (SetsCCR)
+        New->findRegisterDefOperand(M68k::CCR, /*TRI=*/nullptr)->setIsDead();
+      MI.eraseFromParent();
+      Modified = true;
+    }
+    return Modified;
   }
 
   bool ProcessMI(MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
@@ -307,6 +669,15 @@ public:
         State.setEnd(MI);
         Finish(MBB, State);
       }
+      if (!M68k::tuningOff(M68k::TuneStackAdjustFold))
+        Modified |= foldStackAdjustment(MBB);
+      if (!M68k::tuningOff(M68k::TuneSingleMOVEM))
+        Modified |= lowerSingleRegisterMOVEM(MBB);
+      if (!M68k::tuningOff(M68k::TuneRedundantTST))
+        Modified |= removeRedundantTST(MBB);
+      if (!M68k::tuningOff(M68k::TuneCompareBySUBQ))
+        Modified |= shrinkCompare(MBB);
+      Modified |= foldLoadIntoStore(MBB);
     }
 
     return Modified;

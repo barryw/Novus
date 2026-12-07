@@ -23,12 +23,12 @@ define void @call_test0() {
 ; CHECK-LABEL: call_test0:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #20, %sp
+; CHECK-NEXT:    lea (-20,%sp), %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 24
 ; CHECK-NEXT:    lea (4,%sp), %a0
 ; CHECK-NEXT:    move.l %a0, (%sp)
 ; CHECK-NEXT:    jsr test0
-; CHECK-NEXT:    adda.l #16, %sp
+; CHECK-NEXT:    lea (16,%sp), %sp
 ; CHECK-NEXT:    rts
 start:
   %val = call { i32, i32, i32, i32 } @test0()
@@ -52,12 +52,12 @@ define void @call_test1() {
 ; CHECK-LABEL: call_test1:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    suba.l #20, %sp
+; CHECK-NEXT:    lea (-20,%sp), %sp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 24
 ; CHECK-NEXT:    lea (4,%sp), %a0
 ; CHECK-NEXT:    move.l %a0, (%sp)
 ; CHECK-NEXT:    jsr test1
-; CHECK-NEXT:    adda.l #16, %sp
+; CHECK-NEXT:    lea (16,%sp), %sp
 ; CHECK-NEXT:    rts
 start:
   %ret_val = alloca { i32, i32, i32, i32 }
@@ -79,10 +79,7 @@ define void @call_test2() {
 ; CHECK-LABEL: call_test2:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0: ; %start
-; CHECK-NEXT:    subq.l #4, %sp
-; CHECK-NEXT:    .cfi_def_cfa_offset 8
 ; CHECK-NEXT:    jsr test2
-; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 start:
   %0 = call i32 @test2()

@@ -50,6 +50,17 @@ public:
   explicit M68kTargetLowering(const M68kTargetMachine &TM,
                               const M68kSubtarget &STI);
 
+  /// The 68020 and later read and write words and longs at odd addresses.
+  bool allowsMisalignedMemoryAccesses(
+      EVT VT, unsigned AddrSpace = 0, Align Alignment = Align(1),
+      MachineMemOperand::Flags Flags = MachineMemOperand::MONone,
+      unsigned *Fast = nullptr) const override;
+
+  /// (d16,An), (d8,An,Xn*SCALE), and absolute addresses.
+  bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM, Type *Ty,
+                             unsigned AddrSpace,
+                             Instruction *I = nullptr) const override;
+
   bool isCheapToSpeculateCtlz(Type *Ty) const override;
   bool isCheapToSpeculateCttz(Type *Ty) const override;
 

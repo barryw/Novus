@@ -31,6 +31,12 @@ using namespace llvm;
 
 #define DEBUG_TYPE "m68k-subtarget"
 
+static cl::opt<unsigned>
+    TuningOff("m68k-tuning-off", cl::Hidden, cl::init(0),
+              cl::desc("Bit mask of M68k::Tuning refinements to switch off"));
+
+bool M68k::tuningOff(Tuning Bit) { return TuningOff & Bit; }
+
 #define GET_SUBTARGETINFO_TARGET_DESC
 #define GET_SUBTARGETINFO_CTOR
 #include "M68kGenSubtargetInfo.inc"
@@ -101,7 +107,7 @@ M68kSubtarget &M68kSubtarget::initializeSubtargetDependencies(
   // Initialize scheduling itinerary for the specified CPU.
   InstrItins = getInstrItineraryForCPU(CPUName);
 
-  stackAlignment = 8;
+  stackAlignment = 4;
 
   return *this;
 }

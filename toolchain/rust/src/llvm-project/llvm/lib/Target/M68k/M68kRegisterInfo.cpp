@@ -21,7 +21,9 @@
 
 #include "llvm/CodeGen/LiveInterval.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Type.h"
 #include "llvm/Support/CommandLine.h"
@@ -223,13 +225,47 @@ bool M68kRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   if (BasePtr == StackPtr)
     FIOffset += SPAdj;
 
-  Disp.ChangeToImmediate(FIOffset + Imm);
+  int64_t Offset = FIOffset + Imm;
+  if (isFrameOffsetLegal(MI, FIOperandNum, Offset)) {
+    Disp.ChangeToImmediate(Offset);
+    return false;
+  }
+
+  // The displacement field cannot hold the offset: 16 bits for (d16,An),
+  // 8 for (d8,An,Xn). Form the address in a scratch address register.
+  // MOVEA and ADDA leave the condition codes alone.
+  if (!RS)
+    report_fatal_error("M68k: frame offset out of range for its instruction");
+  const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
+  MachineBasicBlock &MBB = *MI.getParent();
+  DebugLoc DL = MI.getDebugLoc();
+  Register Scratch =
+      RS->scavengeRegisterBackwards(M68k::AR32_NOSPRegClass, II,
+                                    /*RestoreAfter=*/false, SPAdj);
+  BuildMI(MBB, II, DL, TII.get(M68k::MOV32ai), Scratch).addImm(Offset);
+  BuildMI(MBB, II, DL, TII.get(M68k::ADD32ar), Scratch)
+      .addReg(Scratch, RegState::Kill)
+      .addReg(BasePtr);
+  Base.ChangeToRegister(Scratch, false, false, /*isKill=*/true);
+  Disp.ChangeToImmediate(0);
   return false;
+}
+
+bool M68kRegisterInfo::isFrameOffsetLegal(const MachineInstr &MI,
+                                          unsigned FIOperandNum,
+                                          int64_t Offset) {
+  // (d8,An,Xn*scale): the base is followed by an index register and a scale.
+  // An operand list that merely looks like one gets the tighter limit, which
+  // is always safe.
+  bool Indexed = FIOperandNum + 2 < MI.getNumOperands() &&
+                 MI.getOperand(FIOperandNum + 1).isReg() &&
+                 MI.getOperand(FIOperandNum + 2).isImm();
+  return Indexed ? isInt<8>(Offset) : isInt<16>(Offset);
 }
 
 bool M68kRegisterInfo::requiresRegisterScavenging(
     const MachineFunction &MF) const {
-  return false;
+  return true;
 }
 
 bool M68kRegisterInfo::trackLivenessAfterRegAlloc(

@@ -391,8 +391,8 @@ foreach size = ["8", "16", "32"] in {
 def MxARII       : MxOpClass<"ARII">;
 foreach size = ["8", "16", "32"] in {
   defvar ResSize = !cast<MxSize>("MxSize"#size);
-  def MxARII # size       : MxMemOp<(ops i8imm:$disp, AR32:$reg,    XR32:$index), ResSize, "f", "printARII"#size#"Mem", MxARII>;
-  def MxARII # size # _TC : MxMemOp<(ops i8imm:$disp, AR32_TC:$reg, XR32:$index), ResSize, "f", "printARII"#size#"Mem", MxARII>;
+  def MxARII # size       : MxMemOp<(ops i8imm:$disp, AR32:$reg,    XR32:$index, scaleimm:$scale), ResSize, "f", "printARII"#size#"Mem", MxARII>;
+  def MxARII # size # _TC : MxMemOp<(ops i8imm:$disp, AR32_TC:$reg, XR32:$index, scaleimm:$scale), ResSize, "f", "printARII"#size#"Mem", MxARII>;
 } // foreach size
 
 // ABSOLUTE SHORT ADDRESS. This addressing mode requires one word of extension.
@@ -598,7 +598,7 @@ let WantsParent = true in {
   def MxCP_ARID  : ComplexPattern<iPTR, 2, "SelectARID",
                                   [add, sub, mul, or, shl, frameindex]>;
 
-  def MxCP_ARII  : ComplexPattern<iPTR, 3, "SelectARII",
+  def MxCP_ARII  : ComplexPattern<iPTR, 4, "SelectARII",
                                   [add, sub, mul, or, shl, frameindex]>;
 
   def MxCP_AL    : ComplexPattern<iPTR, 1, "SelectAL",

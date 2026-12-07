@@ -12,16 +12,16 @@ define i32 @A(i32 %Size) {
 ; CHECK-NEXT:    and.l #-128, %d0
 ; CHECK-NEXT:    move.l %d0, %sp
 ; CHECK-NEXT:    move.l %sp, %a4
-; CHECK-NEXT:    movem.l %a4, (116,%a4) ; 8-byte Folded Spill
+; CHECK-NEXT:    move.l %a4, (116,%a4)
 ; CHECK-NEXT:    .cfi_escape 0x10, 0x0c, 0x03, 0x7c, 0xf4, 0x00 ;
 ; CHECK-NEXT:    move.l (8,%a6), %d1
-; CHECK-NEXT:    addq.l #7, %d1
-; CHECK-NEXT:    and.l #-8, %d1
+; CHECK-NEXT:    addq.l #3, %d1
+; CHECK-NEXT:    and.l #-4, %d1
 ; CHECK-NEXT:    move.l %sp, %d0
 ; CHECK-NEXT:    sub.l %d1, %d0
 ; CHECK-NEXT:    and.l #-128, %d0
 ; CHECK-NEXT:    move.l %d0, %sp
-; CHECK-NEXT:    movem.l (116,%a4), %a4 ; 8-byte Folded Reload
+; CHECK-NEXT:    move.l (116,%a4), %a4
 ; CHECK-NEXT:    unlk %a6
 ; CHECK-NEXT:    rts
   %A = alloca i8, i32 %Size, align 128

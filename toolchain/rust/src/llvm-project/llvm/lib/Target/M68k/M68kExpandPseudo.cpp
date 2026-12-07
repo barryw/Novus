@@ -81,9 +81,32 @@ bool M68kExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
 
   case M68k::BSWAP32: {
     Register Reg = MI.getOperand(0).getReg();
-    BuildMI(MBB, MBBI, DL, TII->get(M68k::ROR16di), Reg).addReg(Reg).addImm(8);
+    Register Low = TRI->getSubReg(Reg, M68k::MxSubRegIndex16Lo);
+    auto RotateLow = [&] {
+      BuildMI(MBB, MBBI, DL, TII->get(M68k::ROR16di), Low)
+          .addReg(Low)
+          .addImm(8)
+          .addReg(Reg, RegState::Implicit)
+          .addReg(Reg, RegState::ImplicitDefine);
+    };
+    RotateLow();
     BuildMI(MBB, MBBI, DL, TII->get(M68k::SWAP32), Reg).addReg(Reg);
-    BuildMI(MBB, MBBI, DL, TII->get(M68k::ROR16di), Reg).addReg(Reg).addImm(8);
+    RotateLow();
+    MBB.erase(MBBI);
+    return true;
+  }
+
+  case M68k::ADD32xi: {
+    Register Reg = MI.getOperand(0).getReg();
+    int64_t Imm = MI.getOperand(2).getImm();
+    if (M68k::AR32RegClass.contains(Reg))
+      BuildMI(MBB, MBBI, DL, TII->get(M68k::LEA32p), Reg)
+          .addImm(Imm)
+          .addReg(Reg);
+    else
+      BuildMI(MBB, MBBI, DL, TII->get(M68k::ADD32di), Reg)
+          .addReg(Reg)
+          .addImm(Imm);
     MBB.erase(MBBI);
     return true;
   }
@@ -201,6 +224,7 @@ bool M68kExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
   case M68k::MOVM32jm_P:
     return TII->ExpandMOVEM(MIB, TII->get(M68k::MOVM32jm), /*IsRM=*/false);
 
+  case M68k::MOVM8pm_P:
   case M68k::MOVM16pm_P:
     return TII->ExpandMOVEM(MIB, TII->get(M68k::MOVM16pm), /*IsRM=*/false);
   case M68k::MOVM32pm_P:
@@ -211,6 +235,7 @@ bool M68kExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
   case M68k::MOVM32mj_P:
     return TII->ExpandMOVEM(MIB, TII->get(M68k::MOVM32mj), /*IsRM=*/true);
 
+  case M68k::MOVM8mp_P:
   case M68k::MOVM16mp_P:
     return TII->ExpandMOVEM(MIB, TII->get(M68k::MOVM16mp), /*IsRM=*/true);
   case M68k::MOVM32mp_P:
@@ -287,7 +312,14 @@ bool M68kExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
       BuildMI(MBB, MBBI, DL, TII->get(M68k::RTS));
     }
 
-    // FIXME: Can rest of the operands be ignored, if there is any?
+    // The remaining operands name the registers holding the return value.
+    // The return must keep reading them, or later passes take those
+    // registers for dead and remove the code that sets them.
+    MachineInstr &Return = *std::prev(MBBI);
+    for (const MachineOperand &MO : drop_begin(MBBI->operands()))
+      if (MO.isReg() && MO.isUse())
+        Return.addOperand(MachineOperand::CreateReg(
+            MO.getReg(), /*isDef=*/false, /*isImp=*/true, MO.isKill()));
     MBB.erase(MBBI);
     return true;
   }

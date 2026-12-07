@@ -70,15 +70,13 @@ declare ptr @afoo(...)
 define void @test3() nounwind {
 ; CHECK-LABEL: test3:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    subq.l #4, %sp
-; CHECK-NEXT:    movem.l %a2, (0,%sp) ; 8-byte Folded Spill
+; CHECK-NEXT:    move.l %a2, -(%sp)
 ; CHECK-NEXT:    lea (_GLOBAL_OFFSET_TABLE_@GOTPCREL,%pc), %a2
 ; CHECK-NEXT:    jsr (afoo@PLT,%pc)
 ; CHECK-NEXT:    move.l #pfoo@GOTOFF, %d0
 ; CHECK-NEXT:    move.l %a0, (0,%a2,%d0)
 ; CHECK-NEXT:    jsr (%a0)
-; CHECK-NEXT:    movem.l (0,%sp), %a2 ; 8-byte Folded Reload
-; CHECK-NEXT:    addq.l #4, %sp
+; CHECK-NEXT:    move.l (%sp)+, %a2
 ; CHECK-NEXT:    rts
 entry:
     %tmp = call ptr(...) @afoo()
@@ -93,9 +91,7 @@ declare void @foo(...)
 define void @test4() nounwind {
 ; CHECK-LABEL: test4:
 ; CHECK:       ; %bb.0: ; %entry
-; CHECK-NEXT:    subq.l #4, %sp
 ; CHECK-NEXT:    jsr (foo@PLT,%pc)
-; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:
     call void(...) @foo()
@@ -130,8 +126,7 @@ define void @test7(i32 %n.u) nounwind {
 ; CHECK:       ; %bb.0: ; %entry
 ; CHECK-NEXT:    move.l (4,%sp), %d0
 ; CHECK-NEXT:    subq.l #1, %d0
-; CHECK-NEXT:    move.l %d0, %d1
-; CHECK-NEXT:    sub.l #12, %d1
+; CHECK-NEXT:    cmpi.l #12, %d0
 ; CHECK-NEXT:    bhi .LBB6_12
 ; CHECK-NEXT:  ; %bb.1: ; %entry
 ; CHECK-NEXT:    lea (_GLOBAL_OFFSET_TABLE_@GOTPCREL,%pc), %a0

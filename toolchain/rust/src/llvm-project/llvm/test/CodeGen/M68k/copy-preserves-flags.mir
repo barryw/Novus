@@ -1,0 +1,100 @@
+# RUN: llc %s -mtriple=m68k -mcpu=M68020 -start-after=prolog-epilog -O0 -filetype=asm -o - \
+# RUN:   | FileCheck %s
+
+# A register copy is a MOVE, which rewrites the condition codes. While they
+# are live the copy must reach its destination another way.
+
+# The compare does not touch either register: the copy goes above it.
+# CHECK-LABEL: CopyAboveCompare:
+# CHECK:       move.l %d1, %d2
+# CHECK-NEXT:  cmp.l %d3, %d0
+# CHECK-NEXT:  bhi
+name: CopyAboveCompare
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $d0, $d1, $d3
+    CMP32dr $d3, $d0, implicit-def $ccr
+    $d2 = COPY $d1
+    Bhi8 %bb.2, implicit $ccr
+  bb.1:
+    liveins: $d1, $d2
+    RTS
+  bb.2:
+    liveins: $d1, $d2
+    RTS
+
+...
+---
+# The compare reads the destination, so the copy stays below it. The source
+# dies at the copy: EXG.
+# CHECK-LABEL: CopyKilledSource:
+# CHECK:       cmp.l %d2, %d0
+# CHECK-NEXT:  exg %d2, %d1
+# CHECK-NEXT:  bhi
+name: CopyKilledSource
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $d0, $d1, $d2
+    CMP32dr $d2, $d0, implicit-def $ccr
+    $d2 = COPY killed $d1
+    Bhi8 %bb.2, implicit $ccr
+  bb.1:
+    liveins: $d2
+    RTS
+  bb.2:
+    liveins: $d2
+    RTS
+
+...
+---
+# Source still needed, and A0 holds nothing: MOVEA and EXG through A0.
+# CHECK-LABEL: CopyThroughAddressRegister:
+# CHECK:       cmp.l %d2, %d0
+# CHECK-NEXT:  move.l %d1, %a0
+# CHECK-NEXT:  exg %d2, %a0
+# CHECK-NEXT:  bhi
+name: CopyThroughAddressRegister
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $d0, $d1, $d2
+    CMP32dr $d2, $d0, implicit-def $ccr
+    $d2 = COPY $d1
+    Bhi8 %bb.2, implicit $ccr
+  bb.1:
+    liveins: $d1, $d2
+    RTS
+  bb.2:
+    liveins: $d1, $d2
+    RTS
+
+...
+---
+# From an address register: EXG, then MOVEA to put the source back.
+# CHECK-LABEL: CopyFromAddressRegister:
+# CHECK:       cmp.l %d2, %d0
+# CHECK-NEXT:  exg %d2, %a1
+# CHECK-NEXT:  move.l %d2, %a1
+# CHECK-NEXT:  bhi
+name: CopyFromAddressRegister
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $d0, $a1, $d2
+    CMP32dr $d2, $d0, implicit-def $ccr
+    $d2 = COPY $a1
+    Bhi8 %bb.2, implicit $ccr
+  bb.1:
+    liveins: $a1, $d2
+    RTS
+  bb.2:
+    liveins: $a1, $d2
+    RTS
+
+...

@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "M68k.h"
+#include "M68kSubtarget.h"
 
 #include "M68kMachineFunction.h"
 #include "M68kRegisterInfo.h"
@@ -69,6 +70,7 @@ struct M68kISelAddressMode {
 
   SDValue IndexReg;
   unsigned Scale;
+  bool AllowScale = false;
 
   const GlobalValue *GV;
   const Constant *CP;
@@ -271,6 +273,7 @@ public:
       : SelectionDAGISel(TM), Subtarget(nullptr) {}
 
   bool runOnMachineFunction(MachineFunction &MF) override;
+  void PreprocessISelDAG() override;
   bool IsProfitableToFold(SDValue N, SDNode *U, SDNode *Root) const override;
 
 private:
@@ -311,7 +314,10 @@ private:
   bool SelectARIPD(SDNode *Parent, SDValue N, SDValue &Base);
   bool SelectARID(SDNode *Parent, SDValue N, SDValue &Imm, SDValue &Base);
   bool SelectARII(SDNode *Parent, SDValue N, SDValue &Imm, SDValue &Base,
-                  SDValue &Index);
+                  SDValue &Index, SDValue &Scale);
+  bool SelectUnscaledARII(SDValue N, SDValue &Imm, SDValue &Base,
+                          SDValue &Index);
+  bool ScaleIndex = true;
   bool SelectAL(SDNode *Parent, SDValue N, SDValue &Sym);
   bool SelectPCD(SDNode *Parent, SDValue N, SDValue &Imm);
   bool SelectPCI(SDNode *Parent, SDValue N, SDValue &Imm, SDValue &Index);
@@ -488,6 +494,14 @@ bool M68kDAGToDAGISel::foldOffsetIntoAddress(uint64_t Offset,
 
   int64_t Val = AM.Disp + Offset;
 
+  // A frame index gets its final offset, and a scratch register if that
+  // does not fit the instruction, when frame indices are eliminated.
+  if (AM.hasFrameIndex() && AM.AM == M68kISelAddressMode::AddrType::ARID &&
+      isInt<32>(Val)) {
+    AM.Disp = Val;
+    return true;
+  }
+
   if (doesDispFit(AM, Val)) {
     AM.Disp = Val;
     return true;
@@ -596,10 +610,22 @@ bool M68kDAGToDAGISel::matchAddressRecursively(SDValue N,
       return true;
     break;
 
+  case ISD::SHL:
+    // (base + (index << 1..3)) is a scaled index.
+    if (AM.AllowScale && !AM.hasIndexReg() && !AM.hasFrameIndex())
+      if (auto *Amount = dyn_cast<ConstantSDNode>(N.getOperand(1)))
+        if (Amount->getZExtValue() >= 1 && Amount->getZExtValue() <= 3) {
+          AM.IndexReg = N.getOperand(0);
+          AM.Scale = 1 << Amount->getZExtValue();
+          return true;
+        }
+    break;
+
   case ISD::FrameIndex:
     if (AM.isDispAddrType() &&
         AM.BaseType == M68kISelAddressMode::Base::RegBase &&
-        AM.BaseReg.getNode() == nullptr && doesDispFitFI(AM)) {
+        AM.BaseReg.getNode() == nullptr && !AM.hasIndexReg() &&
+        doesDispFitFI(AM)) {
       AM.BaseType = M68kISelAddressMode::Base::FrameIndexBase;
       AM.BaseFrameIndex = cast<FrameIndexSDNode>(N)->getIndex();
       return true;
@@ -761,6 +787,78 @@ bool M68kDAGToDAGISel::matchWrapper(SDValue N, M68kISelAddressMode &AM) {
 //===----------------------------------------------------------------------===//
 // Selectors
 //===----------------------------------------------------------------------===//
+
+/// Lowering emits a compare as a SUB whose flags are used, so that it can
+/// share a node with a real subtraction. When the difference itself is dead,
+/// select CMP: it leaves the left operand intact, so no copy is needed.
+/// CMP does not set X, so the flags must not feed an extended operation.
+void M68kDAGToDAGISel::PreprocessISelDAG() {
+  bool Changed = false;
+  // Replacing uses can merge and delete other nodes, the next one included,
+  // so step the iterator back onto the current node around each replacement.
+  for (SelectionDAG::allnodes_iterator I = CurDAG->allnodes_begin();
+       I != CurDAG->allnodes_end();) {
+    SDNode &N = *I++;
+    // An addition of -1..-8 whose flags are only tested for zero or sign is
+    // a SUBQ. Carry and overflow differ between the two, so nothing may read
+    // them.
+    if (!M68k::tuningOff(M68k::TuneSubForNegativeAdd) &&
+        N.getOpcode() == M68kISD::ADD && N.getValueType(0).isInteger()) {
+      auto *C = dyn_cast<ConstantSDNode>(N.getOperand(1));
+      bool Convert = C && C->getSExtValue() >= -8 && C->getSExtValue() <= -1;
+      for (SDUse &Use : N.uses()) {
+        if (!Convert || Use.getResNo() != 1)
+          continue;
+        SDNode *User = Use.getUser();
+        unsigned UserOpcode = User->getOpcode();
+        unsigned Index = Use.getOperandNo();
+        Convert = false;
+        if ((UserOpcode == M68kISD::BRCOND || UserOpcode == M68kISD::SETCC ||
+             UserOpcode == M68kISD::CMOV) &&
+            Index > 0)
+          if (auto *CC =
+                  dyn_cast<ConstantSDNode>(User->getOperand(Index - 1))) {
+            uint64_t Cond = CC->getZExtValue();
+            Convert = Cond == M68k::COND_EQ || Cond == M68k::COND_NE ||
+                      Cond == M68k::COND_MI || Cond == M68k::COND_PL;
+          }
+      }
+      if (Convert) {
+        SDLoc DL(&N);
+        SDValue Sub = CurDAG->getNode(
+            M68kISD::SUB, DL, N.getVTList(), N.getOperand(0),
+            CurDAG->getConstant(-C->getSExtValue(), DL, N.getValueType(0)));
+        --I;
+        CurDAG->ReplaceAllUsesOfValueWith(SDValue(&N, 0), Sub.getValue(0));
+        CurDAG->ReplaceAllUsesOfValueWith(SDValue(&N, 1), Sub.getValue(1));
+        ++I;
+        Changed = true;
+        continue;
+      }
+    }
+    if (M68k::tuningOff(M68k::TuneCompareForSub) ||
+        N.getOpcode() != M68kISD::SUB || N.hasAnyUseOfValue(0))
+      continue;
+    bool FlagsOnly = true;
+    for (SDUse &Use : N.uses()) {
+      unsigned UserOpcode = Use.getUser()->getOpcode();
+      if (UserOpcode != M68kISD::BRCOND && UserOpcode != M68kISD::SETCC &&
+          UserOpcode != M68kISD::CMOV)
+        FlagsOnly = false;
+    }
+    if (!FlagsOnly)
+      continue;
+    // CMP computes its second operand minus its first.
+    SDValue Cmp = CurDAG->getNode(M68kISD::CMP, SDLoc(&N), MVT::i8,
+                                  N.getOperand(1), N.getOperand(0));
+    --I;
+    CurDAG->ReplaceAllUsesOfValueWith(SDValue(&N, 1), Cmp);
+    ++I;
+    Changed = true;
+  }
+  if (Changed)
+    CurDAG->RemoveDeadNodes();
+}
 
 void M68kDAGToDAGISel::Select(SDNode *Node) {
   unsigned Opcode = Node->getOpcode();
@@ -932,9 +1030,23 @@ static bool AllowARIIWithZeroDisp(SDNode *Parent) {
   }
 }
 
+/// Inline assembly operands print without a scale.
+bool M68kDAGToDAGISel::SelectUnscaledARII(SDValue N, SDValue &Disp,
+                                          SDValue &Base, SDValue &Index) {
+  SDValue Scale;
+  ScaleIndex = false;
+  bool Matched = SelectARII(nullptr, N, Disp, Base, Index, Scale);
+  ScaleIndex = true;
+  return Matched;
+}
+
 bool M68kDAGToDAGISel::SelectARII(SDNode *Parent, SDValue N, SDValue &Disp,
-                                  SDValue &Base, SDValue &Index) {
+                                  SDValue &Base, SDValue &Index,
+                                  SDValue &Scale) {
   M68kISelAddressMode AM(M68kISelAddressMode::AddrType::ARII);
+  // The 68020 scales the index by 2, 4, or 8 for free.
+  AM.AllowScale = ScaleIndex && Subtarget->atLeastM68020() &&
+                  !M68k::tuningOff(M68k::TuneScaledIndex);
   LLVM_DEBUG(dbgs() << "Selecting AddrType::ARII: ");
 
   if (!matchAddress(N, AM))
@@ -968,7 +1080,8 @@ bool M68kDAGToDAGISel::SelectARII(SDNode *Parent, SDValue N, SDValue &Disp,
     return false;
   }
 
-  if (!isAddressBase(AM.BaseReg) && isAddressBase(AM.IndexReg)) {
+  if (AM.Scale == 1 && !isAddressBase(AM.BaseReg) &&
+      isAddressBase(AM.IndexReg)) {
     Base = AM.IndexReg;
     Index = AM.BaseReg;
   } else {
@@ -984,12 +1097,13 @@ bool M68kDAGToDAGISel::SelectARII(SDNode *Parent, SDValue N, SDValue &Disp,
   // The idea here is that we want to use AddrType::ARII without displacement
   // only if necessary like memory operations, otherwise this must be lowered
   // into addition
-  if (AM.Disp == 0 && !AllowARIIWithZeroDisp(Parent)) {
+  if (AM.Disp == 0 && AM.Scale == 1 && !AllowARIIWithZeroDisp(Parent)) {
     LLVM_DEBUG(dbgs() << "REJECT: Displacement is Zero\n");
     return false;
   }
 
   Disp = getI8Imm(AM.Disp, SDLoc(N));
+  Scale = CurDAG->getTargetConstant(AM.Scale, SDLoc(N), MVT::i8);
 
   LLVM_DEBUG(dbgs() << "SUCCESS\n");
   return true;
@@ -1162,7 +1276,7 @@ bool M68kDAGToDAGISel::SelectInlineAsmMemoryOperand(
     // TODO: The ordering of the following SelectXXX is relatively...arbitrary,
     // right now we simply sort them by descending complexity. Maybe we should
     // adjust this by code model and/or relocation mode in the future.
-    if (SelectARII(nullptr, Op, Operands[1], Operands[2], Operands[3]) &&
+    if (SelectUnscaledARII(Op, Operands[1], Operands[2], Operands[3]) &&
         addKind(Operands[0], AMK::f)) {
       OutOps.insert(OutOps.end(), &Operands[0], Operands + 4);
       return false;

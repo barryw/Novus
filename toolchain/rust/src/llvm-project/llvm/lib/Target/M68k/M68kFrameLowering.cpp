@@ -26,6 +26,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/Support/Alignment.h"
@@ -418,6 +419,12 @@ int M68kFrameLowering::mergeSPUpdates(MachineBasicBlock &MBB,
     MBB.erase(PI);
     if (!MergeWithPrevious)
       MBBI = NI;
+  } else if (Opc == M68k::LEA32p && PI->getOperand(0).getReg() == StackPtr &&
+             PI->getOperand(2).getReg() == StackPtr) {
+    Offset += PI->getOperand(1).getImm();
+    MBB.erase(PI);
+    if (!MergeWithPrevious)
+      MBBI = NI;
   }
 
   return Offset;
@@ -428,11 +435,15 @@ MachineInstrBuilder M68kFrameLowering::BuildStackAdjustment(
     const DebugLoc &DL, int64_t Offset, bool InEpilogue) const {
   assert(Offset != 0 && "zero offset stack adjustment requested");
 
-  // TODO can `lea` be used to adjust stack?
-
   bool IsSub = Offset < 0;
   uint64_t AbsOffset = IsSub ? -Offset : Offset;
   bool Quick = AbsOffset <= 8;
+  // LEA with a 16-bit displacement is four bytes and leaves the condition
+  // codes alone; ADDA/SUBA with a 32-bit immediate is six.
+  if (!M68k::tuningOff(M68k::TuneStackAdjustLEA) && !Quick && isInt<16>(Offset))
+    return BuildMI(MBB, MBBI, DL, TII.get(M68k::LEA32p), StackPtr)
+        .addImm(Offset)
+        .addReg(StackPtr);
   unsigned Opc = Quick ? (IsSub ? M68k::SUBQ32ai : M68k::ADDQ32ai)
                        : (IsSub ? M68k::SUB32ai : M68k::ADD32ai);
 
@@ -835,6 +846,36 @@ void M68kFrameLowering::emitEpilogue(MachineFunction &MF,
       emitSPUpdate(MBB, MBBI, Offset, /*InEpilogue=*/true);
     }
   }
+}
+
+void M68kFrameLowering::processFunctionBeforeFrameFinalized(
+    MachineFunction &MF, RegScavenger *RS) const {
+  if (!RS)
+    return;
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  // Offsets are not final yet. Leave room for the outgoing arguments, the
+  // saved registers, and the slot itself.
+  uint64_t Reach = MFI.estimateStackSize(MF) + 1024;
+  bool NeedsSlot = !isInt<16>(Reach);
+  if (!NeedsSlot && !isInt<8>(Reach)) {
+    // (d8,An,Xn) reaches 127 bytes. Such an operand on a frame index is rare.
+    for (const MachineBasicBlock &MBB : MF)
+      for (const MachineInstr &MI : MBB)
+        for (unsigned I = 0, E = MI.getNumOperands(); I != E; ++I)
+          NeedsSlot |= MI.getOperand(I).isFI() &&
+                       !M68kRegisterInfo::isFrameOffsetLegal(MI, I, Reach);
+  }
+  if (NeedsSlot)
+    RS->addScavengingFrameIndex(
+        MFI.CreateSpillStackObject(SlotSize, Align(SlotSize)));
+}
+
+// The slot must be within 16 bits of the register it is addressed from: the
+// frame pointer when there is one, else the stack pointer.
+// ponytail: a realigned frame over 32 KB with a base pointer is not covered.
+bool M68kFrameLowering::allocateScavengingFrameIndexesNearIncomingSP(
+    const MachineFunction &MF) const {
+  return hasFP(MF) && !TRI->hasStackRealignment(MF);
 }
 
 void M68kFrameLowering::determineCalleeSaves(MachineFunction &MF,

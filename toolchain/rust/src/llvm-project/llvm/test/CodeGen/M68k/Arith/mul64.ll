@@ -5,36 +5,87 @@
 
 ; M68000/68060 call __muldi3; M68020/30/40 use 32x32->64.
 define i64 @foo(i64 %t, i64 %u) nounwind {
-; M020-LABEL: foo:
-; M020:       mulu.l
-; M020-NOT:   __muldi3
-; M020:       rts
-; M060-LABEL: foo:
-; M060-NOT:   mulu.l
-; M060:       jsr __muldi3
 ; CHECK-LABEL: foo:
 ; CHECK:       ; %bb.0:
-; CHECK-NEXT:    suba.l #20, %sp
-; CHECK-NEXT:    move.l (36,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (12,%sp)
-; CHECK-NEXT:    move.l (32,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (8,%sp)
-; CHECK-NEXT:    move.l (28,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (4,%sp)
-; CHECK-NEXT:    move.l (24,%sp), %d0
-; CHECK-NEXT:    move.l %d0, (%sp)
+; CHECK-NEXT:    lea (-16,%sp), %sp
+; CHECK-NEXT:    move.l (32,%sp), (12,%sp)
+; CHECK-NEXT:    move.l (28,%sp), (8,%sp)
+; CHECK-NEXT:    move.l (24,%sp), (4,%sp)
+; CHECK-NEXT:    move.l (20,%sp), (%sp)
 ; CHECK-NEXT:    jsr __muldi3
-; CHECK-NEXT:    adda.l #20, %sp
+; CHECK-NEXT:    lea (16,%sp), %sp
 ; CHECK-NEXT:    rts
+;
+; M020-LABEL: foo:
+; M020:       ; %bb.0:
+; M020-NEXT:    movem.l %d2-%d3, -(%sp)
+; M020-NEXT:    move.l (20,%sp), %d0
+; M020-NEXT:    move.l (16,%sp), %d1
+; M020-NEXT:    move.l %d1, %d2
+; M020-NEXT:    muls.l %d0, %d2
+; M020-NEXT:    move.l (24,%sp), %d3
+; M020-NEXT:    mulu.l %d3, %d0:%d1
+; M020-NEXT:    add.l %d2, %d0
+; M020-NEXT:    move.l (12,%sp), %d2
+; M020-NEXT:    muls.l %d3, %d2
+; M020-NEXT:    add.l %d2, %d0
+; M020-NEXT:    movem.l (%sp)+, %d2-%d3
+; M020-NEXT:    rts
+;
+; M060-LABEL: foo:
+; M060:       ; %bb.0:
+; M060-NEXT:    lea (-16,%sp), %sp
+; M060-NEXT:    move.l (32,%sp), (12,%sp)
+; M060-NEXT:    move.l (28,%sp), (8,%sp)
+; M060-NEXT:    move.l (24,%sp), (4,%sp)
+; M060-NEXT:    move.l (20,%sp), (%sp)
+; M060-NEXT:    jsr __muldi3
+; M060-NEXT:    lea (16,%sp), %sp
+; M060-NEXT:    rts
   %k = mul i64 %t, %u
   ret i64 %k
 }
 
 ; Soft-float must not remove the CPU's integer ISA features.
 define i64 @soft_float_68060(i64 %t, i64 %u) #0 {
+; CHECK-LABEL: soft_float_68060:
+; CHECK:         .cfi_startproc
+; CHECK-NEXT:  ; %bb.0:
+; CHECK-NEXT:    lea (-16,%sp), %sp
+; CHECK-NEXT:    .cfi_def_cfa_offset 20
+; CHECK-NEXT:    move.l (32,%sp), (12,%sp)
+; CHECK-NEXT:    move.l (28,%sp), (8,%sp)
+; CHECK-NEXT:    move.l (24,%sp), (4,%sp)
+; CHECK-NEXT:    move.l (20,%sp), (%sp)
+; CHECK-NEXT:    jsr __muldi3
+; CHECK-NEXT:    lea (16,%sp), %sp
+; CHECK-NEXT:    rts
+;
+; M020-LABEL: soft_float_68060:
+; M020:         .cfi_startproc
+; M020-NEXT:  ; %bb.0:
+; M020-NEXT:    lea (-16,%sp), %sp
+; M020-NEXT:    .cfi_def_cfa_offset 20
+; M020-NEXT:    move.l (32,%sp), (12,%sp)
+; M020-NEXT:    move.l (28,%sp), (8,%sp)
+; M020-NEXT:    move.l (24,%sp), (4,%sp)
+; M020-NEXT:    move.l (20,%sp), (%sp)
+; M020-NEXT:    jsr __muldi3
+; M020-NEXT:    lea (16,%sp), %sp
+; M020-NEXT:    rts
+;
 ; M060-LABEL: soft_float_68060:
-; M060-NOT:   mulu.l
-; M060:       jsr __muldi3
+; M060:         .cfi_startproc
+; M060-NEXT:  ; %bb.0:
+; M060-NEXT:    lea (-16,%sp), %sp
+; M060-NEXT:    .cfi_def_cfa_offset 20
+; M060-NEXT:    move.l (32,%sp), (12,%sp)
+; M060-NEXT:    move.l (28,%sp), (8,%sp)
+; M060-NEXT:    move.l (24,%sp), (4,%sp)
+; M060-NEXT:    move.l (20,%sp), (%sp)
+; M060-NEXT:    jsr __muldi3
+; M060-NEXT:    lea (16,%sp), %sp
+; M060-NEXT:    rts
   %k = mul i64 %t, %u
   ret i64 %k
 }

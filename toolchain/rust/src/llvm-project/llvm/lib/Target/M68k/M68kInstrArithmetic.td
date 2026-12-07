@@ -350,6 +350,24 @@ class MxQuickOp_A<string MN, bit SUB>
 def ADDQ32ai : MxQuickOp_A<"addq", 0>;
 def SUBQ32ai : MxQuickOp_A<"subq", 1>;
 
+// Quick operations on either register kind, for additions whose flags are
+// not used. Pointer arithmetic can then stay in an address register rather
+// than being copied to a data register and back. CCR is only written when
+// the register is a data register.
+let Defs = [CCR], Constraints = "$src = $dst", isCodeGenOnly = 1 in
+class MxQuickOp_R<string MN, bit SUB>
+    : MxInst<(outs MxXRD32:$dst),
+             (ins MxXRD32:$src, Mxquickimm32:$opd),
+             MN#".l\t$opd, $dst", []> {
+  let Inst = (descend 0b0101,
+    (operand "$opd", 3, (encoder "encodeQuickImm"),
+                        (decoder "DecodeQuickImm")),
+    SUB, MxEncSize32.Value, 0b00, (operand "$dst", 4));
+}
+
+def ADDQ32ri : MxQuickOp_R<"addq", 0>;
+def SUBQ32ri : MxQuickOp_R<"subq", 1>;
+
 // This pattern is used to enable the instruction selector to select ADD32ab
 // for global values that are allocated in thread-local storage, i.e.:
 //   t8: i32 = ISD::ADD GLOBAL_OFFSET_TABLE, TargetGlobalTLSAddress:i32<ptr @myvar>
@@ -561,6 +579,46 @@ defm CMP32d : MMxCmp_RM<MxType32d>;
 defm CMP8  : MMxCmp_MI<MxType8d>;
 defm CMP16 : MMxCmp_MI<MxType16d>;
 defm CMP32 : MMxCmp_MI<MxType32d>;
+
+//===----------------------------------------------------------------------===//
+// TST
+//===----------------------------------------------------------------------===//
+
+// A compare with zero. TST is two bytes; CMPI #0 is four or six.
+let Defs = [CCR], AddedComplexity = 10 in {
+class MxTst_R<MxType TYPE>
+    : MxInst<(outs), (ins TYPE.ROp:$reg), "tst."#TYPE.Prefix#"\t$reg",
+             [(set CCR, (MxCmp (TYPE.VT 0), TYPE.VT:$reg))]> {
+  let Inst = (descend 0b01001010,
+                      !cast<MxEncSize>("MxEncSize"#TYPE.Size).Value,
+                      /*MODE*/0b000, /*REGISTER*/(operand "$reg", 3));
+}
+
+let mayLoad = 1 in
+class MxTst_M<MxType TYPE, MxOperand MEMOpd, ComplexPattern MEMPat,
+              MxEncMemOp MEM_ENC>
+    : MxInst<(outs), (ins MEMOpd:$mem), "tst."#TYPE.Prefix#"\t$mem",
+             [(set CCR, (MxCmp (TYPE.VT 0), (load MEMPat:$mem)))]> {
+  let Inst = (ascend
+    (descend 0b01001010, !cast<MxEncSize>("MxEncSize"#TYPE.Size).Value,
+             MEM_ENC.EA),
+    MEM_ENC.Supplement
+  );
+}
+} // let Defs = [CCR], AddedComplexity = 10
+
+multiclass MMxTst<MxType TYPE> {
+  def NAME#"d" : MxTst_R<TYPE>;
+  def NAME#TYPE.KOp.Letter : MxTst_M<TYPE, TYPE.KOp, TYPE.KPat, MxEncAddrMode_k<"mem">>;
+  def NAME#TYPE.QOp.Letter : MxTst_M<TYPE, TYPE.QOp, TYPE.QPat, MxEncAddrMode_q<"mem">>;
+  def NAME#TYPE.POp.Letter : MxTst_M<TYPE, TYPE.POp, TYPE.PPat, MxEncAddrMode_p<"mem">>;
+  def NAME#TYPE.FOp.Letter : MxTst_M<TYPE, TYPE.FOp, TYPE.FPat, MxEncAddrMode_f<"mem">>;
+  def NAME#TYPE.JOp.Letter : MxTst_M<TYPE, TYPE.JOp, TYPE.JPat, MxEncAddrMode_j<"mem">>;
+}
+
+defm TST8  : MMxTst<MxType8d>;
+defm TST16 : MMxTst<MxType16d>;
+defm TST32 : MMxTst<MxType32d>;
 
 
 //===----------------------------------------------------------------------===//
@@ -1041,8 +1099,22 @@ let AddedComplexity = 30 in {
   def : Pat<(add i16:$src, Mximm16_neg1to8:$opd),
             (SUBQ16di MxDRD16:$src, (negate_quick_imm $opd))>;
   def : Pat<(add i32:$src, Mximm32_neg1to8:$opd),
-            (SUBQ32di MxDRD32:$src, (negate_quick_imm $opd))>;
+            (SUBQ32ri MxXRD32:$src, (negate_quick_imm $opd))>;
 }
+let AddedComplexity = 31 in
+def : Pat<(add i32:$src, Mximm32_1to8:$opd),
+          (ADDQ32ri MxXRD32:$src, imm:$opd)>;
+
+// Add a constant to a register of either kind. ADDI needs a data register and
+// would drag a pointer out of its address register and back. Once the
+// register is known this becomes ADDI, or LEA (d16,An),An.
+let Defs = [CCR], Constraints = "$src = $dst" in
+def ADD32xi : MxPseudo<(outs MxXRD32:$dst), (ins MxXRD32:$src, Mxi32imm:$opd)>;
+
+def Mximm32_SExt16 : ImmLeaf<i32, [{ return isInt<16>(Imm); }]>;
+let AddedComplexity = 16 in
+def : Pat<(add i32:$src, Mximm32_SExt16:$opd),
+          (ADD32xi MxXRD32:$src, imm:$opd)>;
 
 def : Pat<(adde i8 :$src, i8 :$opd), (ADDX8dd  MxDRD8 :$src, MxDRD8 :$opd)>;
 def : Pat<(adde i16:$src, i16:$opd), (ADDX16dd MxDRD16:$src, MxDRD16:$opd)>;

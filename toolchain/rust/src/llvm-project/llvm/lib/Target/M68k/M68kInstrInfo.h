@@ -299,6 +299,12 @@ public:
                         const DebugLoc &DL,
                         int *BytesAdded = nullptr) const override;
 
+  /// True when no instruction can read the condition codes as they are just
+  /// before \p Start. Follows successors, since a second conditional branch on
+  /// one compare may sit in a later block.
+  bool isCCRDead(MachineBasicBlock &MBB,
+                 MachineBasicBlock::iterator Start) const;
+
   void copyPhysReg(MachineBasicBlock &MBB, MachineBasicBlock::iterator MI,
                    const DebugLoc &DL, Register DestReg, Register SrcReg,
                    bool KillSrc, bool RenamableDest = false,
