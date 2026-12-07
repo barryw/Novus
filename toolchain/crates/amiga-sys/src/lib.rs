@@ -44,13 +44,18 @@ const _: () = assert!(constants::RETURN_OK == 0 && constants::RETURN_ERROR == 10
 pub struct OpenError {
     /// The library's name.
     pub name: &'static core::ffi::CStr,
-    /// The oldest version that would have been accepted.
+    /// The oldest version that would have been accepted; zero for a device or
+    /// resource, which is not opened by version.
     pub version: u32,
 }
 
 impl core::fmt::Display for OpenError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "cannot open {} version {}", self.name.to_str().unwrap_or("library"), self.version)
+        write!(f, "cannot open {}", self.name.to_str().unwrap_or("library"))?;
+        if self.version != 0 {
+            write!(f, " version {}", self.version)?;
+        }
+        Ok(())
     }
 }
 

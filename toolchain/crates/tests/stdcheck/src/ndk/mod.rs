@@ -4,8 +4,10 @@
 
 use crate::Check;
 
+mod handles;
+
 /// Each library's module and its `check` function.
-const CHECKS: &[(&str, fn() -> Check)] = &[];
+const CHECKS: &[(&str, fn() -> Check)] = &[("handles", handles::check)];
 
 pub fn run() -> Check {
     for (library, check) in CHECKS {
