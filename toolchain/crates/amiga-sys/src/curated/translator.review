@@ -1,0 +1,3 @@
+# translator.library. NDK 3.2 has no translator.doc; the SFD gives the ABI and
+# the generator's note (from the NDK 3.9 Autodoc) the meaning of the result.
+Translate: NDK 3.2 publishes no Autodoc for this vector, so nothing beyond the following is known to be accepted. `inputString` must be readable for `inputLength` bytes and `outputBuffer` writable for `bufferSize` bytes, both during the call only; pass positive lengths, since the behaviour for zero or negative ones is not documented. The result is 0 when all input was translated, or a negative number whose negation is the input offset to resume from after the output filled.

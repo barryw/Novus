@@ -989,6 +989,16 @@ const VALUE_TYPES: [&str; 14] = ["LONG", "ULONG", "WORD", "UWORD", "BYTE", "UBYT
 const PAIRS: [(&str, &str); 6] = [("utility", "SDivMod32"), ("utility", "UDivMod32"), ("utility", "SMult64"),
     ("utility", "UMult64"), ("utility", "SDivMod64"), ("utility", "UDivMod64")];
 
+/// Vectors whose Autodoc gives a later version than their SFD, which would
+/// put them on a handle level where older libraries do not have them.
+/// (The exec pool vectors are in the same position; their reviewed methods
+/// check the version when called.)
+const VERSIONS: [(&str, &str, u32); 5] = [
+    ("exec", "Procure", 39), ("exec", "Vacate", 39),
+    ("asl", "AbortAslRequest", 44), ("asl", "ActivateAslRequest", 44),
+    ("icon", "BumpRevisionLength", 45),
+];
+
 /// What a review table says of one vector.
 const SAFE: &str = "safe";
 
@@ -1447,7 +1457,20 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
         .filter(|path| path.extension().is_some_and(|ext| ext == "sfd"))
         .collect();
     paths.sort();
-    let libraries = paths.iter().map(|path| parse_sfd(path)).collect::<Res<Vec<_>>>()?;
+    let mut libraries = paths.iter().map(|path| parse_sfd(path)).collect::<Res<Vec<_>>>()?;
+    for (module, name, version) in VERSIONS {
+        let function = libraries.iter_mut().find(|library| library.module == module)
+            .and_then(|library| library.functions.iter_mut().find(|function| function.name == name))
+            .ok_or_else(|| format!("version override: {module} has no vector {name}"))?;
+        function.version = version;
+    }
+    // The datatypes SFD starts at version 40, but every Autodoc entry says V39,
+    // the library AmigaOS 3.0 ships.
+    for function in libraries.iter_mut().filter(|library| library.module == "datatypes").flat_map(|library| &mut library.functions) {
+        if function.version == 40 {
+            function.version = 39;
+        }
+    }
     let varargs = libraries.iter().flat_map(|library| &library.functions).filter(|function| function.is_varargs).count();
 
     let mut verified = 0;

@@ -1,0 +1,7 @@
+# battclock.resource, reviewed against the NDK 3.2 battclock.doc Autodocs.
+# No vector takes a pointer and the Autodocs name no harmful value. The clock
+# chip is the machine's, not the program's: writing or resetting it changes
+# the date the system starts with after the next reset.
+ResetBattClock: safe
+ReadBattClock: safe
+WriteBattClock: safe

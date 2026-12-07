@@ -1,0 +1,19 @@
+# mathieeesingtrans.library, reviewed against the NDK 3.2
+# mathieeesingtrans.doc Autodocs, which name no harmful input. IEEESPSincos
+# has a reviewed method in mathieeesingtrans.rs.
+IEEESPAtan: safe
+IEEESPSin: safe
+IEEESPCos: safe
+IEEESPTan: safe
+IEEESPSinh: safe
+IEEESPCosh: safe
+IEEESPTanh: safe
+IEEESPExp: safe
+IEEESPLog: safe
+IEEESPPow: safe
+IEEESPSqrt: safe
+IEEESPTieee: safe
+IEEESPFieee: safe
+IEEESPAsin: safe
+IEEESPAcos: safe
+IEEESPLog10: safe

@@ -1,0 +1,3 @@
+# ramdrive.device, reviewed against the NDK 3.2 ramdrive.doc Autodocs.
+KillRAD0: As `KillRAD` with unit 0.
+KillRAD: Frees the memory of RAD unit `unit` and removes the hooks that recover it after a reset: its contents are lost. Nothing may use the unit's memory afterwards, so no file system may still be running on it and no I/O request may be outstanding; the Autodoc does not say what the vector does when the unit is in use or does not exist. The result is the colon-terminated DOS device name of the unit; the Autodoc does not say how long that string stays valid.

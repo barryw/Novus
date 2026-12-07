@@ -4,46 +4,108 @@
 
 use crate::Check;
 
+mod amigaguide;
+mod asl;
+mod battclock;
+mod bullet;
+mod cardres;
 mod chooser;
 mod clicktab;
 mod colorwheel;
 mod commodities;
+mod datatypes;
 mod datebrowser;
+mod diskfont;
 mod exec;
+mod expansion;
 mod handles;
+mod icon;
 mod iffparse;
 mod input;
 mod keymap;
 mod layers;
 mod listbrowser;
 mod locale;
+mod lowlevel;
+mod mathffp;
+mod mathieeedoubbas;
+mod mathieeedoubtrans;
+mod mathieeesingbas;
+mod mathieeesingtrans;
+mod mathtrans;
+mod misc;
+mod nonvolatile;
 mod radiobutton;
 mod reaction;
+mod realtime;
 mod rexxsyslib;
 mod timer;
 mod utility;
+mod wb;
 
 /// Each library's module and its `check` function.
 const CHECKS: &[(&str, fn() -> Check)] = &[
+    ("amigaguide", amigaguide::check),
+    ("asl", asl::check),
+    ("battclock", battclock::check),
+    ("bullet", bullet::check),
+    ("cardres", cardres::check),
     ("chooser", chooser::check),
     ("clicktab", clicktab::check),
     ("colorwheel", colorwheel::check),
     ("commodities", commodities::check),
+    ("datatypes", datatypes::check),
     ("datebrowser", datebrowser::check),
+    ("diskfont", diskfont::check),
     ("exec", exec::check),
+    ("expansion", expansion::check),
     ("handles", handles::check),
+    ("icon", icon::check),
     ("iffparse", iffparse::check),
     ("input", input::check),
     ("keymap", keymap::check),
     ("layers", layers::check),
     ("listbrowser", listbrowser::check),
     ("locale", locale::check),
+    ("lowlevel", lowlevel::check),
+    ("mathffp", mathffp::check),
+    ("mathieeedoubbas", mathieeedoubbas::check),
+    ("mathieeedoubtrans", mathieeedoubtrans::check),
+    ("mathieeesingbas", mathieeesingbas::check),
+    ("mathieeesingtrans", mathieeesingtrans::check),
+    ("mathtrans", mathtrans::check),
+    ("misc", misc::check),
+    ("nonvolatile", nonvolatile::check),
     ("radiobutton", radiobutton::check),
     ("reaction", reaction::check),
+    ("realtime", realtime::check),
     ("rexxsyslib", rexxsyslib::check),
     ("timer", timer::check),
     ("utility", utility::check),
+    ("wb", wb::check),
 ];
+
+/// While it lives, AmigaDOS fails a call that needs a volume or assign the
+/// system does not have (`ENV:` on a bare boot) instead of asking a user to
+/// insert it. Libraries that read preferences on their own need this.
+pub struct NoRequesters(*mut core::ffi::c_void);
+
+impl NoRequesters {
+    pub fn new() -> Self {
+        // SAFETY: the caller is a process, which owns its `pr_WindowPtr`.
+        unsafe {
+            let process = (*amiga_sys::exec_base()).ThisTask.cast::<amiga_sys::types::Process>();
+            Self(std::mem::replace(&mut (*process).pr_WindowPtr, usize::MAX as *mut _))
+        }
+    }
+}
+
+impl Drop for NoRequesters {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`; this restores what was there.
+        unsafe { (*(*amiga_sys::exec_base()).ThisTask.cast::<amiga_sys::types::Process>()).pr_WindowPtr = self.0 };
+    }
+}
 
 pub fn run() -> Check {
     for (library, check) in CHECKS {

@@ -1,0 +1,4 @@
+# potgo.resource, reviewed against the NDK 3.2 potgo.doc Autodocs.
+AllocPotBits: Every bit in the result must later be given back with `FreePotBits`, passing that result. To change an allocation that involves the START bit (bit 0), free the bits held and allocate again: a caller can block its own request. All DATxx bits START is to apply to must be asked for in the same call, with their OUTxx bits clear. The Autodoc does not say which contexts may call this.
+FreePotBits: `bits` must be the result of an `AllocPotBits` call by this program that has not been freed since; the resource does not check, and freeing bits another program holds lets a third take them.
+WritePotgo: `mask` may contain only bits this program holds from `AllocPotBits` (and the OUTxx bit that belongs to a held DATxx bit). Bits set as outputs drive pins 5 and 9 of the controller ports: whatever is plugged in must tolerate that.

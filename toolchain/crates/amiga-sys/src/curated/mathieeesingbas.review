@@ -1,0 +1,15 @@
+# mathieeesingbas.library, reviewed against the NDK 3.2 mathieeesingbas.doc
+# Autodocs. They name no harmful input; IEEESPFix returns the largest integer
+# of the right sign on overflow.
+IEEESPFix: safe
+IEEESPFlt: safe
+IEEESPCmp: safe
+IEEESPTst: safe
+IEEESPAbs: safe
+IEEESPNeg: safe
+IEEESPAdd: safe
+IEEESPSub: safe
+IEEESPMul: safe
+IEEESPDiv: safe
+IEEESPFloor: safe
+IEEESPCeil: safe

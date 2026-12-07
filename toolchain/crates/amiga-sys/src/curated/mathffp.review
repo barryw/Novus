@@ -1,0 +1,16 @@
+# mathffp.library, reviewed against the NDK 3.2 mathffp.doc Autodocs.
+# Values are Motorola fast floating point bit patterns; every pattern, valid
+# number or not, was run through each `safe` vector on Kickstart 2.04, 3.0 and
+# 3.2 (stdcheck ndk/mathffp.rs). SPDiv has a reviewed method in mathffp.rs:
+# a divisor with a zero exponent byte traps before V46 and hangs V46.
+SPFix: safe
+SPFlt: safe
+SPCmp: safe
+SPTst: safe
+SPAbs: safe
+SPNeg: safe
+SPAdd: safe
+SPSub: safe
+SPMul: safe
+SPFloor: safe
+SPCeil: safe

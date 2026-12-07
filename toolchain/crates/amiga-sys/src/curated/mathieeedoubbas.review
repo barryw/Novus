@@ -1,0 +1,15 @@
+# mathieeedoubbas.library, reviewed against the NDK 3.2 mathieeedoubbas.doc
+# Autodocs. They name no harmful input; IEEEDPFix returns the largest integer
+# of the right sign on overflow.
+IEEEDPFix: safe
+IEEEDPFlt: safe
+IEEEDPCmp: safe
+IEEEDPTst: safe
+IEEEDPAbs: safe
+IEEEDPNeg: safe
+IEEEDPAdd: safe
+IEEEDPSub: safe
+IEEEDPMul: safe
+IEEEDPDiv: safe
+IEEEDPFloor: safe
+IEEEDPCeil: safe

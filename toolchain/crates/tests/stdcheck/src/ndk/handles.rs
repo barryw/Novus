@@ -8,8 +8,7 @@ pub fn check() -> crate::Check {
     // SAFETY: AvailMem takes any requirements.
     let free = || unsafe { exec.AvailMem(t::MEMF_PUBLIC) };
 
-    // A device handle owns the request it opened the device with.
-    let before = free();
+    // A device handle closes the unit it opened.
     let timer = Timer::open(t::UNIT_VBLANK, 0).map_err(|error| error.to_string())?;
     ensure!(timer.version() >= 36);
     // SAFETY: the base is open; lib_OpenCnt is read, not written.
@@ -19,13 +18,20 @@ pub fn check() -> crate::Check {
     ensure!(second.as_raw() == timer.as_raw() && open_count() == count + 1);
     drop(second);
     ensure!(open_count() == count);
-    drop(timer);
-    ensure!(free() == before);
 
-    // No such unit: an error, and nothing kept.
+    // No such unit: an error.
     let error = Timer::open(999, 0).err().ok_or("timer.device unit 999 opened")?;
     ensure!(error.to_string() == "cannot open timer.device");
-    ensure!(free() == before);
+
+    // Neither way keeps the 128-byte request: 500 of each would lose 128 KB.
+    // Other tasks allocate and free meanwhile, so the comparison has slack.
+    let before = free();
+    for _ in 0..500 {
+        ensure!(Timer::open(t::UNIT_VBLANK, 0).is_ok() && Timer::open(999, 0).is_err());
+    }
+    ensure!(free() + 32 * 1024 >= before);
+    ensure!(open_count() == count);
+    drop(timer);
 
     // Resources are found, not opened: there is nothing to give back.
     let potgo = Potgo::open().map_err(|error| error.to_string())?;

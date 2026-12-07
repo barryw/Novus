@@ -1,0 +1,19 @@
+# mathieeedoubtrans.library, reviewed against the NDK 3.2
+# mathieeedoubtrans.doc Autodocs, which name no harmful input. IEEEDPSincos
+# has a reviewed method in mathieeedoubtrans.rs.
+IEEEDPAtan: safe
+IEEEDPSin: safe
+IEEEDPCos: safe
+IEEEDPTan: safe
+IEEEDPSinh: safe
+IEEEDPCosh: safe
+IEEEDPTanh: safe
+IEEEDPExp: safe
+IEEEDPLog: safe
+IEEEDPPow: safe
+IEEEDPSqrt: safe
+IEEEDPTieee: safe
+IEEEDPFieee: safe
+IEEEDPAsin: safe
+IEEEDPAcos: safe
+IEEEDPLog10: safe
