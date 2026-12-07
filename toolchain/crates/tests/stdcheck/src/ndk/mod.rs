@@ -8,10 +8,16 @@ mod chooser;
 mod clicktab;
 mod colorwheel;
 mod datebrowser;
+mod exec;
 mod handles;
+mod input;
+mod keymap;
+mod layers;
 mod listbrowser;
 mod radiobutton;
 mod reaction;
+mod timer;
+mod utility;
 
 /// Each library's module and its `check` function.
 const CHECKS: &[(&str, fn() -> Check)] = &[
@@ -19,10 +25,16 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("clicktab", clicktab::check),
     ("colorwheel", colorwheel::check),
     ("datebrowser", datebrowser::check),
+    ("exec", exec::check),
     ("handles", handles::check),
+    ("input", input::check),
+    ("keymap", keymap::check),
+    ("layers", layers::check),
     ("listbrowser", listbrowser::check),
     ("radiobutton", radiobutton::check),
     ("reaction", reaction::check),
+    ("timer", timer::check),
+    ("utility", utility::check),
 ];
 
 pub fn run() -> Check {

@@ -66,7 +66,7 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
     }
     let _: (Option<NonNull<t::Task>>, u32) = (exec.FindTask(None), exec.Wait(0) | exec.SetSignal(0, 0));
     // SAFETY: compile-only.
-    let port: Option<NonNull<t::MsgPort>> = unsafe { exec.CreateMsgPort() };
+    let library: Option<NonNull<t::Library>> = unsafe { exec.OpenLibrary(c"utility.library", 37) };
 }
 
 fn open() -> Result<(), amiga_sys::OpenError> {

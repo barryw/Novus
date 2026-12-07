@@ -3173,13 +3173,8 @@ fn ndk_handles() -> Check {
         ensure!(exec.Wait(t::SIGBREAKF_CTRL_F) == t::SIGBREAKF_CTRL_F);
         ensure!(exec.SetSignal(0, 0) & t::SIGBREAKF_CTRL_F == 0);
     }
-    // SAFETY: the message port is deleted after use and the library closed once.
+    // SAFETY: the library is closed once.
     unsafe {
-        let task = exec.FindTask(None).ok_or("no task")?;
-        let port = exec.CreateMsgPort().ok_or("CreateMsgPort failed")?;
-        ensure!((*port.as_ptr()).mp_SigTask == task.as_ptr().cast());
-        ensure!(exec.GetMsg(port).is_none());
-        exec.DeleteMsgPort(port);
         let library = exec.OpenLibrary(c"utility.library", 37).ok_or("OpenLibrary failed")?;
         exec.CloseLibrary(library);
         ensure!(exec.OpenLibrary(c"no-such.library", 0).is_none());

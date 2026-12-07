@@ -1,0 +1,3 @@
+# keymap.library, reviewed against the NDK 3.2 keymap.doc Autodocs.
+# Reviewed methods in keymap.rs: AskKeyMapDefault, MapRawKey, MapANSI.
+SetKeyMapDefault: `keyMap` must point to a valid `KeyMap` that is permanently allocated: it and every table it points to must stay in memory, unchanged, until the machine is reset, because the library keeps the pointer and every later `MapRawKey`, `MapANSI` and `AskKeyMapDefault` in the system uses it. It should be the key map of a node on the keymap.resource list. NULL is not documented as accepted.

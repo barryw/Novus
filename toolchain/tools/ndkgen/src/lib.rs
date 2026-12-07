@@ -977,6 +977,11 @@ fn is_named(ctype: &str, name: &str) -> bool {
 /// cannot name memory, and strings the handle method takes as `&CStr`.
 const VALUE_TYPES: [&str; 14] = ["LONG", "ULONG", "WORD", "UWORD", "BYTE", "UBYTE", "SHORT", "USHORT", "COUNT", "UCOUNT", "FLOAT", "DOUBLE", "BOOL", "CONST_STRPTR"];
 
+/// Vectors that return a second result in D1, which C prototypes cannot
+/// say: quotient and remainder, or the two halves of a 64-bit product.
+const PAIRS: [(&str, &str); 6] = [("utility", "SDivMod32"), ("utility", "UDivMod32"), ("utility", "SMult64"),
+    ("utility", "UMult64"), ("utility", "SDivMod64"), ("utility", "UDivMod64")];
+
 /// What a review table says of one vector.
 const SAFE: &str = "safe";
 
@@ -1038,6 +1043,7 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
         types.rust_type(&function.ret)?
     };
     let returns_value = ret != "()";
+    let returns_pair = PAIRS.contains(&(library.module.as_str(), function.name.as_str()));
 
     let saved: Vec<&str> = ["a5", "a4"].into_iter().filter(|reg| values.contains_key(*reg)).collect();
     let mut template = vec!["move.l %a6, -(%sp)".to_string()];
@@ -1063,7 +1069,7 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     for reg in SCRATCH {
         let out = match reg {
             "d0" if returns_value => "__d0",
-            "d1" if returns_double => "__d1",
+            "d1" if returns_double || returns_pair => "__d1",
             _ => "_",
         };
         operands.push(match values.get(reg) {
@@ -1112,13 +1118,16 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
         writeln!(output, "/// `words` contains C variadic arguments in 32-bit target ABI words, including any required terminator.")?;
         writeln!(output, "/// The caller must supply the correct words and keep referenced data valid for the call.")?;
     }
+    if returns_pair {
+        writeln!(output, "/// Returns the contents of D0 and of D1, in that order.")?;
+    }
     writeln!(output, "#[inline(always)]")?;
-    let arrow = if returns_value { format!(" -> {ret}") } else { String::new() };
+    let arrow = if returns_pair { format!(" -> ({ret}, {ret})") } else if returns_value { format!(" -> {ret}") } else { String::new() };
     writeln!(output, "pub unsafe fn {}({}){arrow} {{", function.name, signature.join(", "))?;
     if returns_value {
         writeln!(output, "    let __d0: u32;")?;
     }
-    if returns_double {
+    if returns_double || returns_pair {
         writeln!(output, "    let __d1: u32;")?;
     }
     writeln!(output, "    unsafe {{\n        core::arch::asm!(")?;
@@ -1129,7 +1138,9 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
         writeln!(output, "            {operand},")?;
     }
     writeln!(output, "        );\n    }}")?;
-    if returns_double {
+    if returns_pair {
+        writeln!(output, "    (__d0 as {ret}, __d1 as {ret})")?;
+    } else if returns_double {
         writeln!(output, "    f64::from_bits(((__d0 as u64) << 32) | __d1 as u64)")?;
     } else if returns_float {
         writeln!(output, "    f32::from_bits(__d0)")?;
