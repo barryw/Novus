@@ -1,0 +1,1155 @@
+//! The Z-machine processor: memory, stack, routine calls and the
+//! instruction set of versions 3, 4, 5 and 8.
+
+use crate::console::{self, Key};
+use crate::screen::{Line, Screen};
+use std::collections::VecDeque;
+
+/// Where a routine's result goes: a variable number, or one of these.
+const DISCARD: u16 = 0x100;
+/// How many `save_undo` states are kept.
+const UNDO_LEVELS: usize = 8;
+/// The routine was called by the interpreter during timed input.
+const INTERRUPT: u16 = 0x200;
+
+/// Operand `index` of an instruction, or zero if it was left out.
+fn argument(a: &[u16], index: usize) -> u16 {
+    a.get(index).copied().unwrap_or(0)
+}
+
+/// One routine call in progress.
+#[derive(Clone)]
+pub struct Frame {
+    pub return_pc: usize,
+    /// Index in the stack of the first local variable. The routine's
+    /// evaluation stack follows its locals.
+    pub locals: usize,
+    pub local_count: u8,
+    pub argument_count: u8,
+    pub result: u16,
+}
+
+/// Everything a saved game holds.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub dynamic: Vec<u8>,
+    pub stack: Vec<u16>,
+    pub frames: Vec<Frame>,
+    /// Address of the save instruction's store or branch byte, where
+    /// execution continues after a restore.
+    pub pc: usize,
+}
+
+pub enum Halt {
+    Quit,
+    Fault(String),
+}
+
+pub struct Machine {
+    pub memory: Vec<u8>,
+    /// Dynamic memory as the story file had it, for restart and save files.
+    pub original: Vec<u8>,
+    pub version: u8,
+    pub pc: usize,
+    pub stack: Vec<u16>,
+    pub frames: Vec<Frame>,
+    /// First address the story may not write to.
+    pub static_base: usize,
+    pub objects: usize,
+    pub dictionary: usize,
+    pub abbreviations: usize,
+    globals: usize,
+    pub alphabets: [[u8; 26]; 3],
+    pub extra_characters: Vec<char>,
+    pub halt: Option<Halt>,
+    pub screen: Screen,
+    /// Default name offered for save files.
+    pub save_name: String,
+    random: u32,
+    /// Next value of the counting sequence a story asks for with a negative
+    /// `random` argument below 1000; zero when random numbers are random.
+    random_step: u16,
+    random_limit: u16,
+    /// Output stream 1: false while the story has turned the screen off.
+    screen_output: bool,
+    /// Output stream 3: tables receiving text, and how much each has.
+    memory_output: Vec<(usize, usize)>,
+    /// States saved by `save_undo`, oldest first.
+    undo: VecDeque<Snapshot>,
+    interrupt_result: u16,
+    font: u16,
+    codes: Vec<u16>,
+}
+
+impl Machine {
+    /// Loads a story file. `seed`, if given, makes random numbers repeatable.
+    pub fn new(story: Vec<u8>, save_name: String, seed: Option<u32>) -> Result<Machine, String> {
+        if story.len() < 64 {
+            return Err("not a story file: shorter than a Z-machine header".into());
+        }
+        let version = story[0];
+        if !matches!(version, 3 | 4 | 5 | 8) {
+            return Err(format!(
+                "this is a version {version} story; versions 3, 4, 5 and 8 are supported"
+            ));
+        }
+        let word =
+            |address: usize| u16::from_be_bytes([story[address], story[address + 1]]) as usize;
+        let static_base = word(0x0e);
+        if static_base < 64 || static_base > story.len() {
+            return Err("not a story file: static memory lies outside the file".into());
+        }
+        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let mut machine = Machine {
+            original: story[..static_base].to_vec(),
+            version,
+            pc: 0,
+            stack: Vec::with_capacity(1024),
+            frames: Vec::with_capacity(64),
+            static_base,
+            objects: word(0x0a),
+            dictionary: word(0x08),
+            abbreviations: word(0x18),
+            globals: word(0x0c),
+            alphabets: [[0; 26]; 3],
+            extra_characters: Vec::new(),
+            halt: None,
+            screen: Screen::new(),
+            save_name,
+            random: seed.unwrap_or_else(|| {
+                clock.map_or(1, |time| time.subsec_nanos() ^ time.as_secs() as u32)
+            }) | 1,
+            random_step: 0,
+            random_limit: 0,
+            screen_output: true,
+            memory_output: Vec::new(),
+            undo: VecDeque::new(),
+            interrupt_result: 0,
+            font: 1,
+            codes: Vec::new(),
+            memory: story,
+        };
+        machine.load_text_tables();
+        machine.start();
+        Ok(machine)
+    }
+
+    /// Puts the processor at the story's first instruction.
+    fn start(&mut self) {
+        self.stack.clear();
+        self.frames.clear();
+        self.frames.push(Frame {
+            return_pc: 0,
+            locals: 0,
+            local_count: 0,
+            argument_count: 0,
+            result: DISCARD,
+        });
+        self.pc = self.word(0x06) as usize;
+        self.memory_output.clear();
+        self.screen_output = true;
+        self.describe_interpreter();
+    }
+
+    /// Fills in the header fields that tell the story what this interpreter
+    /// and its screen can do.
+    fn describe_interpreter(&mut self) {
+        let Screen {
+            interactive,
+            rows,
+            columns,
+            ..
+        } = self.screen;
+        let mut flags = self.memory[1];
+        if self.version <= 3 {
+            // Status line available (bit 4 clear) and the screen can split.
+            flags = flags & !0x50 | 0x20;
+        } else {
+            // Bold, italic and fixed-pitch text; no colour, pictures or sound.
+            flags = flags & !0x23 | 0x1c;
+            flags = if interactive && console::RAW_KEYS {
+                flags | 0x80
+            } else {
+                flags & !0x80
+            };
+            // Interpreter number 4 is the Amiga. An endless page (255 rows)
+            // tells a story not to pause output that goes to a file.
+            self.memory[0x1e] = 4;
+            self.memory[0x1f] = b'N';
+            self.memory[0x20] = if interactive {
+                rows.min(254) as u8
+            } else {
+                255
+            };
+            self.memory[0x21] = columns.min(255) as u8;
+        }
+        self.memory[1] = flags;
+        if self.version >= 5 {
+            // Screen size in units, and a font one unit wide and high.
+            let (width, height) = (self.memory[0x21], self.memory[0x20]);
+            self.memory[0x22..0x26].copy_from_slice(&[0, width, 0, height]);
+            self.memory[0x26] = 1;
+            self.memory[0x27] = 1;
+            // Default colours: black background, white text.
+            self.memory[0x2c] = 2;
+            self.memory[0x2d] = 9;
+        }
+        // No pictures, mouse, colours, sound or menus.
+        self.memory[0x10] &= !0x01;
+        self.memory[0x11] &= !0xe8;
+        // Standard 1.0.
+        self.memory[0x32] = 1;
+        self.memory[0x33] = 0;
+    }
+
+    /// Runs until the story quits or fails.
+    pub fn run(&mut self) -> Halt {
+        self.run_frames(0);
+        self.screen.flush();
+        self.halt.take().unwrap_or(Halt::Quit)
+    }
+
+    fn run_frames(&mut self, depth: usize) {
+        while self.halt.is_none() && self.frames.len() > depth {
+            self.step();
+        }
+    }
+
+    /// Stops the story with a message. Execution continues to the end of the
+    /// current instruction, with reads returning zero.
+    pub fn fault(&mut self, message: String) {
+        if self.halt.is_none() {
+            self.halt = Some(Halt::Fault(format!("{message} (at {:#x})", self.pc)));
+        }
+    }
+
+    // ---- Memory ----
+
+    /// Reads a byte. An address outside the story reads as zero.
+    pub fn byte(&self, address: usize) -> u8 {
+        self.memory.get(address).copied().unwrap_or(0)
+    }
+
+    pub fn word(&self, address: usize) -> u16 {
+        (self.byte(address) as u16) << 8 | self.byte(address + 1) as u16
+    }
+
+    pub fn set_byte(&mut self, address: usize, value: u8) {
+        if address < self.static_base {
+            self.memory[address] = value;
+        } else {
+            self.fault(format!("write to read-only address {address:#x}"));
+        }
+    }
+
+    pub fn set_word(&mut self, address: usize, value: u16) {
+        self.set_byte(address, (value >> 8) as u8);
+        self.set_byte(address + 1, value as u8);
+    }
+
+    fn fetch_byte(&mut self) -> u8 {
+        self.pc += 1;
+        self.byte(self.pc - 1)
+    }
+
+    fn fetch_word(&mut self) -> u16 {
+        self.pc += 2;
+        self.word(self.pc - 2)
+    }
+
+    /// Address of a routine or string from its packed form.
+    fn unpack(&self, packed: u16) -> usize {
+        packed as usize * self.scale()
+    }
+
+    /// What packed addresses and the header's file length are multiplied by.
+    fn scale(&self) -> usize {
+        match self.version {
+            3 => 2,
+            8 => 8,
+            _ => 4,
+        }
+    }
+
+    // ---- Stack and variables ----
+
+    fn frame(&self) -> &Frame {
+        self.frames
+            .last()
+            .expect("the main routine's frame is never removed")
+    }
+
+    fn push(&mut self, value: u16) {
+        self.stack.push(value);
+    }
+
+    fn pop(&mut self) -> u16 {
+        let frame = self.frame();
+        if self.stack.len() > frame.locals + frame.local_count as usize {
+            self.stack.pop().unwrap_or(0)
+        } else {
+            self.fault("stack underflow".into());
+            0
+        }
+    }
+
+    /// Address in the stack or in memory of variable 1 to 255.
+    fn local(&mut self, variable: u8) -> Option<usize> {
+        let frame = self.frame();
+        if variable <= frame.local_count {
+            Some(frame.locals + variable as usize - 1)
+        } else {
+            self.fault(format!("routine has no local variable {variable}"));
+            None
+        }
+    }
+
+    fn variable(&mut self, variable: u8) -> u16 {
+        match variable {
+            0 => self.pop(),
+            1..=15 => self.local(variable).map_or(0, |index| self.stack[index]),
+            _ => self.word(self.globals + 2 * (variable as usize - 16)),
+        }
+    }
+
+    fn set_variable(&mut self, variable: u8, value: u16) {
+        match variable {
+            0 => self.push(value),
+            1..=15 => {
+                if let Some(index) = self.local(variable) {
+                    self.stack[index] = value;
+                }
+            }
+            _ => self.set_word(self.globals + 2 * (variable as usize - 16), value),
+        }
+    }
+
+    /// Reads a variable named by an operand: the stack is read in place.
+    fn peek_variable(&mut self, variable: u16) -> u16 {
+        let value = self.variable(variable as u8);
+        if variable == 0 {
+            self.push(value);
+        }
+        value
+    }
+
+    /// Writes a variable named by an operand: the top of the stack is replaced.
+    fn poke_variable(&mut self, variable: u16, value: u16) {
+        if variable == 0 {
+            self.pop();
+        }
+        self.set_variable(variable as u8, value);
+    }
+
+    /// Adds `step` to a variable named by an operand and returns the sum.
+    fn adjust_variable(&mut self, variable: u16, step: i16) -> i16 {
+        let value = (self.peek_variable(variable) as i16).wrapping_add(step);
+        self.poke_variable(variable, value as u16);
+        value
+    }
+
+    // ---- Instruction endings ----
+
+    fn store(&mut self, value: u16) {
+        let variable = self.fetch_byte();
+        self.set_variable(variable, value);
+    }
+
+    fn branch(&mut self, condition: bool) {
+        let first = self.fetch_byte();
+        let offset = if first & 0x40 != 0 {
+            (first & 0x3f) as i32
+        } else {
+            // Fourteen bits, signed.
+            let value = ((first & 0x3f) as i32) << 8 | self.fetch_byte() as i32;
+            if value & 0x2000 != 0 {
+                value - 0x4000
+            } else {
+                value
+            }
+        };
+        if condition == (first & 0x80 != 0) {
+            match offset {
+                0 | 1 => self.return_value(offset as u16),
+                _ => self.pc = (self.pc as i32 + offset - 2) as usize,
+            }
+        }
+    }
+
+    /// Calls the routine `arguments[0]` with the rest as its arguments.
+    /// The routine returns to `return_pc`.
+    fn call(&mut self, arguments: &[u16], result: u16, return_pc: usize) {
+        if arguments[0] == 0 {
+            // Calling address zero does nothing and returns false.
+            self.finish_call(result, 0);
+            return;
+        }
+        let address = self.unpack(arguments[0]);
+        let local_count = self.byte(address);
+        if local_count > 15 || self.frames.len() >= 4096 || self.stack.len() >= 0x10000 {
+            self.fault(format!(
+                "call to {address:#x}, which is not a routine, or the stack is full"
+            ));
+            return;
+        }
+        let locals = self.stack.len();
+        self.pc = address + 1;
+        for index in 0..local_count as usize {
+            // Before version 5 the routine supplies its locals' first values.
+            let initial = if self.version < 5 {
+                self.fetch_word()
+            } else {
+                0
+            };
+            self.stack
+                .push(arguments.get(index + 1).copied().unwrap_or(initial));
+        }
+        self.frames.push(Frame {
+            return_pc,
+            locals,
+            local_count,
+            argument_count: (arguments.len() - 1) as u8,
+            result,
+        });
+    }
+
+    /// `call` for an instruction: the result variable, if any, follows the
+    /// operands and execution resumes after it.
+    fn call_instruction(&mut self, arguments: &[u16], stores: bool) {
+        let result = if stores {
+            self.fetch_byte() as u16
+        } else {
+            DISCARD
+        };
+        self.call(arguments, result, self.pc);
+    }
+
+    fn finish_call(&mut self, result: u16, value: u16) {
+        match result {
+            DISCARD => {}
+            INTERRUPT => self.interrupt_result = value,
+            variable => self.set_variable(variable as u8, value),
+        }
+    }
+
+    fn return_value(&mut self, value: u16) {
+        if self.frames.len() <= 1 {
+            self.fault("return from the main routine".into());
+            return;
+        }
+        let frame = self.frames.pop().expect("checked above");
+        self.stack.truncate(frame.locals);
+        self.pc = frame.return_pc;
+        self.finish_call(frame.result, value);
+    }
+
+    /// Runs a routine to completion on the story's behalf and returns its
+    /// result. Used for the routines timed input calls.
+    fn interrupt(&mut self, routine: u16) -> u16 {
+        if routine == 0 {
+            return 0;
+        }
+        let depth = self.frames.len();
+        self.interrupt_result = 0;
+        self.call(&[routine], INTERRUPT, self.pc);
+        self.run_frames(depth);
+        self.interrupt_result
+    }
+
+    // ---- Text output ----
+
+    fn print_code(&mut self, code: u16) {
+        if code == 0 {
+            // ZSCII 0 is "no character", on every output stream.
+        } else if let Some(&mut (table, ref mut length)) = self.memory_output.last_mut() {
+            *length += 1;
+            let address = table + 1 + *length;
+            self.set_byte(address, code as u8);
+        } else if self.screen_output
+            && let Some(character) = self.character(code)
+        {
+            self.screen.print(character);
+        }
+    }
+
+    /// Prints the packed string at `address` and returns the address after it.
+    fn print_string(&mut self, address: usize) -> usize {
+        let mut codes = std::mem::take(&mut self.codes);
+        codes.clear();
+        let end = self.decode(address, &mut codes);
+        for &code in &codes {
+            self.print_code(code);
+        }
+        self.codes = codes;
+        end
+    }
+
+    fn print_text(&mut self, text: &str) {
+        for byte in text.bytes() {
+            self.print_code(byte as u16);
+        }
+    }
+
+    fn print_object(&mut self, object: u16) {
+        if let Some(name) = self.object_name(object) {
+            self.print_string(name);
+        }
+    }
+
+    /// Version 3's status line: the current room, and the score and turns or
+    /// the time of day.
+    fn show_status(&mut self) {
+        if self.version > 3 {
+            return;
+        }
+        let mut codes = Vec::new();
+        if let Some(name) = self.object_name(self.word(self.globals)) {
+            self.decode(name, &mut codes);
+        }
+        let room: String = codes
+            .iter()
+            .filter_map(|&code| self.character(code))
+            .collect();
+        let (first, second) = (
+            self.word(self.globals + 2) as i16,
+            self.word(self.globals + 4),
+        );
+        let right = if self.memory[1] & 0x02 != 0 {
+            format!("Time: {first}:{second:02}")
+        } else {
+            format!("Score: {first}  Moves: {second}")
+        };
+        self.screen.set_status(&room, &right);
+    }
+
+    // ---- Input ----
+
+    /// Reads a line from the player, running the timed-input routine when
+    /// the time limit passes. `None` means the routine ended the input.
+    fn read_line(&mut self, tenths: u16, routine: u16) -> Option<String> {
+        loop {
+            match self.screen.read_line(tenths) {
+                Line::Text(text) => return Some(text),
+                Line::Eof => {
+                    self.halt.get_or_insert(Halt::Quit);
+                    return None;
+                }
+                Line::Timeout => {
+                    if self.interrupt(routine) != 0 || self.halt.is_some() {
+                        self.screen.discard_partial();
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `read`: reads a command into the text buffer and splits it into words.
+    fn read(&mut self, a: &[u16]) {
+        let (text, parse) = (a[0] as usize, argument(a, 1) as usize);
+        let (tenths, routine) = if self.version >= 4 && a.len() >= 4 {
+            (a[2], a[3])
+        } else {
+            (0, 0)
+        };
+        // In version 5 the instruction stores the key that ended the line.
+        let result = (self.version >= 5).then(|| self.fetch_byte());
+        self.show_status();
+
+        let line = self.read_line(tenths, routine);
+        let ended = line.is_some();
+        let codes: Vec<u8> = line
+            .unwrap_or_default()
+            .chars()
+            .flat_map(char::to_lowercase)
+            .map(|character| self.zscii(character))
+            .collect();
+        if self.version >= 5 {
+            let length = codes.len().min(self.byte(text) as usize);
+            self.set_byte(text + 1, length as u8);
+            for (index, &code) in codes[..length].iter().enumerate() {
+                self.set_byte(text + 2 + index, code);
+            }
+        } else {
+            // The buffer's first byte is its size less one for the final zero.
+            let length = codes
+                .len()
+                .min((self.byte(text) as usize).saturating_sub(1));
+            for (index, &code) in codes[..length].iter().enumerate() {
+                self.set_byte(text + 1 + index, code);
+            }
+            self.set_byte(text + 1 + length, 0);
+        }
+        if parse != 0 && ended {
+            self.tokenise(text, parse, 0, false);
+        }
+        if let Some(variable) = result {
+            self.set_variable(variable, if ended { 13 } else { 0 });
+        }
+    }
+
+    /// `read_char`: reads one key.
+    fn read_char(&mut self, a: &[u16]) {
+        let (tenths, routine) = if a.len() >= 3 { (a[1], a[2]) } else { (0, 0) };
+        let result = self.fetch_byte();
+        let code = loop {
+            match self.screen.read_key(tenths) {
+                Key::Char(code @ (8 | 13 | 27 | 129..=132)) => break code,
+                Key::Char(code) => {
+                    if let Some(character) = char::from_u32(code as u32).filter(|c| !c.is_control())
+                    {
+                        break self.zscii(character) as u16;
+                    }
+                }
+                Key::Eof => {
+                    self.halt.get_or_insert(Halt::Quit);
+                    break 0;
+                }
+                Key::Timeout => {
+                    if self.interrupt(routine) != 0 || self.halt.is_some() {
+                        break 0;
+                    }
+                }
+            }
+        };
+        self.set_variable(result, code);
+    }
+
+    // ---- Saved games ----
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            dynamic: self.memory[..self.static_base].to_vec(),
+            stack: self.stack.clone(),
+            frames: self.frames.clone(),
+            pc: self.pc,
+        }
+    }
+
+    /// Replaces dynamic memory. The transcript and fixed-pitch requests
+    /// belong to the session, not to the game, and are kept.
+    fn load_dynamic(&mut self, dynamic: &[u8]) {
+        let session = self.memory[0x11] & 0x03;
+        self.memory[..self.static_base].copy_from_slice(dynamic);
+        self.memory[0x11] = self.memory[0x11] & !0x03 | session;
+    }
+
+    fn apply(&mut self, snapshot: Snapshot) {
+        self.load_dynamic(&snapshot.dynamic);
+        self.stack = snapshot.stack;
+        self.frames = snapshot.frames;
+        self.pc = snapshot.pc;
+        self.memory_output.clear();
+        self.describe_interpreter();
+    }
+
+    /// Completes a save or restore instruction, whose store or branch byte is
+    /// at the program counter: 0 failed, 1 saved, 2 restored.
+    fn finish_save(&mut self, outcome: u16) {
+        if self.version <= 3 {
+            self.branch(outcome != 0);
+        } else {
+            self.store(outcome);
+        }
+    }
+
+    /// Asks for a file name, offering the story's default.
+    fn ask_file_name(&mut self) -> Option<String> {
+        let prompt = format!("File name [{}]: ", self.save_name);
+        for character in prompt.chars() {
+            self.screen.print(character);
+        }
+        match self.screen.read_line(0) {
+            Line::Text(name) if name.trim().is_empty() => Some(self.save_name.clone()),
+            Line::Text(name) => Some(name.trim().to_string()),
+            _ => None,
+        }
+    }
+
+    fn save(&mut self) {
+        let snapshot = self.snapshot();
+        let saved = self.ask_file_name().is_some_and(|name| {
+            let written = std::fs::write(&name, crate::save::encode(self, &snapshot));
+            if let Err(error) = &written {
+                self.print_text(&format!("Cannot save to {name}: {error}\r"));
+            } else {
+                self.save_name = name;
+            }
+            written.is_ok()
+        });
+        self.finish_save(saved as u16);
+    }
+
+    fn restore(&mut self) {
+        let restored = self.ask_file_name().and_then(|name| {
+            let loaded = std::fs::read(&name)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| crate::save::decode(self, &bytes));
+            match loaded {
+                Ok(snapshot) => {
+                    self.save_name = name;
+                    Some(snapshot)
+                }
+                Err(error) => {
+                    self.print_text(&format!("Cannot restore from {name}: {error}\r"));
+                    None
+                }
+            }
+        });
+        match restored {
+            Some(snapshot) => {
+                self.apply(snapshot);
+                self.finish_save(2);
+            }
+            None => self.finish_save(0),
+        }
+    }
+
+    fn restart(&mut self) {
+        self.undo.clear();
+        self.load_dynamic(&self.original.clone());
+        self.screen.erase(-1);
+        self.start();
+    }
+
+    /// True when the story file's checksum matches its header.
+    fn verify(&self) -> bool {
+        let length = (self.word(0x1a) as usize * self.scale()).min(self.memory.len());
+        // The header's checksum covers the file as shipped: dynamic memory
+        // is summed from the original, not from the game in progress.
+        let sum = (0x40..length).fold(0u16, |sum, address| {
+            sum.wrapping_add(*self.original.get(address).unwrap_or(&self.memory[address]) as u16)
+        });
+        sum == self.word(0x1c)
+    }
+
+    // ---- Random numbers ----
+
+    fn random(&mut self, range: i16) -> u16 {
+        if range > 0 {
+            if self.random_limit != 0 {
+                // Predictable mode: count 1, 2, ... up to the seed, repeating.
+                self.random_step = self.random_step % self.random_limit + 1;
+                return (self.random_step - 1) % range as u16 + 1;
+            }
+            // Xorshift: plenty for a game, and cheap on a 68020.
+            self.random ^= self.random << 13;
+            self.random ^= self.random >> 17;
+            self.random ^= self.random << 5;
+            return ((self.random >> 8) % range as u32) as u16 + 1;
+        }
+        // Zero asks for real randomness again; a negative number seeds.
+        self.random_step = 0;
+        self.random_limit = if range > -1000 {
+            range.unsigned_abs()
+        } else {
+            0
+        };
+        if range <= -1000 {
+            self.random = range as u32 | 1;
+        }
+        0
+    }
+
+    // ---- The instruction set ----
+
+    fn operand(&mut self, kind: u16) -> u16 {
+        match kind {
+            0 => self.fetch_word(),
+            1 => self.fetch_byte() as u16,
+            _ => {
+                let variable = self.fetch_byte();
+                self.variable(variable)
+            }
+        }
+    }
+
+    /// Reads operands described by `kinds`, two bits each from the top;
+    /// kind 3 ends the list. Returns how many there were.
+    fn operands(&mut self, kinds: u16, a: &mut [u16; 8]) -> usize {
+        for (index, slot) in a.iter_mut().enumerate() {
+            let kind = kinds >> (14 - 2 * index) & 3;
+            if kind == 3 {
+                return index;
+            }
+            *slot = self.operand(kind);
+        }
+        8
+    }
+
+    /// Decodes and executes one instruction.
+    fn step(&mut self) {
+        let mut a = [0u16; 8];
+        let opcode = self.fetch_byte();
+        match opcode {
+            // Extended form (version 5): an opcode byte, then operand kinds.
+            0xbe if self.version >= 5 => {
+                let number = self.fetch_byte();
+                let kinds = (self.fetch_byte() as u16) << 8 | 0xff;
+                let count = self.operands(kinds, &mut a);
+                self.extended(number, &a[..count]);
+            }
+            // Long form: two operands, each a small constant or a variable.
+            0x00..=0x7f => {
+                a[0] = self.operand(if opcode & 0x40 != 0 { 2 } else { 1 });
+                a[1] = self.operand(if opcode & 0x20 != 0 { 2 } else { 1 });
+                self.two_operands(opcode & 0x1f, &a[..2]);
+            }
+            // Short form: one operand or none.
+            0x80..=0xbf => match opcode >> 4 & 3 {
+                3 => self.no_operands(opcode & 0x0f),
+                kind => {
+                    a[0] = self.operand(kind as u16);
+                    self.one_operand(opcode & 0x0f, a[0]);
+                }
+            },
+            // Variable form: operand kinds follow in one byte, or in two for
+            // the calls that take up to seven arguments.
+            _ => {
+                let number = opcode & 0x1f;
+                let variable = opcode & 0x20 != 0;
+                let kinds = if variable && (number == 12 || number == 26) {
+                    self.fetch_word()
+                } else {
+                    (self.fetch_byte() as u16) << 8 | 0xff
+                };
+                let count = self.operands(kinds, &mut a);
+                if variable {
+                    self.variable_operands(number, &a[..count]);
+                } else if count == 0 {
+                    self.fault(format!("instruction {opcode:#x} needs operands"));
+                } else {
+                    // A two-operand instruction may be given fewer or more.
+                    self.two_operands(number, &a[..count.max(2)]);
+                }
+            }
+        }
+    }
+
+    fn two_operands(&mut self, number: u8, a: &[u16]) {
+        let (x, y) = (a[0], a[1]);
+        let (signed_x, signed_y) = (x as i16, y as i16);
+        match number {
+            1 => self.branch(a[1..].contains(&x)),
+            2 => self.branch(signed_x < signed_y),
+            3 => self.branch(signed_x > signed_y),
+            4 => {
+                let value = self.adjust_variable(x, -1);
+                self.branch(value < signed_y);
+            }
+            5 => {
+                let value = self.adjust_variable(x, 1);
+                self.branch(value > signed_y);
+            }
+            6 => self.branch(self.parent(x) == y),
+            7 => self.branch(x & y == y),
+            8 => self.store(x | y),
+            9 => self.store(x & y),
+            10 => self.branch(self.test_attribute(x, y)),
+            11 => self.set_attribute(x, y, true),
+            12 => self.set_attribute(x, y, false),
+            13 => self.poke_variable(x, y),
+            14 => self.insert_object(x, y),
+            15 => self.store(self.word(x.wrapping_add(y.wrapping_mul(2)) as usize)),
+            16 => self.store(self.byte(x.wrapping_add(y) as usize) as u16),
+            17 => {
+                let value = self.property(x, y);
+                self.store(value);
+            }
+            18 => self.store(self.property_address(x, y)),
+            19 => {
+                let value = self.next_property(x, y);
+                self.store(value);
+            }
+            20 => self.store(signed_x.wrapping_add(signed_y) as u16),
+            21 => self.store(signed_x.wrapping_sub(signed_y) as u16),
+            22 => self.store(signed_x.wrapping_mul(signed_y) as u16),
+            23 | 24 => {
+                if y == 0 {
+                    self.fault("division by zero".into());
+                } else if number == 23 {
+                    self.store(signed_x.wrapping_div(signed_y) as u16);
+                } else {
+                    self.store(signed_x.wrapping_rem(signed_y) as u16);
+                }
+            }
+            25 if self.version >= 4 => self.call_instruction(a, true),
+            26 if self.version >= 5 => self.call_instruction(a, false),
+            // set_colour: this screen has no colours.
+            27 if self.version >= 5 => {}
+            28 if self.version >= 5 => self.throw(x, y),
+            _ => self.fault(format!("unknown two-operand instruction {number}")),
+        }
+    }
+
+    fn one_operand(&mut self, number: u8, x: u16) {
+        match number {
+            0 => self.branch(x == 0),
+            1 | 2 => {
+                let object = if number == 1 {
+                    self.sibling(x)
+                } else {
+                    self.child(x)
+                };
+                self.store(object);
+                self.branch(object != 0);
+            }
+            3 => self.store(self.parent(x)),
+            4 => self.store(self.property_length(x)),
+            5 => {
+                self.adjust_variable(x, 1);
+            }
+            6 => {
+                self.adjust_variable(x, -1);
+            }
+            7 => {
+                self.print_string(x as usize);
+            }
+            8 if self.version >= 4 => self.call_instruction(&[x], true),
+            9 => self.remove_object(x),
+            10 => self.print_object(x),
+            11 => self.return_value(x),
+            12 => self.pc = (self.pc as i32 + x as i16 as i32 - 2) as usize,
+            13 => {
+                self.print_string(self.unpack(x));
+            }
+            14 => {
+                let value = self.peek_variable(x);
+                self.store(value);
+            }
+            15 if self.version >= 5 => self.call_instruction(&[x], false),
+            15 => self.store(!x),
+            _ => self.fault(format!("unknown one-operand instruction {number}")),
+        }
+    }
+
+    fn no_operands(&mut self, number: u8) {
+        match number {
+            0 => self.return_value(1),
+            1 => self.return_value(0),
+            2 => self.pc = self.print_string(self.pc),
+            3 => {
+                self.print_string(self.pc);
+                self.print_code(13);
+                self.return_value(1);
+            }
+            4 => {}
+            5 if self.version <= 4 => self.save(),
+            6 if self.version <= 4 => self.restore(),
+            7 => self.restart(),
+            8 => {
+                let value = self.pop();
+                self.return_value(value);
+            }
+            // catch: the current depth of calls identifies this routine.
+            9 if self.version >= 5 => self.store(self.frames.len() as u16),
+            9 => {
+                self.pop();
+            }
+            10 => {
+                self.halt.get_or_insert(Halt::Quit);
+            }
+            11 => self.print_code(13),
+            12 => self.show_status(),
+            13 => self.branch(self.verify()),
+            // piracy: the disk is, of course, genuine.
+            15 if self.version >= 5 => self.branch(true),
+            _ => self.fault(format!("unknown instruction with no operands {number}")),
+        }
+    }
+
+    fn variable_operands(&mut self, number: u8, a: &[u16]) {
+        let (x, y, z) = (argument(a, 0), argument(a, 1), argument(a, 2));
+        match number {
+            0 | 12 if !a.is_empty() => self.call_instruction(a, true),
+            1 => self.set_word(x.wrapping_add(y.wrapping_mul(2)) as usize, z),
+            2 => self.set_byte(x.wrapping_add(y) as usize, z as u8),
+            3 => self.set_property(x, y, z),
+            4 if !a.is_empty() => self.read(a),
+            5 => self.print_code(x),
+            6 => self.print_text(&(x as i16).to_string()),
+            7 => {
+                let value = self.random(x as i16);
+                self.store(value);
+            }
+            8 => self.push(x),
+            9 => {
+                let value = self.pop();
+                self.poke_variable(x, value);
+            }
+            10 => self.screen.split(x as usize, self.version == 3),
+            11 => self.screen.select(x == 1),
+            13 => self.screen.erase(x as i16),
+            14 => self.screen.erase_line(),
+            15 => self.screen.set_cursor(x as usize, y as usize),
+            16 => {
+                let (row, column) = self.screen.cursor();
+                self.set_word(x as usize, row as u16);
+                self.set_word(x as usize + 2, column as u16);
+            }
+            17 => self.screen.set_style(x),
+            // buffer_mode: output is always word-wrapped.
+            18 => {}
+            19 => self.select_output(x as i16, y as usize),
+            // input_stream and sound_effect: no command files and no sound.
+            20 | 21 => {}
+            22 => self.read_char(a),
+            23 => {
+                // scan_table: the form's top bit selects words, the rest is
+                // the length of each entry.
+                let form = if a.len() > 3 { a[3] } else { 0x82 };
+                let step = (form & 0x7f) as usize;
+                let found =
+                    (0..z as usize)
+                        .map(|index| y as usize + index * step)
+                        .find(|&address| {
+                            if form & 0x80 != 0 {
+                                self.word(address) == x
+                            } else {
+                                self.byte(address) as u16 == x
+                            }
+                        });
+                self.store(found.unwrap_or(0) as u16);
+                self.branch(found.is_some());
+            }
+            24 if self.version >= 5 => self.store(!x),
+            25 | 26 if self.version >= 5 && !a.is_empty() => self.call_instruction(a, false),
+            27 if self.version >= 5 => {
+                self.tokenise(x as usize, y as usize, z as usize, argument(a, 3) != 0)
+            }
+            28 if self.version >= 5 => {
+                // encode_text: a word of `y` characters at `x + z`.
+                let start = x as usize + z as usize;
+                let word: Vec<u8> = (0..y as usize)
+                    .map(|index| self.byte(start + index))
+                    .collect();
+                let (encoded, length) = self.encode(&word);
+                for (index, &byte) in encoded[..length].iter().enumerate() {
+                    self.set_byte(argument(a, 3) as usize + index, byte);
+                }
+            }
+            29 if self.version >= 5 => self.copy_table(x as usize, y as usize, z as i16),
+            30 if self.version >= 5 => {
+                // print_table: a rectangle of text, `y` wide and `z` high.
+                let height = if a.len() > 2 { z as usize } else { 1 };
+                let stride = y as usize + argument(a, 3) as usize;
+                let (row, column) = self.screen.cursor();
+                for line in 0..height {
+                    if line > 0 && self.screen.in_upper() && self.memory_output.is_empty() {
+                        self.screen.set_cursor(row + line, column);
+                    } else if line > 0 {
+                        // The lower window has no cursor to move.
+                        self.print_code(13);
+                    }
+                    for index in 0..y as usize {
+                        self.print_code(self.byte(x as usize + line * stride + index) as u16);
+                    }
+                }
+            }
+            31 if self.version >= 5 => self.branch(x <= self.frame().argument_count as u16),
+            _ => self.fault(format!("unknown variable-operand instruction {number}")),
+        }
+    }
+
+    fn extended(&mut self, number: u8, a: &[u16]) {
+        let (x, y) = (argument(a, 0), argument(a, 1));
+        match number {
+            0 => self.save(),
+            1 => self.restore(),
+            2 | 3 => {
+                // log_shift and art_shift: left for positive, right for negative.
+                let places = y as i16;
+                let value = match (places, number) {
+                    (16.., _) | (..=-16, 2) => 0,
+                    (..=-16, _) => (x as i16 >> 15) as u16,
+                    (0.., _) => x << places,
+                    (_, 2) => x >> -places,
+                    (_, _) => (x as i16 >> -places) as u16,
+                };
+                self.store(value);
+            }
+            4 => {
+                // set_font: the normal and fixed-pitch fonts are the same here.
+                let previous = self.font;
+                match x {
+                    0 => self.store(previous),
+                    1 | 4 => {
+                        self.font = x;
+                        self.store(previous);
+                    }
+                    _ => self.store(0),
+                }
+            }
+            9 => {
+                // Each state is a copy of dynamic memory: keep only a few.
+                if self.undo.len() == UNDO_LEVELS {
+                    self.undo.pop_front();
+                }
+                self.undo.push_back(self.snapshot());
+                self.store(1);
+            }
+            10 => match self.undo.pop_back() {
+                Some(snapshot) => {
+                    self.apply(snapshot);
+                    self.store(2);
+                }
+                None => self.store(0),
+            },
+            11 => {
+                if let Some(character) = char::from_u32(x as u32).filter(|_| self.screen_output) {
+                    self.screen.print(character);
+                }
+            }
+            // check_unicode: every character can be printed and typed.
+            12 => self.store(3),
+            _ => self.fault(format!("unknown extended instruction {number}")),
+        }
+    }
+
+    /// `throw`: returns `value` from the routine that executed `catch`.
+    fn throw(&mut self, value: u16, depth: u16) {
+        let depth = depth as usize;
+        if depth < 2 || depth > self.frames.len() {
+            self.fault("throw to a routine that has returned".into());
+            return;
+        }
+        self.frames.truncate(depth);
+        self.return_value(value);
+    }
+
+    /// `output_stream`: turns the screen (1) or a memory table (3) on, or
+    /// with a negative number off. Transcripts and command files are not kept.
+    fn select_output(&mut self, stream: i16, table: usize) {
+        match stream {
+            1 => self.screen_output = true,
+            -1 => self.screen_output = false,
+            3 if self.memory_output.len() < 16 => self.memory_output.push((table, 0)),
+            3 => self.fault("more than 16 nested memory output streams".into()),
+            -3 => {
+                if let Some((table, length)) = self.memory_output.pop() {
+                    self.set_word(table, length as u16);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `copy_table`: zeroes `from` when `to` is zero; otherwise copies,
+    /// forwards if `size` is negative and as if through a buffer if not.
+    fn copy_table(&mut self, from: usize, to: usize, size: i16) {
+        let length = size.unsigned_abs() as usize;
+        if to == 0 {
+            for index in 0..length {
+                self.set_byte(from + index, 0);
+            }
+        } else if size < 0 || to <= from {
+            for index in 0..length {
+                self.set_byte(to + index, self.byte(from + index));
+            }
+        } else {
+            for index in (0..length).rev() {
+                self.set_byte(to + index, self.byte(from + index));
+            }
+        }
+    }
+}
