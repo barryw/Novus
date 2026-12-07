@@ -27,7 +27,7 @@ parser.add_argument("--reboot-every", type=int, default=0, metavar="N", help="re
 parser.add_argument("--should-panic", action="store_true", help="run should_panic tests; needs a panic=unwind test Hunk")
 parser.add_argument("--fail-on-panic", action="store_true", help="stop when a test reports any panic")
 parser.add_argument("--zorro-iii-memory", type=int, default=0, metavar="MIB")
-parser.add_argument("--min-stack", type=int, default=0, metavar="BYTES", help="set RUST_MIN_STACK; AmigaOS threads default to 32 KiB")
+parser.add_argument("--min-stack", type=int, default=0, metavar="BYTES", help="set RUST_MIN_STACK; AmigaOS threads default to 256 KiB")
 parser.add_argument("--timeout", type=int, default=600, metavar="SECONDS", help="maximum seconds without test output or isolated-test completion")
 parser.add_argument("--queue-handler-root", type=Path, help="AmigaOS disk root with C/Mount and L/Queue-Handler")
 args = parser.parse_args()

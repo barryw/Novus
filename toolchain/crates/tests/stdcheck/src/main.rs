@@ -531,6 +531,20 @@ fn collections_and_sync() -> Check {
         .join()
         .map_err(|_| "big frame thread panicked".to_string())?;
     ensure!(framed == (0x1234_5678, 8 * seed + 28 + ((39_999 ^ seed) & 0xff) + (seed & 0xff), 0x9abc_def0));
+    // The default stacks, the main thread's and a spawned thread's, each hold
+    // a 150 KB frame.
+    #[inline(never)]
+    fn deep_frame(seed: u32) -> u32 {
+        let mut bytes = [0u8; 150_000];
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            *byte = (index as u32 ^ seed) as u8;
+        }
+        std::hint::black_box(&mut bytes);
+        bytes[149_999] as u32 + bytes[0] as u32
+    }
+    let deep = ((149_999 ^ seed) & 0xff) + (seed & 0xff);
+    ensure!(deep_frame(seed) == deep);
+    ensure!(std::thread::spawn(move || deep_frame(seed)).join().ok() == Some(deep));
     // A large allocation whose contents the optimizer can discard, freed in the
     // function that made it: the allocator's header read must not be taken for
     // an out-of-bounds access, which would delete the code after it.

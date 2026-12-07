@@ -22,7 +22,7 @@
     .globl    __amiga_tls_destructor_hook
     .globl    __amiga_tls_cleanup_hook
 
-    .set STACK_SIZE, 65536
+    ; STACK_SIZE comes from the linker: `--stack=BYTES`, or its default.
     .set STACK_GUARD, 0xDEADC0DE
     .set STACK_GUARD_LONGS, 16
     .set RETURN_FAIL, 20

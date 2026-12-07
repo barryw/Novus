@@ -17,10 +17,14 @@ const ALIB: &str = include_str!("alib-llvm.s");
 const TLS: &str = include_str!("tls.c");
 const FPU_FLOAT: &str = include_str!("float-fpu.s");
 const LINKER_SCRIPT: &str = include_str!("../amiga.ld");
+/// Main thread stack in bytes unless the link passes `--stack=BYTES`.
+const DEFAULT_STACK_SIZE: u32 = 256 * 1024;
+const MIN_STACK_SIZE: u32 = 8 * 1024;
 
 #[derive(Debug, Default, PartialEq)]
 struct LinkRequest {
     handler: bool,
+    stack_size: Option<u32>,
     output: Option<OsString>,
     search_paths: Vec<OsString>,
     libraries: Vec<OsString>,
@@ -41,6 +45,14 @@ fn parse_arguments(arguments: Vec<OsString>) -> Result<LinkRequest, String> {
             request.output = Some(iterator.next().ok_or("-o needs a path")?);
         } else if text == "--handler" {
             request.handler = true;
+        } else if let Some(size) = text.strip_prefix("--stack=") {
+            // The startup code fills and frees the stack in longwords.
+            request.stack_size = Some(
+                size.parse()
+                    .ok()
+                    .filter(|size| *size >= MIN_STACK_SIZE && size % 4 == 0)
+                    .ok_or_else(|| format!("--stack needs a multiple of 4 that is at least {MIN_STACK_SIZE}, not {size}"))?,
+            );
         } else if text == "-L" {
             request.search_paths.push(iterator.next().ok_or("-L needs a path")?);
         } else if let Some(path) = text.strip_prefix("-L") {
@@ -102,7 +114,9 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     fs::write(&fpu_source, FPU_FLOAT).map_err(|error| format!("{}: {error}", fpu_source.display()))?;
     fs::write(&script, LINKER_SCRIPT).map_err(|error| format!("{}: {error}", script.display()))?;
 
-    let mut assembler_args: Vec<&OsStr> = vec!["-triple=m68k".as_ref(), "-mcpu=M68000".as_ref(), "-filetype=obj".as_ref()];
+    let stack_size = format!("-defsym=STACK_SIZE={}", request.stack_size.unwrap_or(DEFAULT_STACK_SIZE));
+    let mut assembler_args: Vec<&OsStr> =
+        vec!["-triple=m68k".as_ref(), "-mcpu=M68000".as_ref(), "-filetype=obj".as_ref(), stack_size.as_ref()];
     if request.handler { assembler_args.push("-defsym=HANDLER_MODE=1".as_ref()); }
     assembler_args.extend(["-o".as_ref(), object.as_os_str(), source.as_os_str()]);
     let assembled = run(&llvm.join("llvm-mc"), &assembler_args);
@@ -230,6 +244,15 @@ mod tests {
     #[test]
     fn missing_output_value_is_an_error() {
         assert!(parse_arguments(arguments(&["-o"])).is_err());
+    }
+
+    #[test]
+    fn stack_link_arg_sets_the_main_stack() {
+        let request = parse_arguments(arguments(&["--stack=524288", "-o", "app"])).unwrap();
+        assert_eq!(request.stack_size, Some(524_288));
+        for bad in ["--stack=4096", "--stack=65537", "--stack=big"] {
+            assert!(parse_arguments(arguments(&[bad])).is_err(), "{bad}");
+        }
     }
 
     #[test]

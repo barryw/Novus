@@ -17,7 +17,7 @@ use crate::sys::sync::{futex_wait, futex_wake_all};
 use crate::thread::ThreadInit;
 use crate::time::Duration;
 
-pub const DEFAULT_MIN_STACK_SIZE: usize = 32 * 1024;
+pub const DEFAULT_MIN_STACK_SIZE: usize = 256 * 1024;
 
 const MIN_STACK_SIZE: usize = 8 * 1024;
 const NANOS_PER_TICK: u128 = 20_000_000;

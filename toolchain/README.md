@@ -116,8 +116,8 @@ core: `coretests` takes about 18 minutes instead of two hours. FS-UAE
 sometimes stalls on its directory drive, with or without Novus code on it, so
 the runner boots again from a stalled test and fails only if the same test
 stalls twice; look for `stalled at` lines in its output.
-Rust threads get a 32 KiB stack unless `RUST_MIN_STACK` is set, and a stack
-overflow hangs silently. `--min-stack BYTES` sets that variable in the test
+Rust threads get a 256 KiB stack unless `RUST_MIN_STACK` is set, and a stack
+overflow can hang silently. `--min-stack BYTES` sets that variable in the test
 Shell; the portable SIMD suite needs `--min-stack 1000000`.
 Doctests run in three passes because rustdoc starts one process per example.
 Set `NOVUS_DOCTEST_DIR` to an empty directory and

@@ -131,8 +131,11 @@ approved crates has been written down yet.
 Emulator runs can be made on a Linux host (FS-UAE under Xvfb). The launcher
 used for that is a scratch script, not in the repository.
 
-Open: stack size policy (main 64 KB, threads 32 KB, no overflow detection);
-static constructors unverified; keys typed while `zmachine` loads can be
+Stacks: main and spawned threads default to 256 KB since 2026-12-07;
+`-C link-arg=--stack=BYTES` sets the main thread's.
+
+Open: no stack check on function entry, so an overflow still corrupts
+memory; static constructors unverified; keys typed while `zmachine` loads can be
 lost.
 
 ## AmigaOS 2.04 support in `std`
