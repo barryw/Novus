@@ -37,7 +37,19 @@ memcpy:
 10:
     .endif
     move.l %d0,%d1
+    lsr.l #4,%d1
+    beq 21f
+20:
+    move.l (%a1)+,(%a0)+
+    move.l (%a1)+,(%a0)+
+    move.l (%a1)+,(%a0)+
+    move.l (%a1)+,(%a0)+
+    subq.l #1,%d1
+    bne 20b
+21:
+    move.l %d0,%d1
     lsr.l #2,%d1
+    and.l #3,%d1
     beq 2f
 1:
     move.l (%a1)+,(%a0)+
@@ -68,7 +80,19 @@ memmove:
     adda.l %d0,%a0
     adda.l %d0,%a1
     move.l %d0,%d1
+    lsr.l #4,%d1
+    beq 23f
+22:
+    move.l -(%a1),-(%a0)
+    move.l -(%a1),-(%a0)
+    move.l -(%a1),-(%a0)
+    move.l -(%a1),-(%a0)
+    subq.l #1,%d1
+    bne 22b
+23:
+    move.l %d0,%d1
     lsr.l #2,%d1
+    and.l #3,%d1
     beq 6f
 5:
     move.l -(%a1),-(%a0)
@@ -96,7 +120,19 @@ memset:
     mulu.l %d1,%d0
     move.l 12(%sp),%d1
     move.l %d1,%a1
+    lsr.l #4,%d1
+    beq 25f
+24:
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    move.l %d0,(%a0)+
+    subq.l #1,%d1
+    bne 24b
+25:
+    move.l %a1,%d1
     lsr.l #2,%d1
+    and.l #3,%d1
     beq 10f
 9:
     move.l %d0,(%a0)+
@@ -114,3 +150,44 @@ memset:
     move.l 4(%sp),%a0
     rts
     .size memset, .-memset
+
+    # Longword compares: on a big-endian CPU the first differing longword
+    # orders the buffers the way the first differing byte does.
+    .weak memcmp
+    .type memcmp,@function
+    .weak bcmp
+    .type bcmp,@function
+memcmp:
+bcmp:
+    move.l 4(%sp),%a0
+    move.l 8(%sp),%a1
+    move.l 12(%sp),%d0
+    move.l %d0,%d1
+    lsr.l #2,%d1
+    beq 31f
+30:
+    # cmpm.l (%a1)+,(%a0)+: the assembler has no cmpm.
+    .short 0xb189
+    bne 34f
+    subq.l #1,%d1
+    bne 30b
+31:
+    and.l #3,%d0
+    beq 33f
+32:
+    # cmpm.b (%a1)+,(%a0)+
+    .short 0xb109
+    bne 34f
+    subq.l #1,%d0
+    bne 32b
+33:
+    # %d0 is zero here.
+    rts
+34:
+    bcs 35f
+    moveq #1,%d0
+    rts
+35:
+    moveq #-1,%d0
+    rts
+    .size memcmp, .-memcmp

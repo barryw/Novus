@@ -57,12 +57,14 @@ intrinsics! {
 
     #[mem_builtin]
     #[allow(suspicious_runtime_symbol_definitions)]
+    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68020")))]
     pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> core::ffi::c_int {
         impls::compare_bytes(s1, s2, n)
     }
 
     #[mem_builtin]
     #[allow(suspicious_runtime_symbol_definitions)]
+    #[cfg(not(all(target_arch = "m68k", target_feature = "isa-68020")))]
     pub unsafe extern "C" fn bcmp(s1: *const u8, s2: *const u8, n: usize) -> core::ffi::c_int {
         memcmp(s1, s2, n)
     }

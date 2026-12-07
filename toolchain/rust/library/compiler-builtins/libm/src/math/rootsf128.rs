@@ -24,7 +24,11 @@ pub fn hypotf128(x: f128, y: f128) -> f128 {
         return a + b;
     }
     if a < b {
-        core::mem::swap(&mut a, &mut b);
+        // Not `mem::swap`: in an unoptimized build it instantiates core code
+        // that compiler-builtins is not allowed to call.
+        let larger = b;
+        b = a;
+        a = larger;
     }
     if b == 0.0 {
         return a;
