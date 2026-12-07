@@ -1,26 +1,29 @@
-/* Process-wide TLS shared by every std copy in one Amiga Hunk. */
+/* Process-wide TLS shared by every std copy in one Amiga Hunk.
+ *
+ * A key is a small index, and each registered Exec task owns an array of
+ * values indexed by key. Looking up the running task is the hot path of every
+ * `thread_local!` access, so the last task found is cached, and the cache is
+ * checked without any OS call: task records are never freed before process
+ * exit, so a stale cache entry is always readable and simply fails the
+ * comparison with the running task. */
 typedef unsigned int u32;
-typedef struct Key Key;
-typedef struct Value Value;
 typedef struct Task Task;
 
-struct Key {
-    Key *next;
-    void (*destructor)(void *);
-};
-struct Value {
-    Value *next;
-    Key *key;
-    void *value;
-};
 struct Task {
     Task *next;
-    u32 id;
-    Value *values;
+    u32 id;        /* Exec task address; 0 marks a record free for reuse. */
+    void **values; /* Touched only by the owning task. */
+    u32 count;
 };
 
 void __novus_tls_run_dtors(void);
-struct State { Key *keys; Task *tasks; };
+struct State {
+    Task *tasks;
+    Task *cache;
+    void (**destructors)(void *);
+    u32 keys;
+    u32 capacity;
+};
 struct State __novus_tls_state;
 
 /* LLVM's m68k C backend uses PC16 for globals; Hunk BSS can be >64 KiB away. */
@@ -54,14 +57,6 @@ static inline void permit(void) {
     __asm volatile("jsr (-138, %%a6)" : : "a"(base) : "d0", "d1", "a0", "a1", "cc", "memory");
 }
 
-static inline u32 current_task(void) {
-    register u32 base __asm("a6") = exec_base();
-    register void *name __asm("a1") = 0;
-    register u32 task __asm("d0");
-    __asm volatile("jsr (-294, %%a6)" : "=d"(task), "+a"(name) : "a"(base) : "d1", "a0", "cc", "memory");
-    return task;
-}
-
 static inline void *allocate(u32 size) {
     register u32 base __asm("a6") = exec_base();
     register u32 amount __asm("d0") = size;
@@ -77,6 +72,9 @@ static inline void release(void *memory, u32 size) {
     __asm volatile("jsr (-210, %%a6)" : "+a"(address), "+d"(amount) : "a"(base) : "d1", "a0", "cc", "memory");
 }
 
+/* ExecBase.ThisTask, the public field FindTask(NULL) returns. */
+static inline u32 current_task(void) { return *(volatile u32 *)(exec_base() + 276); }
+
 static Task *find_task(u32 id) {
     for (Task *task = state()->tasks; task; task = task->next) {
         if (task->id == id) return task;
@@ -86,118 +84,120 @@ static Task *find_task(u32 id) {
 
 static Task *current_registered_task(void) {
     u32 id = current_task();
+    Task *task = state()->cache;
+    if (task && task->id == id) return task;
     forbid();
-    Task *task = find_task(id);
+    task = find_task(id);
+    if (task) state()->cache = task;
     permit();
     return task; /* Only this Exec task can unregister its own record. */
 }
 
 int __novus_tls_registered(void) { return current_registered_task() != 0; }
 
-static void release_values(Task *task) {
-    Value *value = task->values;
-    while (value) {
-        Value *next = value->next;
-        release(value, sizeof(*value));
-        value = next;
-    }
-    release(task, sizeof(*task));
-}
-
 static void cleanup(void) {
-    while (state()->tasks) {
-        Task *task = state()->tasks;
-        state()->tasks = task->next;
-        release_values(task);
+    struct State *all = state();
+    all->cache = 0;
+    while (all->tasks) {
+        Task *task = all->tasks;
+        all->tasks = task->next;
+        if (task->values) release(task->values, task->count * sizeof(void *));
+        release(task, sizeof(*task));
     }
-    while (state()->keys) {
-        Key *key = state()->keys;
-        state()->keys = key->next;
-        release(key, sizeof(*key));
-    }
+    if (all->destructors) release(all->destructors, all->capacity * sizeof(void *));
+    all->destructors = 0;
+    all->keys = all->capacity = 0;
     *cleanup_hook() = 0;
     *destructor_hook() = 0;
 }
 
 int __novus_tls_register(void) {
     u32 id = current_task();
+    if (current_registered_task()) return 1;
     forbid();
-    int registered = find_task(id) != 0;
+    Task *task = find_task(0); /* A record left by a finished task. */
+    if (task) task->id = id;
     permit();
-    if (registered) return 1;
-    Task *fresh = allocate(sizeof(*fresh));
-    if (!fresh) return 0;
-    fresh->id = id;
+    if (task) return 1;
+    task = allocate(sizeof(*task));
+    if (!task) return 0;
+    task->id = id;
     forbid();
-    if (find_task(id)) {
-        permit();
-        release(fresh, sizeof(*fresh));
-        return 1;
-    }
-    fresh->next = state()->tasks;
-    state()->tasks = fresh;
+    task->next = state()->tasks;
+    state()->tasks = task;
     *cleanup_hook() = cleanup;
     *destructor_hook() = __novus_tls_run_dtors;
     permit();
     return 1;
 }
 
+/* Returns the key's index plus one; zero means out of memory. */
 void *__novus_tls_create(void (*destructor)(void *)) {
-    Key *key = allocate(sizeof(*key));
-    if (!key) return 0;
-    key->destructor = destructor;
-    forbid();
-    key->next = state()->keys;
-    state()->keys = key;
-    *cleanup_hook() = cleanup;
-    *destructor_hook() = __novus_tls_run_dtors;
-    permit();
-    return key;
-}
-
-void *__novus_tls_get(Key *key) {
-    Task *task = current_registered_task();
-    if (task) {
-        for (Value *entry = task->values; entry; entry = entry->next) {
-            if (entry->key == key) return entry->value;
+    struct State *all = state();
+    for (;;) {
+        forbid();
+        u32 capacity = all->capacity;
+        if (all->keys < capacity) {
+            u32 index = all->keys++;
+            all->destructors[index] = destructor;
+            *cleanup_hook() = cleanup;
+            *destructor_hook() = __novus_tls_run_dtors;
+            permit();
+            return (void *)(index + 1);
         }
+        permit();
+        u32 larger = capacity + 32;
+        void (**table)(void *) = allocate(larger * sizeof(void *));
+        if (!table) return 0;
+        forbid();
+        if (all->capacity != capacity) { /* Another task grew the table first. */
+            permit();
+            release(table, larger * sizeof(void *));
+            continue;
+        }
+        void (**old)(void *) = all->destructors;
+        for (u32 index = 0; index < all->keys; ++index) table[index] = old[index];
+        all->destructors = table;
+        all->capacity = larger;
+        *cleanup_hook() = cleanup;
+        permit();
+        if (old) release(old, capacity * sizeof(void *));
     }
-    return 0;
 }
 
-int __novus_tls_set(Key *key, void *value) {
+void *__novus_tls_get(void *key) {
+    Task *task = current_registered_task();
+    u32 index = (u32)key - 1;
+    return task && index < task->count ? task->values[index] : 0;
+}
+
+int __novus_tls_set(void *key, void *value) {
     Task *task = current_registered_task();
     if (!task) return 1; /* Foreign Exec tasks have no Rust TLS lifetime. */
-    for (Value *entry = task->values; entry; entry = entry->next) {
-        if (entry->key == key) {
-            entry->value = value;
-            return 1;
-        }
+    u32 index = (u32)key - 1;
+    if (index >= task->count) {
+        if (!value) return 1;
+        u32 count = index + 16;
+        void **values = allocate(count * sizeof(void *));
+        if (!values) return 0;
+        for (u32 at = 0; at < task->count; ++at) values[at] = task->values[at];
+        if (task->values) release(task->values, task->count * sizeof(void *));
+        task->values = values;
+        task->count = count;
     }
-    if (!value) return 1;
-    Value *entry = allocate(sizeof(*entry));
-    if (!entry) return 0;
-    entry->key = key;
-    entry->value = value;
-    entry->next = task->values;
-    task->values = entry;
+    task->values[index] = value;
     return 1;
-}
-
-static Task *unlink_current(void) {
-    u32 id = current_task();
-    forbid();
-    Task **link = &state()->tasks;
-    while (*link && (*link)->id != id) link = &(*link)->next;
-    Task *task = *link;
-    if (task) *link = task->next;
-    permit();
-    return task;
 }
 
 void __novus_tls_discard(void) {
-    Task *task = unlink_current();
-    if (task) release_values(task);
+    Task *task = current_registered_task();
+    if (!task) return;
+    void **values = task->values;
+    u32 count = task->count;
+    task->values = 0;
+    task->count = 0;
+    task->id = 0; /* The record stays listed for the next task to reuse. */
+    if (values) release(values, count * sizeof(void *));
 }
 
 void __novus_tls_run_dtors(void) {
@@ -205,11 +205,15 @@ void __novus_tls_run_dtors(void) {
     if (!task) return;
     for (u32 round = 0; round < 4; ++round) {
         int ran = 0;
-        for (Value *entry = task->values; entry; entry = entry->next) {
-            if (entry->value && entry->key->destructor) {
-                void *value = entry->value;
-                entry->value = 0;
-                entry->key->destructor(value);
+        for (u32 index = 0; index < task->count; ++index) {
+            void *value = task->values[index];
+            if (!value) continue;
+            forbid(); /* Another task may be replacing the table. */
+            void (*destructor)(void *) = state()->destructors[index];
+            permit();
+            if (destructor) {
+                task->values[index] = 0;
+                destructor(value);
                 ran = 1;
             }
         }

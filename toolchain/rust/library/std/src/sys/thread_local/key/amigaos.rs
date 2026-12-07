@@ -32,7 +32,7 @@ pub(crate) fn discard() {
 }
 
 pub fn create(destructor: Option<Dtor>) -> Key {
-    // Key zero is reserved by LazyKey; the process runtime returns a unique address.
+    // Key zero is reserved by LazyKey; the process runtime returns an index plus one.
     let key = unsafe { __novus_tls_create(destructor) }.expose_provenance();
     if key == 0 { rtabort!("cannot allocate Amiga thread-local key"); }
     key
