@@ -327,7 +327,7 @@ impl<'s> Panel<'s> {
     fn build(&mut self, hotkey: &str, action: &str) -> bool {
         let Some(window) = self.raw_window() else { return false };
         let area = self.inner();
-        let rects = layout::placed(&self.measured, area);
+        let rects = layout::tree(&self.measured).rects(area);
         self.status_width = layout::rect_of(&rects, Slot::Gadget(Control::Status)).map_or(0, |rect| rect.w);
         self.shown = self.fitted(self.status_width);
         let (hotkey, action) = (c_string(hotkey), c_string(action));

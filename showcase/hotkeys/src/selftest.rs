@@ -259,8 +259,8 @@ fn follows(panel: &Panel<'_>) -> Result<Vec<(Slot, Rect)>, String> {
         // string gadget inside the frame it draws; the other kinds are
         // their rectangle.
         let fits = match control {
-            Control::List => layout::inside(actual, leaf) && (actual.x, actual.y, actual.w) == (leaf.x, leaf.y, leaf.w),
-            Control::Hotkey | Control::Action => layout::inside(actual, leaf),
+            Control::List => leaf.contains(&actual) && (actual.x, actual.y, actual.w) == (leaf.x, leaf.y, leaf.w),
+            Control::Hotkey | Control::Action => leaf.contains(&actual),
             _ => actual == leaf,
         };
         ensure(fits, || format!("the gadget of {control:?} is at {actual:?}, its leaf at {leaf:?}"))?;
@@ -279,6 +279,7 @@ fn layout_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
     follows(&panel)?;
     size_to(libs, &mut panel, least)?;
     let rects = follows(&panel)?;
+    let (list, list_gadget) = (list_of(&rects)?, panel.gadget_box(Control::List).ok_or("no list")?);
     let (hotkey, action) = (layout::rect_of(&rects, Slot::Label(Control::Hotkey)).ok_or("no label")?, layout::rect_of(&rects, Slot::Label(Control::Action)).ok_or("no label")?);
     ensure((hotkey.x, hotkey.w) == (action.x, action.w), || format!("the labels are at {hotkey:?} and {action:?}"))?;
     // The status line shows each of its fixed messages whole, and of a
@@ -292,8 +293,8 @@ fn layout_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
     let cut = panel.status_shown().len();
     ensure(cut > 0 && cut < long.len() && long.starts_with(&panel.status_shown()), || format!("{cut} of 200 W shown"))?;
     Ok(format!(
-        "font {} high; opened {}x{} inside, minimum {}x{}; at the minimum 12 leaves inside the borders, none overlapping, none below its measured size, 10 gadgets in their leaves, labels one column {} wide, the longest status message whole and {cut} of 200 W",
-        panel.font_height(), opened.w, opened.h, least.w, least.h, hotkey.w
+        "font {} high; opened {}x{} inside, minimum {}x{}; at the minimum 12 leaves inside the borders, none overlapping, none below its measured size, 10 gadgets in their leaves, the list {} high in a leaf of {}, labels one column {} wide, the longest status message whole and {cut} of 200 W",
+        panel.font_height(), opened.w, opened.h, least.w, least.h, list_gadget.h, list.h, hotkey.w
     ))
 }
 
@@ -316,11 +317,13 @@ fn resizing(libs: &Libs, strings: &Strings<'_>) -> Step {
     for (wider, taller) in [(spare.w, spare.h), (0, 0), (spare.w / 2, spare.h / 3), (spare.w / 4, spare.h), (3, 0)] {
         size_to(libs, &mut panel, Size { w: least.w + wider, h: least.h + taller })?;
         let list = list_of(&follows(&panel)?)?;
+        // The list grows by whole lines.
+        let taller = taller - taller % panel.font_height();
         ensure((list.w, list.h) == (smallest.w + wider, smallest.h + taller), || format!("{wider} wider and {taller} taller, the list went from {smallest:?} to {list:?}"))?;
         ensure((wider, taller) == (0, 0) || (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status)) != add, || "the gadgets did not move".into())?;
         asked = kept(&panel)?;
     }
-    Ok(format!("5 sizes up to {}x{} more than the minimum: each time the gadgets were made again in the tree's rectangles, the list took all spare room, and both strings, the status line and the selected line were kept; {asked}", spare.w, spare.h))
+    Ok(format!("5 sizes up to {}x{} more than the minimum: each time the gadgets were made again in the tree's rectangles, the list took all spare width and every whole line of spare height, and both strings, the status line and the selected line were kept; {asked}", spare.w, spare.h))
 }
 
 fn below_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {

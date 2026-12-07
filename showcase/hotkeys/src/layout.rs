@@ -2,7 +2,7 @@
 //! from text sizes measured in the gadgets' font. Nothing here calls the
 //! system, so the tests run on the development machine.
 
-use amiga_layout::{Node, Rect, Size, column, leaf, row};
+use amiga_layout::{Node, Rect, Size, column, grid, leaf, row, space};
 
 /// The gadgets, by the number GadTools reports them with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,21 +58,22 @@ const STRING: Size = Size { w: 12, h: 6 };
 pub const TEXT: Size = Size { w: 12, h: 6 };
 /// A list: its frame and a scroller of the default width, 16.
 const LIST: Size = Size { w: 28, h: 4 };
-/// The lines a list shows at least. One more is kept for the box that names
-/// the selected line under the list before V39.
-const LIST_LINES: i16 = 4;
+/// The lines a list has room for at least; before V39 the box that names
+/// the selected line under the list takes one of them.
+const LIST_LINES: i16 = 5;
 /// `INTERWIDTH` and `INTERHEIGHT` of `libraries/gadtools.h`. GadTools ends a
 /// label on the left `INTERWIDTH` before its gadget.
 const ACROSS: i16 = 8;
 const DOWN: i16 = 4;
-const EDGE: i16 = 4;
+/// Free at the window's left and right edges, and at its top and bottom.
+const EDGE: Size = Size { w: 8, h: 4 };
 
-/// The smallest size of a leaf.
-pub fn min_of(slot: Slot, m: &Measured) -> Size {
+/// The smallest size of a leaf: its text and the frame of its kind.
+fn min_of(slot: Slot, m: &Measured) -> Size {
     let (text, frame) = match slot {
-        Slot::Label(Control::Hotkey) => (m.hotkey_label, Size { w: 0, h: STRING.h }),
-        Slot::Label(_) => (m.action_label, Size { w: 0, h: STRING.h }),
-        Slot::Gadget(Control::List) => return Size { w: m.field + LIST.w, h: (LIST_LINES + 1) * (m.line + 1) + LIST.h },
+        Slot::Label(Control::Hotkey) => (m.hotkey_label, Size::default()),
+        Slot::Label(_) => (m.action_label, Size::default()),
+        Slot::Gadget(Control::List) => return Size { w: m.field + LIST.w, h: LIST_LINES * m.line + LIST.h },
         Slot::Gadget(Control::Hotkey | Control::Action) => (m.field, STRING),
         Slot::Gadget(Control::Capture) => (m.capture, BUTTON),
         Slot::Gadget(Control::Status) => (m.status, TEXT),
@@ -81,30 +82,30 @@ pub fn min_of(slot: Slot, m: &Measured) -> Size {
     Size { w: text + frame.w, h: m.line + frame.h }
 }
 
-/// The window's contents. The list takes all spare height and width; the
-/// two labels are one column, as wide as the wider; the five buttons are
-/// equally wide.
+/// The window's contents. The list takes all spare width and, in whole
+/// lines, all spare height; labels and fields are a grid, so the labels are
+/// one column as wide as the wider; the five buttons are equally wide.
 pub fn tree(m: &Measured) -> Node<Slot> {
     let part = |slot| leaf(slot, min_of(slot, m));
     let gadget = |control| part(Slot::Gadget(control));
+    // amiga-layout: a grid has one gap for both directions, and GadTools
+    // ends a label INTERWIDTH before its gadget, so each label carries the
+    // difference as space after it.
+    let label = |control| row([part(Slot::Label(control)).grow(1), space(Size { w: ACROSS - DOWN, h: 0 })]);
     column([
-        gadget(Control::List).grow(1),
-        row([
-            // amiga-layout: there is no grid. The labels line up with their
-            // gadgets only because every leaf of these two columns is given
-            // the same height above (line + STRING.h == line + BUTTON.h) and
-            // both columns the same gap.
-            column([part(Slot::Label(Control::Hotkey)), part(Slot::Label(Control::Action))]).gap(DOWN),
-            column([row([gadget(Control::Hotkey).grow(1), gadget(Control::Capture)]).gap(ACROSS), gadget(Control::Action)]).gap(DOWN).grow(1),
+        gadget(Control::List).grow(1).step(Size { w: 1, h: m.line }),
+        grid(2, [
+            label(Control::Hotkey),
+            row([gadget(Control::Hotkey).grow(1), gadget(Control::Capture)]).gap(ACROSS).grow(1),
+            label(Control::Action),
+            gadget(Control::Action),
         ])
-        .gap(ACROSS),
+        .gap(DOWN),
         row(BUTTONS.map(gadget)).equal().gap(ACROSS),
         gadget(Control::Status),
     ])
     .gap(DOWN)
-    // amiga-layout: `pad` is the same on all four sides; the window had 8
-    // pixels left and right and 4 above and below.
-    .pad(EDGE)
+    .pad_by(EDGE.w, EDGE.h)
 }
 
 /// The smallest inner area of the window.
@@ -115,14 +116,7 @@ pub fn min(m: &Measured) -> Size {
 /// The inner area the window opens with: room for four more lines.
 pub fn opening(m: &Measured) -> Size {
     let min = min(m);
-    Size { w: min.w, h: min.h + 4 * (m.line + 1) }
-}
-
-/// The rectangle of every leaf with the tree placed in `area`.
-pub fn placed(m: &Measured, area: Rect) -> Vec<(Slot, Rect)> {
-    let mut rects = Vec::new();
-    tree(m).place(area, &mut |&slot, rect| rects.push((slot, rect)));
-    rects
+    Size { w: min.w, h: min.h + 4 * m.line }
 }
 
 /// The rectangle of one leaf among those placed.
@@ -130,34 +124,24 @@ pub fn rect_of(rects: &[(Slot, Rect)], slot: Slot) -> Option<Rect> {
     rects.iter().find(|(known, _)| *known == slot).map(|&(_, rect)| rect)
 }
 
-pub fn inside(inner: Rect, outer: Rect) -> bool {
-    inner.x >= outer.x && inner.y >= outer.y && inner.right() <= outer.right() && inner.bottom() <= outer.bottom()
-}
-
 /// Places the tree and checks the result: every leaf there, inside `area`,
 /// no smaller than its minimum, and no two of them overlapping.
 pub fn verify(m: &Measured, area: Rect) -> Result<Vec<(Slot, Rect)>, String> {
-    let (least, rects) = (min(m), placed(m, area));
-    // An area that is too low costs the bottom edge its padding before a
-    // leaf leaves the area, so the leaves alone do not show it.
-    if area.w < least.w || area.h < least.h {
-        return Err(format!("{area:?} is smaller than the minimum, {least:?}"));
-    }
+    let tree = tree(m);
+    let (rects, mut least) = (tree.rects(area), Vec::new());
+    tree.leaves(&mut |_, min| least.push(min));
     if rects.len() != CONTROLS.len() + 2 {
         return Err(format!("{} leaves placed", rects.len()));
     }
-    for (index, &(slot, rect)) in rects.iter().enumerate() {
-        let least = min_of(slot, m);
-        if !inside(rect, area) {
+    for (index, (&(slot, rect), least)) in rects.iter().zip(least).enumerate() {
+        if !area.contains(&rect) {
             return Err(format!("{slot:?} at {rect:?} is not inside {area:?}"));
         }
         if rect.w < least.w || rect.h < least.h {
             return Err(format!("{slot:?} at {rect:?} is smaller than {least:?}"));
         }
-        for &(other, taken) in &rects[..index] {
-            if rect.x <= taken.right() && taken.x <= rect.right() && rect.y <= taken.bottom() && taken.y <= rect.bottom() {
-                return Err(format!("{slot:?} at {rect:?} overlaps {other:?} at {taken:?}"));
-            }
+        if let Some((other, taken)) = rects[..index].iter().find(|(_, taken)| rect.intersects(taken)) {
+            return Err(format!("{slot:?} at {rect:?} overlaps {other:?} at {taken:?}"));
         }
     }
     Ok(rects)
@@ -196,18 +180,21 @@ mod tests {
             let rects = at(&m, min(&m));
             // At the minimum the status line, the widest thing, is exactly its text and frame.
             assert_eq!(gadget(&rects, Control::Status).w, m.status + TEXT.w);
-            assert_eq!(gadget(&rects, Control::List).h, 5 * (m.line + 1) + 4);
+            assert_eq!(gadget(&rects, Control::List).h, 5 * m.line + 4);
         }
-        assert_eq!(min(&small), Size { w: 56 * 8 + 12 + 8, h: 49 + 4 * 14 + 4 * 4 + 8 });
+        assert_eq!(min(&small), Size { w: 56 * 8 + 12 + 16, h: 44 + 4 * 14 + 4 * 4 + 8 });
         assert!(min(&large).w > min(&small).w && min(&large).h > min(&small).h);
     }
 
     #[test]
-    fn one_pixel_less_than_the_minimum_does_not_fit() {
+    fn less_than_the_minimum_does_not_fit() {
+        // The leaves keep their sizes and the padding, so they leave an
+        // area that is smaller by more than the padding at the far edge.
         let m = measured(8, 8);
         let least = min(&m);
-        assert!(verify(&m, Rect { x: 0, y: 0, w: least.w - 1, h: least.h }).is_err());
-        assert!(verify(&m, Rect { x: 0, y: 0, w: least.w, h: least.h - 1 }).is_err());
+        assert!(verify(&m, Rect { x: 0, y: 0, w: least.w - EDGE.w, h: least.h - EDGE.h }).is_ok());
+        assert!(verify(&m, Rect { x: 0, y: 0, w: least.w - EDGE.w - 1, h: least.h }).is_err());
+        assert!(verify(&m, Rect { x: 0, y: 0, w: least.w, h: least.h - EDGE.h - 1 }).is_err());
     }
 
     #[test]
@@ -234,10 +221,10 @@ mod tests {
         let size = Size { w: min(&m).w + 33, h: min(&m).h };
         let rects = at(&m, size);
         let buttons = BUTTONS.map(|button| gadget(&rects, button));
-        assert_eq!((buttons[0].x, buttons[4].right()), (4 + EDGE, 4 + size.w - EDGE - 1));
+        assert_eq!((buttons[0].x, buttons[4].right()), (4 + EDGE.w, 4 + size.w - EDGE.w - 1));
         let widths = buttons.map(|button| button.w);
         // Five share what four gaps leave; a remainder goes to the last ones.
-        assert_eq!(widths.iter().sum::<i16>(), size.w - 2 * EDGE - 4 * ACROSS);
+        assert_eq!(widths.iter().sum::<i16>(), size.w - 2 * EDGE.w - 4 * ACROSS);
         assert!(widths.iter().all(|&width| width - widths[0] <= 1 && width >= widths[0]));
         assert!(buttons.windows(2).all(|pair| pair[1].x == pair[0].right() + 1 + ACROSS && pair[1].y == pair[0].y));
     }
@@ -246,17 +233,20 @@ mod tests {
     fn the_list_takes_all_spare_room() {
         let m = measured(8, 8);
         let least = min(&m);
-        let (small, large) = (at(&m, least), at(&m, Size { w: least.w + 70, h: least.h + 45 }));
-        let grown = |control| {
-            let (before, after) = (gadget(&small, control), gadget(&large, control));
+        let (small, large) = (at(&m, least), at(&m, Size { w: least.w + 70, h: least.h + 48 }));
+        let grown = |large: &[(Slot, Rect)], control| {
+            let (before, after) = (gadget(&small, control), gadget(large, control));
             (after.w - before.w, after.h - before.h, after.y - before.y)
         };
-        assert_eq!(grown(Control::List), (70, 45, 0));
+        assert_eq!(grown(&large, Control::List), (70, 48, 0));
         // What is below the list moves down and widens, and keeps its height.
-        assert_eq!(grown(Control::Hotkey), (70, 0, 45));
-        assert_eq!(grown(Control::Capture), (0, 0, 45));
-        assert_eq!(grown(Control::Action), (70, 0, 45));
-        assert_eq!(grown(Control::Status), (70, 0, 45));
-        assert_eq!(gadget(&large, Control::Status).bottom(), 11 + least.h + 45 - EDGE - 1);
+        assert_eq!(grown(&large, Control::Hotkey), (70, 0, 48));
+        assert_eq!(grown(&large, Control::Capture), (0, 0, 48));
+        assert_eq!(grown(&large, Control::Action), (70, 0, 48));
+        assert_eq!(grown(&large, Control::Status), (70, 0, 48));
+        assert_eq!(gadget(&large, Control::Status).bottom(), 11 + least.h + 48 - EDGE.h - 1);
+        // The list grows by whole lines; what is less than a line stays free at the bottom.
+        let odd = at(&m, Size { w: least.w, h: least.h + 45 });
+        assert_eq!((grown(&odd, Control::List), grown(&odd, Control::Status)), ((0, 40, 0), (0, 0, 40)));
     }
 }

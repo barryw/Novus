@@ -115,8 +115,6 @@ pub struct Gui<'a> {
     fonts: &'a dyn Measure,
     ports: &'a Ports<'a>,
     form: Form<'a>,
-    /// The smallest size of each gadget of the main window, as measured.
-    mins: Vec<(u16, Size)>,
     /// Characters of an entry's name a list row shows at the lists' width.
     name_width: usize,
     pub panes: [Pane<'a>; 2],
@@ -147,7 +145,7 @@ impl<'a> Gui<'a> {
     pub fn open(libs: &'a Libs, screen: &'a Screen<'a>, visual: &'a Visual<'a>, faces: &'a Faces<'a>, fonts: &'a dyn Measure, ports: &'a Ports<'a>, settings: &Settings, script: Option<Script>) -> Result<Gui<'a>, String> {
         let mut volumes = sys::volumes(&libs.dos);
         volumes.truncate(MAX_VOLUMES);
-        let plan = layout::main(fonts, volumes.len());
+        let tree = layout::main(fonts, volumes.len());
         let mut gadgets = Vec::new();
         for pane in 0..2 {
             gadgets.extend([gadget(ID_PATH + pane, Kind::Entry(255), ""), gadget(ID_LIST + pane, Kind::List, ""), gadget(ID_STATUS + pane, Kind::Text, "")]);
@@ -158,10 +156,10 @@ impl<'a> Gui<'a> {
         // As large as the screen leaves room for below and right of the
         // window's corner; the user sizes it from there.
         let size = Size { w: screen.width() - settings.left, h: screen.height() - settings.top };
-        let spec = Spec { title: c"Filer", left: settings.left, top: settings.top, size: Some(size), gadgets, tree: plan.tree, menus: &MENUS };
+        let spec = Spec { title: c"Filer", left: settings.left, top: settings.top, size: Some(size), gadgets, tree, menus: &MENUS };
         let mut form = Form::open(&libs.intuition, &libs.gadtools, screen, visual, faces, fonts, spec)?;
         let app_window = libs.workbench.as_ref().is_some_and(|workbench| form.add_app_window(workbench, &ports.app));
-        let mut gui = Gui { engine: Engine { libs }, screen, visual, faces, fonts, ports, form, mins: plan.mins, name_width: 0, panes: Default::default(), active: 0, volumes, app_window, script, quit: false };
+        let mut gui = Gui { engine: Engine { libs }, screen, visual, faces, fonts, ports, form, name_width: 0, panes: Default::default(), active: 0, volumes, app_window, script, quit: false };
         gui.name_width = gui.list_name_width();
         for pane in 0..2 {
             // A start directory that cannot be read is reported; RAM: always can.
@@ -531,9 +529,8 @@ impl<'a> Gui<'a> {
         self.put(ID_DETAIL, &detail);
     }
 
-    /// The main window, and the smallest size of each of its gadgets.
-    pub fn form(&self) -> (&Form<'a>, &[(u16, Size)]) {
-        (&self.form, &self.mins)
+    pub fn form(&self) -> &Form<'a> {
+        &self.form
     }
 
     pub fn fonts(&self) -> &'a dyn Measure {

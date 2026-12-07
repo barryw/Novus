@@ -28,15 +28,20 @@ Every rectangle in the window, gadget or drawing, comes from one
 ```
 column, pad 4, gap 3
   row, gap 3:  Cycle | spacer | Update
-  row:         blank 4 | Header (grows) | blank 4 + 16     titles over the list's text
-  List (grows)
-  Graph (grows)                                            only on the Memory page
+  column, gap 2, grows in steps of one row (at most 8 rows beside the graph)
+    row:       space 4 | Header (grows) | space 4 + 16     titles over the list's text
+    List (grows)
+  column named Graph, pad 3, gap 1, grows                  only on the Memory page
+    row, gap 2 characters:  ChipLegend | FastLegend | spacer
+    Plot (grows)
   Status
-Graph's inside, a second tree placed in the Graph leaf:
-column, pad 3, gap 1
-  row, gap 2 characters:  ChipLegend | FastLegend | spacer
-  Plot (grows)
 ```
+
+The list is given whole rows only (`step`), so GadTools has nothing to trim
+and the status line follows it directly; beside the graph it stops at eight
+rows (`at_most`) and the graph takes the rest. The graph's bevel box is the
+rectangle of its named column. The self-test and the host tests take each
+part's smallest size back from the tree (`Node::leaves`).
 
 The leaves' smallest sizes are measured when the window opens: the two
 gadgets from `TextLength` of their labels in the screen's font plus the
@@ -113,15 +118,15 @@ Results seen in FS-UAE (emulated; not run on real hardware):
 | A1200 68020, Kickstart 3.0 (39.x), ROM only | PASS, rc 0, 28 lines | rc 0, 8286 bytes | no locale, no asl: plain numbers, fixed save name |
 | A3000 68030/68882, Kickstart 2.04 (37.x), ROM only | PASS, rc 0, 28 lines | rc 0, 8136 bytes | as 3.0; `AttnFlags` 0077 decoded as 68030 with 68882; cycle page and list row not readable (V37), so not checked after a resize |
 
-On all three (640 by 256 screen, topaz 9): the window opened 640 by 203, its
-minimum was 372 by 149, and the narrow-screen rule applied (Tasks showed 5
-or 6 of its 9 columns in 60 characters). The six resizes went 372 by 149,
-640 by 203, 509 by 180 and back; the button followed the right edge (x 280,
-548, 417), the list view was given 356 by 77, 624 by 131, 493 by 108 and
-GadTools trimmed its height to whole rows (76, 130, 103); under V39 and
-later the list stayed at row 5 of 62 through every resize. Sizing the
-smallest window by (-8, -8) left it 372 by 149; Intuition sent a size event
-all the same. Free memory was identical after the first and second run,
+On all three (640 by 256 screen, topaz 9): the window opened 640 by 202, its
+minimum was 372 by 148, and the narrow-screen rule applied (Tasks showed 5
+or 6 of its 9 columns in 60 characters). The six resizes went 372 by 148,
+640 by 202, 509 by 179 and back; the button followed the right edge (x 280,
+548, 417), and the list view's box was exactly the layout's rectangle each
+time (356 by 76, 624 by 130, 493 by 103: 8, 14 and 11 whole rows); under
+V39 and later the list stayed at row 5 of 62 through every resize. Sizing
+the smallest window by (-8, -8) left it 372 by 148; Intuition sent a size
+event all the same. Free memory was identical after the first and second run,
 each with seven resizes.
 
 Also seen on 3.2: an unknown argument prints the usage and returns 20;
@@ -143,14 +148,14 @@ the host tests.
 | `src/main.rs` | 90 | arguments, exit codes |
 | `src/fmt.rs` | 314 | numbers, sizes, times, ISO 8859-1, aligned tables cut to the columns that fit; tests |
 | `src/model.rs` | 739 | what each page holds and how it becomes a table; the status line's fields; the report; tests |
-| `src/layout.rs` | 360 | the `amiga-layout` tree, its measured sizes and the check of a placement; menus and menu numbers; tests |
+| `src/layout.rs` | 352 | the `amiga-layout` tree, its measured sizes and the check of a placement; menus and menu numbers; tests |
 | `src/graph.rs` | 91 | graph history and scaling; tests |
 | `src/sys.rs` | 733 | **unsafe**: reads Exec lists, the DOS list, hardware; clocks and dates |
 | `src/ui.rs` | 1003 | **unsafe**: measuring, the window, gadgets and their re-creation, menus, timer request, drawing, requesters |
 | `src/app.rs` | 353 | which page, when to update, the graph, saving |
-| `src/selftest.rs` | 267 | `--selftest` |
+| `src/selftest.rs` | 266 | `--selftest` |
 
-3,950 lines in all (3,128 without blank and comment lines; 325 are tests).
+3,941 lines in all (3,121 without blank and comment lines; 342 are tests).
 All `unsafe` is in `sys.rs` (27 blocks, 5 `unsafe fn`) and `ui.rs` (28
 blocks); the other seven files have none. `amiga-layout` is the one crate
 used besides `amiga-sys`; it makes no system call.

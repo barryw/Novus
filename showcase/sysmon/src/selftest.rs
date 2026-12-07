@@ -72,9 +72,7 @@ fn inspect(app: &App<'_>) -> Result<Shown, String> {
     let list = layout.rect(Part::List);
     check(shown.cycle == layout.rect(Part::Cycle), || format!("the cycle gadget is at {:?}, not {:?}", shown.cycle, layout.rect(Part::Cycle)))?;
     check(shown.update == layout.rect(Part::Update), || format!("the button is at {:?}, not {:?}", shown.update, layout.rect(Part::Update)))?;
-    // GadTools keeps a list view's own box inside the one it was given: whole rows, beside the scroll bar.
-    let inside = shown.list.x >= list.x && shown.list.y >= list.y && shown.list.right() <= list.right() && shown.list.bottom() <= list.bottom();
-    check(inside && shown.list.w > 0 && shown.list.h > 0, || format!("the list view is at {:?}, not in {list:?}", shown.list))?;
+    check(shown.list == list, || format!("the list view is at {:?}, not {list:?}", shown.list))?;
     let page = Page::ALL.iter().position(|page| *page == app.page());
     check(shown.page.is_none() || shown.page == page, || format!("the cycle gadget shows page {:?}, not {page:?}", shown.page))?;
     check(shown.rows == app.rows().len(), || format!("the list holds {} rows of {}", shown.rows, app.rows().len()))?;

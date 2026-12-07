@@ -128,64 +128,40 @@ pub fn name_width(list: Rect, cell: Size) -> usize {
     ((list.w - FRAME.w - SCROLLER) / cell.w.max(1) - ROW_COLUMNS).clamp(NAME_COLUMNS.0, NAME_COLUMNS.1) as usize
 }
 
-/// A window's layout tree, its leaves named by gadget identifier, and the
-/// smallest size of each leaf.
-pub struct Plan {
-    pub tree: Node<u16>,
-    // amiga-layout: a tree cannot be asked for its leaves and their smallest
-    // sizes, so the checks that no gadget is smaller than its text need
-    // this second list, kept as the leaves are made.
-    pub mins: Vec<(u16, Size)>,
-}
-
-#[derive(Default)]
-struct Leaves(Vec<(u16, Size)>);
-
-impl Leaves {
-    fn leaf(&mut self, id: u16, min: Size) -> Node<u16> {
-        self.0.push((id, min));
-        leaf(id, min)
-    }
-
-    /// An equal-width bank of buttons, with empty places up to `places`.
-    fn bank<'l>(&mut self, m: &dyn Measure, first: u16, labels: impl Iterator<Item = &'l str>, places: usize) -> Node<u16> {
-        let mut buttons: Vec<Node<u16>> = labels.enumerate().map(|(index, label)| self.leaf(first + index as u16, button(m, label))).collect();
-        buttons.resize_with(places.max(buttons.len()), spacer);
-        row(buttons).equal().gap(GAP)
-    }
+/// An equal-width bank of buttons, with empty places up to `places`.
+fn bank<'l>(m: &dyn Measure, first: u16, labels: impl Iterator<Item = &'l str>, places: usize) -> Node<u16> {
+    let mut buttons: Vec<Node<u16>> = labels.enumerate().map(|(index, label)| leaf(first + index as u16, button(m, label))).collect();
+    buttons.resize_with(places.max(buttons.len()), spacer);
+    row(buttons).equal().gap(GAP)
 }
 
 /// The main window: two panes side by side that share the width equally and
 /// take all the height that is left, each a path field, a list and a status
 /// line; below them the detail line, the volume buttons and two rows of
 /// command buttons.
-pub fn main(m: &dyn Measure, volumes: usize) -> Plan {
-    let mut leaves = Leaves::default();
-    let panes: Vec<Node<u16>> = (0..2)
-        .map(|pane| {
-            column([
-                leaves.leaf(ID_PATH + pane, line(m, "")),
-                // amiga-layout: a GadTools list is a whole number of rows
-                // high and leaves the rest of its rectangle empty: up to a
-                // row less a pixel between list and status line. A leaf
-                // cannot say that it grows in steps.
-                leaves.leaf(ID_LIST + pane, list(m, NAME_COLUMNS.0 + ROW_COLUMNS, 3)).grow(1),
-                leaves.leaf(ID_STATUS + pane, line(m, STATUS_WIDEST)),
-            ])
-            .gap(GAP)
-        })
-        .collect();
-    let mut rows = vec![row(panes).equal().gap(GAP).grow(1), leaves.leaf(ID_DETAIL, line(m, VOLUMES_CHANGED))];
+pub fn main(m: &dyn Measure, volumes: usize) -> Node<u16> {
+    let pane = |pane: u16| {
+        column([
+            leaf(ID_PATH + pane, line(m, "")),
+            // A GadTools list is a whole number of rows high, so it grows
+            // by rows: the status line sits right under the last one.
+            leaf(ID_LIST + pane, list(m, NAME_COLUMNS.0 + ROW_COLUMNS, 3)).grow(1).step(Size { w: 1, h: m.cell().h }),
+            leaf(ID_STATUS + pane, line(m, STATUS_WIDEST)),
+        ])
+        .gap(GAP)
+    };
+    let mut rows = vec![row([pane(0), pane(1)]).equal().gap(GAP).grow(1), leaf(ID_DETAIL, line(m, VOLUMES_CHANGED))];
     if volumes > 0 {
-        rows.push(leaves.bank(m, ID_VOLUME, [VOLUME_LEAST].into_iter().cycle().take(volumes.min(MAX_VOLUMES)), MAX_VOLUMES));
+        rows.push(bank(m, ID_VOLUME, [VOLUME_LEAST].into_iter().cycle().take(volumes.min(MAX_VOLUMES)), MAX_VOLUMES));
     }
-    // amiga-layout: there is no grid. The two rows are in the same columns
-    // only because each is an equal row of as many places.
+    // Two equal rows, not a grid: a grid lines the columns up but makes each
+    // only as wide as its own widest label, and a bank wants all twelve
+    // buttons the same width. Equal rows of as many places line up too.
     let half = BUTTONS.len() / 2;
-    for (index, bank) in BUTTONS.chunks(half).enumerate() {
-        rows.push(leaves.bank(m, ID_BUTTON + (index * half) as u16, bank.iter().map(|button| button.1), half));
+    for (index, labels) in BUTTONS.chunks(half).enumerate() {
+        rows.push(bank(m, ID_BUTTON + (index * half) as u16, labels.iter().map(|button| button.1), half));
     }
-    Plan { tree: column(rows).pad(MARGIN).gap(GAP), mins: leaves.0 }
+    column(rows).pad(MARGIN).gap(GAP)
 }
 
 /// Three equal places: gadgets in the outer two, or one in the middle.
@@ -237,38 +213,31 @@ mod tests {
     const TOPAZ: Font = Font { per: 8, height: 8 };
     const LARGE: Font = Font { per: 11, height: 15 };
 
-    fn placed(tree: &Node<u16>, area: Rect) -> Vec<(u16, Rect)> {
-        let mut out = Vec::new();
-        tree.place(area, &mut |id, rect| out.push((*id, rect)));
-        out
-    }
-
     fn at(rects: &[(u16, Rect)], id: u16) -> Rect {
         rects.iter().find(|rect| rect.0 == id).expect("the gadget has a leaf").1
     }
 
-    /// Every leaf inside `area`, no two overlapping, none below its minimum.
-    fn sound(rects: &[(u16, Rect)], mins: &[(u16, Size)], area: Rect) {
+    /// The tree placed in `area`: every leaf inside it, no two
+    /// overlapping, none below its minimum.
+    fn sound(tree: &Node<u16>, area: Rect) -> Vec<(u16, Rect)> {
+        let rects = tree.rects(area);
+        tree.leaves(&mut |&id, min| assert!(at(&rects, id).w >= min.w && at(&rects, id).h >= min.h, "{id}: {:?} smaller than {min:?}", at(&rects, id)));
         for (index, &(id, rect)) in rects.iter().enumerate() {
-            assert!(rect.x >= area.x && rect.y >= area.y && rect.right() <= area.right() && rect.bottom() <= area.bottom(), "{id}: {rect:?} outside {area:?}");
-            if let Some(min) = mins.iter().find(|min| min.0 == id) {
-                assert!(rect.w >= min.1.w && rect.h >= min.1.h, "{id}: {rect:?} smaller than {:?}", min.1);
-            }
+            assert!(area.contains(&rect), "{id}: {rect:?} outside {area:?}");
             for &(other, b) in &rects[index + 1..] {
-                assert!(rect.right() < b.x || b.right() < rect.x || rect.bottom() < b.y || b.bottom() < rect.y, "{id} {rect:?} overlaps {other} {b:?}");
+                assert!(!rect.intersects(&b), "{id} {rect:?} overlaps {other} {b:?}");
             }
         }
+        rects
     }
 
     #[test]
     fn main_window_at_its_minimum() {
         for (font, count) in [(TOPAZ, 5), (LARGE, 8), (TOPAZ, 0), (LARGE, 10)] {
-            let plan = main(&font, count);
-            let min = plan.tree.min();
-            let area = Rect { x: 4, y: 11, w: min.w, h: min.h };
-            let rects = placed(&plan.tree, area);
-            assert_eq!((rects.len(), plan.mins.len()), (7 + count.min(MAX_VOLUMES) + BUTTONS.len(), rects.len()));
-            sound(&rects, &plan.mins, area);
+            let tree = main(&font, count);
+            let min = tree.min();
+            let rects = sound(&tree, Rect { x: 4, y: 11, w: min.w, h: min.h });
+            assert_eq!(rects.len(), 7 + count.min(MAX_VOLUMES) + BUTTONS.len());
             // Measured, not assumed: the widest status line and every label fit.
             assert!(room(at(&rects, ID_STATUS)) >= font.width(STATUS_WIDEST) && room(at(&rects, ID_DETAIL)) >= font.width(VOLUMES_CHANGED));
             for (index, entry) in BUTTONS.iter().enumerate() {
@@ -278,20 +247,21 @@ mod tests {
         }
         // With the ROM fonts of 8 and 9 pixels (10 wide) the window fits a
         // 640-pixel screen.
-        assert!(main(&TOPAZ, 8).tree.min().w + 8 <= 640 && main(&Font { per: 10, height: 9 }, 8).tree.min().w + 8 <= 640);
+        assert!(main(&TOPAZ, 8).min().w + 8 <= 640 && main(&Font { per: 10, height: 9 }, 8).min().w + 8 <= 640);
     }
 
     #[test]
     fn main_window_grows_into_its_panes() {
-        let plan = main(&TOPAZ, 3);
-        let min = plan.tree.min();
-        let small = placed(&plan.tree, Rect { x: 0, y: 0, w: min.w, h: min.h });
+        let tree = main(&TOPAZ, 3);
+        let min = tree.min();
+        let small = tree.rects(Rect { x: 0, y: 0, w: min.w, h: min.h });
         let area = Rect { x: 4, y: 11, w: min.w + 101, h: min.h + 57 };
-        let rects = placed(&plan.tree, area);
-        sound(&rects, &plan.mins, area);
+        let rects = sound(&tree, area);
         let [left, right] = [0, 1].map(|pane| [ID_PATH, ID_LIST, ID_STATUS].map(|id| at(&rects, id + pane)));
-        // The lists take all the new height; nothing else grows taller.
-        assert_eq!(left[1].h, at(&small, ID_LIST).h + 57);
+        // The lists take the new height in whole rows of 7, 8 of them;
+        // nothing else grows taller, and the pixel left over is below the
+        // status lines.
+        assert_eq!((left[1].h, at(&rects, ID_DETAIL).y), (at(&small, ID_LIST).h + 56, left[2].bottom() + 1 + 1 + GAP));
         assert!(rects.iter().all(|&(id, rect)| id == ID_LIST || id == ID_LIST + 1 || rect.h == at(&small, id).h));
         // The panes share the width; path and status line follow their list.
         assert_eq!((left[1].x, right[1].right()), (area.x + MARGIN, area.right() - MARGIN));
@@ -320,13 +290,11 @@ mod tests {
         for font in [TOPAZ, LARGE] {
             for (tree, leaves) in [(ask(&font), 3), (progress(&font), 2), (info(&font, 5), 7)] {
                 let min = tree.min();
-                let area = Rect { x: 4, y: 11, w: min.w, h: min.h };
-                let rects = placed(&tree, area);
+                let rects = sound(&tree, Rect { x: 4, y: 11, w: min.w, h: min.h });
                 assert_eq!(rects.len(), leaves);
-                sound(&rects, &[], area);
                 assert!(room(at(&rects, ID_FIELD)) >= font.width(&"n".repeat(40)));
             }
-            let rects = placed(&ask(&font), Rect { x: 0, y: 0, w: ask(&font).min().w, h: 100 });
+            let rects = ask(&font).rects(Rect { x: 0, y: 0, w: ask(&font).min().w, h: 100 });
             let (ok, cancel) = (at(&rects, ID_OK), at(&rects, ID_CANCEL));
             assert!((ok.w - cancel.w).abs() <= 1);
             assert!(room(cancel) >= font.width("Cancel") && ok.x == MARGIN && cancel.right() == ask(&font).min().w - MARGIN - 1);

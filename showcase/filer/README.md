@@ -5,8 +5,8 @@ directory utilities, with a batch mode for the shell. It is written in Rust
 with the Novus toolchain and talks to AmigaOS only through the `amiga-sys`
 crate (the NDK 3.2 as typed Rust).
 
-It is a Novus showcase: an ordinary `std` Rust program of about 3,670 lines
-(280 of them unit tests, 520 the unattended test) that builds to a 364 KB
+It is a Novus showcase: an ordinary `std` Rust program of about 3,640 lines
+(270 of them unit tests, 510 the unattended test) that builds to a 368 KB
 executable for a 68020 or better. Its windows are laid out by the
 `amiga-layout` crate. It needs AmigaOS 2.04 (V37) and uses what
 later versions add when it is there. So far it has run only under emulation,
@@ -55,7 +55,8 @@ The window is laid out for the screen's fonts, whatever they are. Buttons,
 text lines and path fields use the screen's font; the lists, whose rows are
 columns of characters, use the fixed-width font the screen gives its
 windows. The two panes share the window's width equally and their lists
-take all the height that is left; path field and status line follow their
+take the height that is left, a whole row at a time, so the status line
+sits right under the last row; path field and status line follow their
 pane. The volume buttons are the first of eight equal places, with as much
 of each volume's name as its button has room for, and the command buttons
 are two rows of six equal places. A status line reads "3 of 31 selected,
@@ -114,7 +115,7 @@ cargo test --target aarch64-apple-darwin
 Each library is a handle (`amiga_sys::Dos`, `Intuition`, ...) and each vector
 a method under its NDK name. 67 vectors are called through safe methods and
 guards, 35 through `unsafe` methods. All 35 `unsafe` blocks are in `gt.rs`
-and `sys.rs`, each with the reason it is sound; the other 2,570 lines are
+and `sys.rs`, each with the reason it is sound; the other 2,530 lines are
 safe Rust.
 
 | Library | Safe methods and guards | `unsafe` methods |
@@ -142,7 +143,10 @@ How the safe side is used:
 - Layout: `layout.rs` builds one `amiga-layout` tree of rows and columns for
   each window. Every leaf is as large as its text measures (`TextLength` in
   the font the gadget is drawn with, plus the frame GadTools draws around
-  it), so nothing assumes an 8-pixel font. The tree's `min()` plus the
+  it), so nothing assumes an 8-pixel font. A list grows in steps of a row
+  (`.step`), the banks of buttons are `equal()` rows, and the tests ask
+  the tree for its leaves' smallest sizes (`leaves`) and compare its
+  rectangles with `contains` and `intersects`. The tree's `min()` plus the
   borders is the window's `WindowLimits` minimum, set once the window is
   open and its borders are known. On `IDCMP_NEWSIZE` the `Form` places the
   tree in the new inner area and does what the GadTools Autodocs ask for:
@@ -168,8 +172,8 @@ from a script; clicks, keys and menu picks are the events the window would
 deliver. Eight of the steps are about the window's size: the window is
 sized to its minimum with `ChangeWindowBox` and every gadget must be inside
 the borders, apart from all others, no smaller than its measured minimum,
-wide enough for its text, and the GadTools gadget must have the box the
-layout gave it; the widest status line must fit; the window grows by a list
+wide enough for its text, and the GadTools gadget must have exactly the box
+the layout gave it (a string gadget: centred in it); the widest status line must fit; the window grows by a list
 row with `SizeWindow` and to the whole screen and shrinks again, and the
 panes must share the width, the lists take the height, and a typed path, the
 list's rows and its scroll position survive; a size below the minimum must
@@ -217,8 +221,8 @@ fonts, at the minimum size and larger.
   Workbench was not running in the tests, so `AddAppWindowA` returned NULL
   there and the drop handler was fed a message made by the test.
 - With fonts so large that the smallest layout is larger than the screen,
-  the program says so and ends. A list is a whole number of rows high, so
-  up to a row of empty space is left above the status line. On a 640-pixel
+  the program says so and ends. The lists grow by whole rows, so up to a
+  row of empty space is left below the status lines. On a 640-pixel
   screen a list row shows name, size and date; protection bits and comment
   are in the line below the lists.
 - A list's rows are columns of characters, so a list uses a fixed-width

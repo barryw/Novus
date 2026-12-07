@@ -151,7 +151,7 @@ fn shown(gui: &mut Gui<'_>, text: &str) -> bool {
 fn sized(gui: &mut Gui<'_>, want: Size) -> bool {
     for _ in 0..150 {
         gui.pump();
-        let form = gui.form().0;
+        let form = gui.form();
         if (form.window().width(), form.window().height()) == (want.w, want.h) && form.settled() {
             return true;
         }
@@ -162,8 +162,8 @@ fn sized(gui: &mut Gui<'_>, want: Size) -> bool {
 
 /// Where the layout has put the gadgets of the main window.
 fn rects(gui: &Gui<'_>) -> Vec<(u16, Rect)> {
-    let (form, mins) = gui.form();
-    mins.iter().filter_map(|&(id, _)| Some((id, form.rect(id)?))).collect()
+    let form = gui.form();
+    form.mins().iter().filter_map(|&(id, _)| Some((id, form.rect(id)?))).collect()
 }
 
 /// What is wrong with the main window's layout as it is now, if anything:
@@ -171,19 +171,19 @@ fn rects(gui: &Gui<'_>) -> Vec<(u16, Rect)> {
 /// smaller than its measured minimum and wide enough for its text, and the
 /// GadTools gadget must be where the layout put it.
 fn unsound(gui: &Gui<'_>) -> Option<String> {
-    let (form, mins) = gui.form();
-    let (area, rects) = (form.inner(), rects(gui));
+    let form = gui.form();
+    let (area, mins, rects) = (form.inner(), form.mins(), rects(gui));
     if rects.len() != mins.len() {
         return Some("a gadget was not made".to_string());
     }
-    for (index, (&(id, rect), &(_, min))) in rects.iter().zip(mins).enumerate() {
-        if rect.x < area.x || rect.y < area.y || rect.right() > area.right() || rect.bottom() > area.bottom() {
+    for (index, (&(id, rect), &(_, min))) in rects.iter().zip(&mins).enumerate() {
+        if !area.contains(&rect) {
             return Some(format!("gadget {id} at {rect:?} is outside {area:?}"));
         }
         if rect.w < min.w || rect.h < min.h {
             return Some(format!("gadget {id} at {rect:?} is smaller than {min:?}"));
         }
-        if let Some(&(other, b)) = rects[index + 1..].iter().find(|(_, b)| rect.x <= b.right() && b.x <= rect.right() && rect.y <= b.bottom() && b.y <= rect.bottom()) {
+        if let Some(&(other, b)) = rects[index + 1..].iter().find(|(_, b)| rect.intersects(b)) {
             return Some(format!("gadget {id} at {rect:?} overlaps gadget {other} at {b:?}"));
         }
         let made = form.gadget_box(id).unwrap_or_default();
@@ -196,17 +196,12 @@ fn unsound(gui: &Gui<'_>) -> Option<String> {
 }
 
 /// True if the box of the gadget GadTools made is the one its rectangle
-/// asks for. A button or text line has exactly its rectangle. A string
-/// gadget is the text inside its frame: centred in the rectangle and as
-/// high as the font. A list starts where its rectangle does and is cut to
-/// a whole number of rows.
+/// asks for. A button, text line or list has exactly its rectangle (the
+/// layout grows a list by whole rows). A string gadget is the text inside
+/// its frame: centred in the rectangle and as high as the font.
 fn follows(fonts: &dyn Measure, id: u16, rect: Rect, made: Rect) -> bool {
-    let path = id == ID_PATH || id == ID_PATH + 1;
-    let list = id == ID_LIST || id == ID_LIST + 1;
-    if path {
+    if id == ID_PATH || id == ID_PATH + 1 {
         made.x > rect.x && made.x - rect.x == rect.right() - made.right() && made.y > rect.y && made.y - rect.y == rect.bottom() - made.bottom() && made.h >= fonts.height()
-    } else if list {
-        (made.x, made.y) == (rect.x, rect.y) && made.w <= rect.w && made.h <= rect.h && rect.h - made.h < fonts.cell().h
     } else {
         made == rect
     }
@@ -219,7 +214,7 @@ fn resize_steps(gui: &mut Gui<'_>, t: &mut Test) -> Outcome {
     let intuition = &gui.libs().intuition;
     let (fonts, screen) = (gui.fonts(), gui.screen_size());
     let (min, opened, left, top) = {
-        let (form, window) = (gui.form().0, gui.form().0.window());
+        let (form, window) = (gui.form(), gui.form().window());
         (form.min_size(), Size { w: window.width(), h: window.height() }, window.left_edge(), window.top_edge())
     };
     println!("     text font {} high, list font {}x{}; opened {}x{} at {left},{top} on a {}x{} screen; smallest window {}x{}", fonts.height(), fonts.cell().w, fonts.cell().h, opened.w, opened.h, screen.w, screen.h, min.w, min.h);
@@ -227,7 +222,7 @@ fn resize_steps(gui: &mut Gui<'_>, t: &mut Test) -> Outcome {
     let wrong = unsound(gui);
     t.check(&format!("opened as large as the screen allows, laid out by amiga-layout{}", wrong.as_ref().map_or(String::new(), |wrong| format!(": {wrong}"))), wrong.is_none() && opened.w >= min.w && opened.h >= min.h);
 
-    intuition.ChangeWindowBox(gui.form().0.window(), left, top, min.w, min.h);
+    intuition.ChangeWindowBox(gui.form().window(), left, top, min.w, min.h);
     let at_min = sized(gui, min);
     let (small, wrong) = (rects(gui), unsound(gui));
     let at = |rects: &[(u16, Rect)], id: u16| rects.iter().find(|rect| rect.0 == id).map_or(Rect::default(), |rect| rect.1);
@@ -236,47 +231,47 @@ fn resize_steps(gui: &mut Gui<'_>, t: &mut Test) -> Outcome {
     t.check("at the minimum the widest status line and the volumes message still fit their gadgets", widest && fonts.width(layout::VOLUMES_CHANGED) <= layout::room(at(&small, ID_DETAIL)));
 
     // Something to keep: a path typed but not entered, a list scrolled down.
-    gui.form().0.set_string(ID_PATH, TYPED);
-    gui.form().0.scroll(ID_LIST, 1);
-    let kept = |gui: &Gui<'_>| gui.form().0.string(ID_PATH) == TYPED && gui.form().0.list_state(ID_LIST).is_none_or(|state| state.1);
-    let (builds, row) = (gui.form().0.builds(), fonts.cell().h);
+    gui.form().set_string(ID_PATH, TYPED);
+    gui.form().scroll(ID_LIST, 1);
+    let kept = |gui: &Gui<'_>| gui.form().string(ID_PATH) == TYPED && gui.form().list_state(ID_LIST).is_none_or(|state| state.1);
+    let (builds, row) = (gui.form().builds(), fonts.cell().h);
     let wider = (whole.w - min.w).min(40);
-    intuition.SizeWindow(gui.form().0.window(), wider, row);
+    intuition.SizeWindow(gui.form().window(), wider, row);
     let grown = sized(gui, Size { w: min.w + wider, h: min.h + row });
-    let (now, state) = (rects(gui), gui.form().0.list_state(ID_LIST));
+    let (now, state) = (rects(gui), gui.form().list_state(ID_LIST));
     println!("     list scrolled to row 1 before; after the gadgets were made again: {}", state.map_or("GadTools V37 cannot tell".to_string(), |state| format!("row {}", state.0)));
-    t.check("grown by one list row (SizeWindow): the gadgets are made again in their new places, with the typed path, the rows and the scroll position", grown && unsound(gui).is_none() && gui.form().0.builds() == builds + 1 && kept(gui) && state.is_none_or(|state| state.0 == 1) && at(&now, ID_LIST).h == at(&small, ID_LIST).h + row);
+    t.check("grown by one list row (SizeWindow): the gadgets are made again in their new places, with the typed path, the rows and the scroll position", grown && unsound(gui).is_none() && gui.form().builds() == builds + 1 && kept(gui) && state.is_none_or(|state| state.0 == 1) && at(&now, ID_LIST).h == at(&small, ID_LIST).h + row);
 
-    intuition.ChangeWindowBox(gui.form().0.window(), left, top, whole.w, whole.h);
+    intuition.ChangeWindowBox(gui.form().window(), left, top, whole.w, whole.h);
     let grown = sized(gui, whole);
     let now = rects(gui);
     let [path, list, other, status] = [ID_PATH, ID_LIST, ID_LIST + 1, ID_STATUS].map(|id| at(&now, id));
     let shared = (list.w - other.w).abs() <= 1 && list.w + other.w == at(&small, ID_LIST).w + at(&small, ID_LIST + 1).w + whole.w - min.w;
-    let follow = (path.x, path.w, status.x, status.w) == (list.x, list.w, list.x, list.w) && status.y > list.bottom() && at(&now, ID_DETAIL).w == at(&small, ID_DETAIL).w + whole.w - min.w;
-    t.check("grown to the screen (ChangeWindowBox): the panes share the new width, their lists take all the new height, path and status lines follow", grown && unsound(gui).is_none() && shared && follow && list.h == at(&small, ID_LIST).h + whole.h - min.h && kept(gui));
+    let follow = (path.x, path.w, status.x, status.w) == (list.x, list.w, list.x, list.w) && status.y - list.bottom() == list.y - path.bottom() && at(&now, ID_DETAIL).w == at(&small, ID_DETAIL).w + whole.w - min.w;
+    t.check("grown to the screen (ChangeWindowBox): the panes share the new width, their lists take the new height in whole rows, path and status lines follow", grown && unsound(gui).is_none() && shared && follow && list.h == at(&small, ID_LIST).h + (whole.h - min.h) / row * row && kept(gui));
 
-    intuition.ChangeWindowBox(gui.form().0.window(), left, top, min.w, min.h);
+    intuition.ChangeWindowBox(gui.form().window(), left, top, min.w, min.h);
     t.check("shrunk to the minimum: the same layout as the first time", sized(gui, min) && rects(gui) == small && unsound(gui).is_none() && kept(gui));
 
-    let builds = gui.form().0.builds();
-    intuition.ChangeWindowBox(gui.form().0.window(), left, top, min.w - 40, min.h - 20);
-    intuition.SizeWindow(gui.form().0.window(), -8, -8);
+    let builds = gui.form().builds();
+    intuition.ChangeWindowBox(gui.form().window(), left, top, min.w - 40, min.h - 20);
+    intuition.SizeWindow(gui.form().window(), -8, -8);
     for _ in 0..25 {
         gui.pump();
         gui.libs().dos.Delay(2);
     }
-    let window = gui.form().0.window();
-    t.check("a size below the minimum is refused (WindowLimits)", (window.width(), window.height()) == (min.w, min.h) && gui.form().0.builds() == builds && rects(gui) == small);
+    let window = gui.form().window();
+    t.check("a size below the minimum is refused (WindowLimits)", (window.width(), window.height()) == (min.w, min.h) && gui.form().builds() == builds && rects(gui) == small);
 
     let mut rounds = true;
     for _ in 0..4 {
-        intuition.ChangeWindowBox(gui.form().0.window(), left, top, whole.w, whole.h);
+        intuition.ChangeWindowBox(gui.form().window(), left, top, whole.w, whole.h);
         rounds &= sized(gui, whole) && unsound(gui).is_none();
-        intuition.ChangeWindowBox(gui.form().0.window(), left, top, min.w, min.h);
+        intuition.ChangeWindowBox(gui.form().window(), left, top, min.w, min.h);
         rounds &= sized(gui, min) && rects(gui) == small;
     }
-    println!("     the gadgets were made {} times", gui.form().0.builds());
-    t.check("four more rounds of growing and shrinking keep layout and contents", rounds && gui.form().0.builds() == builds + 8 && kept(gui) && unsound(gui).is_none());
+    println!("     the gadgets were made {} times", gui.form().builds());
+    t.check("four more rounds of growing and shrinking keep layout and contents", rounds && gui.form().builds() == builds + 8 && kept(gui) && unsound(gui).is_none());
     let dir = gui.panes[0].dir.clone();
     gui.set_dir(0, &dir);
     Ok(())
@@ -412,7 +407,7 @@ fn window_steps(gui: &mut Gui<'_>, t: &mut Test) -> Outcome {
     t.check("Ctrl-C during a delete cancels it and asks the event loop to end", shown(gui, "Cancelled") && left == partial && !gui.pump());
     gui.handle(Event::Key(b'\t'));
 
-    let right = gui.form().0.rect(ID_LIST + 1).ok_or("the right list is not there")?;
+    let right = gui.form().rect(ID_LIST + 1).ok_or("the right list is not there")?;
     let dropped = FakeDrop::send(&engine.libs.exec, dos, gui.app_port(), &path("src/docs"), right.x + right.w / 2).ok_or("no message port for the drop")?;
     gui.pump();
     t.check("an icon dropped on the right pane changes that pane (AppMessage)", dropped.replied() && gui.panes[1].dir.ends_with("src/docs"));

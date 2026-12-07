@@ -322,6 +322,13 @@ impl<'a> Form<'a> {
         Rect { x: left, y: top, w: window.width() - left - right, h: window.height() - top - bottom }
     }
 
+    /// The smallest size the layout gives each gadget.
+    pub fn mins(&self) -> Vec<(u16, Size)> {
+        let mut mins = Vec::new();
+        self.tree.leaves(&mut |&id, min| mins.push((id, min)));
+        mins
+    }
+
     /// The smallest size of the window, borders included, that its layout fits in.
     pub fn min_size(&self) -> Size {
         let (min, inner, window) = (self.tree.min(), self.inner(), self.window());
@@ -332,8 +339,7 @@ impl<'a> Form<'a> {
     /// each leaf. False, with no gadgets in the window, if memory is short.
     fn build(&mut self, fonts: &dyn Measure) -> bool {
         let area = self.inner();
-        let mut rects = Vec::new();
-        self.tree.place(area, &mut |id, rect| rects.push((*id, rect)));
+        let rects = self.tree.rects(area);
         let raw = self.window().as_raw().as_ptr();
         // SAFETY: `context` is a boxed NULL pointer that stays in place until
         // FreeGadgets in `strip` or `drop`.
@@ -442,8 +448,8 @@ impl<'a> Form<'a> {
         self.items.iter().find(|item| item.id == id && item.gadget.is_some()).map(|item| item.rect)
     }
 
-    /// The box of the GadTools gadget itself, which for a list is smaller
-    /// than its rectangle: a whole number of rows, without the scroll bar.
+    /// The box of the GadTools gadget itself: for a string gadget the text
+    /// inside its frame.
     pub fn gadget_box(&self, id: u16) -> Option<Rect> {
         // SAFETY: the gadget is alive until `strip`; four words are read.
         self.gadget(id).map(|gadget| unsafe { gadget.as_ref() }).map(|gadget| Rect { x: gadget.LeftEdge, y: gadget.TopEdge, w: gadget.Width, h: gadget.Height })

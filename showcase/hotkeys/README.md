@@ -6,7 +6,7 @@ screens to bring forward, and ARexx commands. It has a GadTools settings
 window, an ARexx port called `HOTKEYS`, AmigaGuide help and locale strings.
 
 It is an ordinary `std` Rust program, about 3,700 lines (2,800 without the
-self-test and the unit tests), that builds to a 327 KB executable for a 68020
+self-test and the unit tests), that builds to a 334 KB executable for a 68020
 or better. All AmigaOS access goes through `amiga-sys`; the settings window
 is laid out by `amiga-layout`.
 
@@ -58,27 +58,30 @@ to what fits and shown whole again when the window is wider.
 
 ```rust
 column([
-    gadget(List).grow(1),
-    row([
-        column([label(Hotkey), label(Action)]).gap(4),
-        column([row([gadget(Hotkey).grow(1), gadget(Capture)]).gap(8), gadget(Action)]).gap(4).grow(1),
-    ]).gap(8),
+    gadget(List).grow(1).step(Size { w: 1, h: line }),
+    grid(2, [
+        label(Hotkey), row([gadget(Hotkey).grow(1), gadget(Capture)]).gap(8).grow(1),
+        label(Action), gadget(Action),
+    ]).gap(4),
     row([Add, Remove, Test, Save, Help].map(gadget)).equal().gap(8),
     gadget(Status),
-]).gap(4).pad(4)
+]).gap(4).pad_by(8, 4)
 ```
 
 Each leaf's smallest size is a text width measured with `TextLength` in the
 font the gadgets are made with (the screen's), plus the frame of its GadTools
 kind; heights are that font's height plus the frame. No position or size is
-written as a number of pixels. `Node::min` plus the window's borders is the
-window's smallest size (`WindowLimits`), and on `IDCMP_NEWSIZE` the gadgets
-are removed, freed and made again in the rectangles `Node::place` gives for
-the new inner area, with the list's lines and selected line, both strings
-and the status line as they were. Two things the tree does not say are
-marked `// amiga-layout:` in the source: the labels line up with their
-gadgets because both columns are given leaves of the same height (there is
-no grid), and the padding is the same on all four sides.
+written as a number of pixels. The grid makes the two labels one column as
+wide as the wider and puts each on the line of its field; the list grows in
+whole lines, and what is less than a line stays free at the bottom of the
+window. `Node::min` plus the window's borders is the window's smallest size
+(`WindowLimits`), and on `IDCMP_NEWSIZE` the gadgets are removed, freed and
+made again in the rectangles `Node::rects` gives for the new inner area,
+with the list's lines and selected line, both strings and the status line
+as they were. One thing the tree does not say is marked `// amiga-layout:`
+in the source: a grid has one gap for both directions, so each label
+carries 4 pixels of space to end 8 before its field, where GadTools writes
+it.
 
 ARexx port `HOTKEYS`: `LIST`, `ADD "<keys>" "<action>"`, `REMOVE n`,
 `TRIGGER n`, `ENABLE`, `DISABLE`, `SAVE`, `VERSION`, `QUIT`. A failed
@@ -117,7 +120,7 @@ The executable is `target/m68020-unknown-amigaos/release/hotkeys`.
 
 `cargo test --target aarch64-apple-darwin` runs 16 unit tests on the
 development machine: 11 of the configuration, command and key-name parsers
-and 5 of the layout tree (the minimum in two fonts, one pixel less than the
+and 5 of the layout tree (the minimum in two fonts, an area smaller than the
 minimum, the label column, the equal buttons, the list taking all spare
 room).
 
@@ -148,7 +151,9 @@ Results seen, under emulation (A1200, 68020):
 | Kickstart 2.04, ROM only | `PASS selftest: 11 steps, 1 skipped`; normal start: message, rc 20 |
 
 On all three the screen's font was 9 high: the window's smallest inner size
-was 580 by 138, and 468 by 129 with the gadgets in topaz 8. Asked for 30 by
+was 588 by 133, and 476 by 124 with the gadgets in topaz 8. At the
+minimum the list's leaf is 49 high; the list gadget is 49 high on 3.0 and
+3.2 and 31 on 2.04, where the box naming the selected line is below it. Asked for 30 by
 20 less than the minimum, the window went to exactly the minimum. On 3.0 and
 3.2 the list gadget was asked for its lines and selected line after each
 resize (`GT_GetGadgetAttrsA`); on 2.04, where it cannot be asked, only the
@@ -197,7 +202,7 @@ only in unsafe blocks.
 - `ParseIX` accepts some descriptions with a wrong key code (`alt ,`);
   Capture offers only names that `ParseIX` and `MatchIX` read back as the
   key pressed.
-- The window needs a screen with room for its smallest size (580 by 138
+- The window needs a screen with room for its smallest size (588 by 133
   inside the borders with the font of the tests); on a smaller one it does
   not open, and the program says so. This path has not been run.
 - Resizing keeps the list's selected line, and from V39 keeps it in view,

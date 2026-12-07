@@ -5,7 +5,7 @@
 //! system.
 
 use crate::graph;
-use amiga_layout::{Node, Rect, Size, column, leaf, row, spacer};
+use amiga_layout::{Node, Rect, Size, column, leaf, row, space, spacer};
 use std::ffi::CStr;
 
 /// What has a place in the window.
@@ -46,9 +46,11 @@ pub struct Metrics {
     pub legend: [i16; 2],
 }
 
-/// Space around the window's content and between its parts.
+/// Space around the window's content and between its parts; less between
+/// the titles and the list they belong to.
 const MARGIN: i16 = 4;
 const GAP: i16 = 3;
+const TITLE_GAP: i16 = 2;
 /// A list view's frame and margin left and right of its rows, the width of
 /// its scroll bar (given to GadTools as `GTLV_ScrollWidth`), and its frame
 /// and margin above and below the rows together.
@@ -56,59 +58,42 @@ pub const LIST_INSET: i16 = 4;
 pub const LIST_SCROLLER: i16 = 16;
 const LIST_FRAME_H: i16 = 4;
 const MIN_ROWS: i16 = 3;
+/// The most rows the list shows on the page it shares with the graph.
+const ROWS_BESIDE_GRAPH: i16 = 8;
 /// The bevel box around the graph and the margin inside it.
 const GRAPH_FRAME: i16 = 3;
 const PLOT_ROWS: i16 = 3;
 
 impl Metrics {
-    /// The smallest size of a part.
-    pub fn min(&self, part: Part) -> Size {
-        let line = |w: i16| Size { w, h: self.cell.h };
-        match part {
-            Part::Cycle => self.cycle,
-            Part::Update => self.button,
-            Part::Header => line(self.text_w),
-            Part::List => Size { w: self.text_w + 2 * LIST_INSET + LIST_SCROLLER, h: MIN_ROWS * self.cell.h + LIST_FRAME_H },
-            Part::Graph => self.graph().min(),
-            Part::ChipLegend => line(self.legend[0]),
-            Part::FastLegend => line(self.legend[1]),
-            Part::Plot => Size { w: 2 * graph::STEP, h: PLOT_ROWS * self.cell.h },
-            Part::Status => line(self.status_w),
-        }
-    }
-
-    fn leaf(&self, part: Part) -> Node<Part> {
-        leaf(part, self.min(part))
-    }
-
     /// The window: the page chooser and the button, the column titles over
     /// the list's text, the list, the graph on the page that has one, and
-    /// the status line. Spare height goes to the list and the graph, spare
-    /// width to everything but the two gadgets of the top row.
+    /// the status line. Spare width goes to everything but the two gadgets
+    /// of the top row. Spare height goes to the list, in whole rows; with
+    /// the graph the two share it, the list up to eight rows.
     pub fn window(&self, graph: bool) -> Node<Part> {
-        // amiga-layout: there is no blank of a fixed size and no margin for one child, so the
-        // titles are lined up with the list's text by a row with a spacer made rigid on each side.
-        let blank = |w: i16| spacer().grow(0).at_least(Size { w, h: 0 });
-        let mut parts = vec![
-            row([self.leaf(Part::Cycle), spacer(), self.leaf(Part::Update)]).gap(GAP),
-            row([blank(LIST_INSET), self.leaf(Part::Header).grow(1), blank(LIST_INSET + LIST_SCROLLER)]),
-            self.leaf(Part::List).grow(1),
-        ];
-        if graph {
-            parts.push(self.leaf(Part::Graph).grow(1));
-        }
-        parts.push(self.leaf(Part::Status));
-        column(parts).pad(MARGIN).gap(GAP)
-    }
-
-    /// The inside of the graph's frame: the legends over the curves.
-    fn graph(&self) -> Node<Part> {
-        column([
-            row([self.leaf(Part::ChipLegend), self.leaf(Part::FastLegend), spacer()]).gap(2 * self.cell.w),
-            self.leaf(Part::Plot).grow(1),
+        let line = |part: Part, w: i16| leaf(part, Size { w, h: self.cell.h });
+        let blank = |w: i16| space(Size { w, h: 0 });
+        let list = column([
+            row([blank(LIST_INSET), line(Part::Header, self.text_w).grow(1), blank(LIST_INSET + LIST_SCROLLER)]),
+            leaf(Part::List, Size { w: self.text_w + 2 * LIST_INSET + LIST_SCROLLER, h: MIN_ROWS * self.cell.h + LIST_FRAME_H }).grow(1),
         ])
-        .pad(GRAPH_FRAME)
-        .gap(1)
+        .gap(TITLE_GAP)
+        .grow(1)
+        .step(Size { w: 1, h: self.cell.h });
+        let mut parts = vec![row([leaf(Part::Cycle, self.cycle), spacer(), leaf(Part::Update, self.button)]).gap(GAP)];
+        if graph {
+            let most = list.min().h + (ROWS_BESIDE_GRAPH - MIN_ROWS) * self.cell.h;
+            parts.push(list.at_most(Size { w: i16::MAX, h: most }));
+            let inside = column([
+                row([line(Part::ChipLegend, self.legend[0]), line(Part::FastLegend, self.legend[1]), spacer()]).gap(2 * self.cell.w),
+                leaf(Part::Plot, Size { w: 2 * graph::STEP, h: PLOT_ROWS * self.cell.h }).grow(1),
+            ]);
+            parts.push(inside.pad(GRAPH_FRAME).gap(1).named(Part::Graph).grow(1));
+        } else {
+            parts.push(list);
+        }
+        parts.push(line(Part::Status, self.status_w));
+        column(parts).pad(MARGIN).gap(GAP)
     }
 
     /// The smallest inner area of the window in which every page fits.
@@ -124,16 +109,7 @@ pub struct Layout(Vec<(Part, Rect)>);
 impl Layout {
     /// Places the window's parts in `inner`, its area inside the border.
     pub fn new(metrics: &Metrics, graph: bool, inner: Rect) -> Layout {
-        let mut placed = Vec::new();
-        let mut note = |part: &Part, rect: Rect| placed.push((*part, rect));
-        metrics.window(graph).place(inner, &mut note);
-        // amiga-layout: `place` reports leaves only, so a row or column cannot be given a key
-        // to learn the rectangle a frame is drawn around. The graph is therefore a leaf as
-        // large as a second tree, which is placed in the rectangle that leaf was given.
-        if let Some(&(_, frame)) = placed.iter().find(|(part, _)| *part == Part::Graph) {
-            metrics.graph().place(frame, &mut |part: &Part, rect: Rect| placed.push((*part, rect)));
-        }
-        Layout(placed)
+        Layout(metrics.window(graph).rects(inner))
     }
 
     /// The rectangle of a part; `None` for the graph's on a page without one.
@@ -156,20 +132,19 @@ impl Layout {
     /// of `inner`, is smaller than its measured minimum, or lies over
     /// another (the graph's own parts lie in its frame).
     pub fn fault(&self, metrics: &Metrics, inner: Rect) -> Option<String> {
-        let within = |rect: Rect, area: Rect| rect.x >= area.x && rect.y >= area.y && rect.right() <= area.right() && rect.bottom() <= area.bottom();
-        let in_graph = |part: Part| matches!(part, Part::ChipLegend | Part::FastLegend | Part::Plot);
+        let mut smallest = Vec::new();
+        metrics.window(self.get(Part::Graph).is_some()).leaves(&mut |part: &Part, min: Size| smallest.push((*part, min)));
         for (index, &(part, rect)) in self.0.iter().enumerate() {
-            let min = metrics.min(part);
+            let min = smallest.iter().find(|(candidate, _)| *candidate == part).map(|(_, min)| *min)?;
             if rect.w < min.w || rect.h < min.h {
                 return Some(format!("{part:?} at {rect:?} is smaller than its minimum {min:?}"));
             }
-            let area = if in_graph(part) { self.rect(Part::Graph).inset(GRAPH_FRAME) } else { inner };
-            if !within(rect, area) {
-                return Some(format!("{part:?} at {rect:?} reaches out of {area:?}"));
+            if !inner.contains(&rect) {
+                return Some(format!("{part:?} at {rect:?} reaches out of {inner:?}"));
             }
             for &(other, taken) in &self.0[index + 1..] {
-                let apart = rect.right() < taken.x || taken.right() < rect.x || rect.bottom() < taken.y || taken.bottom() < rect.y;
-                if !apart && !(part == Part::Graph && in_graph(other)) {
+                let framed = part == Part::Graph && rect.inset(GRAPH_FRAME).contains(&taken);
+                if rect.intersects(&taken) && !framed {
                     return Some(format!("{part:?} at {rect:?} lies over {other:?} at {taken:?}"));
                 }
             }
@@ -284,10 +259,11 @@ mod tests {
 
     #[test]
     fn the_minimum_is_the_measured_sizes() {
-        // Width: the status line is the widest part; height: gadget row, titles, three rows,
-        // the graph (legend and three rows in its frame) and the status line, with the gaps.
-        assert_eq!(TOPAZ.min_inner(), Size { w: 400 + 8, h: 4 + 14 + 3 + 8 + 3 + 28 + 3 + (3 + 8 + 1 + 24 + 3) + 3 + 8 + 4 });
-        assert_eq!(TOPAZ.window(false).min(), Size { w: 408, h: 4 + 14 + 3 + 8 + 3 + 28 + 3 + 8 + 4 });
+        // Width: the status line is the widest part; height: gadget row, titles and three
+        // rows, the graph (legend and three rows in its frame) and the status line.
+        let list = 8 + 2 + 28;
+        assert_eq!(TOPAZ.min_inner(), Size { w: 400 + 8, h: 4 + 14 + 3 + list + 3 + (3 + 8 + 1 + 24 + 3) + 3 + 8 + 4 });
+        assert_eq!(TOPAZ.window(false).min(), Size { w: 408, h: 4 + 14 + 3 + list + 3 + 8 + 4 });
         // The list with its frame and scroll bar is the widest part here.
         assert_eq!(BIG.min_inner().w, 890 + 2 * LIST_INSET + LIST_SCROLLER + 8);
     }
@@ -303,8 +279,15 @@ mod tests {
                     assert_eq!(layout.fault(&metrics, inner), None, "{inner:?} graph {graph}");
                     assert_eq!(layout.get(Part::Graph).is_some(), graph);
                     assert_eq!(layout.get(Part::Plot).is_some(), graph);
+                    // The list shows whole rows, with the titles right above it.
+                    let list = layout.rect(Part::List);
+                    assert_eq!((list.h - LIST_FRAME_H) % metrics.cell.h, 0, "{list:?}");
+                    assert_eq!(list.y, layout.rect(Part::Header).bottom() + 1 + TITLE_GAP);
                 }
             }
+            // Too small by more than the margin is a fault: the status line reaches out.
+            let inner = Rect { x: 4, y: 11, w: min.w, h: min.h - MARGIN - 1 };
+            assert!(Layout::new(&metrics, true, inner).fault(&metrics, inner).is_some());
         }
     }
 
@@ -317,14 +300,23 @@ mod tests {
         assert_eq!(large.rect(Part::Cycle), small.rect(Part::Cycle));
         assert_eq!(large.rect(Part::Update), Rect { x: small.rect(Part::Update).x + 100, ..small.rect(Part::Update) });
         assert_eq!(large.rect(Part::Update).right(), 4 + min.w + 100 - 1 - MARGIN);
-        // The list and the graph share the height and take the width.
-        assert_eq!(large.rect(Part::List), Rect { w: small.rect(Part::List).w + 100, h: small.rect(Part::List).h + 30, ..small.rect(Part::List) });
-        assert_eq!(large.rect(Part::Graph).h, small.rect(Part::Graph).h + 30);
-        assert_eq!(large.rect(Part::Plot).h, small.rect(Part::Plot).h + 30);
+        // The list takes its half of the height in whole rows and the graph the rest.
+        assert_eq!(large.rect(Part::List), Rect { w: small.rect(Part::List).w + 100, h: small.rect(Part::List).h + 24, ..small.rect(Part::List) });
+        assert_eq!(large.rect(Part::Graph).h, small.rect(Part::Graph).h + 36);
+        assert_eq!(large.rect(Part::Plot).h, small.rect(Part::Plot).h + 36);
         assert_eq!(large.rect(Part::Status).y, small.rect(Part::Status).y + 60);
         assert_eq!(large.rect(Part::Status).h, 8);
-        // Without the graph the list has all of it.
-        assert_eq!(at(min.w, min.h + 60, false).rect(Part::List).bottom(), large.rect(Part::Graph).bottom());
+        // The frame is the group's rectangle, its parts inside the bevel.
+        assert!(large.rect(Part::Graph).inset(GRAPH_FRAME).contains(&large.rect(Part::Plot)));
+        // Beside the graph the list stops at eight rows; the graph has the rest.
+        let tall = at(min.w, min.h + 700, true);
+        assert_eq!(tall.rect(Part::List).h, ROWS_BESIDE_GRAPH * 8 + LIST_FRAME_H);
+        assert_eq!(tall.rect(Part::Graph).h, small.rect(Part::Graph).h + 700 - 5 * 8);
+        // Without the graph the list has all of it, in whole rows; the status line follows it.
+        let alone = at(min.w, min.h + 60, false);
+        // The graph's 39 lines and its gap and the 60 more are 102: twelve rows of 8.
+        assert_eq!(alone.rect(Part::List).h, small.rect(Part::List).h + 96);
+        assert_eq!(alone.rect(Part::Status).y, alone.rect(Part::List).bottom() + 1 + GAP);
     }
 
     #[test]
