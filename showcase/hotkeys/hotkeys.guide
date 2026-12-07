@@ -1,0 +1,122 @@
+@database hotkeys.guide
+@$VER: hotkeys.guide 1.0 (7.12.2026)
+@node MAIN "Hotkeys"
+
+@{b}Hotkeys@{ub} binds key combinations to things your Amiga does for you.
+
+It is a commodity: it shows in Exchange, where you can switch it off and
+on, show and hide its window, and remove it.
+
+    @{" The settings window " link WINDOW}
+    @{" Hotkeys             " link KEYS}
+    @{" Actions             " link ACTIONS}
+    @{" The ARexx port      " link AREXX}
+    @{" Starting it         " link START}
+@endnode
+
+@node WINDOW "The settings window"
+The window opens when you press the pop key (ctrl alt h unless you chose
+another), when you ask for it in Exchange, and when you start Hotkeys a
+second time.
+
+The list shows every binding. Click one to see its hotkey and its action in
+the two fields below, where you can change them into a new binding.
+
+    @{b}Capture@{ub}  The next key combination you press, anywhere, is written
+             into the Hotkey field. Nothing else sees that key press.
+    @{b}Add@{ub}      Adds the two fields as a new binding.
+    @{b}Remove@{ub}   Removes the binding chosen in the list.
+    @{b}Test@{ub}     Does what the Action field says, now.
+    @{b}Save@{ub}     Writes the bindings to the configuration file.
+
+The line at the bottom says what happened last.
+@endnode
+
+@node KEYS "Hotkeys"
+A hotkey is written the way all commodities write them: the qualifier keys
+held, then the key.
+
+    ctrl alt t
+    shift f10
+    rawkey lcommand help
+    alt numericpad 5
+
+Qualifiers: shift, lshift, rshift, ctrl, alt, lalt, ralt, lcommand,
+rcommand, numericpad, caps.
+
+Keys: a letter, digit or sign as your key map types it without shift, or a
+name: f1 to f10, space, return, enter, esc, tab, del, backspace, help, up,
+down, left, right, comma.
+
+If you are not sure, use @{b}Capture@{ub}.
+@endnode
+
+@node ACTIONS "Actions"
+    @{b}run@{ub} command
+        Starts a shell command in the background.
+            run NewShell
+
+    @{b}insert@{ub} text
+        Types the text, as if on the keyboard. \n is Return, \t is Tab,
+        \s is a space at the start or the end, \\ is a backslash.
+            insert Best regards,\nMaria
+
+    @{b}window@{ub} title
+        Brings the first window whose title starts like this to the front
+        and makes it the active one.
+            window AmigaShell
+
+    @{b}screen@{ub} name
+        Brings the public screen of that name to the front.
+            screen Workbench
+
+    @{b}rexx@{ub} port command
+        Sends an ARexx command to the port of another program.
+            rexx GOLDED.1 SAVE ALL
+@endnode
+
+@node AREXX "The ARexx port"
+The port is called @{b}HOTKEYS@{ub}.
+
+    LIST                     the bindings, one per line, numbered from 1
+    ADD "keys" "action"      adds a binding
+    REMOVE n                 removes binding n
+    TRIGGER n                does what binding n does
+    ENABLE, DISABLE          switches all hotkeys on or off
+    SAVE                     writes the configuration file
+    VERSION                  the program's name and version
+    QUIT                     ends the program
+
+A quote inside quotes is written twice.
+
+A command that fails returns 10, and RC2 says why:
+
+    1  unknown command           5  the action cannot be read
+    2  wrong arguments           6  the file cannot be written
+    3  no binding of that number 7  the action failed
+    4  the hotkey cannot be read
+
+    /* add a binding from ARexx */
+    ADDRESS HOTKEYS
+    OPTIONS RESULTS
+    'ADD "ctrl alt e" "run Ed S:User-Startup"'
+    'LIST'
+    SAY RESULT
+@endnode
+
+@node START "Starting it"
+From Workbench, the tool types of the icon are read; from the shell, the
+same names are arguments, and they win over the icon's.
+
+    CX_PRIORITY=n        its place among the commodities (0)
+    CX_POPKEY=keys       the hotkey that opens the window (ctrl alt h)
+    CX_POPUP=YES|NO      open the window at the start (NO)
+    CONFIG=file          the file of bindings (S:hotkeys.cfg)
+
+The configuration file is text, one binding per line:
+
+    "ctrl alt t" run NewShell
+    "ctrl alt m" insert Best regards,\nMaria
+
+Lines that start with # are comments.
+@endnode

@@ -69,7 +69,10 @@ pub fn check() -> Check {
         let name = entry.af_Attr.ta_Name.cast_const();
         // The names lie in the buffer, as the method's documentation says.
         ensure!(name.cast() >= range.start && name.cast() < range.end);
-        if entry.af_Type as u32 & t::AFF_DISK != 0 && on_disk.is_none() {
+        // A size designed as a bitmap on disk: an outline font scaled to a size has no
+        // bitmap file, and its font contents may list no sizes at all (CGTimes on Miggy1200).
+        let designed = entry.af_Type as u32 & t::AFF_SCALED == 0 && entry.af_Attr.ta_Flags as u32 & t::FPF_DESIGNED != 0;
+        if entry.af_Type as u32 & t::AFF_DISK != 0 && designed && on_disk.is_none() {
             // SAFETY: the name is a NUL-terminated string in the buffer.
             on_disk = Some((unsafe { CStr::from_ptr(name.cast()) }.to_owned(), entry.af_Attr.ta_YSize));
         }
@@ -79,6 +82,7 @@ pub fn check() -> Check {
     // Font contents, when there is a fonts directory with a font in it.
     if let (Ok(fonts), Some((name, size))) = (dos.Lock(c"FONTS:", Access::Read), on_disk) {
         let contents = diskfont.NewFontContents(&fonts, &name).ok_or("NewFontContents failed")?;
+        println!("ndk: diskfont contents of {name:?}: {} sizes", contents.len());
         ensure!(!contents.is_empty() && contents.len() < 1000);
         diskfont.DisposeFontContents(contents);
         for _ in 0..64 {

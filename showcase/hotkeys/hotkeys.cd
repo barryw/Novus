@@ -1,0 +1,85 @@
+; hotkeys.cd: the strings of hotkeys, for CatComp.
+; Compile a translation to Catalogs/<language>/hotkeys.catalog.
+; The numbers are the positions in src/strings.rs, counted from 1.
+;
+MSG_BROKER_TITLE (1//)
+Hotkeys 1.0
+;
+MSG_BROKER_DESCRIPTION (2//)
+Hotkey launcher and text expander
+;
+MSG_WINDOW_TITLE (3//)
+Hotkeys: settings
+;
+MSG_HOTKEY (4//)
+Hotkey
+;
+MSG_ACTION (5//)
+Action
+;
+MSG_CAPTURE (6//)
+Capture
+;
+MSG_ADD (7//)
+Add
+;
+MSG_REMOVE (8//)
+Remove
+;
+MSG_TEST (9//)
+Test
+;
+MSG_SAVE (10//)
+Save
+;
+MSG_HELP (11//)
+Help
+;
+MSG_PRESS_KEY (12//)
+Press the keys of the hotkey now.
+;
+MSG_KEY_HAS_NO_NAME (13//)
+Commodities has no name for that key.
+;
+MSG_ADDED (14//)
+Added.
+;
+MSG_REMOVED (15//)
+Removed.
+;
+MSG_SAVED (16//)
+Saved
+;
+MSG_CANNOT_SAVE (17//)
+Cannot save
+;
+MSG_BAD_HOTKEY (18//)
+Commodities cannot read that hotkey.
+;
+MSG_BAD_ACTION (19//)
+Not an action
+;
+MSG_SELECT_FIRST (20//)
+Select a binding first.
+;
+MSG_DONE (21//)
+Done
+;
+MSG_FAILED (22//)
+Failed
+;
+MSG_NO_HELP (23//)
+No help: hotkeys.guide or amigaguide.library is missing.
+;
+MSG_HELP_OPENED (24//)
+Help is opening.
+;
+MSG_ENABLED (25//)
+Hotkeys are on.
+;
+MSG_DISABLED (26//)
+Hotkeys are off.
+;
+MSG_ALREADY_RUNNING (27//)
+hotkeys is already running; its window has been asked to appear.
+;

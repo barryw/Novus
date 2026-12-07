@@ -1,0 +1,20 @@
+[package]
+name = "sysmon"
+version = "0.1.0"
+edition = "2024"
+description = "System monitor for AmigaOS: tasks, memory, libraries, volumes and hardware in a GadTools window"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga-sys = { path = "../../toolchain/crates/amiga-sys" }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# Stable host compilers, used to test the formatting and layout code, do not know the target.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("amigaos"))'] }
+
+[workspace]

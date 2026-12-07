@@ -1,0 +1,20 @@
+[package]
+name = "filer"
+version = "0.1.0"
+edition = "2024"
+description = "Two-pane directory utility for AmigaOS with a batch command-line mode"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga-sys = { path = "../../toolchain/crates/amiga-sys" }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# Stable host compilers, used to test the pure modules, do not know the target.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("amigaos"))'] }
+
+[workspace]

@@ -1,0 +1,20 @@
+[package]
+name = "iffview"
+version = "0.1.0"
+edition = "2024"
+description = "IFF ILBM picture viewer and converter for AmigaOS"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga-sys = { path = "../../toolchain/crates/amiga-sys" }
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# Stable host compilers, used to test the interpreter, do not know the target.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("amigaos"))'] }
+
+[workspace]
