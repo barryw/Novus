@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 pub fn check() -> Check {
     {
-        let timer = Timer::open(t::UNIT_VBLANK, 0).map_err(|error| error.to_string())?;
+        let timer = Timer::open().map_err(|error| error.to_string())?;
         let time = |tv_secs, tv_micro| t::timeval { tv_secs, tv_micro };
         let pair = |time: &t::timeval| (time.tv_secs, time.tv_micro);
 

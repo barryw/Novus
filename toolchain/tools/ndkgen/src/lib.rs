@@ -1250,8 +1250,30 @@ const BASELINE: u32 = 37;
 
 /// The baseline of a library: 37, except where AmigaOS 2.04 shipped an older one.
 fn baseline(library: &Library) -> u32 {
-    // rexxsyslib.library stayed at version 36 until AmigaOS 3.5.
-    if library.module == "rexxsyslib" { 36 } else { BASELINE }
+    let name = library.libname.as_deref().unwrap_or("");
+    if library.module == "rexxsyslib" {
+        // rexxsyslib.library stayed at version 36 until AmigaOS 3.5.
+        36
+    } else if library.module != "colorwheel" && [".gadget", ".image", ".class"].iter().any(|kind| name.ends_with(kind)) {
+        // The ReAction classes first shipped with AmigaOS 3.5 as version 44. The NDK
+        // does not say which vectors their ClassAct predecessors had.
+        44
+    } else {
+        BASELINE
+    }
+}
+
+/// The unit a device handle opens for the device's vectors, as a Rust
+/// expression. A device not listed has no `open`: nothing in the NDK says
+/// which of its units can be opened without the fields a real request has.
+fn device_unit(library: &Library) -> Option<&'static str> {
+    match library.module.as_str() {
+        "timer" => Some("t::UNIT_VBLANK"),
+        // CONU_LIBRARY: no console is opened, so no window is needed.
+        "console" => Some("-1i32 as u32"),
+        "input" => Some("0"),
+        _ => None,
+    }
 }
 
 /// `dos.library` -> `Dos`, `gadgets/button.gadget` -> `Button`.
@@ -1287,13 +1309,15 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
     if device {
         writeln!(output, "    /// Bytes of the I/O request `open` opens the device with: more than any NDK device's request.")?;
         writeln!(output, "    const REQUEST: u32 = 128;\n")?;
-        writeln!(output, "    /// Opens `unit` of `{name}` for its vectors. Closed when dropped.\n    ///\n    /// The handle's I/O request has no reply port: it is for these vectors, not for device I/O.")?;
-        writeln!(output, "    pub fn open(unit: u32, flags: u32) -> Result<Self, crate::OpenError> {{")?;
+    }
+    if let Some(unit) = device_unit(library).filter(|_| device) {
+        writeln!(output, "    /// Opens `{name}` for its vectors. Closed when dropped.\n    ///\n    /// The handle's I/O request has no reply port: it is for these vectors, not for device I/O.")?;
+        writeln!(output, "    pub fn open() -> Result<Self, crate::OpenError> {{")?;
         writeln!(output, "        let exec = crate::exec_base();\n        let failed = Err(crate::OpenError {{ name: NAME, version: 0 }});")?;
         writeln!(output, "        // SAFETY: ExecBase is valid for the life of the system; the request is cleared public memory of the size\n        // its message header states, and is freed only after OpenDevice fails or the device is closed.")?;
         writeln!(output, "        unsafe {{\n            let request = crate::exec::AllocMem(exec, Self::REQUEST, t::MEMF_PUBLIC | t::MEMF_CLEAR).cast::<t::IORequest>();\n            if request.is_null() {{ return failed; }}")?;
         writeln!(output, "            (*request).io_Message.mn_Node.ln_Type = t::NT_MESSAGE as u8;\n            (*request).io_Message.mn_Length = Self::REQUEST as u16;")?;
-        writeln!(output, "            if crate::exec::OpenDevice(exec, NAME.as_ptr().cast(), unit, request, flags) != 0 {{\n                crate::exec::FreeMem(exec, request.cast(), Self::REQUEST);\n                return failed;\n            }}")?;
+        writeln!(output, "            if crate::exec::OpenDevice(exec, NAME.as_ptr().cast(), {unit}, request, 0) != 0 {{\n                crate::exec::FreeMem(exec, request.cast(), Self::REQUEST);\n                return failed;\n            }}")?;
         writeln!(output, "            Ok(Self {{ base: (*request).io_Device.cast(), owned: true, request }})\n        }}\n    }}\n")?;
     } else if resource {
         writeln!(output, "    /// Finds `{name}`. A resource is not closed.")?;
@@ -1301,10 +1325,16 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
         writeln!(output, "        // SAFETY: ExecBase is valid for the life of the system and NAME is NUL-terminated.")?;
         writeln!(output, "        let base = unsafe {{ crate::exec::OpenResource(crate::exec_base(), NAME.as_ptr().cast()) }};")?;
         writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version: 0 }}) }} else {{ Ok(Self {{ base: base.cast(), owned: false }}) }}\n    }}\n")?;
-    } else if library.libname.is_some() {
-        writeln!(output, "    /// Opens `{name}` at `version` or later, and never older than {floor}. Closed when dropped.")?;
+    } else if library.libname.is_some() && !device {
+        // nonvolatile.library locks a file while it opens: "you must open and use its
+        // functionality from a DOS process, not an EXEC task" (nonvolatile.doc).
+        let process_only = library.module == "nonvolatile";
+        writeln!(output, "    /// Opens `{name}` at `version` or later, and never older than {floor}. Closed when dropped.{}", if process_only { " Fails from a task that is not a DOS process." } else { "" })?;
         writeln!(output, "    pub fn open(version: u32) -> Result<Self, crate::OpenError> {{")?;
         writeln!(output, "        let version = version.max({floor});")?;
+        if process_only {
+            writeln!(output, "        if !crate::in_process() {{ return Err(crate::OpenError {{ name: NAME, version }}); }}")?;
+        }
         writeln!(output, "        // SAFETY: ExecBase is valid for the life of the system and NAME is NUL-terminated.")?;
         writeln!(output, "        let base = unsafe {{ crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), version) }};")?;
         writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version }}) }} else {{ Ok(Self {{ base: base.cast(), owned: true }}) }}\n    }}\n")?;
@@ -1969,10 +1999,16 @@ mod tests {
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut output = String::new();
         assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None, None).unwrap());
-        assert!(output.contains("pub fn open(unit: u32, flags: u32)") && !output.contains("OpenLibrary"), "a device is opened with OpenDevice");
+        assert!(!output.contains("pub fn open("), "a device whose unit the generator does not know has no open");
+        device.module = "timer".into();
+        let mut output = String::new();
+        assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None, None).unwrap());
+        assert!(output.contains("pub fn open() -> Result<Self, crate::OpenError>") && !output.contains("OpenLibrary"), "a device is opened with OpenDevice");
+        assert!(output.contains("t::UNIT_VBLANK, request, 0)"));
         assert!(output.contains("crate::exec::CloseDevice(crate::exec_base(), self.request);"));
         assert!(output.contains("pub unsafe fn from_raw(base: Base) -> Self { Self { base, owned: false, request: core::ptr::null_mut() } }"));
         device.libname = Some("typed.resource".into());
+        device.module = "typed".into();
         let mut output = String::new();
         assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None, None).unwrap());
         assert!(output.contains("pub fn open() -> Result<Self, crate::OpenError>") && output.contains("OpenResource"));
