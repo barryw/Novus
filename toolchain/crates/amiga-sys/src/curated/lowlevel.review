@@ -1,6 +1,6 @@
 # lowlevel.library, reviewed against NDK 3.2 lowlevel.doc.
-# ReadJoyPort, QueryKeys and ElapsedTime have reviewed methods in lowlevel.rs.
-GetLanguageSelection: safe
+# ReadJoyPort, GetLanguageSelection, QueryKeys and ElapsedTime have reviewed
+# methods in lowlevel.rs.
 GetKey: safe
 AddKBInt: `intRoutine` must be code that follows the interrupt rules: it is entered in an interrupt with the rawkey code in D0, `intData` in A1 and `intRoutine` in A5, must preserve A2-A4, A7 and D2-D7, and must return with D0 set to 0. The routine and whatever `intData` points to must stay valid until `RemKBInt` returns. Only one routine can be installed in the whole system: the result is NULL if another is, and must be checked. A non-NULL result must be passed to `RemKBInt` before the program exits.
 RemKBInt: `intHandle` must be NULL, which does nothing, or a result of `AddKBInt` not yet removed; it is invalid after the call.

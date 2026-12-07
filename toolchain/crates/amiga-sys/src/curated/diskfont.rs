@@ -113,10 +113,16 @@ impl Library {
     /// loading it from disk if it is not in memory (`OpenDiskFont`). `style`
     /// is a set of `FSF_` bits and `flags` of `FPF_` bits; `FSF_TAGGED` is
     /// cleared because no tag list is passed. `None` when the font cannot be
-    /// found, when the caller is not a process, and when a part of `name`
-    /// between `:` and `/` is longer than the 30 characters the vector
-    /// handles. Without `FPF_DESIGNED` a missing size is made by scaling.
-    /// The font is closed when the result is dropped.
+    /// found, when the caller is not a process, when `ySize` is 0, and when
+    /// a part of `name` between `:` and `/` is longer than the 30 characters
+    /// the vector handles. The font is closed when the result is dropped.
+    ///
+    /// `FPF_DESIGNED` is always set, so the font is one of the sizes that
+    /// exist, the nearest if `ySize` is not among them, and never one made
+    /// by scaling. The Autodoc sets no limit on the sizes the scaler takes,
+    /// and diskfont.library V47 was seen to return an outline font at 2047
+    /// with a `tf_Modulo` too small for it and to divide by zero at 16384.
+    /// A scaled font is opened with the raw vector.
     ///
     /// ```no_run
     /// let diskfont = amiga_sys::Diskfont::open(37)?;
@@ -125,11 +131,11 @@ impl Library {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn OpenDiskFont(&self, name: &core::ffi::CStr, ySize: u16, style: u8, flags: u8) -> Option<Font<'_>> {
-        if !crate::in_process() || name.to_bytes().split(|&byte| byte == b'/' || byte == b':').any(|part| part.len() > 30) {
+        if !crate::in_process() || ySize == 0 || name.to_bytes().split(|&byte| byte == b'/' || byte == b':').any(|part| part.len() > 30) {
             return None;
         }
-        let mut attr = t::TextAttr { ta_Name: name.as_ptr().cast_mut().cast(), ta_YSize: ySize, ta_Style: style & !(t::FSF_TAGGED as u8), ta_Flags: flags };
-        // SAFETY: the attributes are a plain TextAttr with a NUL-terminated name, valid during the call, and the caller is a process.
+        let mut attr = t::TextAttr { ta_Name: name.as_ptr().cast_mut().cast(), ta_YSize: ySize, ta_Style: style & !(t::FSF_TAGGED as u8), ta_Flags: flags | t::FPF_DESIGNED as u8 };
+        // SAFETY: the attributes are a plain TextAttr with a NUL-terminated name, valid during the call, that asks for no scaling, and the caller is a process.
         let font = core::ptr::NonNull::new(unsafe { OpenDiskFont(self.as_raw(), &mut attr) })?;
         Some(Font { diskfont: core::marker::PhantomData, font })
     }

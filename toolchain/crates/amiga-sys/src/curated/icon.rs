@@ -58,6 +58,21 @@ impl Drop for DiskObject<'_> {
     }
 }
 
+/// The longest object name the reviewed methods pass on. Each vector appends
+/// `.info`, and the NDK does not give the size of the buffer it does that in
+/// before V44. AmigaDOS hands a name to a file system as a BSTR, which holds
+/// at most 255 characters, so a longer icon file name could never be opened.
+pub const MAX_NAME: usize = 255 - ".info".len();
+
+/// The name as a pointer, unless it is longer than [`MAX_NAME`].
+fn checked(name: Option<&core::ffi::CStr>) -> Result<t::CONST_STRPTR, crate::dos::Error> {
+    match name {
+        None => Ok(core::ptr::null()),
+        Some(name) if name.to_bytes().len() <= MAX_NAME => Ok(name.as_ptr().cast()),
+        Some(_) => Err(crate::dos::Error { code: t::ERROR_INVALID_COMPONENT_NAME as t::LONG }),
+    }
+}
+
 impl Library {
     /// The calling process, or the reason icon files cannot be reached.
     fn process(&self) -> Result<(), crate::dos::Error> {
@@ -74,8 +89,9 @@ impl Library {
     /// Reads the icon of the object `name`, given without `.info`
     /// (`GetDiskObject`); with `None` it allocates an empty `DiskObject`
     /// instead. `None` is returned when the icon cannot be read, when there
-    /// is no memory, and when the caller is not a process. The icon is freed
-    /// when the result is dropped.
+    /// is no memory, when the caller is not a process, and for a name longer
+    /// than [`MAX_NAME`], which is not passed on. The icon is freed when the
+    /// result is dropped.
     ///
     /// ```no_run
     /// let icon = amiga_sys::Icon::open(37)?;
@@ -85,19 +101,19 @@ impl Library {
     /// ```
     pub fn GetDiskObject<'n>(&self, name: impl Into<Option<&'n core::ffi::CStr>>) -> Option<DiskObject<'_>> {
         self.process().ok()?;
-        let name = name.into().map_or(core::ptr::null(), |name| name.as_ptr().cast());
-        // SAFETY: the name is NUL-terminated or NULL and the caller is a process.
+        let name = checked(name.into()).ok()?;
+        // SAFETY: the name is NUL-terminated and of a length DOS can use, or NULL, and the caller is a process.
         let object = core::ptr::NonNull::new(unsafe { GetDiskObject(self.as_raw(), name) })?;
         Some(DiskObject { icon: self, object })
     }
 
     /// Reads the icon of the object `name` as [`Library::GetDiskObject`]
-    /// does, and where it has none returns the default icon for its kind
-    /// (`GetDiskObjectNew`).
+    /// does, with the same checks, and where it has none returns the default
+    /// icon for its kind (`GetDiskObjectNew`).
     pub fn GetDiskObjectNew<'n>(&self, name: impl Into<Option<&'n core::ffi::CStr>>) -> Option<DiskObject<'_>> {
         self.process().ok()?;
-        let name = name.into().map_or(core::ptr::null(), |name| name.as_ptr().cast());
-        // SAFETY: the name is NUL-terminated or NULL and the caller is a process.
+        let name = checked(name.into()).ok()?;
+        // SAFETY: the name is NUL-terminated and of a length DOS can use, or NULL, and the caller is a process.
         let object = core::ptr::NonNull::new(unsafe { GetDiskObjectNew(self.as_raw(), name) })?;
         Some(DiskObject { icon: self, object })
     }
@@ -122,21 +138,26 @@ impl Library {
     }
 
     /// Writes an icon as the icon of the object `name`, given without
-    /// `.info` (`PutDiskObject`), and tells Workbench about it.
+    /// `.info` (`PutDiskObject`), and tells Workbench about it. A name longer
+    /// than [`MAX_NAME`] is refused with `ERROR_INVALID_COMPONENT_NAME` and not
+    /// passed on.
     pub fn PutDiskObject(&self, name: &core::ffi::CStr, diskobj: &DiskObject<'_>) -> Result<(), crate::dos::Error> {
         self.process()?;
-        // SAFETY: the name is NUL-terminated, the icon is a complete one from icon.library and the caller is a process.
-        if unsafe { PutDiskObject(self.as_raw(), name.as_ptr().cast(), diskobj.object.as_ptr()) } != 0 { Ok(()) } else { Err(self.failure()) }
+        let name = checked(Some(name))?;
+        // SAFETY: the name is NUL-terminated and of a length DOS can use, the icon is a complete one from icon.library and the caller is a process.
+        if unsafe { PutDiskObject(self.as_raw(), name, diskobj.object.as_ptr()) } != 0 { Ok(()) } else { Err(self.failure()) }
     }
 
     /// Deletes the icon of the object `name`, given without `.info`
     /// (`DeleteDiskObject`), and tells Workbench about it. icon.library V47
     /// reports success when there is no such icon; V37 and V39 report
-    /// `ERROR_OBJECT_NOT_FOUND`.
+    /// `ERROR_OBJECT_NOT_FOUND`. A name longer than [`MAX_NAME`] is refused
+    /// with `ERROR_INVALID_COMPONENT_NAME` and not passed on.
     pub fn DeleteDiskObject(&self, name: &core::ffi::CStr) -> Result<(), crate::dos::Error> {
         self.process()?;
-        // SAFETY: the name is NUL-terminated and the caller is a process.
-        if unsafe { DeleteDiskObject(self.as_raw(), name.as_ptr().cast()) } != 0 { Ok(()) } else { Err(self.failure()) }
+        let name = checked(Some(name))?;
+        // SAFETY: the name is NUL-terminated and of a length DOS can use, and the caller is a process.
+        if unsafe { DeleteDiskObject(self.as_raw(), name) } != 0 { Ok(()) } else { Err(self.failure()) }
     }
 
     /// Finds the tool type `typeName` of an icon and returns its value: the

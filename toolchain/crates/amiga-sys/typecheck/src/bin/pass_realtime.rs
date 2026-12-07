@@ -10,7 +10,8 @@ fn check(realtime: &Realtime) -> Result<(), i32> {
     realtime.SetConductorState(&player, ConductorState::Running, 0)?;
     let _: bool = realtime.ExternalSync(&player, 0, 1200);
     let _: NonNull<t::Player> = player.as_raw();
-    if let Some(lock) = realtime.LockRealTime(LockType::Conductors) {
+    // SAFETY: compile-only.
+    if let Some(lock) = unsafe { realtime.LockRealTime(LockType::Conductors) } {
         let lock: RealTimeLock<'_> = lock;
         let _: Option<NonNull<t::Conductor>> = realtime.FindConductor(&lock, c"Main");
         // SAFETY: compile-only.

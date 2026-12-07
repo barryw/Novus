@@ -22,6 +22,15 @@ pub fn check() -> Check {
     ensure!(icon.FindToolType(&empty, c"ANY").is_none());
     icon.FreeDiskObject(empty);
     ensure!(icon.GetDiskObject(c"RAM:novus-ndk/no-such-icon").is_none());
+    // The longest name passed on, and one byte more, which is refused before the call.
+    let longest = std::ffi::CString::new("RAM:".to_owned() + &"n".repeat(amiga_sys::icon::MAX_NAME - 4)).map_err(|error| error.to_string())?;
+    let longer = std::ffi::CString::new("RAM:".to_owned() + &"n".repeat(amiga_sys::icon::MAX_NAME - 3)).map_err(|error| error.to_string())?;
+    ensure!(icon.GetDiskObject(&*longest).is_none() && icon.GetDiskObject(&*longer).is_none());
+    let _ = icon.GetDiskObjectNew(&*longest);
+    ensure!(icon.GetDiskObjectNew(&*longer).is_none());
+    let _ = icon.DeleteDiskObject(&longest);
+    ensure!(icon.DeleteDiskObject(&longer).is_err_and(|refused| refused.code == t::ERROR_INVALID_COMPONENT_NAME as i32));
+    ensure!(icon.PutDiskObject(&longer, &icon.GetDiskObject(None).ok_or("no empty DiskObject")?).is_err_and(|refused| refused.code == t::ERROR_INVALID_COMPONENT_NAME as i32));
     // icon.library V47 reports success for an icon that is not there; older ones the DOS error.
     match icon.DeleteDiskObject(name) {
         Ok(()) => println!("ndk: icon V{} deletes a missing icon without error", icon.version()),

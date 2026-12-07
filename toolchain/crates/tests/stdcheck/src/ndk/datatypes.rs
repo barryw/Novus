@@ -85,16 +85,19 @@ fn examine(dos: &Dos, datatypes: &Datatypes) -> crate::Check {
         ensure!(v45.GetDTTriggerMethodDataFlags(t::STM_PAUSE) == t::STMD_VOID);
     }
 
-    // Strings: any number is accepted.
+    // Strings: only the numbers the header defines for this version are passed on.
     let text = datatypes.GetDTString(t::DTERROR_UNKNOWN_DATATYPE).ok_or("no string for DTERROR_UNKNOWN_DATATYPE")?;
-    // SAFETY: the library returned a NUL-terminated string it owns.
-    let text = unsafe { std::ffi::CStr::from_ptr(text.as_ptr().cast()) };
     println!("ndk: datatypes: string 2000 is {text:?}");
     ensure!(!text.is_empty());
     let mut found = 0;
     for id in (0..4096).chain([i32::MAX as u32, i32::MIN as u32, u32::MAX, u32::MAX - 1]) {
-        found += u32::from(datatypes.GetDTString(id).is_some());
+        let defined = (2000..=2009).contains(&id) && id != t::DTERROR_Reserved || (2100..=2103).contains(&id);
+        let text = datatypes.GetDTString(id);
+        ensure!(defined || text.is_none());
+        found += u32::from(text.is_some());
     }
-    println!("ndk: datatypes: {found} of 4100 string numbers have a string");
+    println!("ndk: datatypes: {found} of 14 defined string numbers have a string");
+    ensure!(datatypes.GetDTString(t::DTERROR_NOT_AVAILABLE).is_some() == (datatypes.version() >= 44));
+    ensure!(datatypes.GetDTString(t::DTMSG_TYPE_OFFSET + t::DTF_IFF).is_some());
     Ok(())
 }

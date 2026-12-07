@@ -4,7 +4,7 @@ use amiga_sys::types as t;
 use amiga_sys::{Amigaguide, Datatypes, Dos, Exec, Lowlevel, Nonvolatile, Realtime, Tags};
 use core::ptr::NonNull;
 
-use amiga_sys::amigaguide::{AmigaGuide, BaseLock, Message, NewAmigaGuide};
+use amiga_sys::amigaguide::{AmigaGuide, Message, NewAmigaGuide};
 fn check(exec: &Exec, amigaguide: &Amigaguide, name: &core::ffi::CStr) {
     let nag = NewAmigaGuide { name, pub_screen: Some(c"Workbench"), context: &[c"MAIN", c"INDEX"] };
     let Some(guide) = amigaguide.OpenAmigaGuideAsyncA(&nag) else { return };
@@ -16,8 +16,8 @@ fn check(exec: &Exec, amigaguide: &Amigaguide, name: &core::ffi::CStr) {
         amigaguide.ReplyAmigaGuideMsg(message);
     }
     let _: bool = amigaguide.SetAmigaGuideContextA(&guide, 1) && amigaguide.SendAmigaGuideContextA(&guide) && amigaguide.SendAmigaGuideCmdA(&guide, c"LINK MAIN");
-    let lock: BaseLock<'_> = amigaguide.LockAmigaGuideBase(&guide);
-    amigaguide.UnlockAmigaGuideBase(lock);
+    // SAFETY: compile-only.
+    unsafe { amigaguide.UnlockAmigaGuideBase(amigaguide.LockAmigaGuideBase(guide.as_raw().as_ptr())) };
     let _: NonNull<core::ffi::c_void> = guide.as_raw();
     amigaguide.CloseAmigaGuide(guide);
     // SAFETY: compile-only.

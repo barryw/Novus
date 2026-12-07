@@ -1,8 +1,9 @@
 # amigaguide.library, reviewed against NDK 3.2 amigaguide.doc.
-# LockAmigaGuideBase, UnlockAmigaGuideBase, OpenAmigaGuideAsyncA,
-# CloseAmigaGuide, AmigaGuideSignal, GetAmigaGuideMsg, ReplyAmigaGuideMsg,
-# SetAmigaGuideContextA, SendAmigaGuideContextA and SendAmigaGuideCmdA have
-# reviewed methods in amigaguide.rs.
+# OpenAmigaGuideAsyncA, CloseAmigaGuide, AmigaGuideSignal, GetAmigaGuideMsg,
+# ReplyAmigaGuideMsg, SetAmigaGuideContextA, SendAmigaGuideContextA and
+# SendAmigaGuideCmdA have reviewed methods in amigaguide.rs.
+LockAmigaGuideBase: `handle` must be a client handle from `OpenAmigaGuideA` or `OpenAmigaGuideAsyncA` not yet closed. The result is a key that must be passed to `UnlockAmigaGuideBase`, once, before the client is closed: the NDK does not say what `CloseAmigaGuide` does to a locked client. Hold the lock only while data obtained with `GetAmigaGuideAttr` is used, and wait for nothing meanwhile: the NDK does not say whom the lock holds up.
+UnlockAmigaGuideBase: `key` must be a result of `LockAmigaGuideBase` not yet unlocked, whose client is still open.
 OpenAmigaGuideA: The caller must be a process. `nag` must point to a `NewAmigaGuide` whose unused fields are zero and whose `nag_Client` is NULL; the library writes to it. It, its strings, its `nag_Lock` and its `nag_Screen` must stay valid until the call returns, and its `nag_Context` array, which is not copied, until the result is closed. `attrs` must be NULL or a terminated tag list valid during the call; `AGA_HelpGroup` is its only documented tag. The call opens a window and does not return until the user has closed every window of the database. A non-NULL result must be passed to `CloseAmigaGuide`, by the same task; NULL means failure, with the reason in `IoErr`.
 SetAmigaGuideAttrsA: `cl` must be a client handle from `OpenAmigaGuideA` or `OpenAmigaGuideAsyncA` not yet closed. `attrs` must be a terminated tag list valid during the call. `AGA_Activate` (a boolean) is the only tag the Autodoc documents; the header says an `AGA_ARexxPortName` string is not copied, so it must stay valid until the client is closed. The NDK does not document the result.
 GetAmigaGuideAttr: `cl` must be a client handle from `OpenAmigaGuideA` or `OpenAmigaGuideAsyncA` not yet closed, and `storage` a writable longword that receives the attribute. `tag1` must be `AGA_Path` or `AGA_XRefList`; what they store points to data the client owns, to be used only between `LockAmigaGuideBase` and `UnlockAmigaGuideBase` and never after the client is closed. The NDK does not document the result.

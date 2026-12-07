@@ -6,7 +6,8 @@
 #[derive(Clone, Copy)]
 pub enum DataSource<'s> {
     /// `DTST_FILE`: the file or directory a lock is on. The lock stays the
-    /// caller's.
+    /// caller's: the Autodoc does not say so, but the NDK's own caller
+    /// (`Tools/AG2HTML/ag2html.c`) unlocks its lock after the call.
     File(&'s crate::dos::Lock<'s>),
     /// `DTST_MEMORY`: the bytes of a file held in memory. Needs version 44
     /// and at least one byte.
@@ -133,7 +134,9 @@ impl Library {
             return None;
         }
         let datatype = match source {
-            // SAFETY: the handle is a lock that stays held, and the caller is a process.
+            // SAFETY: the handle is a lock that stays held and stays the
+            // caller's, as the NDK's own caller of this vector treats it,
+            // and the caller is a process.
             DataSource::File(lock) => unsafe { ObtainDataTypeA(self.as_raw(), t::DTST_FILE, lock.as_raw().0 as usize as t::APTR, core::ptr::null()) },
             DataSource::Memory(bytes) => {
                 if bytes.is_empty() || self.version() < 44 {
@@ -182,6 +185,31 @@ impl Library {
     /// Disposes of an object (`DisposeDTObject`), as dropping it does.
     pub fn DisposeDTObject(&self, o: DTObject<'_>) {
         drop(o);
+    }
+
+    /// A localized string of the library (`GetDTString`): the text of a
+    /// `DTERROR_` code, or the name of a kind of data, for `DTMSG_TYPE_OFFSET`
+    /// plus `DTF_BINARY`, `DTF_ASCII`, `DTF_IFF` or `DTF_MISC`. `None` for
+    /// every other number, for `DTERROR_Reserved`, and for a code newer than
+    /// the library: the Autodoc does not say what an undefined number does,
+    /// so none is passed on. The string is the library's.
+    pub fn GetDTString(&self, id: t::ULONG) -> Option<&core::ffi::CStr> {
+        let defined = match id {
+            t::DTERROR_UNKNOWN_DATATYPE..=t::DTERROR_COULDNT_SEND_MESSAGE => true,
+            t::DTERROR_Reserved => false,
+            t::DTERROR_COULDNT_OPEN_CLIPBOARD..=t::DTERROR_INVALID_DATA => self.version() >= 40,
+            t::DTERROR_NOT_AVAILABLE => self.version() >= 44,
+            _ => id.wrapping_sub(t::DTMSG_TYPE_OFFSET) <= t::DTF_MISC,
+        };
+        if !defined {
+            return None;
+        }
+        // SAFETY: the number is one datatypes/datatypes.h defines for this
+        // version of the library.
+        let text = unsafe { GetDTString(self.as_raw(), id) };
+        // SAFETY: a non-NULL result is a NUL-terminated string the library
+        // owns, valid while the library is open, which the borrow ensures.
+        (!text.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(text.cast()) })
     }
 
     /// The methods an object supports (`GetDTMethods`), without the ~0 that

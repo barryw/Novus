@@ -50,6 +50,8 @@ fn client(amigaguide: &Amigaguide) -> crate::Check {
     let nag = NewAmigaGuide { name: NAME, pub_screen: None, context: &[c"MAIN", c"SECOND"] };
     let guide = amigaguide.OpenAmigaGuideAsyncA(&nag).ok_or("OpenAmigaGuideAsyncA failed")?;
     ensure!(amigaguide.AmigaGuideSignal(&guide) != 0);
+    // Nothing is sent to a client that has not reported that it runs.
+    ensure!(!amigaguide.SetAmigaGuideContextA(&guide, 1) && !amigaguide.SendAmigaGuideContextA(&guide) && !amigaguide.SendAmigaGuideCmdA(&guide, c"LINK MAIN"));
     let (kind, primary, secondary) = wait(amigaguide, &guide, &started).ok_or("the client never reported")?;
     ensure!(kind == t::ActiveToolID && primary == 0 && secondary == 0);
 
@@ -65,8 +67,20 @@ fn client(amigaguide: &Amigaguide) -> crate::Check {
     ensure!(amigaguide.SendAmigaGuideCmdA(&guide, c"LINK NOSUCHNODE"));
     let reply = wait(amigaguide, &guide, &[t::ToolCmdReplyID]).ok_or("no reply to a bad LINK")?;
     println!("ndk: amigaguide: bad LINK results {} {}", reply.1, reply.2);
-    let lock = amigaguide.LockAmigaGuideBase(&guide);
-    amigaguide.UnlockAmigaGuideBase(lock);
+    // SAFETY: the client is open, and unlocked at once with the key it gave.
+    unsafe { amigaguide.UnlockAmigaGuideBase(amigaguide.LockAmigaGuideBase(guide.as_raw().as_ptr())) };
+    // A forgotten message is replied to when the client is closed; until then no other is given out.
+    ensure!(amigaguide.SendAmigaGuideCmdA(&guide, c"LINK MAIN"));
+    for _ in 0..200 {
+        if let Some(message) = amigaguide.GetAmigaGuideMsg(&guide) {
+            std::mem::forget(message);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    ensure!(amigaguide.SendAmigaGuideCmdA(&guide, c"LINK SECOND"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    ensure!(amigaguide.GetAmigaGuideMsg(&guide).is_none());
     amigaguide.CloseAmigaGuide(guide);
 
     // Closed at once: dropping waits for the client to start, then closes it.
@@ -84,6 +98,8 @@ fn client(amigaguide: &Amigaguide) -> crate::Check {
             let (kind, primary, secondary) = wait(amigaguide, &guide, &started).ok_or("the failing client never reported")?;
             println!("ndk: amigaguide: missing database reported {kind} {primary} {secondary}");
             ensure!(kind == t::ToolStatusID && primary != 0);
+            // Nothing is sent to a client that reported a failure.
+            ensure!(!amigaguide.SendAmigaGuideCmdA(&guide, c"LINK MAIN"));
         }
     }
     // A public screen that does not exist.

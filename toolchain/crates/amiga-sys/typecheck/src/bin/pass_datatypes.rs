@@ -24,7 +24,7 @@ fn check(dos: &Dos, datatypes: &Datatypes) -> Result<(), amiga_sys::dos::Error> 
     }
     let _ = datatypes.NewDTObjectA(c"S:Startup-Sequence", None).map(|object| object.into_raw());
     let _: Option<u32> = datatypes.v45().map(|v45| v45.GetDTTriggerMethodDataFlags(t::STM_PAUSE));
-    let _: Option<NonNull<u8>> = datatypes.GetDTString(t::DTERROR_UNKNOWN_DATATYPE);
+    let _: Option<&core::ffi::CStr> = datatypes.GetDTString(t::DTERROR_UNKNOWN_DATATYPE);
     Ok(())
 }
 fn main() {}

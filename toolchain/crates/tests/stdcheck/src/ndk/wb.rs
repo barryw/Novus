@@ -18,6 +18,11 @@ pub fn check() -> Check {
     workbench.UpdateWorkbench(c"novus-ndk-no-such-object", &ram, Update::Removed);
     workbench.UpdateWorkbench(c"", &ram, Update::Added);
     workbench.UpdateWorkbench(c"a/b:c", &ram, Update::Removed);
+    // The longest name passed on, and a longer one, which is not.
+    for length in [amiga_sys::wb::MAX_NAME, amiga_sys::wb::MAX_NAME + 1, 4000] {
+        let name = std::ffi::CString::new("n".repeat(length)).map_err(|error| error.to_string())?;
+        workbench.UpdateWorkbench(&name, &ram, Update::Added);
+    }
     // The lock is still the caller's.
     dos.UnLock(ram);
     Ok(())

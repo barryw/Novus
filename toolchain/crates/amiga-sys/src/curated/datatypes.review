@@ -1,6 +1,6 @@
 # datatypes.library, reviewed against NDK 3.2 datatypes.doc.
-# ObtainDataTypeA, ReleaseDataType, NewDTObjectA, DisposeDTObject and GetDTMethods
-# have reviewed methods in datatypes.rs. The vectors added in version 45 are
+# ObtainDataTypeA, ReleaseDataType, NewDTObjectA, DisposeDTObject, GetDTMethods
+# and GetDTString have reviewed methods in datatypes.rs. The vectors added in version 45 are
 # methods of the handle's V45 level.
 SetDTAttrsA: `o` must be an object from `NewDTObjectA` not yet disposed of. `win` must be the open window the object was added to with `AddDTObject`, or NULL if it is in none, and `req` NULL or the requester it is in. `attrs` must be a terminated tag list valid during the call; the data of each tag must be what the object's class defines for that attribute, and a pointer the class keeps must stay valid for as long as the class documents. The caller must be a process, since a class may read files.
 GetDTAttrsA: `o` must be an object from `NewDTObjectA` not yet disposed of. `attrs` must be a terminated tag list valid during the call in which the data of every tag is the address of writable storage of the type the object's class defines for that attribute. Pointers stored there refer to data the object owns and are invalid once it is disposed of. The result is the number of attributes obtained.
@@ -11,7 +11,6 @@ DoDTMethodA: `o` must be an object from `NewDTObjectA` not yet disposed of. `win
 RemoveDTObject: `win` must be the open window `o` was added to, and `o` an object from `NewDTObjectA` not yet disposed of. The call waits for the object's layout process to finish. The result is the object's position, or -1 if it was not in the window.
 GetDTTriggerMethods: `object` must be an object from `NewDTObjectA` not yet disposed of. The result is NULL or an array of `DTMethod` ended by an entry the Autodoc calls NULL without naming the field; it is valid only until the object is disposed of. The SFD names the element type `DTMethods`, which no header defines: cast the result to `DTMethod`.
 PrintDTObjectA: `o` must be an object from `NewDTObjectA` added to the open window `w` (and requester `r`, or NULL). `msg` must be a complete `dtPrint` message; its printer I/O request must be open, and must not be touched until an `IDCMP_IDCMPUPDATE` message with `DTA_PrinterStatus` arrives at the window. The object must not be disposed of before then. The caller must be a process.
-GetDTString: safe
 FindMethod: `methods` must be NULL, which returns NULL, or an array of method identifiers ended by ~0, such as `GetDTMethods` returns, valid during the call. The result points into that array.
 FindTriggerMethod: `dtm` must be NULL, which returns NULL, or a terminated `DTMethod` array such as `GetDTTriggerMethods` returns, valid during the call with its strings. `command` may be NULL to match by `method` alone; `method` may be ~0 to match by `command` alone. The result points into that array.
 CopyDTMethods: `methods` must be NULL, which returns NULL, or an array of method identifiers ended by ~0; `include` and `exclude` must each be NULL or an array ended by ~0; all valid during the call. A non-NULL result must be freed with `FreeDTMethods`.

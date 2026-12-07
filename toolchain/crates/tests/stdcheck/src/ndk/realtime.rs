@@ -11,13 +11,28 @@ pub fn check() -> crate::Check {
     };
     let error = |code: i32| format!("realtime error {code}");
 
-    // A player with no conductor.
+    // SAFETY: the base is open; its open count is read, not written.
+    let opens = || unsafe { (*realtime.as_raw().cast::<t::Library>()).lib_OpenCnt };
+    let opened = opens();
+
+    // A player with no conductor holds an open of the library of its own.
     let lone = realtime.CreatePlayerA(&NewPlayer::default()).map_err(error)?;
     // SAFETY: the player exists; its structure is read, not written.
     ensure!(unsafe { (*lone.as_raw().as_ptr()).pl_Source.is_null() });
     ensure!(realtime.SetConductorState(&lone, ConductorState::Running, 0) == Err(t::RTE_NOCONDUCTOR as i32));
     ensure!(!realtime.ExternalSync(&lone, 0, 100));
+    ensure!(opens() == opened + 1);
     realtime.DeletePlayer(lone);
+    ensure!(opens() == opened);
+    // A player given up keeps that open, so the library outlives it.
+    let raw = realtime.CreatePlayerA(&NewPlayer::default()).map_err(error)?.into_raw();
+    ensure!(opens() == opened + 1);
+    // SAFETY: the player was given up above and is deleted once; the open given up with it is closed in its place.
+    unsafe {
+        amiga_sys::realtime::DeletePlayer(realtime.as_raw(), raw.as_ptr());
+        amiga_sys::exec::CloseLibrary(amiga_sys::exec_base(), realtime.as_raw().cast());
+    }
+    ensure!(opens() == opened);
 
     // A player with a conductor of its own.
     let player = realtime.CreatePlayerA(&NewPlayer { private_conductor: true, priority: -3, id: 7, ready: true, ext_sync: false }).map_err(error)?;
@@ -57,11 +72,13 @@ pub fn check() -> crate::Check {
 
     // The conductor list: a named conductor lives as long as its last player.
     let name = c"novus-ndk-check";
+    // SAFETY: here and below the lock is held for one lookup, without waiting.
+    let locked = || unsafe { realtime.LockRealTime(LockType::Conductors) };
     {
-        let lock = realtime.LockRealTime(LockType::Conductors).ok_or("LockRealTime failed")?;
+        let lock = locked().ok_or("LockRealTime failed")?;
         ensure!(realtime.FindConductor(&lock, name).is_none());
         // Locks nest within a task.
-        let second = realtime.LockRealTime(LockType::Conductors).ok_or("nested LockRealTime failed")?;
+        let second = locked().ok_or("nested LockRealTime failed")?;
         realtime.UnlockRealTime(second);
     }
     // SAFETY: the list is terminated; the name outlives the player, which the guard deletes.
@@ -70,14 +87,14 @@ pub fn check() -> crate::Check {
         Player::from_raw(&realtime, std::ptr::NonNull::new(raw).ok_or("CreatePlayerA with a conductor failed")?)
     };
     {
-        let lock = realtime.LockRealTime(LockType::Conductors).ok_or("LockRealTime failed")?;
+        let lock = locked().ok_or("LockRealTime failed")?;
         let found = realtime.FindConductor(&lock, name).ok_or("conductor not found")?;
         // SAFETY: the player exists; its conductor pointer is read.
         ensure!(found.as_ptr() == unsafe { (*named.as_raw().as_ptr()).pl_Source });
     }
     realtime.DeletePlayer(named);
     {
-        let lock = realtime.LockRealTime(LockType::Conductors).ok_or("LockRealTime failed")?;
+        let lock = locked().ok_or("LockRealTime failed")?;
         ensure!(realtime.FindConductor(&lock, name).is_none());
     }
 
@@ -90,6 +107,6 @@ pub fn check() -> crate::Check {
     }
     let lost = before - free();
     println!("ndk: realtime: {lost} bytes less after 100 players");
-    ensure!(lost < 1024);
+    ensure!(lost < 1024 && opens() == opened);
     Ok(())
 }

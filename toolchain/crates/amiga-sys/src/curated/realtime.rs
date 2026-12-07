@@ -80,6 +80,10 @@ impl Drop for RealTimeLock<'_> {
 pub struct Player<'a> {
     realtime: &'a Library,
     player: core::ptr::NonNull<t::Player>,
+    /// An open of the library of this value's own, or NULL: the library's
+    /// timer interrupt runs a player that was forgotten, so the library
+    /// must then stay open.
+    pin: *mut t::Library,
 }
 
 impl<'a> Player<'a> {
@@ -88,13 +92,16 @@ impl<'a> Player<'a> {
     /// # Safety
     /// `player` must be a result of the raw `CreatePlayerA` that nothing else
     /// deletes, and whatever its hook, name and alarm task refer to must stay
-    /// valid while this value lives.
-    pub unsafe fn from_raw(realtime: &'a Library, player: core::ptr::NonNull<t::Player>) -> Self { Self { realtime, player } }
+    /// valid while this value lives. realtime.library must stay open until
+    /// the player is deleted, also if this value is forgotten.
+    pub unsafe fn from_raw(realtime: &'a Library, player: core::ptr::NonNull<t::Player>) -> Self { Self { realtime, player, pin: core::ptr::null_mut() } }
 
     /// The player, for raw vector calls. The structure is read-only.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::Player> { self.player }
 
-    /// Gives up the player without deleting it.
+    /// Gives up the player without deleting it. The open of the library
+    /// that [`Library::CreatePlayerA`] gave this value is given up with it,
+    /// so the library stays open under the player.
     pub fn into_raw(self) -> core::ptr::NonNull<t::Player> {
         let player = self.player;
         core::mem::forget(self);
@@ -104,8 +111,13 @@ impl<'a> Player<'a> {
 
 impl Drop for Player<'_> {
     fn drop(&mut self) {
-        // SAFETY: CreatePlayerA returned this player and nothing else deletes it.
-        unsafe { DeletePlayer(self.realtime.as_raw(), self.player.as_ptr()) };
+        // SAFETY: CreatePlayerA returned this player and nothing else
+        // deletes it; the open is this value's own or NULL, which
+        // CloseLibrary accepts, and is closed once, after the player is gone.
+        unsafe {
+            DeletePlayer(self.realtime.as_raw(), self.player.as_ptr());
+            crate::exec::CloseLibrary(crate::exec_base(), self.pin);
+        }
     }
 }
 
@@ -113,8 +125,15 @@ impl Library {
     /// Locks one of the library's lists against changes by other tasks
     /// (`LockRealTime`), waiting until it is free. The list is unlocked when
     /// the result is dropped.
-    pub fn LockRealTime(&self, lockType: LockType) -> Option<RealTimeLock<'_>> {
-        // SAFETY: the lock type is one the library defines.
+    ///
+    /// # Safety
+    /// Every other task that calls `LockRealTime`, creates or deletes a
+    /// player or otherwise changes the list waits for as long as the lock
+    /// is held. The caller must unlock promptly: it must not wait for
+    /// anything while it holds the lock (no `Wait`, no DOS or other I/O, no
+    /// requester), and must not forget the result.
+    pub unsafe fn LockRealTime(&self, lockType: LockType) -> Option<RealTimeLock<'_>> {
+        // SAFETY: the lock type is one the library defines; the caller keeps the hold short.
         let lock = core::ptr::NonNull::new(unsafe { LockRealTime(self.as_raw(), lockType as t::ULONG) })?;
         Some(RealTimeLock { realtime: self, lock })
     }
@@ -126,7 +145,9 @@ impl Library {
 
     /// Creates a player (`CreatePlayerA`). `Err` carries the library's error
     /// code, `RTE_NOMEMORY` or `RTE_NOTIMER`, or zero if it gave none. The
-    /// player is deleted when the result is dropped.
+    /// player is deleted when the result is dropped. The result holds an
+    /// open of the library of its own, so that a player whose guard is
+    /// forgotten never outlives the library.
     ///
     /// ```no_run
     /// use amiga_sys::realtime::{ConductorState, NewPlayer};
@@ -154,12 +175,21 @@ impl Library {
         if tagList.ext_sync {
             tags = tags.tag(t::PLAYER_ExtSync, true);
         }
+        // SAFETY: ExecBase is valid and NAME is NUL-terminated.
+        let pin = unsafe { crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), 0) };
+        if pin.is_null() {
+            return Err(0);
+        }
         // SAFETY: the list is terminated; its only pointer is to `error`,
         // which the library writes during the call.
         let player = unsafe { CreatePlayerA(self.as_raw(), tags.as_ptr()) };
         match core::ptr::NonNull::new(player) {
-            Some(player) => Ok(Player { realtime: self, player }),
-            None => Err(error),
+            Some(player) => Ok(Player { realtime: self, player, pin }),
+            None => {
+                // SAFETY: the open above, closed once.
+                unsafe { crate::exec::CloseLibrary(crate::exec_base(), pin) };
+                Err(error)
+            }
         }
     }
 

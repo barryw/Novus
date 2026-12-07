@@ -6,7 +6,8 @@ use core::ptr::NonNull;
 
 use amiga_sys::realtime::LockType;
 fn check(realtime: &Realtime) {
-    let lock = realtime.LockRealTime(LockType::Conductors).unwrap();
+    // SAFETY: compile-only.
+    let lock = unsafe { realtime.LockRealTime(LockType::Conductors) }.unwrap();
     realtime.UnlockRealTime(lock);
     let _ = realtime.FindConductor(&lock, c"Main");
 }

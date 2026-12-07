@@ -31,6 +31,16 @@ pub fn check() -> Check {
     ensure!(diskfont.OpenDiskFont(c"novus-no-such.font", 8, 0, 0).is_none());
     ensure!(diskfont.OpenDiskFont(c"a-font-name-that-is-much-too-long.font", 8, 0, 0).is_none());
     ensure!(diskfont.OpenDiskFont(c"", 8, 0, 0).is_none());
+    // No height: refused. Heights topaz was not designed in: the nearest designed one, never a scaled one.
+    ensure!(diskfont.OpenDiskFont(c"topaz.font", 0, 0, 0).is_none() && diskfont.OpenDiskFont(c"topaz.font", 0, 0, t::FPF_DESIGNED as u8).is_none());
+    for size in [1, 127, 255, 2047, 16384, u16::MAX] {
+        if let Some(font) = diskfont.OpenDiskFont(c"topaz.font", size, 0, 0) {
+            // SAFETY: the font is open while `font` lives.
+            let height = unsafe { font.as_raw().as_ref().tf_YSize };
+            ensure!(height != size && (8..=11).contains(&height));
+        }
+    }
+    ensure!(accessors() == before);
 
     // AvailFonts says how much room it needs, then fills it.
     let Err(AvailFontsError::TooSmall(needed)) = diskfont.AvailFonts(&mut [], t::AFF_MEMORY) else {
