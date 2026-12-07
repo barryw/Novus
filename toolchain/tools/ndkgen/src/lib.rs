@@ -956,7 +956,9 @@ fn is_named(ctype: &str, name: &str) -> bool {
     ctype.split_whitespace().any(|word| word == name) && !ctype.contains('*')
 }
 
-fn emit_function(output: &mut String, library: &Library, function: &Function, types: &mut TypeMap, autodocs: &Autodocs) -> Res<()> {
+/// Emits the raw vector and returns the method that forwards to it from the
+/// library's typed handle, or `None` when the vector takes its base explicitly.
+fn emit_function(output: &mut String, library: &Library, function: &Function, types: &mut TypeMap, autodocs: &Autodocs) -> Res<Option<String>> {
     let explicit_base = function.params.iter().find(|param| param.regs == ["a6"]);
     if explicit_base.is_none() && library.base.is_none() {
         return Err(format!("{}: {} has no library base", library.file, function.name).into());
@@ -1104,6 +1106,81 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
         writeln!(output, "    __d0 as {ret}")?;
     }
     writeln!(output, "}}")?;
+    if explicit_base.is_some() {
+        return Ok(None);
+    }
+    let names: Vec<&str> = function.params.iter().map(|param| param.name.as_str()).collect();
+    let mut method = String::new();
+    if let Some(summary) = doc.and_then(|doc| autodoc_summary(doc, &function.name)) {
+        writeln!(method, "    /// {}", doc_sentence(&summary))?;
+    }
+    writeln!(method, "    /// Calls [`{0}`](fn@{0}) with this library's base.\n    ///\n    /// # Safety\n    /// Supply arguments according to the NDK contract.", function.name)?;
+    writeln!(method, "    #[inline(always)]\n    pub unsafe fn {}(&self, {}){arrow} {{", function.name, signature[1..].join(", "))?;
+    writeln!(method, "        unsafe {{ {}(self.as_raw(), {}) }}\n    }}", function.name, names.join(", "))?;
+    Ok(Some(method))
+}
+
+/// Oldest library version the handles assume: AmigaOS 2.04.
+const BASELINE: u32 = 37;
+
+/// `dos.library` -> `Dos`, `gadgets/button.gadget` -> `Button`.
+fn handle_name(libname: &str) -> String {
+    let stem = libname.rsplit('/').next().unwrap_or(libname).split('.').next().unwrap_or(libname);
+    let mut name = String::new();
+    let mut upper = true;
+    for ch in stem.chars() {
+        if !ch.is_ascii_alphanumeric() {
+            upper = true;
+        } else if upper {
+            name.push(ch.to_ascii_uppercase());
+            upper = false;
+        } else {
+            name.push(ch);
+        }
+    }
+    name
+}
+
+/// Emits the typed handle for a library: `Library` owns the open base and has
+/// the vectors every supported version provides; `V39` and later levels are
+/// reached through a version check and add the vectors that version introduced.
+fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, String>) -> Res<()> {
+    let name = library.libname.as_deref().unwrap_or("resource");
+    let opens = library.libname.as_deref().is_some_and(|name| !name.ends_with(".device") && !name.ends_with(".resource"));
+    let floor = methods.keys().next().copied().unwrap_or(0).max(BASELINE);
+    writeln!(output, "\n/// `{name}`, open. Its methods are the NDK vectors; a level such as [`Library::v39`] adds the vectors of a later version.")?;
+    writeln!(output, "pub struct Library {{\n    base: Base,\n    owned: bool,\n}}\n\nimpl Library {{")?;
+    if opens {
+        writeln!(output, "    /// Opens `{name}` at `version` or later, and never older than {floor}. Closed when dropped.")?;
+        writeln!(output, "    pub fn open(version: u32) -> Result<Self, crate::OpenError> {{")?;
+        writeln!(output, "        let version = version.max({floor});")?;
+        writeln!(output, "        // SAFETY: ExecBase is valid for the life of the system and NAME is NUL-terminated.")?;
+        writeln!(output, "        let base = unsafe {{ crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), version) }};")?;
+        writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version }}) }} else {{ Ok(Self {{ base: base.cast(), owned: true }}) }}\n    }}\n")?;
+    }
+    writeln!(output, "    /// Wraps a base obtained elsewhere. It is not closed when dropped.\n    ///\n    /// # Safety\n    /// `base` must be the open base of `{name}`, version {floor} or later, and stay open while the handle is used.")?;
+    writeln!(output, "    pub unsafe fn from_raw(base: Base) -> Self {{ Self {{ base, owned: false }} }}\n")?;
+    writeln!(output, "    /// The base pointer, for raw vector calls.\n    pub fn as_raw(&self) -> Base {{ self.base }}\n")?;
+    writeln!(output, "    /// The open library's version (`lib_Version`).\n    pub fn version(&self) -> u16 {{\n        // SAFETY: every library, device and resource base starts with a Library node.\n        unsafe {{ (*self.base.cast::<t::Library>()).lib_Version }}\n    }}")?;
+    let levels: Vec<u32> = methods.keys().copied().filter(|version| *version > floor).collect();
+    for version in &levels {
+        writeln!(output, "\n    /// The vectors added in version {version}, if the open library is at least that version.")?;
+        writeln!(output, "    pub fn v{version}(&self) -> Option<V{version}<'_>> {{\n        (self.version() >= {version}).then(|| {})\n    }}",
+            levels.iter().filter(|level| *level <= version).fold("self".to_string(), |lower, level| format!("V{level}({lower})")))?;
+    }
+    for (_, text) in methods.iter().filter(|(version, _)| **version <= floor) {
+        writeln!(output, "\n{text}")?;
+    }
+    writeln!(output, "}}\n\nimpl Drop for Library {{\n    fn drop(&mut self) {{\n        if self.owned {{\n            // SAFETY: open() opened this base and nothing borrowed from the handle outlives it.\n            unsafe {{ crate::exec::CloseLibrary(crate::exec_base(), self.base.cast()) }};\n        }}\n    }}\n}}")?;
+    let mut lower = "&'a Library".to_string();
+    let mut target = "Library".to_string();
+    for version in &levels {
+        writeln!(output, "\n/// `{name}` version {version} or later: see [`Library::v{version}`].\npub struct V{version}<'a>({lower});\n")?;
+        writeln!(output, "impl<'a> core::ops::Deref for V{version}<'a> {{\n    type Target = {target};\n    fn deref(&self) -> &Self::Target {{ &self.0 }}\n}}\n")?;
+        writeln!(output, "impl V{version}<'_> {{\n{}}}", methods[version])?;
+        lower = format!("V{version}<'a>");
+        target = lower.clone();
+    }
     Ok(())
 }
 
@@ -1168,6 +1245,7 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
         "// @generated by ndkgen. Do not edit.\n\n/// Raw C types and constants generated from local NDK headers.\n#[allow(warnings, clippy::all)]\npub mod types {\n    #![deny(missing_docs)]\n    include!(concat!(env!(\"OUT_DIR\"), \"/types.rs\"));\n}\n",
     );
     let mut total = 0;
+    let mut handles: Vec<(String, String)> = Vec::new();
     for library in &libraries {
         let mut source = format!("// @generated by ndkgen from {}. Do not edit.\n\nuse super::types as t;\n", library.file);
         if let Some(name) = &library.libname {
@@ -1176,9 +1254,22 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
         if let Some(base) = &library.base {
             writeln!(source, "\n/// Library base pointer.\npub type Base = {};", types.rust_type(base)?)?;
         }
+        let mut methods: BTreeMap<u32, String> = BTreeMap::new();
         for function in &library.functions {
-            emit_function(&mut source, library, function, &mut types, &autodocs)?;
+            if let Some(method) = emit_function(&mut source, library, function, &mut types, &autodocs)? {
+                let level = methods.entry(function.version).or_default();
+                if !level.is_empty() {
+                    level.push('\n');
+                }
+                level.push_str(&method);
+            }
             total += 1;
+        }
+        if library.base.is_some() && !methods.is_empty() {
+            emit_handle(&mut source, library, &methods)?;
+            if let Some(name) = &library.libname {
+                handles.push((handle_name(name), library.module.clone()));
+            }
         }
         fs::write(out.join(format!("{}.rs", library.module)), source)?;
         writeln!(
@@ -1199,6 +1290,13 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
     for (name, libraries) in &owners {
         if let [module] = libraries.as_slice() {
             writeln!(modules, "pub use {module}::{name};")?;
+        }
+    }
+
+    for (handle, module) in &handles {
+        // `String` (string.gadget) would shadow the prelude type for glob imports.
+        if handle != "String" && handles.iter().filter(|(other, _)| other == handle).count() == 1 {
+            writeln!(modules, "pub use {module}::Library as {handle};")?;
         }
     }
 

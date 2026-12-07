@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 amiga = { path = "../../amiga" }
 amiga-core = { path = "../../amiga-core" }
+amiga-sys = { path = "../../amiga-sys" }

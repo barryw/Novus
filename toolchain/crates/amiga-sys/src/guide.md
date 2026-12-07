@@ -8,6 +8,33 @@ at crate root. Generated types and constants live in [`types`]. Every vector
 is `unsafe`: caller must keep the library open, respect NDK pointer lifetimes,
 and dispose returned resources with the matching NDK function.
 
+## Library handles
+
+Each library also has a handle type, such as [`Dos`] or [`Intuition`], whose
+methods are the library's vectors under their NDK names. A handle is opened
+at a version, never older than 37 (AmigaOS 2.04), and closes the library when
+dropped, so a vector cannot be called on a base that is not open or that
+belongs to another library. Vectors that a later version added are methods of
+a level reached through a version check: `intuition.v39()` returns `None` on
+AmigaOS 2.04, so code that calls them without the check does not compile.
+
+```rust,no_run
+use amiga_sys::{Intuition, OpenError};
+
+fn busy_pointer(window: *mut amiga_sys::types::Window) -> Result<(), OpenError> {
+    let intuition = Intuition::open(37)?;
+    if let Some(v39) = intuition.v39() {
+        // SAFETY: window is open and a null tag list selects the default pointer.
+        unsafe { v39.SetWindowPointerA(window, core::ptr::null()) };
+    }
+    Ok(())
+}
+```
+
+Devices and resources have no `open`; wrap the base they return with
+`from_raw`. The methods are still `unsafe`: their arguments are the NDK's raw
+pointers. The module functions that take the base as first argument remain.
+
 ## Example: open and close an Intuition window
 
 ```rust,no_run

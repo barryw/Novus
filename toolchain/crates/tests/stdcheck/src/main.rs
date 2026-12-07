@@ -3094,6 +3094,40 @@ fn time_worker_first() -> Check {
     Ok(())
 }
 
+/// The typed library handles `amiga-sys` generates from the NDK.
+fn ndk_handles() -> Check {
+    use amiga_sys::{Dos, Exec, Graphics, Intuition};
+    let dos = Dos::open(0).map_err(|error| error.to_string())?;
+    ensure!(dos.version() >= 37);
+    // SAFETY: Output takes no arguments and a Rust program is a DOS process.
+    ensure!(unsafe { dos.Output() } != 0);
+    let error = Dos::open(999).err().ok_or("dos.library 999 opened")?;
+    ensure!(error.to_string() == "cannot open dos.library version 999");
+
+    let exec = Exec::open(37).map_err(|error| error.to_string())?;
+    ensure!(exec.as_raw() == amiga_sys::exec_base());
+    // SAFETY: a 64-byte allocation, written within bounds and freed once.
+    unsafe {
+        let memory = exec.AllocVec(64, amiga_sys::types::MEMF_CLEAR).cast::<u8>();
+        ensure!(!memory.is_null() && *memory.add(63) == 0);
+        exec.FreeVec(memory.cast());
+    }
+    // A version level exists exactly when the open library is new enough.
+    ensure!(exec.v39().is_some() == (exec.version() >= 39));
+    let graphics = Graphics::open(37).map_err(|error| error.to_string())?;
+    ensure!(graphics.v40().is_some() == (graphics.version() >= 40));
+    let intuition = Intuition::open(37).map_err(|error| error.to_string())?;
+    ensure!(intuition.v47().is_some() == (intuition.version() >= 47));
+    if let Some(v39) = graphics.v39() {
+        // The level also reaches the vectors of every older version.
+        // SAFETY: VBeamPos takes no arguments.
+        ensure!(unsafe { v39.VBeamPos() } >= 0);
+    }
+    println!("ndk versions: dos {} exec {} graphics {} intuition {}",
+        dos.version(), exec.version(), graphics.version(), intuition.version());
+    Ok(())
+}
+
 fn memory() -> Check {
     {
         use std::os::amigaos::memory::{Chip, Public};
@@ -3756,6 +3790,7 @@ fn main() {
             Some("backtrace") => ("backtrace", backtrace_check),
             Some("fs") => ("fs", filesystem),
             Some("memory") => ("memory", memory),
+            Some("ndk") => ("ndk", ndk_handles),
             Some("env") => ("env", environment),
             Some("process") => ("process", process_identity),
             Some("time") => ("time", time),

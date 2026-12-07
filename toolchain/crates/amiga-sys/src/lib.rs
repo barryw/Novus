@@ -35,6 +35,23 @@ pub use types as constants;
 
 const _: () = assert!(constants::RETURN_OK == 0 && constants::RETURN_ERROR == 10 && constants::RETURN_FAIL == 20);
 
+/// A library could not be opened at the version asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenError {
+    /// The library's name.
+    pub name: &'static core::ffi::CStr,
+    /// The oldest version that would have been accepted.
+    pub version: u32,
+}
+
+impl core::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "cannot open {} version {}", self.name.to_str().unwrap_or("library"), self.version)
+    }
+}
+
+impl core::error::Error for OpenError {}
+
 /// Returns ExecBase from its fixed location at absolute address 4.
 #[inline(always)]
 pub fn exec_base() -> exec::Base {
