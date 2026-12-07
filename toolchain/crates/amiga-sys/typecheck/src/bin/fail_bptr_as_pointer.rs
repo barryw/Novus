@@ -1,10 +1,10 @@
-//@ fail: `BPTR: IntoMutPtr<FileInfoBlock>` is not satisfied
+//@ fail: `BPTR: IntoMutPtr<ExAllData>` is not satisfied
 #![allow(unused)]
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(dos: &Dos, lock: t::BPTR) {
-    let _ = unsafe { dos.Examine(lock, lock) };
+    let _ = unsafe { dos.ExAll(lock, lock, 0, 0, None) };
 }
 fn main() {}

@@ -993,7 +993,10 @@ const PAIRS: [(&str, &str); 6] = [("utility", "SDivMod32"), ("utility", "UDivMod
 /// put them on a handle level where older libraries do not have them.
 /// (The exec pool vectors are in the same position; their reviewed methods
 /// check the version when called.)
-const VERSIONS: [(&str, &str, u32); 5] = [
+const VERSIONS: [(&str, &str, u32); 14] = [
+    ("dos", "ExAllEnd", 39), ("dos", "SetOwner", 39),
+    ("dos", "VolumeRequestHook", 47), ("dos", "GetCurrentDir", 47), ("dos", "PutErrStr", 47), ("dos", "ErrorOutput", 47),
+    ("dos", "SelectError", 47), ("dos", "DoShellMethodTagList", 47), ("dos", "ScanStackToken", 47),
     ("exec", "Procure", 39), ("exec", "Vacate", 39),
     ("asl", "AbortAslRequest", 44), ("asl", "ActivateAslRequest", 44),
     ("icon", "BumpRevisionLength", 45),

@@ -5,6 +5,6 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(dos: &Dos) {
-    let _ = dos.ParentDir(t::BPTR::NULL);
+    let _ = dos.GetProgramDir();
 }
 fn main() {}
