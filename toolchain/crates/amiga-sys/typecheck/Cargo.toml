@@ -1,0 +1,11 @@
+[package]
+name = "amiga-sys-typecheck"
+version = "0.1.0"
+edition = "2024"
+description = "Programs that must, or must not, compile against amiga-sys; run by smoke/test-ndk-typecheck.py"
+publish = false
+
+[dependencies]
+amiga-sys = { path = ".." }
+
+[workspace]

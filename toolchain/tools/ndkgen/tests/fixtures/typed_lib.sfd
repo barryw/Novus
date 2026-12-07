@@ -1,0 +1,21 @@
+==basetype struct Library *
+==libname typed.library
+==include exec/types.h
+==bias 30
+==public
+BPTR OpenIt(CONST_STRPTR name, LONG mode)(d1,d2)
+BOOL CloseIt(BPTR file)(d1)
+struct Window * MakeWindowA(CONST struct NewWindow * newWindow, CONST struct TagItem * tags)(a0,a1)
+==varargs
+struct Window * MakeWindow(CONST struct NewWindow * newWindow, Tag tags, ...)(a0,a1)
+VOID Change(struct Window * window, BOOL active, APTR data)(a0,d0,a1)
+APTR Allocate(ULONG size)(d0)
+STRPTR Name(VOID)()
+PLANEPTR Planes(VOID)()
+LONG Plain(ULONG value, WORD small)(d0,d1)
+==version 36
+LONG Old36(VOID)()
+==version 39
+VOID Newer(struct Window * window)(a0)
+==version 40
+ULONG Newest(VOID)()

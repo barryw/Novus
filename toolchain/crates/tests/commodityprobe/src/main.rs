@@ -9,9 +9,9 @@ fn generated(path: &str, name: &str) -> Result<(), String> {
     let path = CString::new(path).map_err(|_| "invalid program path")?;
     let name = CString::new(name).map_err(|_| "invalid broker name")?;
     let segment = unsafe { dos::LoadSeg(dos_base.raw(), path.as_ptr().cast()) };
-    if segment == 0 { return Err("cannot load generated commodity".into()); }
+    if segment.is_null() { return Err("cannot load generated commodity".into()); }
     let tags = [
-        t::TagItem { ti_Tag: t::NP_Seglist, ti_Data: segment as u32 },
+        t::TagItem { ti_Tag: t::NP_Seglist, ti_Data: segment.0 as u32 },
         t::TagItem { ti_Tag: t::NP_FreeSeglist, ti_Data: 1 },
         t::TagItem { ti_Tag: t::NP_Cli, ti_Data: 1 },
         t::TagItem { ti_Tag: t::NP_StackSize, ti_Data: 8192 },

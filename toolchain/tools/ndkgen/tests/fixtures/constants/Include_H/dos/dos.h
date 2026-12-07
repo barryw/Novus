@@ -1,4 +1,7 @@
 #include <exec/types.h>
+typedef long BPTR;
+typedef long BSTR;
+struct Holder { BPTR lock; BSTR name; };
 #define RETURN_OK 0L
 #define RETURN_ERROR 10L
 #define RETURN_FAIL 20L

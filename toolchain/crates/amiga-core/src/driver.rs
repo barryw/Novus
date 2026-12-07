@@ -103,7 +103,7 @@ impl Dos {
     pub fn load_device_driver(&self, path: &CStr) -> Result<DriverName, DriverLoadError> {
         // SAFETY: path is NUL-terminated; LoadedSeg unloads every rejected image.
         let ptr = unsafe { sys::LoadSeg(self.base(), path.as_ptr().cast()) };
-        if ptr == 0 {
+        if ptr.is_null() {
             return Err(DriverLoadError::Load);
         }
         let seg = LoadedSeg { dos: self, ptr };
@@ -112,10 +112,10 @@ impl Dos {
         let mut any = false;
         // Compiler-generated device files can contain hundreds of small hunks.
         for _ in 0..4096 {
-            if cur == 0 {
+            if cur.is_null() {
                 break;
             }
-            let header = baddr::<i32>(cur as u32);
+            let header = baddr::<i32>(cur.0 as u32);
             if !is_ram(header) || !is_ram(header.wrapping_sub(1)) {
                 break;
             }
@@ -156,7 +156,7 @@ impl Dos {
             if !resident.is_null() {
                 break;
             }
-            cur = unsafe { *header };
+            cur = t::BPTR(unsafe { *header });
         }
         if resident.is_null() {
             return Err(if any {
@@ -173,7 +173,7 @@ impl Dos {
         }
         // SAFETY: resident is within LoadSeg memory; exec takes ownership of
         // seglist during initialization, even if registration fails midway.
-        unsafe { sys::InitResident(exec_base(), resident, ptr as u32) };
+        unsafe { sys::InitResident(exec_base(), resident, ptr.0 as u32) };
         core::mem::forget(seg);
         if !is_device_resident(c_name) {
             return Err(DriverLoadError::Init);

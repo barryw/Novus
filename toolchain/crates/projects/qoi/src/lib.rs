@@ -80,7 +80,7 @@ fn decode(object: *mut t::Object, state: &Bases) -> Result<(), u32> {
     if file == 0 {
         return Err(t::DTERROR_COULDNT_OPEN);
     }
-    let file = file as t::BPTR;
+    let file = t::BPTR(file as _);
     if unsafe { dos::Seek(state.dos.cast(), file, 0, t::OFFSET_BEGINNING as i32) } < 0 {
         return Err(t::ERROR_SEEK_ERROR);
     }

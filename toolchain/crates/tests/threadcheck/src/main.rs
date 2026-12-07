@@ -270,13 +270,13 @@ fn run_child(mode: &str) -> Result<(i32, String), String> {
         }
         let dos_base = library as dos::Base;
         let output = sys::Open(dos_base, output_name.as_ptr().cast(), t::MODE_NEWFILE as t::LONG);
-        if output == 0 {
+        if output.is_null() {
             sys::CloseLibrary(exec_base, library);
             return Err(String::from("cannot open child output"));
         }
         let tags = [
-            t::TagItem { ti_Tag: t::SYS_Output, ti_Data: output as u32 },
-            t::TagItem { ti_Tag: t::SYS_Error, ti_Data: output as u32 },
+            t::TagItem { ti_Tag: t::SYS_Output, ti_Data: output.0 as u32 },
+            t::TagItem { ti_Tag: t::SYS_Error, ti_Data: output.0 as u32 },
             t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
         ];
         let code = sys::SystemTagList(dos_base, command.as_ptr().cast(), tags.as_ptr());

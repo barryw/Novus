@@ -10,30 +10,65 @@ and dispose returned resources with the matching NDK function.
 
 ## Library handles
 
-Each library also has a handle type, such as [`Dos`] or [`Intuition`], whose
-methods are the library's vectors under their NDK names. A handle is opened
-at a version, never older than 37 (AmigaOS 2.04), and closes the library when
-dropped, so a vector cannot be called on a base that is not open or that
-belongs to another library. Vectors that a later version added are methods of
-a level reached through a version check: `intuition.v39()` returns `None` on
-AmigaOS 2.04, so code that calls them without the check does not compile.
+Each library has a handle type, such as [`Dos`] or [`Intuition`](struct@Intuition), whose
+methods are the library's vectors under their NDK names and in the NDK's
+argument order. A handle is opened at a version, never older than 37
+(AmigaOS 2.04), and closes the library when dropped.
 
 ```rust,no_run
-use amiga_sys::{Intuition, OpenError};
+use amiga_sys::types as t;
+use amiga_sys::{Intuition, OpenError, Tags};
 
-fn busy_pointer(window: *mut amiga_sys::types::Window) -> Result<(), OpenError> {
+fn show(title: &core::ffi::CStr) -> Result<(), OpenError> {
     let intuition = Intuition::open(37)?;
+    let tags = Tags::new()
+        .tag(t::WA_Title, title)
+        .tag(t::WA_Width, 320u32)
+        .tag(t::WA_CloseGadget, true);
+    // SAFETY: no NewWindow; the tag list and its title outlive the call.
+    let Some(window) = (unsafe { intuition.OpenWindowTagList(None, &tags) }) else {
+        return Ok(());
+    };
     if let Some(v39) = intuition.v39() {
-        // SAFETY: window is open and a null tag list selects the default pointer.
-        unsafe { v39.SetWindowPointerA(window, core::ptr::null()) };
+        // SAFETY: the window is open; no tags selects the default pointer.
+        unsafe { v39.SetWindowPointerA(window, None) };
     }
+    // SAFETY: the window is open and not used again.
+    unsafe { intuition.CloseWindow(window) };
     Ok(())
 }
 ```
 
-Devices and resources have no `open`; wrap the base they return with
-`from_raw`. The methods are still `unsafe`: their arguments are the NDK's raw
-pointers. The module functions that take the base as first argument remain.
+What the method signatures check when a program is compiled:
+
+| NDK | Method takes or returns | A program that does this does not compile |
+| --- | --- | --- |
+| library base | the handle | calls a vector of another library, or after the library is closed |
+| vector added after V37 | method of a level: `v39()`, `v40()`, ... | calls it without checking the version |
+| pointer result | `Option<NonNull<T>>` | uses the result without handling NULL |
+| `struct T *` argument | `NonNull<T>`, `&mut T`, a raw pointer or `None` | passes a pointer to another type |
+| `CONST struct T *` argument | the same, and `&T` | passes a pointer to another type |
+| `CONST_STRPTR` argument | `&CStr` or `None` | passes a string with no NUL terminator |
+| `CONST struct TagItem *` argument | [`Tags`] or `None` | passes a list with no `TAG_DONE`, or one whose values are gone |
+| `BPTR`, `BSTR` | their own types | mixes them with numbers or pointers |
+| `BOOL` | `bool` | compares it with a number |
+
+A [`Tags`] list holds 16 tags on the stack and always ends with `TAG_DONE`;
+`more` continues a longer list in another one. The C-variadic forms such as
+`OpenWindowTags` are not methods: use the array form with [`Tags`].
+
+The methods are still `unsafe`. The types cannot say whether an argument may
+be NULL, how long the system keeps a pointer, or what must be freed; the
+Autodoc for each vector does. Devices and resources have no `open`; wrap the
+base they return with `from_raw`.
+
+The module functions that take the base as first argument and raw pointers
+throughout, such as [`intuition::OpenWindowTagList`], remain for whatever
+the methods rule out. The examples below use them.
+
+Checks: `tools/ndkgen` tests the generator's rules; `smoke/test-ndk-typecheck.py`
+compiles the programs in `typecheck/`, each of which must or must not
+compile; `stdcheck --novus-check ndk` calls the handles on a running system.
 
 ## Example: open and close an Intuition window
 

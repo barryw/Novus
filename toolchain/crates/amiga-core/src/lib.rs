@@ -202,7 +202,7 @@ impl Dos {
     /// Byte and `core::fmt::Write` output to the process's standard error.
     pub fn stderr(&self) -> DosWriter<'_> {
         // SAFETY: ErrorOutput returns this process's standard error handle.
-        let handle = unsafe { sys::ErrorOutput(self.base()) } as t::BPTR;
+        let handle = t::BPTR(unsafe { sys::ErrorOutput(self.base()) } as _);
         DosWriter { dos: self, handle }
     }
 
@@ -225,7 +225,7 @@ impl Dos {
         // SAFETY: name is NUL-terminated; Close is paired in File::drop.
         let handle =
             unsafe { sys::Open(self.base(), name.as_ptr().cast(), t::MODE_OLDFILE as i32) };
-        (handle != 0).then_some(File { dos: self, handle })
+        (!handle.is_null()).then_some(File { dos: self, handle })
     }
 
     /// The handler port behind `SYS:`, compared by identity only.
@@ -263,7 +263,7 @@ impl DosWriter<'_> {
     ///
     /// Returns [`fmt::Error`] for a missing handle or failed DOS write.
     pub fn write_bytes(&mut self, mut bytes: &[u8]) -> fmt::Result {
-        if self.handle == 0 && !bytes.is_empty() {
+        if self.handle.is_null() && !bytes.is_empty() {
             return Err(fmt::Error);
         }
         while !bytes.is_empty() {

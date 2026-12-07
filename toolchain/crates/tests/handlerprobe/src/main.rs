@@ -8,7 +8,7 @@ fn main() {
     let path = CString::new(path).expect("handler path contains NUL");
     // SAFETY: the segment remains loaded while the new process serves packets.
     let segment = unsafe { dos::LoadSeg(dos.raw(), path.as_ptr().cast()) };
-    if segment == 0 { println!("FAIL handler LoadSeg"); return; }
+    if segment.is_null() { println!("FAIL handler LoadSeg"); return; }
     // SAFETY: CreateProc takes the live segment and initializes a DOS process.
     let port = unsafe { dos::CreateProc(dos.raw(), c"stub handler".as_ptr().cast(), 0, segment, 8192) };
     if port.is_null() { println!("FAIL handler CreateProc"); return; }

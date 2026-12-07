@@ -44,10 +44,10 @@ fn backing(e: &t::DosList, driver: &mut [u8; NAME_BYTES]) -> Option<u32> {
             return None;
         }
         let fssm = baddr::<t::FileSysStartupMsg>(startup);
-        if !is_ram(fssm) || (*fssm).fssm_Device == 0 {
+        if !is_ram(fssm) || (*fssm).fssm_Device.is_null() {
             return None;
         }
-        let name = baddr::<u8>((*fssm).fssm_Device as u32);
+        let name = baddr::<u8>((*fssm).fssm_Device.0 as u32);
         if !is_ram(name) {
             return None;
         }
@@ -68,7 +68,7 @@ fn scan_dos(dos: &Dos, out: &mut [DiskEntry], count: &mut usize, driver_filter: 
         let Some(i) = add_unique(out, count, &driver, unit) else { continue };
         out[i].status = DiskStatus::Mounted;
         if out[i].label[0] == 0 {
-            let name = baddr::<u8>(e.dol_Name as u32);
+            let name = baddr::<u8>(e.dol_Name.0 as u32);
             if is_ram(name) {
                 // SAFETY: dol_Name is a BSTR in RAM while the list is locked.
                 unsafe { read_bstr(name, &mut out[i].label) };
@@ -140,7 +140,7 @@ pub fn mounted_partition(dos: &Dos, driver: &[u8], unit: u32, low: u32, high: u3
         let message = baddr::<t::FileSysStartupMsg>(startup);
         if !is_ram(message) { continue; }
         // SAFETY: the startup message was validated as RAM while DOS list is locked.
-        let env = unsafe { baddr::<t::DosEnvec>((*message).fssm_Environ as u32) };
+        let env = unsafe { baddr::<t::DosEnvec>((*message).fssm_Environ.0 as u32) };
         if !is_ram(env) { continue; }
         // SAFETY: the environment remains valid while DOS list is locked.
         let (first, last, kind) = unsafe {
@@ -148,7 +148,7 @@ pub fn mounted_partition(dos: &Dos, driver: &[u8], unit: u32, low: u32, high: u3
             ((*env).de_LowCyl, (*env).de_HighCyl, (*env).de_DosType)
         };
         if low > last || first > high { continue; }
-        let name = baddr::<u8>(entry.dol_Name as u32);
+        let name = baddr::<u8>(entry.dol_Name.0 as u32);
         if !is_ram(name) { continue; }
         let mut out = [0u8; NAME_BYTES];
         // SAFETY: DOS list lock pins this BSTR; its address was checked above.

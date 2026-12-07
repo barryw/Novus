@@ -107,7 +107,7 @@ def main() -> None:
     )
     run([
         sys.executable, str(ROOT / "rust/x.py"), "--config", str(config), "build", "--stage", "1",
-        "compiler/rustc", "library", "src/tools/cargo",
+        "compiler/rustc", "library", "src/tools/cargo", "src/tools/rustdoc",
     ], cwd=ROOT / "rust")
     stage1 = ROOT / "rust/build" / host / "stage1"
     if not (stage1 / "bin" / ("rustc.exe" if platform.system() == "Windows" else "rustc")).is_file():

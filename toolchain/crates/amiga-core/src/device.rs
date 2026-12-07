@@ -103,8 +103,8 @@ impl Dos {
                 DeviceRegistration::Absent
             } else {
                 let name = (*entry).dol_misc.dol_handler.dol_Handler;
-                let ptr = baddr::<u8>(name as u32);
-                if name == 0 || !is_ram(ptr) {
+                let ptr = baddr::<u8>(name.0 as u32);
+                if name.is_null() || !is_ram(ptr) {
                     DeviceRegistration::Conflict
                 } else {
                     let len = *ptr as usize;

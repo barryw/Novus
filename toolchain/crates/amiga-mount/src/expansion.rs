@@ -89,7 +89,7 @@ pub fn remove_dos_node(dos: &Dos, name: &CStr) -> Result<(), MountError> {
 }
 
 #[derive(Clone, Copy)]
-struct Handler { kind: u32, seg: i32, global_vec: i32, stack: u32, priority: i32 }
+struct Handler { kind: u32, seg: t::BPTR, global_vec: t::BPTR, stack: u32, priority: i32 }
 
 fn live_handler(dos: &Dos, family: u32) -> Option<Handler> {
     let mut list = dos.lock_devices()?;
@@ -100,11 +100,11 @@ fn live_handler(dos: &Dos, family: u32) -> Option<Handler> {
             let startup = entry.dol_misc.dol_handler.dol_Startup;
             if startup == 0 { continue; }
             let msg = baddr::<t::FileSysStartupMsg>(startup);
-            if !is_ram(msg) || (*msg).fssm_Environ == 0 { continue; }
-            let env = baddr::<t::DosEnvec>((*msg).fssm_Environ as u32);
+            if !is_ram(msg) || (*msg).fssm_Environ.is_null() { continue; }
+            let env = baddr::<t::DosEnvec>((*msg).fssm_Environ.0 as u32);
             if !is_ram(env) || (*env).de_TableSize < 16 || (*env).de_DosType & 0xffff_ff00 != family { continue; }
             let node = entry as *const t::DosList as *const t::DeviceNode;
-            if (*node).dn_SegList == 0 { continue; }
+            if (*node).dn_SegList.is_null() { continue; }
             return Some(Handler { kind: (*node).dn_Type, seg: (*node).dn_SegList,
                 global_vec: (*node).dn_GlobalVec, stack: (*node).dn_StackSize,
                 priority: (*node).dn_Priority });
@@ -123,7 +123,7 @@ fn resource_handler(family: u32) -> Option<Handler> {
         let mut entry = (*resource).fsr_FileSysEntries.lh_Head as *const t::FileSysEntry;
         let mut found = None;
         while !entry.is_null() && !(*entry).fse_Node.ln_Succ.is_null() {
-            if (*entry).fse_DosType & 0xffff_ff00 == family && (*entry).fse_SegList != 0 {
+            if (*entry).fse_DosType & 0xffff_ff00 == family && !(*entry).fse_SegList.is_null() {
                 found = Some(Handler { kind: (*entry).fse_Type, seg: (*entry).fse_SegList,
                     global_vec: (*entry).fse_GlobalVec, stack: (*entry).fse_StackSize,
                     priority: (*entry).fse_Priority });
@@ -152,8 +152,8 @@ fn image_handler(dos: &Dos, image: &HandlerImage<'_>) -> Result<Handler, MountEr
         // SAFETY: name is NUL-terminated and LoadSeg copies image to owned memory.
         let seg = unsafe { sys::LoadSeg(dos.raw(), name.as_ptr().cast()) };
         let _ = dos.delete_file(name);
-        if seg == 0 { return Err(MountError::HandlerImage); }
-        return Ok(Handler { kind: t::DLT_DEVICE, seg, global_vec: image.global_vec as i32,
+        if seg.is_null() { return Err(MountError::HandlerImage); }
+        return Ok(Handler { kind: t::DLT_DEVICE, seg, global_vec: t::BPTR(image.global_vec as i32),
             stack: image.stack, priority: image.priority });
     }
     Err(MountError::HandlerImage)
@@ -201,7 +201,7 @@ pub fn mount_default_filesystem(dos: &Dos, spec: &MountSpec<'_>) -> Result<(), M
         unsafe {
             (*node).dn_Type = handler.kind;
             (*node).dn_SegList = handler.seg;
-            (*node).dn_GlobalVec = if handler.global_vec == 0 { -1 } else { handler.global_vec };
+            (*node).dn_GlobalVec = if handler.global_vec.is_null() { t::BPTR(-1) } else { handler.global_vec };
             (*node).dn_StackSize = handler.stack.max(4096);
             (*node).dn_Priority = if handler.priority == 0 { 10 } else { handler.priority };
         }

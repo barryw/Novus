@@ -48,7 +48,7 @@ impl Lock {
         let name = c_string(path)?;
         // SAFETY: name is NUL-terminated and dos is open.
         let raw = unsafe { dos::Lock(dos, name.as_ptr().cast(), t::SHARED_LOCK) };
-        if raw == 0 { Err(format!("cannot lock {path}")) } else { Ok(Self { dos, raw }) }
+        if raw.is_null() { Err(format!("cannot lock {path}")) } else { Ok(Self { dos, raw }) }
     }
 
     fn name(&self) -> Result<String, String> {
@@ -76,10 +76,10 @@ fn check_shell(dos_base: dos::Base, root: &str) -> Result<(), String> {
     // SAFETY: names are NUL-terminated, tags are terminated, and the handle is closed once.
     let code = unsafe {
         let output = dos::Open(dos_base, output_name.as_ptr().cast(), t::MODE_NEWFILE as t::LONG);
-        if output == 0 {
+        if output.is_null() {
             return Err(String::from("cannot open Shell output file"));
         }
-        let tags = [tag(t::SYS_Output, output as u32), tag(t::TAG_DONE, 0)];
+        let tags = [tag(t::SYS_Output, output.0 as u32), tag(t::TAG_DONE, 0)];
         let code = dos::SystemTagList(dos_base, command.as_ptr().cast(), tags.as_ptr());
         dos::Close(dos_base, output);
         code
@@ -116,7 +116,7 @@ fn start_from_workbench(exec_base: exec::Base, dos_base: dos::Base, launch: &Wor
         let directory = dos::CurrentDir(dos_base, previous);
         let segment = dos::LoadSeg(dos_base, program.as_ptr().cast());
         dos::CurrentDir(dos_base, directory);
-        if segment == 0 {
+        if segment.is_null() {
             return Err(String::from("cannot load launchapp"));
         }
         let reply = exec::CreateMsgPort(exec_base);
@@ -126,14 +126,14 @@ fn start_from_workbench(exec_base: exec::Base, dos_base: dos::Base, launch: &Wor
         }
 
         let tags = [
-            tag(t::NP_Seglist, segment as u32),
+            tag(t::NP_Seglist, segment.0 as u32),
             tag(t::NP_FreeSeglist, 0),
             tag(t::NP_Name, program.as_ptr() as u32),
             tag(t::NP_StackSize, 8192),
             tag(t::NP_Cli, 0),
             tag(t::NP_Input, 0),
             tag(t::NP_CloseInput, 0),
-            tag(t::NP_Output, launch.output as u32),
+            tag(t::NP_Output, launch.output.0 as u32),
             tag(t::NP_CloseOutput, 0),
             tag(t::NP_CurrentDir, 0),
             tag(t::NP_HomeDir, 0),
@@ -189,7 +189,7 @@ fn check_workbench(exec_base: exec::Base, dos_base: dos::Base, root: &str) -> Re
         project: &project,
         project_name: PROJECT_NAME,
         tool_window: None,
-        output: 0,
+        output: t::BPTR::NULL,
     };
     start_from_workbench(exec_base, dos_base, &launch)?;
 
@@ -203,7 +203,7 @@ fn raw_write(dos_base: dos::Base, path: &str, text: &str) -> Result<(), String> 
     // SAFETY: the name and text are valid, and the handle is closed once.
     unsafe {
         let file = dos::Open(dos_base, name.as_ptr().cast(), t::MODE_NEWFILE as t::LONG);
-        if file == 0 {
+        if file.is_null() {
             return Err(format!("cannot create {path}"));
         }
         let written = dos::Write(dos_base, file, text.as_ptr().cast(), text.len() as t::LONG);
@@ -217,7 +217,7 @@ fn raw_create_dir(dos_base: dos::Base, path: &str) -> Result<(), String> {
     // SAFETY: the name is NUL-terminated, and CreateDir's lock is released once.
     unsafe {
         let lock = dos::CreateDir(dos_base, name.as_ptr().cast());
-        if lock == 0 {
+        if lock.is_null() {
             return Err(format!("cannot create {path}"));
         }
         dos::UnLock(dos_base, lock);
@@ -253,7 +253,7 @@ fn run_from_dot_drawer(exec_base: exec::Base, dos_base: dos::Base, root: &str) -
         project: &project,
         project_name: PROJECT_NAME,
         tool_window: None,
-        output: 0,
+        output: t::BPTR::NULL,
     };
     start_from_workbench(exec_base, dos_base, &launch)?;
     fs::read_to_string(REPORT).map_err(|error| format!("dot drawer report: {error}"))
@@ -290,7 +290,7 @@ fn captured_launch(
     let capture_name = c_string(CONSOLE_OUTPUT)?;
     // SAFETY: the name is NUL-terminated, and the handle is closed after the program exits.
     let capture = unsafe { dos::Open(dos_base, capture_name.as_ptr().cast(), t::MODE_NEWFILE as t::LONG) };
-    if capture == 0 {
+    if capture.is_null() {
         return Err(String::from("cannot open console capture"));
     }
     let launch = WorkbenchLaunch {
@@ -318,10 +318,10 @@ fn shell_crash(dos_base: dos::Base, root: &str, mode: &str) -> Result<(t::LONG, 
     // SAFETY: names are NUL-terminated, tags are terminated, and the handle is closed once.
     let code = unsafe {
         let output = dos::Open(dos_base, output_name.as_ptr().cast(), t::MODE_NEWFILE as t::LONG);
-        if output == 0 {
+        if output.is_null() {
             return Err(String::from("cannot open crash output file"));
         }
-        let tags = [tag(t::SYS_Output, output as u32), tag(t::SYS_Error, output as u32), tag(t::TAG_DONE, 0)];
+        let tags = [tag(t::SYS_Output, output.0 as u32), tag(t::SYS_Error, output.0 as u32), tag(t::TAG_DONE, 0)];
         let code = dos::SystemTagList(dos_base, command.as_ptr().cast(), tags.as_ptr());
         dos::Close(dos_base, output);
         code

@@ -8,7 +8,7 @@ fn check(path: &str, expected: &str) -> Result<(), String> {
         Library::open(c"datatypes.library", 39).ok_or("datatypes.library unavailable")?;
     let path = CString::new(path).map_err(|_| "invalid sample path")?;
     let lock = unsafe { dos::Lock(dos_base.raw(), path.as_ptr().cast(), t::SHARED_LOCK) };
-    if lock == 0 {
+    if lock.is_null() {
         return Err("cannot lock sample".into());
     }
     let tags = [t::TagItem {
@@ -19,7 +19,7 @@ fn check(path: &str, expected: &str) -> Result<(), String> {
         datatypes::ObtainDataTypeA(
             datatype.raw().cast(),
             t::DTST_FILE,
-            lock as usize as t::APTR,
+            lock.0 as usize as t::APTR,
             tags.as_ptr(),
         )
     };

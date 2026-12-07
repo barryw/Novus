@@ -11,14 +11,14 @@ fn check(path: &str) -> Result<(), String> {
         ti_Data: 0,
     }];
     let lock = unsafe { dos::Lock(dos_base.raw(), path.as_ptr().cast(), t::SHARED_LOCK) };
-    if lock == 0 {
+    if lock.is_null() {
         return Err("QOI fixture unavailable".into());
     }
     let identified = unsafe {
         datatypes::ObtainDataTypeA(
             datatype.raw().cast(),
             t::DTST_FILE,
-            lock as usize as t::APTR,
+            lock.0 as usize as t::APTR,
             tags.as_ptr(),
         )
     };

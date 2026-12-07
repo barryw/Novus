@@ -185,7 +185,7 @@ fn main() -> Result<(), AmigaError> {
             Err(reason) => format!("FAIL {reason}\n"),
         };
         let file = dos::Open(dos_base, RESULT_FILE.as_ptr().cast(), t::MODE_NEWFILE as t::LONG);
-        if file != 0 {
+        if !file.is_null() {
             dos::Write(dos_base, file, line.as_ptr().cast(), line.len() as t::LONG);
             dos::Close(dos_base, file);
         }

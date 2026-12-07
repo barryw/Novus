@@ -1,9 +1,10 @@
-//! Raw AmigaOS bindings generated at build time from the NDK named by `AMIGA_NDK`.
+//! AmigaOS bindings generated at build time from the NDK named by `AMIGA_NDK`.
 //!
-//! Functions keep their NDK names and take the library base as the first argument,
-//! for example `amiga_sys::OpenWindowTagList(intuition_base, null(), tags)`. Each
-//! library also has a module with its `NAME` and `Base`, such as `amiga_sys::intuition`.
-//! NDK header constants are available through `amiga_sys::constants`.
+//! Each library has a handle, such as [`Dos`] or [`Intuition`](struct@Intuition), whose methods
+//! are its vectors under their NDK names. Each library also has a module, such
+//! as [`intuition`], with the raw vectors: the same names, the library base as
+//! first argument, raw pointers throughout. NDK structures and constants are
+//! in [`types`].
 #![doc = include_str!("guide.md")]
 
 #![no_std]
@@ -11,6 +12,9 @@
 #![feature(asm_experimental_arch)]
 
 include!(concat!(env!("OUT_DIR"), "/ndk_bindings.rs"));
+
+mod safe;
+pub use safe::{IntoMutPtr, IntoPtr, TagValue, Tags};
 
 /// Functions supplied by the NDK's `amiga.lib` support library.
 pub mod alib {

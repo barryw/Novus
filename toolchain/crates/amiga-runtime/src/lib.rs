@@ -119,7 +119,7 @@ fn panic(_info: &PanicInfo<'_>) -> ! {
         let base = __amiga_dos_base as dos::Base;
         if !base.is_null() {
             let output = dos::Output(base);
-            if output != 0 {
+            if !output.is_null() {
                 let _ = dos::Write(base, output, b"Rust panic\n".as_ptr().cast(), 11);
             }
         }

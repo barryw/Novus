@@ -150,6 +150,14 @@ flags so cached binaries rebuild after toolchain edits. Builds retain host-only 
 files for crash report symbolization. Native lifecycle status
 and remaining gates are in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).
 
+Documentation. The packaged toolchain includes `rustdoc`. For the SDK crates,
+`cargo doc -p amiga-sys --no-deps` in `crates/` (with `RUSTDOC` set to the
+packaged `rustdoc`) builds the pages; every NDK vector carries its Autodoc.
+For `std`, `x.py doc library/std --stage 1 --target m68020-unknown-amigaos`
+in `rust/` with the bootstrap configuration `build-toolchain.py` writes; it
+reports 65 unresolved links, all to items of other systems. Examples in the
+documentation are not yet compiled or run as tests.
+
 Stacks. The main thread and spawned threads get 256 KiB each;
 `-C link-arg=--stack=BYTES` sets the main thread's and
 `std::thread::Builder::stack_size` a thread's. AmigaOS has no guard pages, so

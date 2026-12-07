@@ -13,15 +13,15 @@ impl Dos {
         // SAFETY: DOS owns both handles; SystemTagList returns before they close.
         unsafe {
             let input = sys::Open(base, c"NIL:".as_ptr().cast(), t::MODE_OLDFILE as i32);
-            if input == 0 { return None; }
+            if input.is_null() { return None; }
             let output = sys::Open(base, c"NIL:".as_ptr().cast(), t::MODE_NEWFILE as i32);
-            if output == 0 {
+            if output.is_null() {
                 sys::Close(base, input);
                 return None;
             }
             let tags = [
-                t::TagItem { ti_Tag: t::SYS_Input, ti_Data: input as u32 },
-                t::TagItem { ti_Tag: t::SYS_Output, ti_Data: output as u32 },
+                t::TagItem { ti_Tag: t::SYS_Input, ti_Data: input.0 as u32 },
+                t::TagItem { ti_Tag: t::SYS_Output, ti_Data: output.0 as u32 },
                 t::TagItem { ti_Tag: t::SYS_UserShell, ti_Data: 0 },
                 t::TagItem { ti_Tag: t::NP_StackSize, ti_Data: stack_size },
                 t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },

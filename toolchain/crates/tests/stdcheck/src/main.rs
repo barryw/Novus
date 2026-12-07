@@ -2294,12 +2294,12 @@ fn np_seg_probe() -> Check {
     let program = std::ffi::CString::new(program.to_string_lossy().as_bytes()).map_err(text)?;
     let args = c"--novus-child-exit\n";
     let segment = unsafe { dos::LoadSeg(dos.raw(), program.as_ptr().cast()) };
-    if segment == 0 {
+    if segment.is_null() {
         return Err(format!("LoadSeg failed: {}", unsafe { dos::IoErr(dos.raw()) }));
     }
     let result = Box::new(AtomicI32::new(-1));
     let tags = [
-        t::TagItem { ti_Tag: t::NP_Seglist, ti_Data: segment as u32 },
+        t::TagItem { ti_Tag: t::NP_Seglist, ti_Data: segment.0 as u32 },
         t::TagItem { ti_Tag: t::NP_FreeSeglist, ti_Data: 1 },
         t::TagItem { ti_Tag: t::NP_Cli, ti_Data: 1 },
         t::TagItem { ti_Tag: t::NP_StackSize, ti_Data: 65_536 },
@@ -2683,7 +2683,7 @@ fn filesystem() -> Check {
     ensure!(fs::metadata(&protected).map_err(text)?.is_file());
     let original_mask = unsafe {
         let lock = dos::Lock(dos.raw(), native.as_ptr().cast(), t::SHARED_LOCK);
-        if lock == 0 {
+        if lock.is_null() {
             return Err(format!("raw DOS Lock failed: {} (path {})", dos::IoErr(dos.raw()), protected.display()));
         }
         let mut info = std::mem::MaybeUninit::<t::FileInfoBlock>::zeroed();
@@ -3094,34 +3094,176 @@ fn time_worker_first() -> Check {
     Ok(())
 }
 
-/// The typed library handles `amiga-sys` generates from the NDK.
+/// The typed library handles `amiga-sys` generates from the NDK, called
+/// against the running system.
 fn ndk_handles() -> Check {
-    use amiga_sys::{Dos, Exec, Graphics, Intuition};
-    let dos = Dos::open(0).map_err(|error| error.to_string())?;
+    use amiga_sys::types as t;
+    use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags, Utility};
+    use std::mem::size_of;
+    use std::ptr::NonNull;
+    let failed = |error: amiga_sys::OpenError| error.to_string();
+
+    // Sizes the NDK headers fix: a wrong layout would corrupt every call.
+    ensure!(size_of::<t::TagItem>() == 8 && size_of::<t::Node>() == 14);
+    ensure!(size_of::<t::Library>() == 34 && size_of::<t::MsgPort>() == 34);
+    ensure!(size_of::<t::FileInfoBlock>() == 260 && size_of::<t::DateStamp>() == 12);
+    ensure!(size_of::<t::IntuiMessage>() == 52 && size_of::<t::InfoData>() == 36);
+    ensure!(size_of::<t::BPTR>() == 4 && size_of::<Option<NonNull<t::Window>>>() == 4);
+
+    // Opening, versions and levels.
+    let dos = Dos::open(0).map_err(failed)?;
     ensure!(dos.version() >= 37);
-    // SAFETY: Output takes no arguments and a Rust program is a DOS process.
-    ensure!(unsafe { dos.Output() } != 0);
     let error = Dos::open(999).err().ok_or("dos.library 999 opened")?;
     ensure!(error.to_string() == "cannot open dos.library version 999");
-
-    let exec = Exec::open(37).map_err(|error| error.to_string())?;
+    let exec = Exec::open(37).map_err(failed)?;
     ensure!(exec.as_raw() == amiga_sys::exec_base());
-    // SAFETY: a 64-byte allocation, written within bounds and freed once.
-    unsafe {
-        let memory = exec.AllocVec(64, amiga_sys::types::MEMF_CLEAR).cast::<u8>();
-        ensure!(!memory.is_null() && *memory.add(63) == 0);
-        exec.FreeVec(memory.cast());
-    }
-    // A version level exists exactly when the open library is new enough.
     ensure!(exec.v39().is_some() == (exec.version() >= 39));
-    let graphics = Graphics::open(37).map_err(|error| error.to_string())?;
+    let graphics = Graphics::open(37).map_err(failed)?;
     ensure!(graphics.v40().is_some() == (graphics.version() >= 40));
-    let intuition = Intuition::open(37).map_err(|error| error.to_string())?;
+    let intuition = Intuition::open(37).map_err(failed)?;
     ensure!(intuition.v47().is_some() == (intuition.version() >= 47));
     if let Some(v39) = graphics.v39() {
-        // The level also reaches the vectors of every older version.
-        // SAFETY: VBeamPos takes no arguments.
+        // SAFETY: VBeamPos takes no arguments; a level reaches older vectors.
         ensure!(unsafe { v39.VBeamPos() } >= 0);
+    }
+
+    // A handle closes what it opened and nothing else.
+    println!("ndk: ownership");
+    // SAFETY: the base is open; lib_OpenCnt is read, not written.
+    let open_count = || unsafe { (*dos.as_raw().cast::<t::Library>()).lib_OpenCnt };
+    let before = open_count();
+    let second = Dos::open(37).map_err(failed)?;
+    ensure!(second.as_raw() == dos.as_raw() && open_count() == before + 1);
+    drop(second);
+    ensure!(open_count() == before);
+    // SAFETY: `dos` keeps the base open while the borrowed handle is used.
+    let borrowed = unsafe { Dos::from_raw(dos.as_raw()) };
+    ensure!(borrowed.version() == dos.version());
+    drop(borrowed);
+    ensure!(open_count() == before);
+
+    // Exec: checked pointer results.
+    println!("ndk: exec");
+    // SAFETY: allocations are used within their size and freed once; the
+    // message port is deleted after use.
+    unsafe {
+        let memory = exec.AllocVec(64, t::MEMF_CLEAR).ok_or("AllocVec failed")?.cast::<u8>();
+        ensure!(*memory.as_ptr().add(63) == 0);
+        memory.as_ptr().write(0x5a);
+        exec.FreeVec(memory.as_ptr().cast());
+        ensure!(exec.AllocMem(0x7fff_0000, t::MEMF_ANY).is_none());
+        let task = exec.FindTask(None).ok_or("FindTask(NULL) returned NULL")?;
+        ensure!((*task.as_ptr()).tc_Node.ln_Type == t::NT_PROCESS as u8);
+        ensure!(exec.FindTask(c"no such task, surely").is_none());
+        let port = exec.CreateMsgPort().ok_or("CreateMsgPort failed")?;
+        ensure!((*port.as_ptr()).mp_SigTask == task.as_ptr().cast());
+        ensure!(exec.GetMsg(port).is_none());
+        exec.DeleteMsgPort(port);
+        let library = exec.OpenLibrary(c"utility.library", 37).ok_or("OpenLibrary failed")?;
+        exec.CloseLibrary(library);
+        ensure!(exec.OpenLibrary(c"no-such.library", 0).is_none());
+    }
+
+    // Tag lists, read back by utility.library.
+    println!("ndk: tags");
+    let utility = Utility::open(37).map_err(failed)?;
+    let title = c"typed tags";
+    let mut number = 7u32;
+    let tags = Tags::new()
+        .tag(t::WA_Title, title)
+        .tag(t::WA_Width, 320u32)
+        .tag(t::WA_CloseGadget, true)
+        .tag(t::WA_Left, -4i32)
+        .tag(t::WA_Gadgets, &mut number);
+    ensure!(tags.as_slice().len() == 6 && tags.as_slice()[5].ti_Tag == t::TAG_DONE);
+    ensure!(Tags::new().as_slice().len() == 1);
+    // SAFETY: the list is terminated and outlives the calls.
+    unsafe {
+        ensure!(utility.GetTagData(t::WA_Width, 0, &tags) == 320);
+        ensure!(utility.GetTagData(t::WA_CloseGadget, 0, &tags) == 1);
+        ensure!(utility.GetTagData(t::WA_Left, 0, &tags) == -4i32 as u32);
+        ensure!(utility.GetTagData(t::WA_Title, 0, &tags) == title.as_ptr() as u32);
+        ensure!(utility.GetTagData(t::WA_Height, 99, &tags) == 99);
+        ensure!(utility.GetTagData(t::WA_Height, 98, None) == 98);
+        let found = utility.FindTagItem(t::WA_Width, &tags).ok_or("FindTagItem failed")?;
+        ensure!(found.as_ptr().cast_const() == &raw const tags.as_slice()[1]);
+        ensure!(utility.FindTagItem(t::WA_Height, &tags).is_none());
+        // A list continued in another, and a full one.
+        let rest = Tags::new().tag(t::WA_Height, 77u32);
+        let chained = Tags::new().tag(t::WA_Top, 5u32).more(&rest);
+        ensure!(chained.as_slice().len() == 2 && chained.as_slice()[1].ti_Tag == t::TAG_MORE);
+        ensure!(utility.GetTagData(t::WA_Height, 0, &chained) == 77);
+        ensure!(utility.GetTagData(t::WA_Top, 0, &chained) == 5);
+        let mut full = Tags::new();
+        for index in 0..Tags::CAPACITY as u32 {
+            full = full.tag(t::TAG_USER + index, index + 100);
+        }
+        let full = full.more(&rest);
+        ensure!(full.as_slice().len() == Tags::CAPACITY + 1);
+        ensure!(utility.GetTagData(t::TAG_USER + 15, 0, &full) == 115);
+        ensure!(utility.GetTagData(t::WA_Height, 0, &full) == 77);
+        ensure!(utility.TagInArray(t::WA_Width, [t::WA_Left, t::WA_Width, t::TAG_DONE].as_mut_ptr()));
+        ensure!(!utility.TagInArray(t::WA_Height, [t::WA_Left, t::TAG_DONE].as_mut_ptr()));
+    }
+
+    // DOS: BPTR results, C strings, struct pointers.
+    println!("ndk: dos");
+    let name = c"RAM:novus-ndk-check";
+    // SAFETY: buffers match the lengths given; every handle and lock is
+    // released once; the FileInfoBlock is longword-aligned by AllocDosObject.
+    unsafe {
+        ensure!(!dos.Output().is_null() && !dos.Input().is_null());
+        ensure!(dos.Open(c"RAM:no/such/file", t::MODE_OLDFILE as i32).is_null());
+        ensure!(dos.IoErr() != 0);
+        let file = dos.Open(name, t::MODE_NEWFILE as i32);
+        ensure!(!file.is_null());
+        ensure!(dos.Write(file, b"typed handles".as_ptr().cast(), 13) == 13);
+        ensure!(dos.Seek(file, 6, t::OFFSET_BEGINNING) == 13);
+        let mut read = [0u8; 16];
+        ensure!(dos.Read(file, read.as_mut_ptr().cast(), 16) == 7 && &read[..7] == b"handles");
+        ensure!(dos.Close(file) != 0);
+
+        let lock = dos.Lock(name, t::ACCESS_READ);
+        ensure!(!lock.is_null());
+        ensure!((*lock.to_ptr::<t::FileLock>()).fl_Access == t::ACCESS_READ);
+        ensure!(t::BPTR::from_ptr(lock.to_ptr::<t::FileLock>()) == lock);
+        let block = dos.AllocDosObject(t::DOS_FIB, None).ok_or("AllocDosObject failed")?.cast::<t::FileInfoBlock>();
+        ensure!(dos.Examine(lock, block) != 0);
+        ensure!((*block.as_ptr()).fib_Size == 13 && (*block.as_ptr()).fib_DirEntryType < 0);
+        dos.FreeDosObject(t::DOS_FIB, block.as_ptr().cast());
+        dos.UnLock(lock);
+        ensure!(dos.DeleteFile(name) != 0);
+        ensure!(dos.Lock(name, t::ACCESS_READ).is_null());
+    }
+
+    // Intuition and graphics: a window on the default public screen.
+    println!("ndk: window");
+    // SAFETY: the screen stays locked while the window opens; the window is
+    // closed and the screen unlocked once.
+    unsafe {
+        let screen = intuition.LockPubScreen(None).ok_or("LockPubScreen failed")?;
+        ensure!(intuition.LockPubScreen(c"no such screen").is_none());
+        let tags = Tags::new()
+            .tag(t::WA_PubScreen, screen)
+            .tag(t::WA_Title, title)
+            .tag(t::WA_Width, 200u32)
+            .tag(t::WA_Height, 60u32)
+            .tag(t::WA_IDCMP, t::IDCMP_CLOSEWINDOW);
+        let window = intuition.OpenWindowTagList(None, &tags);
+        intuition.UnlockPubScreen(None, screen);
+        let window = window.ok_or("OpenWindowTagList failed")?;
+        let opened = &*window.as_ptr();
+        let sound = opened.Width == 200 && opened.Height == 60 && opened.WScreen == screen.as_ptr()
+            && std::ffi::CStr::from_ptr(opened.Title.cast()) == title
+            && intuition.ModifyIDCMP(window, t::IDCMP_CLOSEWINDOW | t::IDCMP_VANILLAKEY)
+            && intuition.WindowLimits(window, 50, 30, 400, 200)
+            && !intuition.WindowLimits(window, 300, 0, 0, 0);
+        graphics.Move(opened.RPort, 10, 20);
+        let moved = (*opened.RPort).cp_x == 10 && (*opened.RPort).cp_y == 20;
+        graphics.SetAPen(opened.RPort, 1);
+        graphics.Text(opened.RPort, c"ndk", 3);
+        intuition.CloseWindow(window);
+        ensure!(sound && moved);
     }
     println!("ndk versions: dos {} exec {} graphics {} intuition {}",
         dos.version(), exec.version(), graphics.version(), intuition.version());

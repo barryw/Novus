@@ -46,7 +46,7 @@ impl Dos {
         // SAFETY: lock is released before returning.
         unsafe {
             let lock = sys::Lock(self.raw(), name.as_ptr().cast(), t::ACCESS_READ);
-            if lock != 0 {
+            if !lock.is_null() {
                 sys::UnLock(self.raw(), lock);
                 Ok(true)
             } else if sys::IoErr(self.raw()) == t::ERROR_OBJECT_NOT_FOUND as i32 {
@@ -72,7 +72,7 @@ impl Dos {
         // SAFETY: NUL-terminated path and DOS-owned handle; every exit closes it.
         unsafe {
             let handle = sys::Open(base, name.as_ptr().cast(), t::MODE_OLDFILE as i32);
-            if handle == 0 { return Err(FileError::Open); }
+            if handle.is_null() { return Err(FileError::Open); }
             let result = (|| {
                 if sys::Seek(base, handle, 0, t::OFFSET_END as i32) < 0 { return Err(FileError::Seek); }
                 let length = sys::Seek(base, handle, 0, t::OFFSET_BEGINNING);
@@ -107,7 +107,7 @@ impl Dos {
         // SAFETY: DOS owns handles; every exit closes the opened file.
         unsafe {
             let handle = sys::Open(base, name.as_ptr().cast(), t::MODE_NEWFILE as i32);
-            if handle == 0 { return Err(FileError::Open); }
+            if handle.is_null() { return Err(FileError::Open); }
             let mut offset = 0;
             while offset < bytes.len() {
                 let count = sys::Write(base, handle, bytes.as_ptr().add(offset).cast(),
@@ -134,12 +134,12 @@ impl Dos {
         // SAFETY: both locks are released on every path.
         unsafe {
             let first = sys::Lock(self.raw(), a.as_ptr().cast(), t::ACCESS_READ);
-            if first == 0 { return Err(FileError::Open); }
+            if first.is_null() { return Err(FileError::Open); }
             let second = sys::Lock(self.raw(), b.as_ptr().cast(), t::ACCESS_READ);
-            let same = second != 0 && sys::SameLock(self.raw(), first, second) == t::LOCK_SAME as i32;
-            if second != 0 { sys::UnLock(self.raw(), second); }
+            let same = !second.is_null() && sys::SameLock(self.raw(), first, second) == t::LOCK_SAME as i32;
+            if !second.is_null() { sys::UnLock(self.raw(), second); }
             sys::UnLock(self.raw(), first);
-            if second == 0 { Err(FileError::Open) } else { Ok(same) }
+            if second.is_null() { Err(FileError::Open) } else { Ok(same) }
         }
     }
 

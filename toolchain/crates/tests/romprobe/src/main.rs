@@ -13,11 +13,11 @@ fn check(path: &str, name: &str) -> Result<(), String> {
     let path = CString::new(path).map_err(|_| "invalid resident path")?;
     let name = CString::new(name).map_err(|_| "invalid resource name")?;
     let segment = unsafe { dos::LoadSeg(dos_base.raw(), path.as_ptr().cast()) };
-    if segment == 0 {
+    if segment.is_null() {
         return Err("LoadSeg failed".into());
     }
-    let resident = (((segment as usize) << 2) + 8) as *mut t::Resident;
-    let result = unsafe { exec::InitResident(exec_base(), resident, segment as u32) };
+    let resident = (((segment.0 as usize) << 2) + 8) as *mut t::Resident;
+    let result = unsafe { exec::InitResident(exec_base(), resident, segment.0 as u32) };
     if result.is_null() {
         unsafe { dos::UnLoadSeg(dos_base.raw(), segment) };
         return Err("InitResident failed".into());

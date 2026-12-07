@@ -813,7 +813,16 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
         .parse_callbacks(Box::new(CleanComments))
         .generate();
     let _ = fs::remove_dir_all(&work);
-    Ok(annotate_types(&result.map_err(|error| format!("bindgen failed: {error}"))?.to_string(), &docs))
+    let mut types = annotate_types(&result.map_err(|error| format!("bindgen failed: {error}"))?.to_string(), &docs);
+    // BCPL pointers and strings are not numbers: give each its own type.
+    for name in ["BPTR", "BSTR"] {
+        let alias = format!("pub type {name} = core::ffi::c_long;");
+        if !types.contains(&alias) {
+            return Err(format!("NDK headers do not declare {name} as long").into());
+        }
+        types = types.replace(&alias, &format!("#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]\npub struct {name}(pub core::ffi::c_long);"));
+    }
+    Ok(types)
 }
 
 fn generate_support_library(ndk: &Path, name: &str) -> Res<String> {
@@ -968,6 +977,7 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     if explicit_base.is_none() {
         signature.push("__base: Base".to_string());
     }
+    let mut typed: Vec<(String, String, String)> = Vec::new();
     let mut values: BTreeMap<String, String> = BTreeMap::new();
     let fast_float = matches!(library.module.as_str(), "mathffp" | "mathtrans");
     for param in &function.params {
@@ -983,6 +993,7 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
             types.rust_type(&param.ctype)?
         };
         signature.push(format!("{}: {rust}", param.name));
+        typed.push((param.name.clone(), rust, param.ctype.clone()));
 
         match param.regs.as_slice() {
             [reg] if reg == "a6" => {}
@@ -991,6 +1002,9 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
             }
             [reg] if is_named(&param.ctype, "FLOAT") && (!fast_float || function.name == "SPFieee") => {
                 values.insert(reg.clone(), format!("{}.to_bits()", param.name));
+            }
+            [reg] if is_named(&param.ctype, "BPTR") || is_named(&param.ctype, "BSTR") => {
+                values.insert(reg.clone(), format!("{}.0 as u32", param.name));
             }
             [reg] => {
                 values.insert(reg.clone(), format!("{} as u32", param.name));
@@ -1102,6 +1116,8 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
         writeln!(output, "    f64::from_bits(((__d0 as u64) << 32) | __d1 as u64)")?;
     } else if returns_float {
         writeln!(output, "    f32::from_bits(__d0)")?;
+    } else if matches!(ret.as_str(), "t::BPTR" | "t::BSTR") {
+        writeln!(output, "    {ret}(__d0 as _)")?;
     } else if returns_value {
         writeln!(output, "    __d0 as {ret}")?;
     }
@@ -1109,14 +1125,68 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
     if explicit_base.is_some() {
         return Ok(None);
     }
+    // The handle has no C-variadic forms: each one repeats a vector that takes
+    // the same arguments as an array.
+    if function.is_varargs {
+        return Ok(None);
+    }
+    let mut arguments = Vec::new();
+    let mut conversions = String::new();
+    for (name, rust, ctype) in &typed {
+        let words: Vec<&str> = ctype.split_whitespace().collect();
+        let const_tags = rust == "*const t::TagItem";
+        let (kind, conversion) = if const_tags {
+            ("impl Into<Option<&'a crate::Tags<'a>>>".to_string(), format!("{name}.into().map_or(core::ptr::null(), |tags| tags.as_ptr())"))
+        } else if words == ["CONST_STRPTR"] {
+            ("impl Into<Option<&'a core::ffi::CStr>>".to_string(), format!("{name}.into().map_or(core::ptr::null(), |text| text.as_ptr().cast())"))
+        } else if words == ["BOOL"] {
+            ("bool".to_string(), format!("{name} as t::BOOL"))
+        } else if let Some(target) = rust.strip_prefix("*const ") {
+            (format!("impl crate::IntoPtr<{target}>"), format!("{name}.into_ptr()"))
+        } else if let Some(target) = rust.strip_prefix("*mut ") {
+            (format!("impl crate::IntoMutPtr<{target}>"), format!("{name}.into_mut_ptr()"))
+        } else {
+            (rust.clone(), String::new())
+        };
+        if !conversion.is_empty() {
+            writeln!(conversions, "        let {name} = {conversion};")?;
+        }
+        arguments.push(format!("{name}: {kind}"));
+    }
+    let pointee = match ret.as_str() {
+        "t::APTR" => Some("core::ffi::c_void"),
+        "t::STRPTR" => Some("core::ffi::c_uchar"),
+        "t::PLANEPTR" => Some("t::UBYTE"),
+        other => other.strip_prefix("*mut ").or_else(|| other.strip_prefix("*const ")),
+    };
+    let (returns, convert) = if let Some(pointee) = pointee {
+        (format!(" -> Option<core::ptr::NonNull<{pointee}>>"), format!("core::ptr::NonNull::new(result as *mut {pointee})"))
+    } else if function.ret.split_whitespace().eq(["BOOL"]) {
+        (" -> bool".to_string(), "result != 0".to_string())
+    } else {
+        (arrow.clone(), "result".to_string())
+    };
     let names: Vec<&str> = function.params.iter().map(|param| param.name.as_str()).collect();
     let mut method = String::new();
     if let Some(summary) = doc.and_then(|doc| autodoc_summary(doc, &function.name)) {
         writeln!(method, "    /// {}", doc_sentence(&summary))?;
     }
-    writeln!(method, "    /// Calls [`{0}`](fn@{0}) with this library's base.\n    ///\n    /// # Safety\n    /// Supply arguments according to the NDK contract.", function.name)?;
-    writeln!(method, "    #[inline(always)]\n    pub unsafe fn {}(&self, {}){arrow} {{", function.name, signature[1..].join(", "))?;
-    writeln!(method, "        unsafe {{ {}(self.as_raw(), {}) }}\n    }}", function.name, names.join(", "))?;
+    writeln!(method, "    /// Calls [`{0}`](fn@{0}) with this library's base.", function.name)?;
+    if let Some(doc) = doc {
+        // The method is what a program calls: it carries the whole Autodoc too.
+        let mut autodoc = String::new();
+        emit_autodoc(&mut autodoc, doc)?;
+        for line in autodoc.lines() {
+            writeln!(method, "    {line}")?;
+        }
+    }
+    writeln!(method, "    ///\n    /// # Safety\n    /// Supply arguments according to the NDK contract.")?;
+    if pointee.is_some() || ret == "t::BPTR" {
+        writeln!(method, "    #[must_use]")?;
+    }
+    writeln!(method, "    #[inline(always)]\n    pub unsafe fn {}{}(&self, {}){returns} {{", function.name, if arguments.iter().any(|argument| argument.contains("'a")) { "<'a>" } else { "" }, arguments.join(", "))?;
+    method.push_str(&conversions);
+    writeln!(method, "        let result = unsafe {{ {}(self.as_raw(), {}) }};\n        {convert}\n    }}", function.name, names.join(", "))?;
     Ok(Some(method))
 }
 
@@ -1148,7 +1218,9 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
     let name = library.libname.as_deref().unwrap_or("resource");
     let opens = library.libname.as_deref().is_some_and(|name| !name.ends_with(".device") && !name.ends_with(".resource"));
     let floor = methods.keys().next().copied().unwrap_or(0).max(BASELINE);
-    writeln!(output, "\n/// `{name}`, open. Its methods are the NDK vectors; a level such as [`Library::v39`] adds the vectors of a later version.")?;
+    let levels: Vec<u32> = methods.keys().copied().filter(|version| *version > floor).collect();
+    let later = levels.first().map_or(String::new(), |version| format!(" [`Library::v{version}`] and later levels add the vectors of later versions."));
+    writeln!(output, "\n/// `{name}`, open. Its methods are the NDK vectors.{later}")?;
     writeln!(output, "pub struct Library {{\n    base: Base,\n    owned: bool,\n}}\n\nimpl Library {{")?;
     if opens {
         writeln!(output, "    /// Opens `{name}` at `version` or later, and never older than {floor}. Closed when dropped.")?;
@@ -1162,7 +1234,6 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
     writeln!(output, "    pub unsafe fn from_raw(base: Base) -> Self {{ Self {{ base, owned: false }} }}\n")?;
     writeln!(output, "    /// The base pointer, for raw vector calls.\n    pub fn as_raw(&self) -> Base {{ self.base }}\n")?;
     writeln!(output, "    /// The open library's version (`lib_Version`).\n    pub fn version(&self) -> u16 {{\n        // SAFETY: every library, device and resource base starts with a Library node.\n        unsafe {{ (*self.base.cast::<t::Library>()).lib_Version }}\n    }}")?;
-    let levels: Vec<u32> = methods.keys().copied().filter(|version| *version > floor).collect();
     for version in &levels {
         writeln!(output, "\n    /// The vectors added in version {version}, if the open library is at least that version.")?;
         writeln!(output, "    pub fn v{version}(&self) -> Option<V{version}<'_>> {{\n        (self.version() >= {version}).then(|| {})\n    }}",
@@ -1182,6 +1253,26 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
         target = lower.clone();
     }
     Ok(())
+}
+
+/// Emits a library's raw vectors and, when it has a base to hold, its typed
+/// handle. Returns whether a handle was emitted.
+fn emit_vectors(source: &mut String, library: &Library, types: &mut TypeMap, autodocs: &Autodocs) -> Res<bool> {
+    let mut methods: BTreeMap<u32, String> = BTreeMap::new();
+    for function in &library.functions {
+        if let Some(method) = emit_function(source, library, function, types, autodocs)? {
+            let level = methods.entry(function.version).or_default();
+            if !level.is_empty() {
+                level.push('\n');
+            }
+            level.push_str(&method);
+        }
+    }
+    let handle = library.base.is_some() && !methods.is_empty();
+    if handle {
+        emit_handle(source, library, &methods)?;
+    }
+    Ok(handle)
 }
 
 /// Generates bindings into `out` and returns a one-line summary.
@@ -1254,19 +1345,8 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
         if let Some(base) = &library.base {
             writeln!(source, "\n/// Library base pointer.\npub type Base = {};", types.rust_type(base)?)?;
         }
-        let mut methods: BTreeMap<u32, String> = BTreeMap::new();
-        for function in &library.functions {
-            if let Some(method) = emit_function(&mut source, library, function, &mut types, &autodocs)? {
-                let level = methods.entry(function.version).or_default();
-                if !level.is_empty() {
-                    level.push('\n');
-                }
-                level.push_str(&method);
-            }
-            total += 1;
-        }
-        if library.base.is_some() && !methods.is_empty() {
-            emit_handle(&mut source, library, &methods)?;
+        total += library.functions.len();
+        if emit_vectors(&mut source, library, &mut types, &autodocs)? {
             if let Some(name) = &library.libname {
                 handles.push((handle_name(name), library.module.clone()));
             }
@@ -1335,6 +1415,15 @@ mod tests {
         }
         assert!(bindings.contains("Defined in NDK `dos/dos.h`."));
         assert!(bindings.contains("#define RETURN_OK 0"));
+    }
+
+    #[test]
+    fn bcpl_pointers_and_strings_are_distinct_types() {
+        let bindings = generate_types(&fixture("constants"), &[]).unwrap();
+        assert!(bindings.contains("#[repr(transparent)]\n#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]\npub struct BPTR(pub core::ffi::c_long);"));
+        assert!(bindings.contains("pub struct BSTR(pub core::ffi::c_long);"));
+        assert!(!bindings.contains("pub type BPTR") && !bindings.contains("pub type BSTR"));
+        assert!(bindings.contains("pub lock: BPTR,") && bindings.contains("pub name: BSTR,"));
     }
 
     #[test]
@@ -1541,5 +1630,137 @@ mod tests {
             }).collect(),
         };
         assert!(function_autodoc(&docs, &library, &library.functions[1]).unwrap().contains("opens a window"));
+    }
+
+    fn typed_source() -> String {
+        let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
+        let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
+        let mut source = String::new();
+        assert!(emit_vectors(&mut source, &library, &mut types, &HashMap::new()).unwrap());
+        source
+    }
+
+    #[test]
+    fn handle_methods_carry_the_whole_autodoc() {
+        let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
+        let mut autodocs = HashMap::new();
+        index_autodocs("contents\x0ctyped.library/Plain\n\n   NAME\n\tPlain -- do the plain thing\n\n   FUNCTION\n\tDoes it twice.\n", &mut autodocs);
+        let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
+        let mut source = String::new();
+        emit_vectors(&mut source, &library, &mut types, &autodocs).unwrap();
+        let method = &source[..source.find("pub unsafe fn Plain(&self").unwrap()];
+        let method = &method[method.rfind("#[inline(always)]\n    pub unsafe fn").map_or(0, |index| index)..];
+        assert!(method.contains("    /// do the plain thing\n"), "{method}");
+        assert!(method.contains("    /// NDK Autodoc:\n    /// ```text\n"), "{method}");
+        assert!(method.contains("    /// \tDoes it twice."), "{method}");
+    }
+
+    #[test]
+    fn names_handles_after_their_libraries() {
+        assert_eq!(handle_name("dos.library"), "Dos");
+        assert_eq!(handle_name("gadgets/button.gadget"), "Button");
+        assert_eq!(handle_name("timer.device"), "Timer");
+        assert_eq!(handle_name("mathieeedoubbas.library"), "Mathieeedoubbas");
+    }
+
+    #[test]
+    fn handle_methods_take_strings_tags_and_flags_as_rust_types() {
+        let source = typed_source();
+        for signature in [
+            "pub unsafe fn OpenIt<'a>(&self, name: impl Into<Option<&'a core::ffi::CStr>>, mode: t::LONG) -> t::BPTR {",
+            "pub unsafe fn CloseIt(&self, file: t::BPTR) -> bool {",
+            "pub unsafe fn MakeWindowA<'a>(&self, newWindow: impl crate::IntoPtr<t::NewWindow>, tags: impl Into<Option<&'a crate::Tags<'a>>>) -> Option<core::ptr::NonNull<t::Window>> {",
+            "pub unsafe fn Change(&self, window: impl crate::IntoMutPtr<t::Window>, active: bool, data: t::APTR) {",
+            "pub unsafe fn Plain(&self, value: t::ULONG, small: t::WORD) -> t::LONG {",
+        ] {
+            assert!(source.contains(signature), "missing: {signature}");
+        }
+        assert!(source.contains("let name = name.into().map_or(core::ptr::null(), |text| text.as_ptr().cast());"));
+        assert!(source.contains("let tags = tags.into().map_or(core::ptr::null(), |tags| tags.as_ptr());"));
+        assert!(source.contains("let active = active as t::BOOL;"));
+        assert!(source.contains("let window = window.into_mut_ptr();"));
+        assert!(source.contains("let newWindow = newWindow.into_ptr();"));
+    }
+
+    #[test]
+    fn handle_methods_return_checked_pointers_and_bools() {
+        let source = typed_source();
+        for signature in [
+            "pub unsafe fn Allocate(&self, size: t::ULONG) -> Option<core::ptr::NonNull<core::ffi::c_void>> {",
+            "pub unsafe fn Name(&self, ) -> Option<core::ptr::NonNull<core::ffi::c_uchar>> {",
+            "pub unsafe fn Planes(&self, ) -> Option<core::ptr::NonNull<t::UBYTE>> {",
+        ] {
+            assert!(source.contains(signature), "missing: {signature}");
+        }
+        assert!(source.contains("core::ptr::NonNull::new(result as *mut t::Window)"));
+        assert!(source.contains("        result != 0\n"));
+        // A pointer or BPTR result cannot be dropped unnoticed.
+        assert_eq!(source.matches("#[must_use]").count(), 5);
+        // No handle method returns a raw pointer.
+        for line in source.lines().filter(|line| line.contains("(&self")) {
+            assert!(!line.contains("-> *"), "raw pointer result: {line}");
+        }
+    }
+
+    #[test]
+    fn raw_vectors_carry_bptr_as_its_own_type() {
+        let source = typed_source();
+        assert!(source.contains("pub unsafe fn OpenIt(__base: Base, name: t::CONST_STRPTR, mode: t::LONG) -> t::BPTR {"));
+        assert!(source.contains("inlateout(\"d1\") file.0 as u32 => _"));
+        assert!(source.contains("    t::BPTR(__d0 as _)\n"));
+    }
+
+    #[test]
+    fn handle_has_no_variadic_methods_but_raw_vectors_do() {
+        let source = typed_source();
+        assert!(source.contains("pub unsafe fn MakeWindow(__base: Base, newWindow: *const t::NewWindow, words: &[u32])"));
+        assert!(!source.contains("pub unsafe fn MakeWindow(&self"));
+        assert!(!source.lines().any(|line| line.contains("(&self") && line.contains("&[u32]")));
+    }
+
+    #[test]
+    fn later_versions_are_separate_levels() {
+        let source = typed_source();
+        // The handle itself never opens below AmigaOS 2.04.
+        assert!(source.contains("let version = version.max(37);"));
+        assert!(source.contains("pub fn v39(&self) -> Option<V39<'_>> {\n        (self.version() >= 39).then(|| V39(self))"));
+        assert!(source.contains("pub fn v40(&self) -> Option<V40<'_>> {\n        (self.version() >= 40).then(|| V40(V39(self)))"));
+        assert!(source.contains("pub struct V39<'a>(&'a Library);"));
+        assert!(source.contains("pub struct V40<'a>(V39<'a>);"));
+        let library = &source[source.find("impl Library {").unwrap()..source.find("impl Drop for Library").unwrap()];
+        let v39 = &source[source.find("impl V39<'_> {").unwrap()..source.find("pub struct V40").unwrap()];
+        let v40 = &source[source.find("impl V40<'_> {").unwrap()..];
+        assert!(library.contains("fn Plain(&self") && !library.contains("fn Newer(") && !library.contains("fn Newest("));
+        assert!(v39.contains("fn Newer(&self") && !v39.contains("fn Newest(") && !v39.contains("fn Plain("));
+        assert!(v40.contains("fn Newest(&self") && !v40.contains("fn Newer("));
+        // Version 36 vectors belong to the handle: every supported system has them.
+        assert!(library.contains("fn Old36(&self"));
+    }
+
+    #[test]
+    fn handle_closes_only_a_library_it_opened() {
+        let source = typed_source();
+        assert!(source.contains("pub fn open(version: u32) -> Result<Self, crate::OpenError>"));
+        assert!(source.contains("pub unsafe fn from_raw(base: Base) -> Self { Self { base, owned: false } }"));
+        assert!(source.contains("if self.owned {"));
+        let mut device = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
+        device.libname = Some("typed.device".into());
+        let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
+        let mut output = String::new();
+        assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new()).unwrap());
+        assert!(!output.contains("pub fn open("), "a device is not opened with OpenLibrary");
+        assert!(output.contains("pub unsafe fn from_raw("));
+    }
+
+    #[test]
+    fn library_first_available_after_baseline_opens_at_its_own_version() {
+        let mut library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
+        library.functions.retain(|function| function.version >= 39);
+        let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
+        let mut output = String::new();
+        emit_vectors(&mut output, &library, &mut types, &HashMap::new()).unwrap();
+        assert!(output.contains("let version = version.max(39);"));
+        assert!(!output.contains("pub struct V39"), "the floor is not a level");
+        assert!(output.contains("pub struct V40<'a>(&'a Library);"));
     }
 }
