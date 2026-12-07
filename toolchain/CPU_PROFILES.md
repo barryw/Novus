@@ -329,6 +329,12 @@ default ones and with C. Only FP0 and FP1 are allocated; both are scratch in
 the GCC and SAS/C conventions, so no FPU register needs saving across calls
 or restoring by the unwinder.
 
+Open gap: `amiga-sys` calls library vectors from inline assembly, which
+cannot name FP0 or FP1 as clobbered (`rustc` has no m68k FPU register class).
+The IEEE math libraries use those registers on a machine with an FPU.
+Whether LLVM can keep a value live in FP0 or FP1 across such a block has not
+been checked, so `inline-fpu` together with `amiga-sys` calls is unverified.
+
 Known differences from soft-float results: the FPU quiets signaling NaNs and
 does not preserve NaN payloads the way the helpers do.
 
