@@ -59,20 +59,11 @@ ShowWindow: `window` must be an open window. `other` must be NULL, `WINDOW_FRONT
 HideWindow: `window` must be an open window. The Autodoc declares no result though the prototype returns `BOOL`; do not rely on it.
 
 # Menus.
-SetMenuStrip: `window` must be an open window with no menu strip. `menu` must be the first of a correctly linked list of `Menu` structures, each with at least one `MenuItem`, with valid images or texts; the whole strip must stay valid and unchanged until `ClearMenuStrip`, which must be called before `CloseWindow`. May wait for the user.
-ResetMenuStrip: `window` must be an open window with no menu strip. `menu` must be a strip that was last attached to a window with `SetMenuStrip` and since changed only in its `CHECKED` and `ITEMENABLED` flags; it must stay valid and unchanged until `ClearMenuStrip`, which must be called before `CloseWindow`.
-ClearMenuStrip: `window` must be an open window. May wait until the user has finished with any menu.
-OnMenu: `window` must be an open window with a menu strip and `menuNumber` must select a menu, item or sub-item that exists in it.
-OffMenu: `window` must be an open window with a menu strip and `menuNumber` must select a menu, item or sub-item that exists in it.
-ItemAddress: `menuStrip` must be the first `Menu` of a valid strip, and `menuNumber` `MENUNULL` or a number that selects a menu and an item (and sub-item, if given) that exist in it. The result points into the caller's strip.
 
 # Gadgets.
 AddGadget: `window` must be an open window. `gadget` must be a fully initialised `Gadget` in no list, with `NextGadget` writable; it and everything it points to must stay valid and unchanged until it is removed with `RemoveGadget` or `RemoveGList`, which must happen before `CloseWindow` if the memory is freed earlier. Gadgets cannot be added to a screen.
-AddGList: `window` must be an open window, or the window `requester` will appear in. `gadget` must start a linked list of at least `numGad` initialised gadgets (or one ending in NULL if `numGad` is -1), all alike in `GTYP_REQGADGET`, in no other list; the `NextGadget` of the last one added is overwritten. `requester` must be a valid `Requester` if the first gadget has `GTYP_REQGADGET`, and is otherwise ignored. The gadgets and all they point to must stay valid and unchanged until removed.
 RemoveGadget: `window` must be an open window and `gadget` a valid `Gadget`. May wait for the user to release the mouse button if the gadget is active.
-RemoveGList: `remPtr` must be an open window and `gadget` a valid `Gadget`; `numGad` gadgets from it on are removed, all to the end of the list for -1. May wait for the user to release the mouse button.
 RefreshGadgets: `gadgets` must be a gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` is ignored unless the gadget has `GTYP_REQGADGET`. Must not be called between `BeginRefresh` and `EndRefresh`.
-RefreshGList: `gadgets` must be a gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` is ignored unless the gadget has `GTYP_REQGADGET`. Must not be called between `BeginRefresh` and `EndRefresh`.
 OnGadget: `gadget` must be in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
 OffGadget: `gadget` must be in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
 ActivateGadget: `gadgets` must be an enabled string or custom gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.

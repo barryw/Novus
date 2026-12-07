@@ -791,7 +791,9 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     }
 
     // Macro fallback needs a real header file and a scratch build directory.
-    let work = env::temp_dir().join(format!("ndkgen-{}", std::process::id()));
+    // One directory per call: tests generate from several threads of one process.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let work = env::temp_dir().join(format!("ndkgen-{}-{}", std::process::id(), CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     fs::create_dir_all(&work)?;
     let header = work.join("ndk_all.h");
     fs::write(&header, &wrapper)?;

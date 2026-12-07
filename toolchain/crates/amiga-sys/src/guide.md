@@ -121,6 +121,8 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | a window must be closed before its screen, and its title kept | [`intuition::Window`] borrows its [`intuition::Screen`] and owns copies of its titles | closes the screen first |
 | a message must be replied before the port goes | [`intuition::IntuiMessage`] replies when dropped and borrows the window | closes the window or changes its IDCMP flags while holding one |
 | a tag's value has the type the tag wants | [`intuition::WindowTag`], [`intuition::ScreenTag`] | gives a tag a value of another type, or a screen tag to a window |
+| GadTools gadgets must leave their window before they are freed, and their `VisualInfo` freed after them | [`intuition::WindowGadgets`] borrows the window and the [`gadtools::GadgetList`], which borrows its [`gadtools::VisualInfo`] | frees a list that is in a window, or closes the window first |
+| menus are changed only while detached, and freed after the strip is cleared | [`intuition::MenuStrip`] borrows the window and the [`gadtools::Menus`] | changes or frees attached menus, or uses a cleared strip |
 
 They also check, when the program runs, what no type can: DOS vectors return
 [`dos::Error::NOT_A_PROCESS`] or `None` when called from a plain Exec task,
