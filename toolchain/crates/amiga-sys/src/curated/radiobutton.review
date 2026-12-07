@@ -1,0 +1,5 @@
+# Reviewed against the NDK 3.2 radio_gc.doc and gadgets/radiobutton.h.
+# AllocRadioButtonNodeA and FreeRadioButtonNode have reviewed methods in radiobutton.rs.
+RADIOBUTTON_GetClass: safe
+SetRadioButtonNodeAttrsA: `node` must be a live node from `AllocRadioButtonNodeA` that is not in a list attached to a radiobutton gadget: detach the list first by setting `RADIOBUTTON_Labels` to `~0` on the gadget, and attach it again afterwards. `tags` must end in `TAG_DONE` and hold only `RBNA_` tags with data of the type each one names. No copy is documented for the string of `RBNA_Label`: keep it valid until the node is freed or the attribute is replaced.
+GetRadioButtonNodeAttrsA: `node` must be a live node from `AllocRadioButtonNodeA`. `tags` must end in `TAG_DONE`, and every `ti_Data` must point to storage the vector may write the attribute to during the call; the size written is not documented, so give each a `ULONG`.

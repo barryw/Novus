@@ -1,0 +1,6 @@
+# AREXX_GetClass has no Autodoc entry (arexx_cl.doc lists none); reviewed against
+# classes/arexx.h and the getter every other ReAction class documents.
+# AREXX_GetClass takes no arguments and returns the class pointer set up when the
+# library was opened; the handle keeps the library open. Using the pointer
+# (NewObject) is what needs care, and that is another library's vector.
+AREXX_GetClass: safe

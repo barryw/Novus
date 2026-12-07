@@ -1,0 +1,5 @@
+# Reviewed against the NDK 3.2 sketchboard_gc.doc.
+# SKETCHBOARD_GetClass takes no arguments and returns the class pointer set up when the
+# library was opened; the handle keeps the library open. Using the pointer
+# (NewObject) is what needs care, and that is another library's vector.
+SKETCHBOARD_GetClass: safe

@@ -1,0 +1,5 @@
+# TEXTEDITOR_GetClass and HighlightSetFormat have no Autodoc entry in
+# texteditor_gc.doc; reviewed against gadgets/texteditor.h and the
+# GA_TEXTEDITOR_HighlighterHook entry.
+TEXTEDITOR_GetClass: safe
+HighlightSetFormat: There is no Autodoc. Call this only from inside a hook installed with `GA_TEXTEDITOR_HighlighterHook`, and pass as `object` the object value that hook invocation received: it is the editor's own token for the line being highlighted, and nothing says it is valid after the hook returns. `style` is a combination of the `TBSTYLE_` flags of `gadgets/texteditor.h`. The unit of `pos` and `end`, whether `end` is included, and what happens for positions outside the line text given in the hook's `HighlightMessage` are not documented: keep both inside that text.

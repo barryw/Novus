@@ -1,0 +1,5 @@
+# Reviewed against the NDK 3.2 datebrowser_gc.doc.
+# JulianWeekDay and JulianMonthDays have reviewed methods in datebrowser.rs:
+# the Autodoc gives day and month a range and does not say what happens outside it.
+DATEBROWSER_GetClass: safe
+JulianLeapYear: safe

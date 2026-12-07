@@ -1,0 +1,3 @@
+# Reviewed against the NDK 3.2 colorwheel_gc.doc and gadgets/colorwheel.h.
+# ConvertHSBToRGB and ConvertRGBToHSB have reviewed methods in colorwheel.rs;
+# colorwheel.gadget has no other vector.
