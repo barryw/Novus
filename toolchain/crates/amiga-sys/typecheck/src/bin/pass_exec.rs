@@ -66,9 +66,11 @@ fn arbitration(exec: &Exec) {
     let resource: Option<NonNull<core::ffi::c_void>> = exec.OpenResource(c"ciaa.resource");
     exec.Permit(forbidden);
     drop(nested);
-    let disabled = exec.Disable();
+    // SAFETY: compile-only.
+    let disabled = unsafe { exec.Disable() };
     exec.Enable(disabled);
-    let _disabled = exec.Disable();
+    // SAFETY: compile-only.
+    let _disabled = unsafe { exec.Disable() };
 }
 
 fn ports(exec: &Exec) {

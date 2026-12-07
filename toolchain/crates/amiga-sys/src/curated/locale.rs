@@ -61,8 +61,9 @@ impl<'a> Catalog<'a> {
     /// Wraps a catalog obtained elsewhere, which this value then owns.
     ///
     /// # Safety
-    /// `catalog` must come from `OpenCatalogA` and be closed by nothing
-    /// else; whatever was passed to `OpenCatalogA` must outlive this value.
+    /// `catalog` must come from `OpenCatalogA`, of a well-formed catalog
+    /// file, and be closed by nothing else; whatever was passed to
+    /// `OpenCatalogA` must outlive this value.
     pub unsafe fn from_raw(library: &'a Library, catalog: core::ptr::NonNull<t::Catalog>) -> Self {
         Self { library, catalog }
     }
@@ -87,10 +88,12 @@ impl Drop for Catalog<'_> {
 }
 
 impl Library {
-    /// True for a character the built-in routines of locale.library before
-    /// V46 look up beyond the end of their tables.
+    /// True for a character above 0xFF, which no version is asked about.
+    /// The built-in routines before V46 look such a character up beyond the
+    /// end of their tables, and the Autodoc promises the V46 fix only for
+    /// the built-in routines, which a language or charset driver replaces.
     fn beyond_table(&self, character: t::ULONG) -> bool {
-        character > 0xFF && self.version() < 46
+        character > 0xFF
     }
 
     /// Opens the locale saved in the preferences file `name`, or the
@@ -136,13 +139,22 @@ impl Library {
     /// and returns the program's own strings. The catalog is closed when the
     /// result is dropped.
     ///
+    /// # Safety
+    /// Every file the library can find under this name (in
+    /// `PROGDIR:Catalogs/` and `LOCALE:Catalogs/`, in the directory of each
+    /// language tried) must be a well-formed catalog. The library reports
+    /// practically no corruption of a catalog's contents, and
+    /// [`Library::GetCatalogStr`] reads the strings of the opened catalog up
+    /// to the NUL the file is trusted to hold.
+    ///
     /// ```no_run
     /// let locale = amiga_sys::Locale::open(38)?;
-    /// let catalog = locale.OpenCatalogA(None, c"WizPaint.catalog", Some(c"english"), None, 0);
+    /// // SAFETY: the catalogs installed with the program were made by CatComp.
+    /// let catalog = unsafe { locale.OpenCatalogA(None, c"WizPaint.catalog", Some(c"english"), None, 0) };
     /// let quit = locale.GetCatalogStr(catalog.as_ref(), 12, c"Quit");
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn OpenCatalogA<'a>(&'a self, locale: Option<&'a OpenedLocale<'_>>, name: &'a core::ffi::CStr, builtInLanguage: Option<&'a core::ffi::CStr>, language: Option<&'a core::ffi::CStr>, version: u16) -> Option<Catalog<'a>> {
+    pub unsafe fn OpenCatalogA<'a>(&'a self, locale: Option<&'a OpenedLocale<'_>>, name: &'a core::ffi::CStr, builtInLanguage: Option<&'a core::ffi::CStr>, language: Option<&'a core::ffi::CStr>, version: u16) -> Option<Catalog<'a>> {
         if !crate::in_process() {
             return None;
         }
@@ -154,7 +166,8 @@ impl Library {
         let locale = locale.map_or(core::ptr::null_mut(), |locale| locale.locale.as_ptr());
         // SAFETY: the locale is open or NULL; the strings are NUL-terminated
         // and, with the locale, outlive the catalog; the tag list holds only
-        // these tags and ends with TAG_DONE; the caller is a process.
+        // these tags and ends with TAG_DONE; the caller is a process and
+        // vouches for the catalog files.
         let catalog = core::ptr::NonNull::new(unsafe { OpenCatalogA(self.as_raw(), locale, name.as_ptr().cast(), tags.as_ptr()) })?;
         Some(Catalog { library: self, catalog })
     }
@@ -174,8 +187,9 @@ impl Library {
         if string.is_null() {
             return defaultString;
         }
-        // SAFETY: the result is the default or a NUL-terminated string of
-        // the catalog, read-only and valid while the catalog is open.
+        // SAFETY: the result is the default or a string of the catalog,
+        // read-only and valid while the catalog is open, and NUL-terminated
+        // because whoever opened the catalog vouched for its file.
         unsafe { core::ffi::CStr::from_ptr(string.cast()) }
     }
 
@@ -191,96 +205,100 @@ impl Library {
     }
 
     /// The lower case form of a character, or the character itself
-    /// (`ConvToLower`). Before V46 a character above 0xFF is returned
-    /// unchanged without calling the library, whose built-in routine then
-    /// reads beyond its table.
+    /// (`ConvToLower`). A character above 0xFF is returned unchanged without
+    /// calling the library: its built-in routine reads beyond its table
+    /// before V46, and the Autodoc promises nothing for the routine of a
+    /// language driver in any version. Use the raw vector for a multi-byte
+    /// character set whose driver is known to take such characters.
     pub fn ConvToLower(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> t::ULONG {
         if self.beyond_table(character) {
             return character;
         }
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         unsafe { ConvToLower(self.as_raw(), locale.locale.as_ptr(), character) }
     }
 
     /// The upper case form of a character, or the character itself
-    /// (`ConvToUpper`). Before V46 a character above 0xFF is returned
-    /// unchanged without calling the library, whose built-in routine then
-    /// reads beyond its table.
+    /// (`ConvToUpper`). A character above 0xFF is returned unchanged without
+    /// calling the library: its built-in routine reads beyond its table
+    /// before V46, and the Autodoc promises nothing for the routine of a
+    /// language driver in any version. Use the raw vector for a multi-byte
+    /// character set whose driver is known to take such characters.
     pub fn ConvToUpper(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> t::ULONG {
         if self.beyond_table(character) {
             return character;
         }
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         unsafe { ConvToUpper(self.as_raw(), locale.locale.as_ptr(), character) }
     }
 
-    /// True for a letter or digit (`IsAlNum`). Before V46 false for any
-    /// character above 0xFF, as for all the `Is` tests: see
-    /// [`Library::ConvToLower`].
+    /// True for a letter or digit (`IsAlNum`). False for any character
+    /// above 0xFF without calling the library, as for all the `Is` tests:
+    /// see [`Library::ConvToLower`].
     pub fn IsAlNum(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsAlNum(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a letter (`IsAlpha`).
     pub fn IsAlpha(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsAlpha(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a control character (`IsCntrl`).
     pub fn IsCntrl(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsCntrl(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a decimal digit (`IsDigit`).
     pub fn IsDigit(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsDigit(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a visible character (`IsGraph`).
     pub fn IsGraph(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsGraph(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a lower case letter (`IsLower`).
     pub fn IsLower(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsLower(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// The `IsPrint` test, which the Autodoc describes only as "test if
     /// blank".
     pub fn IsPrint(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsPrint(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a punctuation character (`IsPunct`).
     pub fn IsPunct(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsPunct(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a white space character (`IsSpace`).
     pub fn IsSpace(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsSpace(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for an upper case letter (`IsUpper`). Before V46 the built-in
     /// routine also answers true for 0xDF and 0xD7.
     pub fn IsUpper(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsUpper(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 
     /// True for a hexadecimal digit (`IsXDigit`).
     pub fn IsXDigit(&self, locale: &OpenedLocale<'_>, character: t::ULONG) -> bool {
-        // SAFETY: the locale is open and the character is one the library handles.
+        // SAFETY: the locale is open and the character is at most 0xFF.
         !self.beyond_table(character) && unsafe { IsXDigit(self.as_raw(), locale.locale.as_ptr(), character) } != 0
     }
 

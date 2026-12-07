@@ -1,7 +1,10 @@
 # battclock.resource, reviewed against the NDK 3.2 battclock.doc Autodocs.
 # No vector takes a pointer and the Autodocs name no harmful value. The clock
 # chip is the machine's, not the program's: writing or resetting it changes
-# the date the system starts with after the next reset.
-ResetBattClock: safe
+# the date every program reads from it and the system starts with after the
+# next reset, so the two writers carry a contract, as the battmem.resource
+# writers do. Reading is safe; the Autodoc notes that a read which finds an
+# invalid date on the chip resets the chip and returns 0.
+ResetBattClock: Sets the date on the machine's clock chip to 01-Jan-1978, for every program and every later boot, and reinitialises the chip; nothing undoes it. Call it only when the user has asked for the clock to be reset or the chip is known to be unusable (`ReadBattClock` returned 0, which it does after resetting a chip that held an invalid date), and when no other program is relying on the chip's time meanwhile: the Autodoc documents no locking against a concurrent `ReadBattClock` or `WriteBattClock`. The system time (timer.device) is not changed.
 ReadBattClock: safe
-WriteBattClock: safe
+WriteBattClock: Overwrites the date on the machine's clock chip with `time`, seconds from 01-Jan-1978, for every program and every later boot; the previous value is lost. Write only a time the user has set or confirmed, and only when no other program is relying on the chip's time meanwhile: the Autodoc documents no locking against a concurrent `ReadBattClock`, `WriteBattClock` or `ResetBattClock`. No range of `time` is documented as refused. The system time (timer.device) is not changed.

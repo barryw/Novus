@@ -8,12 +8,9 @@ use amiga_sys::Misc;
 use amiga_sys::misc::Unit;
 
 fn check(misc: &Misc) {
-    let serial;
-    {
-        let bytes = *b"typecheck\0";
-        let name = core::ffi::CStr::from_bytes_with_nul(&bytes).unwrap();
-        serial = misc.AllocMiscResource(Unit::SerialPort, name);
-    }
-    drop(serial);
+    let bytes = *b"typecheck\0";
+    let name = core::ffi::CStr::from_bytes_with_nul(&bytes).unwrap();
+    // A leaked guard leaves the resource holding the name for good.
+    core::mem::forget(misc.AllocMiscResource(Unit::SerialPort, name));
 }
 fn main() {}

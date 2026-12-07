@@ -5,9 +5,12 @@
 impl Library {
     /// Fills an input expression from a description such as
     /// `"ctrl alt f1"` (`ParseIX`). The error is the vector's result: -1
-    /// when the description has tokens after its end. `ix_Version` is left
-    /// as it was: set it to `IX_VERSION` before giving the expression to
-    /// `SetFilterIX` or `MatchIX`.
+    /// when the description has tokens after its end. The Autodoc says only
+    /// that the fields are set to correspond to the description, and
+    /// `libraries/commodities.h` that `ix_Version` "must be set to
+    /// `IX_VERSION`": set it yourself before giving the expression to
+    /// `SetFilterIX` or `MatchIX`. (Observed, not documented: the V45
+    /// library that AmigaOS 3.2 installs leaves `ix_Version` as it was.)
     ///
     /// ```no_run
     /// use amiga_sys::types as t;

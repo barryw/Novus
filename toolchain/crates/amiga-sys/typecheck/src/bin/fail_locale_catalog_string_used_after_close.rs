@@ -8,7 +8,8 @@ use amiga_sys::locale::Collation;
 use core::ptr::NonNull;
 
 fn check(locale: &amiga_sys::Locale) {
-    let catalog = locale.OpenCatalogA(None, c"app.catalog", Some(c"english"), None, 0).unwrap();
+    // SAFETY: compile-only.
+    let catalog = unsafe { locale.OpenCatalogA(None, c"app.catalog", Some(c"english"), None, 0) }.unwrap();
     let quit = locale.GetCatalogStr(Some(&catalog), 1, c"Quit");
     locale.CloseCatalog(catalog);
     let _ = quit.count_bytes();

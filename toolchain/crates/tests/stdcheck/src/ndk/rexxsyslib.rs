@@ -44,12 +44,12 @@ pub fn check() -> Check {
     }
     ensure!(free() + 16 * 1024 > before);
 
-    // The base lock nests and is released when dropped: it can be taken again.
-    let lock = rexx.LockRexxBase();
-    let nested = rexx.LockRexxBase();
-    drop(nested);
+    // The base lock is released when dropped: it can be taken again.
+    // SAFETY: not held already, held for no call at all, released here.
+    let lock = unsafe { rexx.LockRexxBase() };
     rexx.UnlockRexxBase(lock);
-    drop(rexx.LockRexxBase());
+    // SAFETY: as above.
+    drop(unsafe { rexx.LockRexxBase() });
     ensure!(rexx.CreateArgstring(b"after the lock").is_some());
     rexx.DeleteArgstring(command);
     Ok(())

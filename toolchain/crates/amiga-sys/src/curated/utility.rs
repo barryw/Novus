@@ -97,15 +97,29 @@ impl V39<'_> {
 }
 
 impl V47<'_> {
+    /// True from utility.library 47.3. The Autodoc of `VSNPrintf` says its
+    /// vector offset changed in that revision, and the 64-bit divisions come
+    /// after it in the vector table, so earlier V47 revisions may not have
+    /// them at the offsets called here.
+    fn since_47_3(&self) -> bool {
+        // SAFETY: every library base starts with a Library node.
+        self.version() > 47 || unsafe { (*self.as_raw().cast::<t::Library>()).lib_Revision } >= 3
+    }
+
     /// Divides the signed 64-bit number `hi`:`lo` by `divisor` and returns
     /// the 32-bit quotient and the remainder (`SDivMod64`). `None` for a
     /// divisor of zero, which would raise a processor exception, and when
     /// the quotient does not fit in 32 bits, which the vector reports only
-    /// in a processor flag.
+    /// in a processor flag. Also `None`, without calling, on utility.library
+    /// 47.1 and 47.2 (`lib_Revision` below 3), whose vector table was laid
+    /// out differently.
     pub fn SDivMod64(&self, hi: t::LONG, lo: t::ULONG, divisor: t::LONG) -> Option<(t::LONG, t::LONG)> {
+        if !self.since_47_3() {
+            return None;
+        }
         let dividend = (i64::from(hi) << 32) | i64::from(lo);
         t::LONG::try_from(dividend.checked_div(i64::from(divisor))?).ok()?;
-        // SAFETY: the divisor is not zero and the quotient fits.
+        // SAFETY: the vector is at this offset from 47.3, the divisor is not zero and the quotient fits.
         Some(unsafe { SDivMod64(self.as_raw(), hi, lo as t::LONG, divisor) })
     }
 
@@ -113,14 +127,16 @@ impl V47<'_> {
     /// the 32-bit quotient and the remainder (`UDivMod64`). `None` for a
     /// divisor of zero, which would raise a processor exception, and when
     /// the quotient does not fit in 32 bits, which the vector reports only
-    /// in a processor flag.
+    /// in a processor flag. Also `None`, without calling, on utility.library
+    /// 47.1 and 47.2 (`lib_Revision` below 3), whose vector table was laid
+    /// out differently.
     pub fn UDivMod64(&self, hi: t::ULONG, lo: t::ULONG, divisor: t::ULONG) -> Option<(t::ULONG, t::ULONG)> {
         // The quotient fits exactly when the high half is below the divisor,
         // which also rules out a divisor of zero.
-        if hi >= divisor {
+        if hi >= divisor || !self.since_47_3() {
             return None;
         }
-        // SAFETY: the divisor is not zero and the quotient fits.
+        // SAFETY: the vector is at this offset from 47.3, the divisor is not zero and the quotient fits.
         Some(unsafe { UDivMod64(self.as_raw(), hi, lo, divisor) })
     }
 }

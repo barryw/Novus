@@ -92,9 +92,18 @@ impl Library {
 
     /// Locks every resource of the ARexx library base (`LockRexxBase` with
     /// resource zero, the only one defined) until the result is dropped.
-    /// Waits while another task holds the lock.
-    pub fn LockRexxBase(&self) -> BaseLock<'_> {
-        // SAFETY: zero is the one defined resource; the guard unlocks it once.
+    ///
+    /// # Safety
+    /// The Autodoc calls this a semaphore lock and does not say whether it
+    /// is shared or exclusive, nor that it nests. So: the task must not
+    /// already hold it; it must hold it only briefly, must not wait or call
+    /// anything that can wait while holding it, and must drop the guard
+    /// itself, never forget it or leave it to another task. Until then every
+    /// other ARexx client and ARexx itself may be blocked.
+    #[must_use]
+    pub unsafe fn LockRexxBase(&self) -> BaseLock<'_> {
+        // SAFETY: zero is the one defined resource; the guard unlocks it
+        // once, and the caller keeps the rules above.
         unsafe { LockRexxBase(self.as_raw(), 0) };
         BaseLock { library: self }
     }

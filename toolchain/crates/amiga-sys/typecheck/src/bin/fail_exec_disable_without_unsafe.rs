@@ -1,0 +1,10 @@
+//@ fail: is unsafe and requires unsafe
+#![allow(unused)]
+use amiga_sys::types as t;
+use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
+use core::ptr::NonNull;
+
+fn check(exec: &Exec) {
+    let disabled = exec.Disable();
+}
+fn main() {}

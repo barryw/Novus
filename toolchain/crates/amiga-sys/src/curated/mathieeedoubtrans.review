@@ -1,6 +1,22 @@
 # mathieeedoubtrans.library, reviewed against the NDK 3.2
 # mathieeedoubtrans.doc Autodocs, which name no harmful input. IEEEDPSincos
 # has a reviewed method in mathieeedoubtrans.rs.
+#
+# Every vector is `safe` on the evidence of the value sweep in stdcheck's
+# ndk/mathieeedoubtrans.rs (zeros, infinities, NaN, denormals, zero divisors
+# and extremes, in every pairing for the two-operand vectors): every call
+# returned. Swept on FS-UAE 3.1.66 under Kickstart 3.2, with
+# version 47.2 from the AmigaOS 3.2 disk, on
+# - its software path (`AFF_68881` clear in `AttnFlags`; one checksum for all
+#   four): 68020 and 68030 without FPU, and 68040 and 68060 before any
+#   68040.library or 68060.library is loaded;
+# - its FPU path (`AFF_68881` set; checksums differ from the software path):
+#   68030 with 68882, 68040 with 68040.library 47.1, 68060 with 68060.library
+#   46.4 (both of the MMU.lib distribution, loaded by SetPatch 47.10).
+# Not covered: real hardware, Commodore's own 68040.library, any other
+# version of these libraries, and whatever FS-UAE's FPU emulation does not
+# model of a real 68882, 68040 or 68060 (it was not established that it traps
+# the instructions and operand types a real 68040 or 68060 leaves to software).
 IEEEDPAtan: safe
 IEEEDPSin: safe
 IEEEDPCos: safe

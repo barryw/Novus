@@ -8,7 +8,8 @@ use amiga_sys::locale::Collation;
 use core::ptr::NonNull;
 
 fn check(rexx: &Rexxsyslib) {
-    let lock = rexx.LockRexxBase();
+    // SAFETY: compile-only.
+    let lock = unsafe { rexx.LockRexxBase() };
     rexx.UnlockRexxBase(lock);
     rexx.UnlockRexxBase(lock);
 }

@@ -234,11 +234,20 @@ impl Library {
     }
 
     /// Moves the file position (`Seek`). Returns the position before the move.
+    /// A seek to before the start or beyond the end of the file fails. The
+    /// V36 and V37 ROM filing system returns a position and not -1 for a
+    /// seek that failed, and a console returns zero for every seek; both
+    /// leave an error code where a seek that worked leaves zero, so the
+    /// result is taken as a failure whenever `IoErr` is not zero after it.
     pub fn Seek(&self, file: &File<'_>, position: t::LONG, from: SeekFrom) -> Result<t::LONG, Error> {
-        self.process()?;
-        // SAFETY: the file is open.
-        let previous = unsafe { Seek(self.as_raw(), file.handle, position, from as t::LONG) };
-        if previous < 0 { Err(self.failure()) } else { Ok(previous) }
+        self.handled(file)?;
+        // SAFETY: the file is open with a handler and the caller is a process.
+        let previous = unsafe {
+            SetIoErr(self.as_raw(), 0);
+            Seek(self.as_raw(), file.handle, position, from as t::LONG)
+        };
+        let failure = self.failure();
+        if previous < 0 || failure.code != 0 { Err(failure) } else { Ok(previous) }
     }
 
     /// The error code of the process's last failed DOS call (`IoErr`); zero
@@ -248,9 +257,8 @@ impl Library {
         if crate::in_process() { unsafe { IoErr(self.as_raw()) } } else { 0 }
     }
 
-    /// Waits for `ticks` fiftieths of a second (`Delay`). Returns at once for
-    /// zero, which the timer device of older systems does not handle, and
-    /// when the caller is not a process.
+    /// Waits for `ticks` fiftieths of a second (`Delay`). Returns at once,
+    /// without calling, for zero and when the caller is not a process.
     pub fn Delay(&self, ticks: u32) {
         if ticks != 0 && crate::in_process() {
             // SAFETY: the caller is a process and the delay is not zero.
@@ -259,10 +267,13 @@ impl Library {
     }
 
     /// True when a character can be read from an interactive file within
-    /// `micros` microseconds (`WaitForChar`).
+    /// `micros` microseconds (`WaitForChar`). The vector is only valid for
+    /// a console or another virtual terminal: for a file that
+    /// [`Library::IsInteractive`] says is not one the result is false at
+    /// once, without calling.
     pub fn WaitForChar(&self, file: &File<'_>, micros: u32) -> bool {
-        // SAFETY: the caller is a process and the file is open.
-        crate::in_process() && unsafe { WaitForChar(self.as_raw(), file.handle, micros.min(i32::MAX as u32) as t::LONG) } != 0
+        // SAFETY: the caller is a process and the file is open, with a handler, and interactive.
+        self.handled(file).is_ok() && self.IsInteractive(file) && unsafe { WaitForChar(self.as_raw(), file.handle, micros.min(i32::MAX as u32) as t::LONG) } != 0
     }
 
     /// True when the file is a console or another interactive stream
@@ -276,8 +287,8 @@ impl Library {
     /// console, not the program: whoever sets `Raw` must set `Cooked` again
     /// before exiting. Returns false if the file is not a console.
     pub fn SetMode(&self, file: &File<'_>, mode: ConsoleMode) -> bool {
-        // SAFETY: the caller is a process and the file is open.
-        crate::in_process() && unsafe { SetMode(self.as_raw(), file.handle, mode as t::LONG) } != 0
+        // SAFETY: the caller is a process and the file is open with a handler.
+        self.handled(file).is_ok() && unsafe { SetMode(self.as_raw(), file.handle, mode as t::LONG) } != 0
     }
 
     /// Locks a file or directory (`Lock`). The lock is released when the
@@ -492,7 +503,6 @@ impl Library {
         if success { Ok(()) } else { Err(self.failure()) }
     }
 
-    /// A lock a vector returned, or the error for a zero one.
     /// Checks for a process and that the file has a handler: a `NIL:` file
     /// has none, and Kickstart 2.04 hangs in `ExamineFH` on one. Used by
     /// every method that sends the file's handler a packet directly.
@@ -504,6 +514,8 @@ impl Library {
         }
         Ok(())
     }
+
+    /// A lock a vector returned, or the error for a zero one.
     fn locked(&self, lock: t::BPTR) -> Result<Lock<'_>, Error> {
         if lock.is_null() { Err(self.failure()) } else { Ok(Lock { dos: self, lock }) }
     }
@@ -972,7 +984,9 @@ impl Library {
     /// `day`, the date into `date` and the time into `time`, each a
     /// NUL-terminated string in a buffer of `LEN_DATSTRING` bytes, for
     /// those given. With `substitute` (`DTF_SUBST`) the date may read
-    /// "Today" or a day's name. False if `stamp` is not a valid date.
+    /// "Today" or a day's name. False if `stamp` is not a valid date: one
+    /// with days below zero, minutes outside 0 to 1439 or ticks outside 0
+    /// to 2999 is refused without calling.
     pub fn DateToStr(&self, stamp: &t::DateStamp, format: DateFormat, substitute: bool, day: Option<&mut [u8; t::LEN_DATSTRING as usize]>, date: Option<&mut [u8; t::LEN_DATSTRING as usize]>, time: Option<&mut [u8; t::LEN_DATSTRING as usize]>) -> bool {
         let buffer = |buffer: Option<&mut [u8; t::LEN_DATSTRING as usize]>| buffer.map_or(core::ptr::null_mut(), |buffer| buffer.as_mut_ptr());
         let mut datetime = t::DateTime {
@@ -983,8 +997,9 @@ impl Library {
             dat_StrDate: buffer(date),
             dat_StrTime: buffer(time),
         };
-        // SAFETY: each buffer is NULL or writable for LEN_DATSTRING bytes, and the caller is a process.
-        crate::in_process() && unsafe { DateToStr(self.as_raw(), &mut datetime) } != 0
+        let valid = stamp.ds_Days >= 0 && (0..1440).contains(&stamp.ds_Minute) && (0..3000).contains(&stamp.ds_Tick);
+        // SAFETY: the stamp is in range, each buffer is NULL or writable for LEN_DATSTRING bytes, and the caller is a process.
+        valid && crate::in_process() && unsafe { DateToStr(self.as_raw(), &mut datetime) } != 0
     }
 
     /// Reads a date, a time or both from text (`StrToDate`) into `stamp`,
@@ -1030,7 +1045,8 @@ impl Library {
     /// What the pointers lead to is freed when the result is dropped.
     /// A template of more options than `array` holds, or more than
     /// `MAX_TEMPLATE_ITEMS`, or with a modifier other than `/S`, `/K`,
-    /// `/N`, `/T`, `/A`, `/F` and `/M`, is `ERROR_BAD_TEMPLATE`. The
+    /// `/N`, `/T`, `/A`, `/F` and `/M`, or with more than one `/M`, is
+    /// `ERROR_BAD_TEMPLATE`. The
     /// process needs both an input and an output stream: for an argument
     /// of `?` the template is written out and a line read.
     ///
@@ -1052,10 +1068,11 @@ impl Library {
         let template = arg_template.to_bytes();
         let options = template.iter().filter(|&&byte| byte == b',').count() + 1;
         let modifiers = template.windows(2).filter(|pair| pair[0] == b'/').all(|pair| b"SKNTAFM".contains(&pair[1].to_ascii_uppercase()));
-        if options > array.len() || options > t::MAX_TEMPLATE_ITEMS as usize || !modifiers || template.ends_with(b"/") {
+        let multiples = template.windows(2).filter(|pair| pair[0] == b'/' && pair[1].eq_ignore_ascii_case(&b'M')).count();
+        if options > array.len() || options > t::MAX_TEMPLATE_ITEMS as usize || !modifiers || multiples > 1 || template.ends_with(b"/") {
             return Err(error(t::ERROR_BAD_TEMPLATE));
         }
-        // SAFETY: the template is NUL-terminated with the modifiers the Autodoc defines, `array` has an entry for each of its options, DOS allocates the RDArgs, and the caller is a process with input and output streams.
+        // SAFETY: the template is NUL-terminated with the modifiers the Autodoc defines and at most one `/M`, `array` has an entry for each of its options, DOS allocates the RDArgs, and the caller is a process with input and output streams.
         let args = unsafe { ReadArgs(self.as_raw(), arg_template.as_ptr().cast(), array.as_mut_ptr(), core::ptr::null_mut()) };
         core::ptr::NonNull::new(args).map(|args| Args { dos: self, args }).ok_or_else(|| self.failure())
     }

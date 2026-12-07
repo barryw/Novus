@@ -11,7 +11,8 @@ fn check(locale: &amiga_sys::Locale) {
     let catalog;
     {
         let name = std::ffi::CString::new("app.catalog").unwrap();
-        catalog = locale.OpenCatalogA(None, &name, None, None, 0);
+        // SAFETY: compile-only.
+        catalog = unsafe { locale.OpenCatalogA(None, &name, None, None, 0) };
     }
     drop(catalog);
 }

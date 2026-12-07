@@ -1,7 +1,7 @@
 //! dos.library: the reviewed methods beyond the core in `ndk_handles`, and
 //! the vectors the review table marks safe. Works in `RAM:` only.
 
-use amiga_sys::dos::{Access, DateFormat, DosObjectType, Error, OpenMode, SeekFrom};
+use amiga_sys::dos::{Access, ConsoleMode, DateFormat, DosObjectType, Error, OpenMode, SeekFrom};
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec};
 use std::ffi::CStr;
@@ -29,6 +29,7 @@ pub fn check() -> crate::Check {
         let _ = dos.SetProtection(name, 0);
         let _ = dos.DeleteFile(name);
     }
+
 
     // The vectors marked safe.
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
@@ -124,7 +125,25 @@ pub fn check() -> crate::Check {
     let file = dos.Open(c"RAM:ndkdos/b", OpenMode::Old).map_err(failed)?;
     ensure!(dos.SetFileSize(&file, 12, SeekFrom::Beginning) == Ok(12));
     ensure!(dos.SetFileSize(&file, -2, SeekFrom::End) == Ok(10));
+    // Seek: a position outside the file is an error and not a position, with
+    // the V37 filing systems too, and a seek that works is not taken for one.
+    ensure!(dos.Seek(&file, 4, SeekFrom::Beginning).is_ok() && dos.Seek(&file, 0, SeekFrom::End) == Ok(4));
+    ensure!(dos.Seek(&file, 11, SeekFrom::Beginning).is_err() && dos.Seek(&file, 1, SeekFrom::End).is_err());
+    ensure!(dos.Seek(&file, -1, SeekFrom::Beginning).is_err() && dos.Seek(&file, -11, SeekFrom::Current).is_err());
+    ensure!(dos.Seek(&file, 1000, SeekFrom::Current).err() == Some(code(t::ERROR_SEEK_ERROR)));
+    ensure!(dos.Seek(&file, -3, SeekFrom::Current) == Ok(10) && dos.Seek(&file, 0, SeekFrom::Current) == Ok(7));
+    ensure!(!dos.WaitForChar(&file, 0));
     dos.Close(file).map_err(failed)?;
+    // The same on the boot volume, where this program's file is.
+    {
+        let mut program = [0u8; 128];
+        let file = dos.Open(dos.GetProgramName(&mut program).map_err(failed)?, OpenMode::Old).map_err(failed)?;
+        ensure!(dos.Seek(&file, 0, SeekFrom::End) == Ok(0));
+        let size = dos.Seek(&file, 8, SeekFrom::Beginning).map_err(failed)?;
+        ensure!(size > 1000 && dos.Seek(&file, 0, SeekFrom::Current) == Ok(8));
+        ensure!(dos.Seek(&file, size + 1, SeekFrom::Beginning).is_err() && dos.Seek(&file, 1, SeekFrom::End).is_err());
+        ensure!(dos.Seek(&file, -9, SeekFrom::Current).is_err() && dos.Seek(&file, size, SeekFrom::Beginning) == Ok(8));
+    }
 
     // A NIL: handle has no handler behind it: every vector must fail or do nothing.
     println!("ndk: dos NIL:");
@@ -132,6 +151,9 @@ pub fn check() -> crate::Check {
     ensure!(dos.ExamineFH(&nil).err() == Some(code(t::ERROR_ACTION_NOT_KNOWN)) && dos.NameFromFH(&nil, &mut name).is_err());
     ensure!(dos.DupLockFromFH(&nil).is_err() && dos.ParentOfFH(&nil).is_err());
     ensure!(dos.SetFileSize(&nil, 10, SeekFrom::Beginning).is_err());
+    ensure!(dos.Seek(&nil, 0, SeekFrom::Beginning) == Err(code(t::ERROR_ACTION_NOT_KNOWN)));
+    ensure!(!dos.SetMode(&nil, ConsoleMode::Raw) && !dos.SetMode(&nil, ConsoleMode::Cooked));
+    ensure!(!dos.WaitForChar(&nil, 0) && !dos.WaitForChar(&nil, 1000) && !dos.IsInteractive(&nil));
     ensure!(dos.FGetC(&nil).is_none() && dos.FGets(&nil, &mut line) == Ok(None) && dos.FRead(&nil, &mut blocks, 1) == 0);
     let _ = dos.UnGetC(&nil, Some(b'x'));
     dos.Flush(&nil).map_err(failed)?;
@@ -227,6 +249,16 @@ pub fn check() -> crate::Check {
     // The Autodoc says yy-mmm-dd; Kickstart 2.04, 3.0 and 3.2 write the month as a number.
     ensure!(CStr::from_bytes_until_nul(&date) == Ok(c"78-01-01"));
     ensure!(dos.DateToStr(&first, DateFormat::Usa, true, None, None, None));
+    // A stamp out of range is refused and nothing is written.
+    let last = t::DateStamp { ds_Days: 0, ds_Minute: 1439, ds_Tick: 2999 };
+    ensure!(dos.DateToStr(&last, DateFormat::Dos, false, None, None, Some(&mut time)));
+    ensure!(CStr::from_bytes_until_nul(&time) == Ok(c"23:59:59"));
+    (day, date, time) = ([0xaa; 16], [0xaa; 16], [0xaa; 16]);
+    for (days, minute, tick) in [(-1, 0, 0), (0, -1, 0), (0, 1440, 0), (0, 0, -1), (0, 0, 3000), (i32::MIN, i32::MAX, i32::MAX)] {
+        let stamp = t::DateStamp { ds_Days: days, ds_Minute: minute, ds_Tick: tick };
+        ensure!(!dos.DateToStr(&stamp, DateFormat::Dos, true, Some(&mut day), Some(&mut date), Some(&mut time)));
+    }
+    ensure!(day == [0xaa; 16] && date == [0xaa; 16] && time == [0xaa; 16]);
     let mut parsed = t::DateStamp { ds_Days: 9, ds_Minute: 9, ds_Tick: 9 };
     ensure!(dos.StrToDate(&mut parsed, DateFormat::Dos, false, Some(c"02-Jan-78"), None));
     ensure!((parsed.ds_Days, parsed.ds_Minute, parsed.ds_Tick) == (1, 9, 9));
@@ -323,6 +355,9 @@ pub fn check() -> crate::Check {
     ensure!(dos.ReadArgs(c"NAME/A,ALL/S,COUNT/N,MORE", &mut array).err() == Some(code(t::ERROR_BAD_TEMPLATE)));
     ensure!(dos.ReadArgs(c"NAME/A,ALL/X", &mut array).err() == Some(code(t::ERROR_BAD_TEMPLATE)));
     ensure!(dos.ReadArgs(c"NAME/", &mut array).err() == Some(code(t::ERROR_BAD_TEMPLATE)));
+    // Only one /M: the second would take what the first collects.
+    ensure!(dos.ReadArgs(c"A/M,B/M", &mut array).err() == Some(code(t::ERROR_BAD_TEMPLATE)));
+    ensure!(dos.ReadArgs(c"A/M,B/S,C/K/m", &mut array).err() == Some(code(t::ERROR_BAD_TEMPLATE)));
     let read_args = |line: &[u8], array: &mut [i32; 3]| -> Result<Result<(String, bool, i32), Error>, String> {
         let file = dos.Open(c"RAM:ndkdos/args", OpenMode::New).map_err(failed)?;
         ensure!(dos.Write(&file, line) == Ok(line.len()));

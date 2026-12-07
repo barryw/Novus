@@ -8,6 +8,7 @@ pub fn check() -> crate::Check {
         println!("ndk: mathieeesingtrans skipped");
         return Ok(());
     };
+    super::mathieeesingbas::report("mathieeesingtrans", trans.as_raw().cast());
     let near = |result: f32, expected: f32| (result - expected).abs() <= 2e-6 * expected.abs().max(1.0);
     ensure!(near(trans.IEEESPSin(0.5), 0.479_425_54) && trans.IEEESPSin(0.0) == 0.0);
     ensure!(near(trans.IEEESPCos(0.5), 0.877_582_56) && near(trans.IEEESPCos(0.0), 1.0));
@@ -45,6 +46,7 @@ pub fn check() -> crate::Check {
             sum = sum.wrapping_add(trans.IEEESPPow(left, right).to_bits());
         }
     }
-    std::hint::black_box(sum);
+    // The checksum differs between the software and the FPU code path.
+    println!("  sweep checksum {sum:#x}");
     Ok(())
 }

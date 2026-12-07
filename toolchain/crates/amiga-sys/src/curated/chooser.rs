@@ -47,12 +47,13 @@ impl Drop for Node<'_> {
 impl Library {
     /// Allocates a node showing `text` as one line of a chooser's menu
     /// (`AllocChooserNodeA` with `CNA_Text`, the one attribute a node must
-    /// have). `None` when there is no memory. Other attributes are set with
-    /// the raw `SetChooserNodeAttrsA`.
+    /// have). `None` when the vector returns NULL; the Autodoc does not say
+    /// when it does, or that NULL means failure. Other attributes are set
+    /// with the raw `SetChooserNodeAttrsA`.
     ///
     /// ```no_run
     /// let chooser = amiga_sys::Chooser::open(0)?;
-    /// let node = chooser.AllocChooserNodeA(c"Coffee").ok_or("no memory")?;
+    /// let node = chooser.AllocChooserNodeA(c"Coffee").ok_or("no node")?;
     /// drop(node); // frees it
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```

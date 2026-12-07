@@ -47,13 +47,14 @@ impl Drop for Node<'_> {
 impl Library {
     /// Allocates a node for one tab labelled `text` with the ID `number`
     /// (`AllocClickTabNodeA` with `TNA_Text` and `TNA_Number`). `None` when
-    /// there is no memory. Other attributes are set with the raw
+    /// the vector returns NULL; the Autodoc does not say when it does, or
+    /// that NULL means failure. Other attributes are set with the raw
     /// `SetClickTabNodeAttrsA`.
     ///
     /// ```no_run
     /// let clicktab = amiga_sys::Clicktab::open(0)?;
-    /// let first = clicktab.AllocClickTabNodeA(c"General", 0).ok_or("no memory")?;
-    /// let second = clicktab.AllocClickTabNodeA(c"Colours", 1).ok_or("no memory")?;
+    /// let first = clicktab.AllocClickTabNodeA(c"General", 0).ok_or("no node")?;
+    /// let second = clicktab.AllocClickTabNodeA(c"Colours", 1).ok_or("no node")?;
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn AllocClickTabNodeA<'a>(&'a self, text: &'a core::ffi::CStr, number: t::WORD) -> Option<Node<'a>> {

@@ -23,12 +23,12 @@ fn strings(rexx: &Rexxsyslib) -> Option<usize> {
 }
 
 fn locked(rexx: &Rexxsyslib) {
-    let lock: BaseLock<'_> = rexx.LockRexxBase();
-    {
-        // Released when dropped.
-        let nested = rexx.LockRexxBase();
-    }
+    // SAFETY: compile-only.
+    let lock: BaseLock<'_> = unsafe { rexx.LockRexxBase() };
     rexx.UnlockRexxBase(lock);
+    // Released when dropped.
+    // SAFETY: compile-only.
+    drop(unsafe { rexx.LockRexxBase() });
 }
 
 fn messages(rexx: &Rexxsyslib, port: NonNull<t::MsgPort>) {

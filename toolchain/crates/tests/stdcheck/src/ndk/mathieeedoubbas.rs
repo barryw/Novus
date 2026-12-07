@@ -13,6 +13,7 @@ pub fn check() -> crate::Check {
         println!("ndk: mathieeedoubbas skipped");
         return Ok(());
     };
+    super::mathieeesingbas::report("mathieeedoubbas", math.as_raw().cast());
     // Values whose high and low longwords both matter.
     let third = 1.0f64 / 3.0;
     ensure!(math.IEEEDPFlt(0) == 0.0 && math.IEEEDPFlt(-5) == -5.0 && math.IEEEDPFlt(i32::MAX) == 2_147_483_647.0);
@@ -51,6 +52,7 @@ pub fn check() -> crate::Check {
             }
         }
     }
-    std::hint::black_box(sum);
+    // The checksum differs between the software and the FPU code path.
+    println!("  sweep checksum {sum:#x}");
     Ok(())
 }

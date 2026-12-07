@@ -1370,7 +1370,7 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
         writeln!(output, "        let base = unsafe {{ crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), version) }};")?;
         writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version }}) }} else {{ Ok(Self {{ base: base.cast(), owned: true }}) }}\n    }}\n")?;
     }
-    writeln!(output, "    /// Wraps a base obtained elsewhere. It is not closed when dropped.\n    ///\n    /// # Safety\n    /// `base` must be the open base of `{name}`, version {floor} or later, and stay open while the handle is used.")?;
+    writeln!(output, "    /// Wraps a base obtained elsewhere. It is not closed when dropped.\n    ///\n    /// # Safety\n    /// `base` must be the open base of `{name}`{}, and stay open while the handle is used.", if device || resource { String::new() } else { format!(", version {floor} or later") })?;
     writeln!(output, "    pub unsafe fn from_raw(base: Base) -> Self {{ Self {{ base, owned: false{} }} }}\n", if device { ", request: core::ptr::null_mut()" } else { "" })?;
     writeln!(output, "    /// The base pointer, for raw vector calls.\n    pub fn as_raw(&self) -> Base {{ self.base }}\n")?;
     writeln!(output, "    /// The open library's version (`lib_Version`).\n    pub fn version(&self) -> u16 {{\n        // SAFETY: every library, device and resource base starts with a Library node.\n        unsafe {{ (*self.base.cast::<t::Library>()).lib_Version }}\n    }}")?;
@@ -1612,6 +1612,9 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
         }
         let table = curated.join(format!("{}.review", library.module));
         let table_source = table.is_file().then(|| fs::read_to_string(&table)).transpose()?;
+        if curated.is_dir() && table_source.is_none() && !library.functions.is_empty() {
+            return Err(format!("review {}: the library has no review table ({})", library.module, table.display()).into());
+        }
         if let Some(text) = &table_source {
             let table = parse_review(&library.module, text)?;
             safe_count += table.values().filter(|verdict| *verdict == SAFE).count();

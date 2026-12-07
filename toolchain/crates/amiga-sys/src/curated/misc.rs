@@ -54,8 +54,10 @@ impl Drop for MiscResource<'_> {
 
 impl Library {
     /// Reserves a unit of hardware for this program (`AllocMiscResource`).
-    /// `name` tells the user who holds it and is borrowed for as long as the
-    /// unit is held. When another program holds the unit, the error is a
+    /// `name` tells the user who holds it. The resource keeps the pointer
+    /// and hands it to every later caller that finds the unit taken, and a
+    /// unit stays taken when its guard is leaked, so the name must be
+    /// `'static`. When another program holds the unit, the error is a
     /// pointer to the name it gave, which is only valid while it holds on.
     ///
     /// ```no_run
@@ -68,9 +70,10 @@ impl Library {
     ///     true
     /// }
     /// ```
-    pub fn AllocMiscResource<'a>(&'a self, unitNum: Unit, name: &'a core::ffi::CStr) -> Result<MiscResource<'a>, core::ptr::NonNull<t::UBYTE>> {
+    pub fn AllocMiscResource<'a>(&'a self, unitNum: Unit, name: &'static core::ffi::CStr) -> Result<MiscResource<'a>, core::ptr::NonNull<t::UBYTE>> {
         // SAFETY: the unit is one of the four that exist and the name is
-        // NUL-terminated and outlives the allocation.
+        // NUL-terminated and never freed, as the resource
+        // keeps the pointer until the unit is freed, which may be never.
         let owner = unsafe { AllocMiscResource(self.as_raw(), unitNum as t::ULONG, name.as_ptr().cast()) };
         match core::ptr::NonNull::new(owner) {
             Some(owner) => Err(owner),

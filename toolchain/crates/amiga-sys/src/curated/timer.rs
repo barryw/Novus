@@ -2,8 +2,9 @@
 // ndkgen would generate for the vector of the same name; the raw vector stays.
 // Reviewed against the NDK 3.2 timer.doc Autodocs.
 //
-// The handle has no `open`: the base is the `io_Device` of a `timerequest`
-// opened with `OpenDevice`, wrapped with `Library::from_raw`.
+// `Library::open` opens the device with a `timerequest` of its own and closes
+// it when dropped; `Library::from_raw` wraps the `io_Device` of a request
+// opened elsewhere.
 
 /// True when the microseconds are "normalized" as the device requires:
 /// below one million.

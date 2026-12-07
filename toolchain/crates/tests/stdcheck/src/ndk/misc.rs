@@ -1,17 +1,13 @@
 //! misc.resource: ownership of the serial and parallel port hardware.
 
 use amiga_sys::misc::Unit;
-use amiga_sys::{Exec, Misc};
+use amiga_sys::Misc;
 
 pub fn check() -> crate::Check {
-    let exec = Exec::open(37).map_err(|error| error.to_string())?;
-    // SAFETY: the name is NUL-terminated; a resource is never closed.
-    let Some(base) = (unsafe { exec.OpenResource(c"misc.resource") }) else {
+    let Ok(misc) = Misc::open() else {
         println!("ndk: misc skipped");
         return Ok(());
     };
-    // SAFETY: OpenResource returned the base of misc.resource, which stays.
-    let misc = unsafe { Misc::from_raw(base.as_ptr().cast()) };
     let name = c"stdcheck";
     for unit in [Unit::SerialPort, Unit::SerialBits, Unit::ParallelPort, Unit::ParallelBits] {
         let held = match misc.AllocMiscResource(unit, name) {

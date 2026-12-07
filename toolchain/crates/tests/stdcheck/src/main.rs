@@ -3274,6 +3274,8 @@ fn ndk_handles() -> Check {
         let console = dos.Open(c"CON:0/0/400/100/novus-ndk-check", OpenMode::New).map_err(dos_error)?;
         ensure!(dos.IsInteractive(&console));
         ensure!(!dos.WaitForChar(&console, 1000));
+        // A console answers a seek with zero and an error code: not a position.
+        ensure!(dos.Seek(&console, 0, SeekFrom::Current).is_err());
         ensure!(dos.SetMode(&console, ConsoleMode::Raw));
         ensure!(dos.Write(&console, b"\x9b0 q") == Ok(4));
         let mut report = Vec::new();

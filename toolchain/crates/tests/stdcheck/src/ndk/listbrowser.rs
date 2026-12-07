@@ -40,5 +40,30 @@ pub fn check() -> Check {
     // One column, and many.
     ensure!(listbrowser.AllocListBrowserNodeA(&text[..1]).is_some());
     ensure!(listbrowser.AllocListBrowserNodeA(&[c"x"; 200]).is_some());
+    // The largest counts the method accepts: each node has that many
+    // columns, keeps the text of the last one, and gives its memory back.
+    let wide = vec![c"wide"; 32767];
+    for count in [255, 256, 1000, 32767] {
+        let before = free_memory();
+        match listbrowser.AllocListBrowserNodeA(&wide[..count]) {
+            Some(node) => {
+                let (mut columns, mut last) = (0u32, 0u32);
+                let mut tags = [
+                    t::TagItem { ti_Tag: t::LBNA_NumColumns, ti_Data: &raw mut columns as u32 },
+                    t::TagItem { ti_Tag: t::LBNA_Column, ti_Data: count as u32 - 1 },
+                    t::TagItem { ti_Tag: t::LBNCA_Text, ti_Data: &raw mut last as u32 },
+                    t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+                ];
+                // SAFETY: as above.
+                unsafe { listbrowser.GetListBrowserNodeAttrsA(node.as_raw(), tags.as_mut_ptr()) };
+                let used = before.saturating_sub(free_memory());
+                println!("  listbrowser: {count} columns: node of {columns:#x} columns, {used} bytes");
+                ensure!(columns as usize == count && last == wide[0].as_ptr() as u32);
+            }
+            None => println!("  listbrowser: {count} columns: NULL"),
+        }
+        ensure!(before.saturating_sub(free_memory()) < 32 * 1024);
+    }
+    ensure!(listbrowser.AllocListBrowserNodeA(&[c"x"; 32768]).is_none());
     Ok(())
 }

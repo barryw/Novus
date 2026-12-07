@@ -82,7 +82,8 @@ pub fn check() -> Check {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             for dead in [[0u8; 4], seed.to_be_bytes()] {
                 match keymap.MapRawKey(&event(code, qualifier, dead), &mut typed, None) {
-                    Ok(length) => ensure!(length <= typed.len()),
+                    // Codes that are no key (above 0x77 without the key-up bit) are not passed on.
+                    Ok(length) => ensure!(length <= typed.len() && (code & !0x80 <= 0x77 || length == 0)),
                     Err(error) => ensure!(error == MapError::Overflow),
                 }
             }

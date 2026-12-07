@@ -50,17 +50,23 @@ pub fn check() -> Check {
     }
 
     if let Some(v47) = utility.v47() {
+        // SAFETY: every library base starts with a Library node.
+        let revision = unsafe { (*utility.as_raw().cast::<t::Library>()).lib_Revision };
+        let current = utility.version() > 47 || revision >= 3;
+        println!("ndk: utility: version {}.{revision}", utility.version());
+        // Before 47.3 the vector table was laid out differently: nothing is called.
+        ensure!(v47.UDivMod64(0, 6, 3) == current.then_some((2, 0)) && v47.SDivMod64(0, 6, 3) == current.then_some((2, 0)));
         let dividends = [0u64, 1, 7, 0xffff_ffff, 0x1_0000_0000, 0x1234_5678_9abc_def0, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, u64::MAX];
         for &dividend in &dividends {
             for &divisor in &unsigned {
                 let (hi, lo) = ((dividend >> 32) as u32, dividend as u32);
                 let expected = (divisor != 0 && dividend / (divisor as u64).max(1) <= u32::MAX as u64).then(|| ((dividend / divisor as u64) as u32, (dividend % divisor as u64) as u32));
-                ensure!(v47.UDivMod64(hi, lo, divisor) == expected);
+                ensure!(v47.UDivMod64(hi, lo, divisor) == expected.filter(|_| current));
             }
             for &divisor in &signed {
                 let (dividend, wide) = (dividend as i64, divisor as i64);
                 let expected = dividend.checked_div(wide).and_then(|quotient| i32::try_from(quotient).ok()).map(|quotient| (quotient, (dividend % wide) as i32));
-                ensure!(v47.SDivMod64((dividend >> 32) as i32, dividend as u32, divisor) == expected);
+                ensure!(v47.SDivMod64((dividend >> 32) as i32, dividend as u32, divisor) == expected.filter(|_| current));
             }
         }
     }

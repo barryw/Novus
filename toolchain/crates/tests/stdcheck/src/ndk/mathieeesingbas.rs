@@ -8,11 +8,20 @@ pub const VALUES: [f32; 18] = [
     f32::from_bits(1), f32::INFINITY, f32::NEG_INFINITY, f32::NAN, core::f32::consts::FRAC_PI_2, 3.0e9,
 ];
 
+/// Prints which library and processor the sweep below runs on: the results
+/// are evidence for that pair only.
+pub fn report(name: &str, base: *mut amiga_sys::types::Library) {
+    // SAFETY: the base is an open library's and ExecBase is valid; both are only read.
+    let (version, revision, attn) = unsafe { ((*base).lib_Version, (*base).lib_Revision, (*amiga_sys::exec_base()).AttnFlags) };
+    println!("  {name} {version}.{revision}, AttnFlags {attn:#06x}");
+}
+
 pub fn check() -> crate::Check {
     let Ok(math) = Mathieeesingbas::open(37) else {
         println!("ndk: mathieeesingbas skipped");
         return Ok(());
     };
+    super::mathieeesingbas::report("mathieeesingbas", math.as_raw().cast());
     ensure!(math.IEEESPFlt(0) == 0.0 && math.IEEESPFlt(-5) == -5.0 && math.IEEESPFlt(16_777_216) == 16_777_216.0);
     // IEEESPFix rounds toward zero, as its Autodoc says, except in version 37
     // on a machine with a floating point unit, where it rounds to nearest.
@@ -53,6 +62,7 @@ pub fn check() -> crate::Check {
     for integer in [i32::MIN, i32::MAX, 0x100_0001] {
         sum = sum.wrapping_add(math.IEEESPFlt(integer).to_bits());
     }
-    std::hint::black_box(sum);
+    // The checksum differs between the software and the FPU code path.
+    println!("  sweep checksum {sum:#x}");
     Ok(())
 }

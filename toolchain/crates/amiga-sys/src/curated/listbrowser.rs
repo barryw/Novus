@@ -47,13 +47,20 @@ impl Drop for Node<'_> {
 impl Library {
     /// Allocates a node for one row with a column for each string of `text`
     /// (`AllocListBrowserNodeA`, then `LBNA_Column` and `LBNCA_Text` for each
-    /// column). `None` when there is no memory, for no columns, and for more
-    /// than 32767, the most a column number can name. The text is not copied.
-    /// Other attributes are set with the raw `SetListBrowserNodeAttrsA`.
+    /// column). The text is not copied. Other attributes are set with the
+    /// raw `SetListBrowserNodeAttrsA`.
+    ///
+    /// `None` when the vector returns NULL, and, without calling it, for no
+    /// columns and for more than 32767. The Autodoc states neither a limit on
+    /// the column count (its synopsis makes it a `UWORD`, the prototype a
+    /// `ULONG`) nor that NULL means failure. Observed with listbrowser.gadget
+    /// of AmigaOS 3.2: nodes of 255, 256, 1000 and 32767 columns are
+    /// allocated, set, read back and freed correctly, at about 66 bytes a
+    /// column; larger counts were not tried, hence the limit.
     ///
     /// ```no_run
     /// let listbrowser = amiga_sys::Listbrowser::open(0)?;
-    /// let row = listbrowser.AllocListBrowserNodeA(&[c"Startup-Sequence", c"1024"]).ok_or("no memory")?;
+    /// let row = listbrowser.AllocListBrowserNodeA(&[c"Startup-Sequence", c"1024"]).ok_or("no node")?;
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn AllocListBrowserNodeA<'a>(&'a self, text: &[&'a core::ffi::CStr]) -> Option<Node<'a>> {
@@ -61,7 +68,8 @@ impl Library {
             return None;
         }
         let mut none = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }];
-        // SAFETY: the column count is 1 to 32767 and the tag list is empty.
+        // SAFETY: the column count is 1 to 32767, the range exercised on
+        // AmigaOS 3.2, and the tag list is empty.
         let node = core::ptr::NonNull::new(unsafe { AllocListBrowserNodeA(self.as_raw(), text.len() as u32, none.as_mut_ptr()) })?;
         let node = Node { library: self, node };
         for (column, text) in text.iter().enumerate() {

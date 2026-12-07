@@ -13,8 +13,10 @@ fn strings(locale: &amiga_sys::Locale) -> Option<usize> {
     let current: OpenedLocale<'_> = locale.OpenLocale(None)?;
     let named = locale.OpenLocale(c"ENVARC:Sys/locale.prefs");
     let sunday: &core::ffi::CStr = locale.GetLocaleStr(&current, t::DAY_1)?;
-    let catalog: Option<Catalog<'_>> = locale.OpenCatalogA(None, c"app.catalog", Some(c"english"), None, 0);
-    let other = locale.OpenCatalogA(Some(&current), c"app.catalog", None, Some(c"deutsch"), 2);
+    // SAFETY: compile-only.
+    let catalog: Option<Catalog<'_>> = unsafe { locale.OpenCatalogA(None, c"app.catalog", Some(c"english"), None, 0) };
+    // SAFETY: compile-only.
+    let other = unsafe { locale.OpenCatalogA(Some(&current), c"app.catalog", None, Some(c"deutsch"), 2) };
     let quit: &core::ffi::CStr = locale.GetCatalogStr(catalog.as_ref(), 1, c"Quit");
     let open: &core::ffi::CStr = locale.GetCatalogStr(None, 2, c"Open");
     let length = sunday.count_bytes() + quit.count_bytes() + open.count_bytes();

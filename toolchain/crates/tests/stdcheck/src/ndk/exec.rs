@@ -28,13 +28,47 @@ pub fn check() -> crate::Check {
         ensure!(nesting() == (forbids + 1, disables));
         drop(inner);
         ensure!(nesting() == (forbids, disables));
-        let disabled = exec.Disable();
+        // SAFETY: interrupts are enabled again after one read of the counts.
+        let disabled = unsafe { exec.Disable() };
         let counts = nesting();
         exec.Enable(disabled);
         ensure!(counts == (forbids, disables + 1));
-        let _dropped = exec.Disable();
+        // SAFETY: dropped at once.
+        let _dropped = unsafe { exec.Disable() };
     }
     ensure!(nesting() == (forbids, disables));
+    // Forbid nests as deep as its count, a BYTE, goes, and no deeper: one
+    // more would panic. Nothing here waits, so the count is this task's.
+    {
+        let mut deepest = forbids;
+        while deepest < i8::MAX {
+            std::mem::forget(exec.Forbid());
+            deepest += 1;
+        }
+        let counts = nesting();
+        for _ in forbids..deepest {
+            // SAFETY: one Permit for each forgotten Forbid.
+            unsafe { amiga_sys::exec::Permit(base) };
+        }
+        ensure!(counts == (i8::MAX, disables));
+    }
+    ensure!(nesting() == (forbids, disables));
+
+    // SetSignal reads and clears any signal, and sets only the break
+    // signals and the task's own: not the system's bits 0 to 11.
+    {
+        let private = t::SIGF_CHILD;
+        let signals = exec.SetSignal(0, 0);
+        ensure!(signals & private == 0);
+        ensure!(exec.SetSignal(private | t::SIGBREAKF_CTRL_E, private | t::SIGBREAKF_CTRL_E) == signals);
+        ensure!(exec.SetSignal(0, 0) == signals | t::SIGBREAKF_CTRL_E);
+        ensure!(exec.SetSignal(!0, 0xfff) == signals | t::SIGBREAKF_CTRL_E);
+        ensure!(exec.SetSignal(0, t::SIGBREAKF_CTRL_E) == signals | t::SIGBREAKF_CTRL_E);
+        // SAFETY: nothing uses SIGF_CHILD, which is cleared again before any other call.
+        unsafe { amiga_sys::exec::SetSignal(base, private, private) };
+        ensure!(exec.SetSignal(0, private) == signals | private);
+        ensure!(exec.SetSignal(0, 0) == signals);
+    }
 
     // AllocMem: what is freed comes back, and impossible sizes are refused.
     ensure!(exec.AllocMem(0, t::MEMF_ANY).is_none());

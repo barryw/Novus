@@ -326,9 +326,16 @@ impl Library {
 
     /// Sets the calling task's signals selected by `mask` to `new` and
     /// returns the previous state (`SetSignal`). `SetSignal(0, 0)` reads them.
+    /// Any signal can be read and cleared. Setting is limited to the break
+    /// signals `SIGBREAKF_CTRL_C` to `SIGBREAKF_CTRL_F` (bits 12 to 15) and
+    /// bits 16 to 31, which the task allocates: bits 0 to 11 belong to the
+    /// system (`SIGF_SINGLE`, `SIGF_BLIT`, `SIGF_DOS`, ...), and one that
+    /// `new` and `mask` would set is left as it was. The raw vector sets any.
     pub fn SetSignal(&self, new: t::ULONG, mask: t::ULONG) -> t::ULONG {
-        // SAFETY: SetSignal takes any values and only changes the caller's signals.
-        unsafe { SetSignal(self.as_raw(), new, mask) }
+        /// The signals a task may raise for itself.
+        const SETTABLE: t::ULONG = !0xfff;
+        // SAFETY: SetSignal takes any values, only changes the caller's signals, and is given none of the system's to set.
+        unsafe { SetSignal(self.as_raw(), new, mask & (SETTABLE | !new)) }
     }
 
     /// Allocates memory (`AllocMem`) with `MEMF_` requirements. `None` when
@@ -470,6 +477,13 @@ impl Library {
     /// device call may, lets other tasks run until it returns. Calls nest.
     /// Keep it short: nothing else in the system runs meanwhile.
     ///
+    /// # Panics
+    /// When task switching is already forbidden 128 deep, as after that
+    /// many results were forgotten and not dropped: the count,
+    /// `TDNestCnt`, is a `BYTE`, and one more would wrap it. So do
+    /// [`Library::FindPort`], [`Library::FindSemaphore`] and
+    /// [`Library::OpenResource`], which forbid during their search.
+    ///
     /// ```no_run
     /// let exec = amiga_sys::Exec::open(37)?;
     /// let forbidden = exec.Forbid();
@@ -478,7 +492,9 @@ impl Library {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn Forbid(&self) -> Forbidden<'_> {
-        // SAFETY: Forbid nests and the result's drop is its one Permit.
+        // SAFETY: ExecBase is valid, and the count read is the calling task's.
+        assert!(unsafe { (*self.as_raw()).TDNestCnt } < t::BYTE::MAX, "Forbid nested 128 deep: one more would wrap TDNestCnt");
+        // SAFETY: Forbid nests, the count has room, and the result's drop is its one Permit.
         unsafe { Forbid(self.as_raw()) };
         Forbidden { exec: self }
     }
@@ -491,10 +507,22 @@ impl Library {
 
     /// Disables interrupts, and with them task switching (`Disable`), until
     /// the result is dropped. A call that waits enables them until it
-    /// returns. Calls nest. Longer than about 250 microseconds disturbs
-    /// serial input and other system functions.
-    pub fn Disable(&self) -> Disabled<'_> {
-        // SAFETY: Disable nests and the result's drop is its one Enable.
+    /// returns. Calls nest.
+    ///
+    /// # Safety
+    /// The Autodoc: "DO NOT USE THIS CALL WITHOUT GOOD JUSTIFICATION. THIS
+    /// CALL IS VERY DANGEROUS!" The result must be dropped, or given to
+    /// [`Library::Enable`], within about 250 microseconds, and never
+    /// forgotten: with interrupts disabled for longer, vital system
+    /// functions, serial input above all, stop working normally.
+    ///
+    /// # Panics
+    /// When interrupts are already disabled 128 deep: the count,
+    /// `IDNestCnt`, is a `BYTE`, and one more would wrap it.
+    pub unsafe fn Disable(&self) -> Disabled<'_> {
+        // SAFETY: ExecBase is valid, and the count read is the calling task's.
+        assert!(unsafe { (*self.as_raw()).IDNestCnt } < t::BYTE::MAX, "Disable nested 128 deep: one more would wrap IDNestCnt");
+        // SAFETY: Disable nests, the count has room, the result's drop is its one Enable, and the caller answers for how long that takes.
         unsafe { Disable(self.as_raw()) };
         Disabled { exec: self }
     }

@@ -47,8 +47,8 @@ fn checks(locale: &amiga_sys::Locale) -> Check {
     ensure!(locale.IsCntrl(&current, 7) && !locale.IsCntrl(&current, c(b'a')));
     ensure!(locale.IsGraph(&current, c(b'x')) && !locale.IsGraph(&current, 7));
     let _ = locale.IsPrint(&current, c(b' '));
-    // Beyond one byte nothing is converted and nothing matches: V46 says so,
-    // and older versions are not asked.
+    // Beyond one byte nothing is converted and nothing matches on any
+    // version, whatever language driver is loaded: the library is not asked.
     for wide in [0x100, 0x1234_5678, u32::MAX] {
         ensure!(locale.ConvToUpper(&current, wide) == wide && locale.ConvToLower(&current, wide) == wide);
         ensure!(!locale.IsAlNum(&current, wide) && !locale.IsAlpha(&current, wide) && !locale.IsCntrl(&current, wide));
@@ -76,14 +76,16 @@ fn checks(locale: &amiga_sys::Locale) -> Check {
     ensure!(locale.StrnCmp(&current, c"ABC", c"abc", None, Collation::Ascii) == Ordering::Equal);
 
     // Catalogs. Without one the program's own strings come back.
+    // SAFETY (every OpenCatalogA below): the one catalog that can be found
+    // is the one AmigaOS 3.2 installs, which is well formed.
     ensure!(locale.GetCatalogStr(None, 5, c"built in") == c"built in");
-    let missing = locale.OpenCatalogA(None, c"novus-no-such.catalog", Some(c"english"), None, 0);
+    let missing = unsafe { locale.OpenCatalogA(None, c"novus-no-such.catalog", Some(c"english"), None, 0) };
     ensure!(missing.is_none());
-    ensure!(locale.OpenCatalogA(Some(&current), c"novus-no-such.catalog", None, Some(c"deutsch"), 3).is_none());
+    ensure!(unsafe { locale.OpenCatalogA(Some(&current), c"novus-no-such.catalog", None, Some(c"deutsch"), 3) }.is_none());
     // One that AmigaOS 3.2 installs; absent elsewhere, which is not a fault.
     // Its strings are numbered by display mode: 0x11000 is NTSC low resolution.
     let (name, language) = (c"Sys/monitors.catalog", c"english");
-    match locale.OpenCatalogA(Some(&current), name, None, Some(language), 0) {
+    match unsafe { locale.OpenCatalogA(Some(&current), name, None, Some(language), 0) } {
         Some(catalog) => {
             println!("ndk: locale: catalog opened");
             let text = locale.GetCatalogStr(Some(&catalog), 0x11000, c"built in");
@@ -92,9 +94,9 @@ fn checks(locale: &amiga_sys::Locale) -> Check {
             ensure!(locale.GetCatalogStr(Some(&catalog), i32::MAX, c"built in") == c"built in");
             ensure!(locale.GetCatalogStr(Some(&catalog), i32::MIN, c"built in") == c"built in");
             // A second opening shares the catalog; a version that is not its own is refused.
-            let second = locale.OpenCatalogA(None, name, None, Some(language), 0).ok_or("catalog did not open twice")?;
+            let second = unsafe { locale.OpenCatalogA(None, name, None, Some(language), 0) }.ok_or("catalog did not open twice")?;
             ensure!(locale.GetCatalogStr(Some(&second), 0x11000, c"built in") == text);
-            ensure!(locale.OpenCatalogA(Some(&current), name, None, Some(language), 65535).is_none());
+            ensure!(unsafe { locale.OpenCatalogA(Some(&current), name, None, Some(language), 65535) }.is_none());
             drop(second);
             ensure!(text == c"NTSC:Low Res");
             locale.CloseCatalog(catalog);
@@ -110,7 +112,7 @@ fn checks(locale: &amiga_sys::Locale) -> Check {
     for _ in 0..500 {
         let again = locale.OpenLocale(None).ok_or("no default locale")?;
         ensure!(locale.GetLocaleStr(&again, t::DAY_1).is_some());
-        drop(locale.OpenCatalogA(Some(&again), name, None, Some(language), 0));
+        drop(unsafe { locale.OpenCatalogA(Some(&again), name, None, Some(language), 0) });
         locale.CloseLocale(again);
     }
     ensure!(free() + 16 * 1024 > before);

@@ -1,6 +1,11 @@
 # trackfile.device, reviewed against the Autodoc comments in the NDK 3.2
 # DAControl+trackfile sources. The base is `io_Device` of an I/O request
 # opened on the device's control unit (`TFUNIT_CONTROL`).
+# The device's own version is 1 or 2, and the SFD puts TFChangeUnitTagList and
+# TFExamineFileSize under "functions in V2 or higher": their contracts say so.
+# The handle has no level for a device version (ndkgen levels are V39 and up),
+# and its generated `from_raw` text asks for "version 37 or later", which no
+# trackfile.device is: read that as "the open base of trackfile.device".
 TFStartUnitTagList: Call only from a process (a task gets `TFERROR_Denied`). `which_unit` must be 0 or greater, or `TFSU_NextAvailableUnit`. `tags` may be `None`; in it `TF_DriveType` must be `DRIVE3_5` or `DRIVE3_5_150RPM`, and `TF_MaxCacheMemory` is honoured only for `TFUNIT_CONTROL` before the cache is set up. A result of 0 or more is the number of the unit started, which keeps a process and memory until `TFStopUnitTagList`; a negative result is an error code.
 TFStopUnitTagList: `which_unit` must be 0 or greater. `tags` may be `None`; no tag is defined for this vector. The unit must have no disk image attached (`ERROR_OBJECT_IN_USE` otherwise: eject first). Zero means the unit was stopped. The Autodoc does not say whether a task may call this.
 TFInsertMediaTagList: Call only from a process (a task gets `TFERROR_Denied`). `which_unit` must be 0 or greater and a started unit. `tags` must give `TF_ImageFileName`, a NUL-terminated name valid during the call and resolved against the caller's current directory, or `TF_ImageFileHandle`, an open file handle; the Autodoc does not say who closes that handle or when, so treat it as the device's from a successful call until the image is ejected. The file must be an 880 KB or 1760 KB disk image and is written to by the file system mounted on the unit unless `TF_WriteProtected` is true. Zero means the image was inserted.

@@ -64,6 +64,11 @@ impl Library {
     /// use, or `None` for the default. Only `ie_Code`, `ie_Qualifier` and the
     /// previous keys in `ie_position` matter; `ie_NextEvent` is not followed.
     ///
+    /// A code that, without the key-up bit `IECODE_UP_PREFIX`, is above
+    /// `IECODE_KEY_CODE_LAST` (0x77) is no key: it gives `Ok(0)` and the
+    /// call is not made, because the Autodoc does not say that the library
+    /// keeps such a code inside the key map's tables.
+    ///
     /// ```no_run
     /// use amiga_sys::types as t;
     /// let keymap = amiga_sys::Keymap::open(37)?;
@@ -84,9 +89,13 @@ impl Library {
         if u32::from(event.ie_Class) != t::IECLASS_RAWKEY as u32 {
             return Err(MapError::NotRawKey);
         }
+        if u32::from(event.ie_Code) & !t::IECODE_UP_PREFIX > t::IECODE_KEY_CODE_LAST {
+            return Ok(0);
+        }
         let length = buffer.len().min(i16::MAX as usize) as t::WORD;
         let map = keyMap.into().map_or(core::ptr::null(), |map| map.map.as_ptr().cast_const());
-        // SAFETY: the event is a readable raw key event, the buffer is writable
+        // SAFETY: the event is a readable raw key event whose code is a key
+        // code (0x00 to 0x77, up or down), the buffer is writable
         // for `length` bytes, and the key map is valid or NULL for the default.
         let actual = unsafe { MapRawKey(self.as_raw(), event, buffer.as_mut_ptr().cast(), length, map) };
         if actual < 0 { Err(MapError::Overflow) } else { Ok(actual as usize) }

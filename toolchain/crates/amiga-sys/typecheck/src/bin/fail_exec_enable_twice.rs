@@ -5,7 +5,8 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(exec: &Exec) {
-    let disabled = exec.Disable();
+    // SAFETY: compile-only.
+    let disabled = unsafe { exec.Disable() };
     exec.Enable(disabled);
     exec.Enable(disabled);
 }

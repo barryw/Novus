@@ -46,13 +46,14 @@ impl Drop for Node<'_> {
 
 impl Library {
     /// Allocates a node for one button labelled `label`
-    /// (`AllocRadioButtonNodeA` with `RBNA_Label`). `None` when there is no
-    /// memory. `priority` becomes the node's `ln_Pri`: the vector's first
+    /// (`AllocRadioButtonNodeA` with `RBNA_Label`). `None` when the vector
+    /// returns NULL; the Autodoc does not say when it does, or that NULL
+    /// means failure. `priority` becomes the node's `ln_Pri`: the vector's first
     /// argument, which the Autodoc calls `pri` and the prototype `columns`.
     ///
     /// ```no_run
     /// let radiobutton = amiga_sys::Radiobutton::open(0)?;
-    /// let node = radiobutton.AllocRadioButtonNodeA(0, c"Stereo").ok_or("no memory")?;
+    /// let node = radiobutton.AllocRadioButtonNodeA(0, c"Stereo").ok_or("no node")?;
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn AllocRadioButtonNodeA<'a>(&'a self, priority: t::BYTE, label: &'a core::ffi::CStr) -> Option<Node<'a>> {

@@ -11,7 +11,8 @@ fn check() {
     let lock;
     {
         let rexx = Rexxsyslib::open(37).unwrap();
-        lock = rexx.LockRexxBase();
+        // SAFETY: compile-only.
+        lock = unsafe { rexx.LockRexxBase() };
     }
     drop(lock);
 }
