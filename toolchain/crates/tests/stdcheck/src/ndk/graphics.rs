@@ -47,6 +47,10 @@ fn count(gfx: &Graphics, rp: &RastPort, inside: t::Rectangle) -> Result<(u32, u3
 
 const ALL: t::Rectangle = t::Rectangle { MinX: 0, MinY: 0, MaxX: WIDE - 1, MaxY: TALL - 1 };
 
+/// What `BltBitMap` returned for one plane masked in; printed after the
+/// memory check, which must not print.
+static MASKED_PLANES: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
 fn drawing(gfx: &Graphics) -> Check {
     let topaz = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz 8")?;
     let bitmap = gfx.InitBitMap(2, WIDE as u16, TALL as u16).ok_or("InitBitMap failed")?;
@@ -184,7 +188,7 @@ fn drawing(gfx: &Graphics) -> Check {
     ensure!(count(gfx, &rp2, t::Rectangle { MinX: 0, MinY: 0, MaxX: 7, MaxY: 7 })? == (64, 0));
     // With one plane masked in, the emulated blitter reports one plane and Miggy1200 another count.
     let masked = gfx.BltBitMap(&bitmap, 0, 0, &second, 0, 0, WIDE, TALL, 0xC0, 0x01);
-    println!("ndk: graphics BltBitMap with mask 1 reports {masked:?}");
+    MASKED_PLANES.store(masked.map_or(-1, |planes| planes as i32), core::sync::atomic::Ordering::Relaxed);
     ensure!(masked.is_some());
     // Within one bitmap, overlapping to the right on the same rows.
     ensure!(gfx.BltBitMap(&bitmap, 0, 0, &bitmap, 4, 0, 8, 8, 0xC0, 0xFF) == Some(2));
@@ -779,6 +783,7 @@ pub fn check() -> Check {
 
     println!("ndk: graphics drawing");
     keeps_no_memory(|| drawing(&gfx))?;
+    println!("ndk: graphics BltBitMap with mask 1 reports {} planes", MASKED_PLANES.load(core::sync::atomic::Ordering::Relaxed));
     keeps_no_memory(|| bitmaps(&gfx))?;
     tabled_font(&gfx)?;
     println!("ndk: graphics V39");
