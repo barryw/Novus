@@ -1,4 +1,4 @@
-# Novus handoff — 2026-12-05
+# Novus handoff — 2026-12-06
 
 ## Stopping point
 
@@ -109,31 +109,69 @@ section and [board evidence](hardware-evidence/2026-12-05/README.md).
   before it starts; open one with Right Amiga+E, `NewShell`. The board's RPC
   port is 8080.
 
-## Next: AmigaOS 2.04 support in `std`
+## Tuning and the first showcase, 2026-12-06
 
-`std` must run on Kickstart 2.04 (V37) and later. Every `dos.library` call
-`std` makes exists in V36 except `ErrorOutput` (V47), which is guarded. A
-first FS-UAE pass on an A3000 2.04 ROM found startup, arguments, threads,
-environment, process, memory, collections, and backtraces working, and two
-defects:
+The M68k backend, the memory routines, the allocator, the default hasher,
+`Instant`, and TLS were tuned and everything was requalified on FS-UAE; see
+"Code generation and runtime tuning" in
+[`STDLIB_PORT_AUDIT.md`](toolchain/STDLIB_PORT_AUDIT.md). The tuned
+`stdcheck` Hunks have not run on Miggy1200.
 
-1. `io::pipe()` hangs on 2.04, 3.0, and 3.1 when no `PIPE:` handler is
-   mounted (3.2 returns error 205). The open needs requester suppression
-   (`sys/env/amigaos.rs` `without_requesters`).
-2. `fs::remove_dir_all` fails on the 2.04 RAM disk with "object is in use":
-   `sys/fs/common.rs` deletes entries while the directory scan is open.
+[`showcase/zmachine`](showcase/zmachine/README.md) is a Z-machine
+interpreter (story versions 3, 4, 5, 8) built with the toolchain as an
+ordinary `std` program. It passes the czech and praxix conformance stories
+on FS-UAE and on Miggy1200
+([evidence](hardware-evidence/2026-12-06/README.md)). Its `console.rs`
+calls `dos.library` directly until the `amiga*` crates exist.
 
-Not yet run below 3.2: the rest of the `fs` group, `net`, and `time`. Also
-check that exit codes reach the 2.04 Shell and that the `locale.library` V38
-fallback works. Kickstart ROMs for 2.04, 3.0, and 3.1 are Amiga Forever
-files and need `rom.key` beside them. Miggy1200 is AGA and cannot run 2.04.
+`toolchain/bench/cratebench` and `toolchain/bench/sdkbench` time candidate
+third-party crates against hand-written code on the target. No list of
+approved crates has been written down yet.
 
-SDK rule agreed with the owner: a Novus program must never Guru because of
-an old library. Each safe function that needs a newer library version checks
-`lib_Version` and returns an error; NDK `.sfd` files carry the minimum
-version per function. `std::os::amigaos` needs public OS and library version
-queries. APIs must say in their types when a buffer has to be chip RAM; the
-list of such arguments is to be compiled from the RKRMs and autodocs.
+Emulator runs can be made on a Linux host (FS-UAE under Xvfb). The launcher
+used for that is a scratch script, not in the repository.
+
+Open: stack size policy (main 64 KB, threads 32 KB, no overflow detection);
+static constructors unverified; keys typed while `zmachine` loads can be
+lost.
+
+## AmigaOS 2.04 support in `std`
+
+`std` must run on Kickstart 2.04 (V37) and later. On 2026-12-06 `stdcheck`
+passed eleven modes, the process modes included, on FS-UAE with Kickstart
+2.04, 3.0, 3.1, and 3.2, after four fixes: `io::pipe()` no longer raises a
+"Please insert volume PIPE:" requester, `fs::remove_dir_all` finishes its
+directory scan before deleting, child stderr is redirected through `pr_CES`
+below V47, and the `Command::output()` capture directory name fits the 2.04
+RAM disk. Details
+and the full requalification are in
+[`STDLIB_PORT_AUDIT.md`](toolchain/STDLIB_PORT_AUDIT.md).
+
+Run an older ROM with `NOVUS_PROFILE=a3000 KICKSTART=<rom>` (2.04 needs the
+A3000 profile) or `NOVUS_PROFILE=68020 KICKSTART=<rom>` (3.0, 3.1) before
+`python3 toolchain/smoke/test-cli-fsuae.py --package=stdcheck`. The ROMs are
+Amiga Forever files and need `rom.key` beside them. Miggy1200 is AGA and
+cannot run 2.04.
+
+`std::os::amigaos::version` gives the OS version (`os()`), any library's
+version (`library(name)`), and named constants from `OS_2_04` to `OS_3_2`.
+
+Child stderr below V47: `NP_Error` does not work there, so the child entry
+stub sets the child's `pr_CES`, and `std` reads `pr_CES` before falling back
+to `Output()`. `Command::output()` and stderr redirection now work on 2.04,
+3.0, and 3.1.
+
+SDK rules agreed with the owner, for the `amiga*` crates (not started):
+
+- A Novus program must never Guru because of an old library. Each safe
+  function that needs a newer library version checks `lib_Version` itself
+  and returns an error. NDK `.sfd` files carry the minimum version per
+  function. A token type that proves a version check was made is optional
+  on top of that.
+- APIs say in their types when a buffer has to be chip RAM. The table of
+  such arguments, with sources, is
+  [`CHIP_MEMORY.md`](toolchain/CHIP_MEMORY.md); its "Not documented" rows
+  need tests on Miggy1200.
 
 ## Open work
 
@@ -152,7 +190,9 @@ list of such arguments is to be compiled from the RKRMs and autodocs.
    [`PROJECT_TYPES.md`](toolchain/PROJECT_TYPES.md).
 4. Run an `inline-fpu` build on a real 68040 or 68060. Open questions there:
    the `exp(-inf)` result seen on FS-UAE, and 68060 behavior, which FS-UAE
-   cannot show. Run the portable SIMD suite on 68020.
+   cannot show. Also find the cause of the soft-float reference
+   failures seen only under FS-UAE warp mode
+   ([`CPU_PROFILES.md`](toolchain/CPU_PROFILES.md#inline-fpu-code-6804068060)). Run the portable SIMD suite on 68020.
 5. Build one installed `novus` distribution that bundles Rust, LLVM, target
    libraries, and lawful NDK bindings. Current builders require checkout and
    local NDK. Windows host build remains deferred.

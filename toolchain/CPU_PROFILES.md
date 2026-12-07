@@ -355,6 +355,16 @@ Evidence, 2026-12-05, FS-UAE 68040 only:
 - On the FS-UAE 68020 profile and on Miggy1200 (no FPU) the program prints
   the message above and exits with code 20.
 
+Open defect, 2026-12-06: with FS-UAE warp mode on (`NOVUS_WARP=1`) the
+`inline-fpu` `stdcheck` default mode fails in `fpu_arithmetic_differential`
+in about six runs of ten. The FPU result is right; the soft-float reference
+(`__novus_*_soft`, `amiga-link/src/float-fpu.s` and `compiler-builtins`)
+returns a wrong value for some infinity, NaN, and overflow inputs. Without
+warp, 0 of 6 runs fail, and `--novus-check fpu` passed 8 of 8. The binary
+committed on 2026-12-05 behaves the same, so the fault predates the 2.04
+work. Cause not found: it may be the emulator or a timing-dependent fault in
+the runtime. Certification runs use the 68040 profile without warp.
+
 Not established: any result on a real 68040 or 68060, including the
 infinity comparison; 68060 behavior at all (FS-UAE's 68060 profile presents
 a 68040 without FPU to the guest); real speed.

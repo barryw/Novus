@@ -656,6 +656,185 @@ entropy; `atty` reports "not a terminal"; and benchmark targets were dropped
 because `criterion` needs `page_size`. None of this is in the repository.
 Unmodified crates that depend on them do not build for the target.
 
+### AmigaOS 2.04 to 3.1 and version queries, 2026-12-06
+
+`std` is required to run on Kickstart 2.04 (V37) and later. `stdcheck` was
+run on FS-UAE with Kickstart 2.04 (exec 37.132, A3000 profile), 3.0 (39.47),
+and 3.1 (40.10), the last two on the 68020 profile with fast RAM. Four
+defects were found and fixed:
+
+- `io::pipe()` did not return on 2.04, 3.0, and 3.1 when no `PIPE:` handler
+  is mounted: AmigaDOS put up a "Please insert volume PIPE:" requester. Both
+  opens now run inside `without_requesters`, and the call returns an error.
+- `fs::remove_dir_all` failed on the 2.04 RAM disk with "object is in use".
+  The shared implementation deletes entries while its directory scan is
+  open, which that file system refuses. `sys/fs/amigaos.rs` now has its own
+  version that finishes the scan first.
+
+Version queries. `std::os::amigaos::version` adds `os()` (the
+`exec.library` version), `library(name)` (opens the library with requesters
+suppressed, reads version and revision, closes it; `None` when it cannot be
+opened), a `Version { major, revision }` type that orders by release, and
+the constants `OS_2_04` (37), `OS_3_0` (39), `OS_3_1` (40), `OS_3_1_4` (46),
+and `OS_3_2` (47). `stdcheck` prints the exec, dos, and graphics versions
+and checks that a missing library gives `None`.
+
+- Child stderr could not be redirected below V47: the NDK 3.2 `dos.doc`
+  says `NP_Error` does not work before V47 and `pr_CES` is not filled in, and
+  `Command::output()` returned `Unsupported`. Below V47 the child entry stub
+  now writes the stream to the child's `pr_CES` itself and clears it at exit,
+  and `std` programs take their error stream from `pr_CES`, or from
+  `Output()` when it is null. That is the convention C runtimes used before
+  `ErrorOutput` existed, so it is not limited to Novus children; only Novus
+  children were tested. Every spawn below V47 goes through the entry stub.
+- `Command::output()` failed on the 2.04 RAM disk with "object not found":
+  its capture directory had a 30-character name. The name is now 27
+  characters.
+
+Results on the older ROMs, same abort Hunk on each: default, `core`,
+`memory`, `backtrace`, `thread-stress`, `command`, `output`, `spawn`,
+`spawn-detach`, `path-search`, and `resident` pass on 2.04, 3.0, and 3.1.
+Exit codes reach the 2.04 Shell, and the `locale.library` fallback for V37
+works.
+
+The stock 2 MB A1200 profile cannot load `stdcheck` on 3.0 or 3.1: the
+loader needs an aligned copy of the image and reports "Novus: cannot
+allocate aligned program image" with return code 20. That is a clean
+failure, not a defect.
+
+Requalification on Kickstart 3.2 with the final source. `stdcheck` Hunks:
+abort 1,105,708 bytes, SHA-256
+`fd69a5882ce170eadb408185b5c363543848c74742cc8307ab061af182ab82e8`; unwind
+1,356,624 bytes, SHA-256
+`520082c0fe8033b63cd782a26af842a0c16b2acb09e04ca2445299fca3f428da`;
+`inline-fpu` (M68040) 1,104,300 bytes, SHA-256
+`15bede901f4ee2eb09537f05557b026613d6931633c5e743ccb28a41e936b57f`. All
+modes pass on FS-UAE: abort default, `core`, `backtrace`, `thread-stress`,
+`memory`, `command`, `output`, `spawn`, `spawn-detach`, `path-search`, and
+`resident`; unwind default, `core`, `unwind`, `backtrace`, and
+`thread-stress`; `inline-fpu` default, `core`, `simd`, `memory`, `fpu`, and
+`fpubench`. The `inline-fpu` modes ran without warp mode; see the open
+defect in [`CPU_PROFILES.md`](CPU_PROFILES.md#inline-fpu-code-6804068060).
+These Hunks were not run on Miggy1200.
+
+Upstream suites on FS-UAE 68020 with `--warp`: all 32 Hunks pass, 5,694
+passed, 0 failed, 6 ignored, as before. The `std` unit Hunk stalled once in
+`fs::tests::copy_file_does_not_exist` (the FS-UAE stall described above) and
+passed when run again.
+
+| Hunk | Bytes | SHA-256 | Result | Wall time |
+| --- | ---: | --- | --- | ---: |
+| `std` unit, one process per test | 2,458,588 | `790823958cdfd5b5a96b0e3901ff54cd47e5df62162c19a71b248c17655ac2c3` | 380 passed, 1 ignored | about 170 s |
+| `coretests` | 3,841,560 | `f63a60ef08c886ad84000e92a2941100623865fb7d23132e626bae77b479c027` | 2,997 passed, 2 ignored | 909 s |
+| `alloctests` integration | 3,621,560 | `ee51d91dd32cda752b73c1919b1ef4c6fa4771e42d17202df111b602f21d87b0` | 1,503 passed | 241 s |
+| `alloctests` unit | 2,138,548 | `6b12fe18456f6bdd2b3e543a4bcf0da527e10894e39c647f5435675488bcec90` | 338 passed | 96 s |
+
+From here on the emulator runs were made on a Linux host (FS-UAE 3.1.66
+under Xvfb, the version used on the Mac), several emulators at a time.
+
+Doctests, FS-UAE 68040: `std` 1,237 passed, 3 failed, 35 ignored (the new
+ignored one is the `version` module example); `core` 6,301 passed, 12
+failed, 86 ignored; `alloc` 992 passed, 4 ignored. The fifteen failures are
+the `random` examples, as before. On 68020 all 6,653 doctest Hunks returned
+the same code as on 68040; four stalled in the first pass and returned when
+run again. `inline-fpu` `coretests` on 68040: 2,989 passed, 8 failed (the
+infinity comparisons), 2 ignored. SIMD: 27 of 27. Crate suites: 47 of 50
+Hunks pass on 68040 and on 68020; the other three are the `trybuild` Hunks.
+The hashbrown `set` Hunk on 68020 was run twice: beside thirteen other
+emulators it had not finished after 80 minutes and was stopped; alone it
+passed in 22 minutes.
+
+Code generation and runtime tuning, 2026-12-06. After the requalification
+above, the M68k backend, the memory routines, the allocator, the default
+hasher, `Instant`, and thread-local storage were tuned for speed and size,
+and everything was qualified again with the result.
+
+- LLVM M68k: TST, CLR to memory, EXG, and scaled index addressing; compare
+  and branch refinements; MOVEM, stack adjustment, zero extension, and
+  load-and-store peepholes; copies that keep the condition codes; stack
+  alignment 4; frames larger than 32 KB, with offsets built in a scavenged
+  address register. Each refinement can be switched off with the hidden
+  `llc` option `-m68k-tuning-off=<mask>` (`M68kSubtarget.h`) to find which
+  one a miscompile depends on. Tests: `tuning.ll`, `large-frame.ll`,
+  `return-value-live.ll`, `copy-preserves-flags.mir`, `CollapseMOVEM.mir`,
+  and the `tst-clr-exg-scaled-index` assembler and disassembler tests.
+  Realigned frames over 32 KB that need a base pointer are not covered.
+- `compiler-builtins`: `memcpy`, `memmove`, and `memset` move 16 bytes per
+  loop pass; `memcmp` and `bcmp` are assembly on 68020 and later
+  (`smoke/mem68k-vectors.c`). Atomics disable interrupts inline instead of
+  calling `Disable` and `Enable`.
+- `std`: the small-block allocator and the `Instant` high-water mark use the
+  same inline interrupt disable; `Instant::now` opens `timer.device` once
+  for the process; `DefaultHasher` is a 32-bit multiply-and-rotate hasher
+  on AmigaOS, which is not collision-resistant against chosen keys.
+- `amiga-link` TLS: keys index a per-task array; the current task comes
+  from `ExecBase` and is cached.
+- `crates/Cargo.toml` builds workspace code at `opt-level = 2`;
+  dependencies stay at `"s"`.
+
+Defects found and fixed during this work, none of them in a committed
+compiler or `std`:
+
+- A function's return value could be lost: the RET expansion dropped the
+  registers that hold it, so the new load-and-store peephole took the
+  register for dead. The return now keeps them (`M68kExpandPseudo.cpp`,
+  `return-value-live.ll`).
+- The allocator's `deallocate` read the chunk header through a pointer
+  LLVM could treat as out of bounds; it now uses exposed provenance
+  (`sys/alloc/amigaos.rs`). `stdcheck` `memory` allocates and frees in one
+  function to cover it.
+- Unoptimized (`dev` profile) builds failed in `compiler_builtins`, because
+  `hypotf128` used `core::mem::swap`. It swaps by hand now. A `dev` build
+  of a small `std` program builds and runs.
+- The `stdcheck` `powi` checks passed constant exponents, which LLVM folds;
+  they go through `black_box` now.
+
+Requalification with the tuned toolchain. `stdcheck` Hunks: abort 1,181,196
+bytes, SHA-256
+`b632a6846014af46c6c10954cc7636dbbd9c8a5743d5e1d8c736423e29719d98`; unwind
+1,432,888 bytes, SHA-256
+`021d4cbbc36c7b749bf84962a7b259b0bd5ad5c63c19a74b4119b332ee716afc`;
+`inline-fpu` (M68040) 1,180,932 bytes, SHA-256
+`2e4283fa4c14a61a1ec93dc99661c26dd0222fd57e63d7d2ab51b03acf4c2f05`. They are
+larger than before because workspace code is now built for speed. On FS-UAE
+all modes pass: abort on Kickstart 3.2 (eleven modes) and on 2.04, 3.0, and
+3.1 (eleven modes each); unwind default, `core`, `unwind`, `backtrace`, and
+`thread-stress`; `inline-fpu` default, `core`, `simd`, `memory`, `fpu`, and
+`fpubench`. On Kickstart 3.0 the `command` mode timed out once without a
+Shell result and passed twice when run again.
+
+Upstream suites on FS-UAE 68020 with `--warp`: all 32 Hunks pass, 5,694
+passed, 0 failed, 6 ignored, as before: `std` unit 380 passed, 1 ignored
+(2,185,212 bytes, SHA-256
+`a394904a6476d50113faf8d234b92e50f2bf796c0f1f5327f656b31d6c6a5408`);
+`coretests` 2,997 passed, 2 ignored; `alloctests` 1,503 and 338 passed.
+
+Doctests, FS-UAE 68040: `std` 1,237 passed, 3 failed, 35 ignored; `core`
+6,301 passed, 12 failed, 86 ignored; `alloc` 992 passed, 4 ignored; the
+fifteen failures are the `random` examples, as before. On 68020 all 6,653
+doctest Hunks returned the same code as on 68040; one stalled in the first
+pass and returned when run again. `inline-fpu` `coretests` on 68040: 2,990
+passed, 7 failed, 2 ignored, one failure fewer than before; which test
+changed was not identified. SIMD: 27 of 27. Crate suites: 47 of 50 Hunks on
+68040 and on 68020, the other three being the `trybuild` Hunks.
+
+These runs were made on a second Linux host through a launcher that copies
+the emulator's files to the host and back. The `std` unit Hunk first
+reported 0 of 381 tests: the launcher copied a stale completion marker back
+after the runner had deleted it. The launcher was corrected and the Hunk
+run again for the result above. The launcher is not in the repository.
+
+Open after this work:
+
+- Stack size. The main stack is 64 KB and a thread's default is 32 KB, with
+  no overflow detection. Test threads of `heapless`, `arrayvec`, and
+  `miniz_oxide` overflow at the default.
+- Static constructors (`inventory`, `ctor`, `linkme`) are not verified on
+  this target.
+- Miggy1200 has not run the tuned `stdcheck` Hunks. It has run a program
+  built with the tuned toolchain: the Z-machine interpreter in
+  [board evidence](../hardware-evidence/2026-12-06/README.md).
+
 ## Function status for OS-backed APIs
 
 `Implemented` means target backend exists and cited tests cover the listed behavior;
