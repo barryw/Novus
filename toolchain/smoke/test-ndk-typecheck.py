@@ -3,7 +3,8 @@
 
 Each file in crates/amiga-sys/typecheck/src/bin starts with `//@ pass` or
 `//@ fail: TEXT`. A pass case must type-check; a fail case must be rejected
-with TEXT in the compiler's output. Needs AMIGA_NDK.
+with TEXT in the compiler's output. Then the examples in the amiga-sys
+documentation are compiled. Needs AMIGA_NDK.
 """
 import os
 import subprocess
@@ -42,4 +43,20 @@ for case in cases:
     else:
         print(f"ok   {case.stem}")
 print(f"{len(cases) - failures} of {len(cases)} cases as expected")
+
+# Every example in the amiga-sys documentation must compile for the target.
+# All are marked `no_run`: running needs an Amiga, and `stdcheck --novus-check ndk` does it.
+llvm = toolchain / "dist/aarch64-apple-darwin/llvm/bin"
+environment.update(RUSTDOC=str(rust / "rustdoc"), NOVUS_LLVM_BIN=str(llvm),
+                   CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_LINKER=str(
+                       toolchain / "amiga-link/target/aarch64-apple-darwin/release/amiga-link"))
+result = subprocess.run([rust / "cargo", "test", "--doc", "-p", "amiga-sys"], cwd=toolchain / "crates",
+                        env=environment, capture_output=True, text=True)
+summary = [line for line in result.stdout.splitlines() if line.startswith("test result")]
+if result.returncode or not summary:
+    failures += 1
+    print("FAIL documentation examples")
+    print((result.stdout + result.stderr)[-3000:])
+else:
+    print(f"ok   documentation examples: {summary[-1]}")
 sys.exit(1 if failures else 0)

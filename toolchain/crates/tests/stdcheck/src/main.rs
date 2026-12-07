@@ -3142,19 +3142,37 @@ fn ndk_handles() -> Check {
     drop(borrowed);
     ensure!(open_count() == before);
 
-    // Exec: checked pointer results.
+    // Exec: reviewed methods are safe; the rest return checked pointers.
     println!("ndk: exec");
-    // SAFETY: allocations are used within their size and freed once; the
-    // message port is deleted after use.
-    unsafe {
-        let memory = exec.AllocVec(64, t::MEMF_CLEAR).ok_or("AllocVec failed")?.cast::<u8>();
-        ensure!(*memory.as_ptr().add(63) == 0);
-        memory.as_ptr().write(0x5a);
-        exec.FreeVec(memory.as_ptr().cast());
-        ensure!(exec.AllocMem(0x7fff_0000, t::MEMF_ANY).is_none());
+    {
+        let memory = exec.AllocVec(64, t::MEMF_CLEAR).ok_or("AllocVec failed")?;
+        ensure!(memory.len() == 64 && !memory.is_empty());
+        // SAFETY: 64 cleared bytes were allocated.
+        ensure!(unsafe { *memory.as_ptr().add(63) == 0 });
+        exec.FreeVec(memory);
+        ensure!(exec.AllocVec(0, t::MEMF_ANY).is_none());
+        ensure!(exec.AllocVec(0x7fff_0000, t::MEMF_ANY).is_none());
+        // Dropping frees: the same request keeps succeeding.
+        for _ in 0..64 {
+            ensure!(exec.AllocVec(256 * 1024, t::MEMF_ANY).is_some());
+        }
+        let kept = exec.AllocVec(32, t::MEMF_ANY).ok_or("AllocVec failed")?.into_raw();
+        // SAFETY: into_raw gave up the allocation, which is freed here once.
+        unsafe { amiga_sys::exec::FreeVec(exec.as_raw(), kept.as_ptr().cast()) };
+
         let task = exec.FindTask(None).ok_or("FindTask(NULL) returned NULL")?;
-        ensure!((*task.as_ptr()).tc_Node.ln_Type == t::NT_PROCESS as u8);
+        // SAFETY: the calling task's own structure.
+        ensure!(unsafe { (*task.as_ptr()).tc_Node.ln_Type } == t::NT_PROCESS as u8);
         ensure!(exec.FindTask(c"no such task, surely").is_none());
+        ensure!(exec.Wait(0) == 0);
+        let before = exec.SetSignal(0, 0);
+        ensure!(exec.SetSignal(t::SIGBREAKF_CTRL_F, t::SIGBREAKF_CTRL_F) == before);
+        ensure!(exec.Wait(t::SIGBREAKF_CTRL_F) == t::SIGBREAKF_CTRL_F);
+        ensure!(exec.SetSignal(0, 0) & t::SIGBREAKF_CTRL_F == 0);
+    }
+    // SAFETY: the message port is deleted after use and the library closed once.
+    unsafe {
+        let task = exec.FindTask(None).ok_or("no task")?;
         let port = exec.CreateMsgPort().ok_or("CreateMsgPort failed")?;
         ensure!((*port.as_ptr()).mp_SigTask == task.as_ptr().cast());
         ensure!(exec.GetMsg(port).is_none());
@@ -3206,34 +3224,100 @@ fn ndk_handles() -> Check {
         ensure!(!utility.TagInArray(t::WA_Height, [t::WA_Left, t::TAG_DONE].as_mut_ptr()));
     }
 
-    // DOS: BPTR results, C strings, struct pointers.
+    // DOS through its reviewed methods: no unsafe, files and locks close themselves.
     println!("ndk: dos");
-    let name = c"RAM:novus-ndk-check";
-    // SAFETY: buffers match the lengths given; every handle and lock is
-    // released once; the FileInfoBlock is longword-aligned by AllocDosObject.
-    unsafe {
-        ensure!(!dos.Output().is_null() && !dos.Input().is_null());
-        ensure!(dos.Open(c"RAM:no/such/file", t::MODE_OLDFILE as i32).is_null());
-        ensure!(dos.IoErr() != 0);
-        let file = dos.Open(name, t::MODE_NEWFILE as i32);
-        ensure!(!file.is_null());
-        ensure!(dos.Write(file, b"typed handles".as_ptr().cast(), 13) == 13);
-        ensure!(dos.Seek(file, 6, t::OFFSET_BEGINNING) == 13);
-        let mut read = [0u8; 16];
-        ensure!(dos.Read(file, read.as_mut_ptr().cast(), 16) == 7 && &read[..7] == b"handles");
-        ensure!(dos.Close(file) != 0);
+    {
+        use amiga_sys::dos::{Access, ConsoleMode, Error, OpenMode, SeekFrom};
+        let name = c"RAM:novus-ndk-check";
+        let dos_error = |error: Error| error.to_string();
+        let output = dos.Output().ok_or("no output handle")?;
+        ensure!(!output.as_raw().is_null() && dos.Input().is_some());
+        let missing = dos.Open(c"RAM:no/such/file", OpenMode::Old).err().ok_or("missing file opened")?;
+        ensure!(missing.code == t::ERROR_OBJECT_NOT_FOUND as i32 || missing.code == t::ERROR_DIR_NOT_FOUND as i32);
+        ensure!(dos.IoErr() == missing.code);
+        ensure!(missing.to_string() == format!("AmigaDOS error {}", missing.code));
 
-        let lock = dos.Lock(name, t::ACCESS_READ);
-        ensure!(!lock.is_null());
-        ensure!((*lock.to_ptr::<t::FileLock>()).fl_Access == t::ACCESS_READ);
-        ensure!(t::BPTR::from_ptr(lock.to_ptr::<t::FileLock>()) == lock);
-        let block = dos.AllocDosObject(t::DOS_FIB, None).ok_or("AllocDosObject failed")?.cast::<t::FileInfoBlock>();
-        ensure!(dos.Examine(lock, block) != 0);
-        ensure!((*block.as_ptr()).fib_Size == 13 && (*block.as_ptr()).fib_DirEntryType < 0);
-        dos.FreeDosObject(t::DOS_FIB, block.as_ptr().cast());
-        dos.UnLock(lock);
-        ensure!(dos.DeleteFile(name) != 0);
-        ensure!(dos.Lock(name, t::ACCESS_READ).is_null());
+        let file = dos.Open(name, OpenMode::New).map_err(dos_error)?;
+        ensure!(dos.Write(&file, b"typed handles") == Ok(13));
+        ensure!(dos.Write(&file, b"") == Ok(0));
+        ensure!(dos.Seek(&file, 6, SeekFrom::Beginning) == Ok(13));
+        let mut read = [0u8; 16];
+        ensure!(dos.Read(&file, &mut read) == Ok(7) && &read[..7] == b"handles");
+        ensure!(dos.Read(&file, &mut read) == Ok(0));
+        ensure!(dos.Seek(&file, -7, SeekFrom::End) == Ok(13));
+        ensure!(dos.Read(&file, &mut read[..3]) == Ok(3) && &read[..3] == b"han");
+        ensure!(!dos.IsInteractive(&file));
+        ensure!(!dos.SetMode(&file, ConsoleMode::Raw));
+        ensure!(dos.Close(file) == Ok(()));
+
+        // A dropped file is closed: an exclusive lock then succeeds.
+        let reopened = dos.Open(name, OpenMode::Old).map_err(dos_error)?;
+        ensure!(dos.Lock(name, Access::Write).is_err());
+        drop(reopened);
+        let exclusive = dos.Lock(name, Access::Write).map_err(dos_error)?;
+        // SAFETY: the lock is held; its FileLock is read, not written.
+        ensure!(unsafe { (*exclusive.as_raw().to_ptr::<t::FileLock>()).fl_Access } == t::ACCESS_WRITE);
+        ensure!(dos.DeleteFile(name).is_err());
+        dos.UnLock(exclusive);
+        let shared = dos.Lock(name, Access::Read).map_err(dos_error)?;
+        ensure!(dos.Lock(name, Access::Read).is_ok());
+        drop(shared);
+        ensure!(dos.DeleteFile(name) == Ok(()));
+        ensure!(dos.Lock(name, Access::Read).is_err());
+
+        // A handle taken out of its guard is the caller's to close.
+        let raw = dos.Open(name, OpenMode::New).map_err(dos_error)?.into_raw();
+        // SAFETY: into_raw gave up the open handle, which is closed here once.
+        ensure!(unsafe { amiga_sys::dos::Close(dos.as_raw(), raw) } != 0);
+        ensure!(dos.DeleteFile(name) == Ok(()));
+
+        // A console: interactive, switchable to raw mode, and it answers a
+        // Window Bounds Report request without any key being pressed.
+        let console = dos.Open(c"CON:0/0/400/100/novus-ndk-check", OpenMode::New).map_err(dos_error)?;
+        ensure!(dos.IsInteractive(&console));
+        ensure!(!dos.WaitForChar(&console, 1000));
+        ensure!(dos.SetMode(&console, ConsoleMode::Raw));
+        ensure!(dos.Write(&console, b"\x9b0 q") == Ok(4));
+        let mut report = Vec::new();
+        while report.len() < 32 && dos.WaitForChar(&console, 2_000_000) {
+            let mut byte = [0u8];
+            ensure!(dos.Read(&console, &mut byte) == Ok(1));
+            report.push(byte[0]);
+            if byte[0] == b'r' {
+                break;
+            }
+        }
+        ensure!(report.starts_with(b"\x9b1;1;") && report.ends_with(b" r"));
+        ensure!(dos.SetMode(&console, ConsoleMode::Cooked));
+        ensure!(dos.Close(console) == Ok(()));
+
+        // From a plain Exec task DOS is not called at all. No such task can run
+        // this code, so this process is marked as one for the length of the calls.
+        let task = exec.FindTask(None).ok_or("no task")?;
+        // SAFETY: the calling task's own node type, restored before any DOS call.
+        let refused = unsafe {
+            (*task.as_ptr()).tc_Node.ln_Type = t::NT_TASK as u8;
+            let refused = (dos.Open(name, OpenMode::New).err(), dos.Lock(name, Access::Read).err(),
+                           dos.DeleteFile(name).err(), dos.Input().is_none(), dos.Output().is_none(), dos.IoErr());
+            dos.Delay(1);
+            (*task.as_ptr()).tc_Node.ln_Type = t::NT_PROCESS as u8;
+            refused
+        };
+        ensure!(refused == (Some(Error::NOT_A_PROCESS), Some(Error::NOT_A_PROCESS), Some(Error::NOT_A_PROCESS), true, true, 0));
+        ensure!(Error::NOT_A_PROCESS.to_string() == "AmigaDOS called from a task that is not a process");
+        // The refused Open made no file.
+        ensure!(dos.Lock(name, Access::Read).is_err());
+
+        // The process's own handles are not closed by their guards.
+        ensure!(dos.Close(output) == Ok(()));
+        let output = dos.Output().ok_or("output handle closed")?;
+        ensure!(dos.Write(&output, b"ndk: output still open\n") == Ok(23));
+        dos.Delay(0);
+        dos.Delay(1);
+        if let Some(input) = dos.Input() {
+            // Whatever the input is, a zero wait must return.
+            let _ = dos.WaitForChar(&input, 0);
+        }
     }
 
     // Intuition and graphics: a window on the default public screen.

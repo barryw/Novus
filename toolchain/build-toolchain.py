@@ -37,7 +37,7 @@ def run(command: list[str], cwd: Path | None = None) -> None:
     subprocess.run(command, cwd=cwd, check=True)
 
 
-def install_rust(stage1: Path, cargo: Path, library: Path, output: Path) -> None:
+def install_rust(stage1: Path, tools: list[Path], library: Path, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         temporary = Path(temporary)
@@ -51,7 +51,8 @@ def install_rust(stage1: Path, cargo: Path, library: Path, output: Path) -> None
             shutil.rmtree(rust_source)
         rust_source.mkdir(parents=True)
         shutil.copytree(library, rust_source / "library")
-        shutil.copy2(cargo, candidate / "bin" / cargo.name)
+        for tool in tools:
+            shutil.copy2(tool, candidate / "bin" / tool.name)
         if output.exists():
             output.rename(backup)
         try:
@@ -108,6 +109,8 @@ def main() -> None:
     run([
         sys.executable, str(ROOT / "rust/x.py"), "--config", str(config), "build", "--stage", "1",
         "compiler/rustc", "library", "src/tools/cargo", "src/tools/rustdoc",
+        # Editor support: the analyzer, and the server that expands procedural macros for it.
+        "src/tools/rust-analyzer", "src/tools/rust-analyzer/crates/proc-macro-srv-cli",
     ], cwd=ROOT / "rust")
     stage1 = ROOT / "rust/build" / host / "stage1"
     if not (stage1 / "bin" / ("rustc.exe" if platform.system() == "Windows" else "rustc")).is_file():
@@ -119,8 +122,11 @@ def main() -> None:
     ) if path.is_file()), None)
     if cargo is None:
         raise RuntimeError("forked Cargo build missing")
+    analyzer = cargo.with_name(cargo_name.replace("cargo", "rust-analyzer"))
+    if not analyzer.is_file():
+        raise RuntimeError(f"rust-analyzer build missing: {analyzer}")
     rust_prefix = output_root / "rust"
-    install_rust(stage1, cargo, ROOT / "rust/library", rust_prefix)
+    install_rust(stage1, [cargo, analyzer], ROOT / "rust/library", rust_prefix)
     print(f"Rust compiler: {rust_prefix}")
 
 

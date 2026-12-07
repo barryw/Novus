@@ -79,6 +79,30 @@ class CacheFingerprintTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "packaged Rust library differs"):
                 verify_packaged_source(source, packaged)
 
+    def test_rebuilt_compiler_invalidates_host_artifacts_of_target_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text("pub fn value() {}")
+            tool = root / "rustc"
+            tool.write_bytes(b"compiler")
+
+            first = {"CARGO_HOST_RUSTFLAGS": "-C debuginfo=0"}
+            fingerprint_rustflags(first, root / "src", (tool,))
+            self.assertEqual(first["CARGO_UNSTABLE_HOST_CONFIG"], "true")
+            self.assertEqual(first["CARGO_TARGET_APPLIES_TO_HOST"], "false")
+            self.assertTrue(first["CARGO_HOST_RUSTFLAGS"].startswith("-C debuginfo=0 -C metadata=novus"))
+
+            tool.write_bytes(b"compiler, rebuilt")
+            second = {}
+            fingerprint_rustflags(second, root / "src", (tool,))
+            self.assertNotEqual(first["CARGO_HOST_RUSTFLAGS"].split("metadata=")[1],
+                                second["CARGO_HOST_RUSTFLAGS"].split("metadata=")[1])
+
+            driver = {}
+            fingerprint_rustflags(driver, root / "src", (tool,), host=True)
+            self.assertNotIn("CARGO_HOST_RUSTFLAGS", driver)
+
 
 if __name__ == "__main__":
     unittest.main()

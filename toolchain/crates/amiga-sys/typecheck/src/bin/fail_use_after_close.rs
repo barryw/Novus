@@ -6,6 +6,6 @@ use core::ptr::NonNull;
 
 fn check(dos: Dos) {
     drop(dos);
-    let _ = unsafe { dos.Output() };
+    let _ = dos.Output();
 }
 fn main() {}

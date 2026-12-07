@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "Z-machine interpreter for AmigaOS: plays version 3, 4, 5 and 8 story files"
 
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga-sys = { path = "../../toolchain/crates/amiga-sys" }
+
 [profile.release]
 opt-level = 2
 lto = true

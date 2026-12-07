@@ -5,7 +5,7 @@ It plays Infocom's text adventures (Zork, Trinity, A Mind Forever Voyaging,
 Border Zone and the rest) and the many games written since in the same format.
 
 It is the first Novus showcase: an ordinary `std` Rust program, about 2,500
-lines, that builds to a 207 KB AmigaOS executable for a 68020 or better and
+lines, that builds to a 212 KB AmigaOS executable for a 68020 or better and
 runs from the shell. It uses nothing newer than AmigaOS 2.04; so far it has
 been run on AmigaOS 3.2 under emulation and on a real 68020 (Miggy1200).
 
@@ -70,7 +70,8 @@ Results so far:
   A Mind Forever Voyaging (version 4), Border Zone (version 5).
 - On a Miggy1200 (68020, no FPU): czech and praxix pass, and Zork I
   (with save and restore), Trinity and Border Zone play. See
-  `hardware-evidence/2026-12-06`.
+  `hardware-evidence/2026-12-06`. That was the build before `console.rs`
+  moved to `amiga-sys`; the current one has run only under emulation.
 
 ## Layout
 
@@ -83,8 +84,9 @@ Results so far:
 | `src/save.rs` | Quetzal saved games |
 | `src/console.rs` | Key presses, timed input and window size |
 
-`console.rs` holds the only unsafe code: six `dos.library` calls made
-directly, as a stopgap until the Amiga SDK crates provide them.
+The program has no unsafe code. `console.rs` calls `dos.library` through
+the Amiga SDK's `amiga-sys` crate, which is why an AmigaOS build needs
+`AMIGA_NDK` set to an NDK 3.2 directory.
 
 ## Limits
 

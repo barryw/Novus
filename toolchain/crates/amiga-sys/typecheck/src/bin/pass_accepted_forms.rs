@@ -30,17 +30,22 @@ fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Windo
     }
 }
 
-fn files(dos: &Dos) -> t::BPTR {
+fn files(dos: &Dos) -> Result<t::BPTR, amiga_sys::dos::Error> {
+    use amiga_sys::dos::{Access, ConsoleMode, OpenMode, SeekFrom};
+    // The reviewed methods need no unsafe.
+    let file = dos.Open(c"S:Startup-Sequence", OpenMode::Old)?;
+    let mut buffer = [0u8; 16];
+    let read: usize = dos.Read(&file, &mut buffer)?;
+    let _: i32 = dos.Seek(&file, 0, SeekFrom::Beginning)?;
+    dos.Close(file)?;
+    let lock = dos.Lock(c"S:", Access::Read)?;
     // SAFETY: compile-only.
-    unsafe {
-        let file: t::BPTR = dos.Open(c"S:Startup-Sequence", t::MODE_OLDFILE as i32);
-        if !file.is_null() {
-            let _: bool = dos.Close(file) != 0;
-        }
-        let lock = dos.Lock(None, t::ACCESS_READ);
-        let _: *mut t::FileLock = lock.to_ptr();
-        dos.Output()
+    let _: *mut t::FileLock = lock.as_raw().to_ptr();
+    if let Some(input) = dos.Input() {
+        let _: bool = dos.SetMode(&input, ConsoleMode::Raw) && dos.WaitForChar(&input, 1000) && dos.IsInteractive(&input);
     }
+    dos.Delay(read as u32);
+    Ok(dos.Output().map_or(t::BPTR::NULL, |output| output.as_raw()))
 }
 
 fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
@@ -56,12 +61,12 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
         // SAFETY: compile-only.
         unsafe { v47.SetWindowPointerA(window, &Tags::new()) };
     }
-    // SAFETY: compile-only.
-    let memory: Option<NonNull<core::ffi::c_void>> = unsafe { exec.AllocVec(16, t::MEMF_CLEAR) };
-    if let Some(memory) = memory {
-        // SAFETY: compile-only.
-        unsafe { exec.FreeVec(memory.as_ptr()) };
+    if let Some(memory) = exec.AllocVec(16, t::MEMF_CLEAR) {
+        let _: (*mut u8, usize) = (memory.as_ptr(), memory.len());
     }
+    let _: (Option<NonNull<t::Task>>, u32) = (exec.FindTask(None), exec.Wait(0) | exec.SetSignal(0, 0));
+    // SAFETY: compile-only.
+    let port: Option<NonNull<t::MsgPort>> = unsafe { exec.CreateMsgPort() };
 }
 
 fn open() -> Result<(), amiga_sys::OpenError> {

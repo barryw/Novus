@@ -790,6 +790,7 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     fs::write(&header, &wrapper)?;
 
     let result = bindgen::Builder::default()
+        .formatter(bindgen::Formatter::Prettyplease)
         .header(header.to_string_lossy())
         .clang_macro_fallback_build_dir(&work)
         .clang_arg("--target=m68k-unknown-none-elf")
@@ -829,6 +830,7 @@ fn generate_support_library(ndk: &Path, name: &str) -> Res<String> {
     let include = ndk.join("Include_H");
     let header = include.join(format!("clib/{name}_protos.h"));
     let mut builder = bindgen::Builder::default()
+        .formatter(bindgen::Formatter::Prettyplease)
         .header(header.to_string_lossy())
         .clang_arg("--target=m68k-unknown-none-elf")
         .clang_arg("-fpack-struct=2")
@@ -870,9 +872,13 @@ fn support_link_names(bindings: &str, fast_float: bool) -> String {
 
 fn annotate_support(source: &str, module: &str, autodocs: &Autodocs) -> Res<String> {
     let mut output = String::new();
-    for line in source.lines() {
+    let lines: Vec<&str> = source.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
         if let Some(declaration) = line.trim_start().strip_prefix("pub fn ") {
             let name = declaration.split('(').next().unwrap_or("");
+            // A long declaration is wrapped over several lines, up to its `;`.
+            let end = lines[index..].iter().position(|line| line.contains(';')).map_or(lines.len(), |length| index + length + 1);
+            let variadic = lines[index..end].iter().any(|line| line.contains("..."));
             let doc = autodoc(autodocs, module, name);
             if let Some(summary) = doc.and_then(|doc| autodoc_summary(doc, name)) {
                 writeln!(output, "    /// {}", doc_sentence(&summary))?;
@@ -890,7 +896,7 @@ fn annotate_support(source: &str, module: &str, autodocs: &Autodocs) -> Res<Stri
                 }
                 emit_autodoc(&mut output, doc)?;
             }
-            if declaration.contains("...") {
+            if variadic {
                 writeln!(output, "    /// C variadic arguments must match the format string and the Amiga target ABI.")?;
             }
             writeln!(output, "    ///\n    /// # Safety\n    /// Follow the NDK contract for pointers, arguments, and global library bases.")?;
@@ -1255,29 +1261,80 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
     Ok(())
 }
 
+/// The vector methods a reviewed, hand-written file defines, with the level
+/// each is written for: 0 for `impl Library`, 39 for `impl V39<'_>`.
+fn curated_methods(source: &str) -> Vec<(String, u32)> {
+    let mut methods = Vec::new();
+    let mut level = None;
+    for line in source.lines() {
+        if line.starts_with("impl") {
+            let subject = line.trim_start_matches("impl").trim().trim_end_matches('{').trim();
+            level = if subject == "Library" {
+                Some(0)
+            } else {
+                subject.strip_prefix('V').and_then(|rest| rest.strip_suffix("<'_>")).and_then(|version| version.parse().ok())
+            };
+        } else if let (Some(level), Some(rest)) = (level, line.strip_prefix("    pub ")) {
+            let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
+            if let Some(rest) = rest.strip_prefix("fn ") {
+                let end = rest.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')).unwrap_or(rest.len());
+                methods.push((rest[..end].to_string(), level));
+            }
+        }
+    }
+    methods
+}
+
 /// Emits a library's raw vectors and, when it has a base to hold, its typed
 /// handle. Returns whether a handle was emitted.
-fn emit_vectors(source: &mut String, library: &Library, types: &mut TypeMap, autodocs: &Autodocs) -> Res<bool> {
+///
+/// `curated` is the library's reviewed file, if it has one. Each public
+/// method it gives the handle replaces the generated one, and must name a
+/// vector of this library at the level that vector belongs to.
+fn emit_vectors(source: &mut String, library: &Library, types: &mut TypeMap, autodocs: &Autodocs, curated: Option<&str>) -> Res<bool> {
+    let curated = curated.map(curated_methods).unwrap_or_default();
     let mut methods: BTreeMap<u32, String> = BTreeMap::new();
+    let mut replaced = HashSet::new();
     for function in &library.functions {
         if let Some(method) = emit_function(source, library, function, types, autodocs)? {
             let level = methods.entry(function.version).or_default();
+            if curated.iter().any(|(name, _)| *name == function.name) {
+                replaced.insert(function.name.as_str());
+                continue;
+            }
             if !level.is_empty() {
                 level.push('\n');
             }
             level.push_str(&method);
         }
     }
+    let floor = methods.keys().next().copied().unwrap_or(0).max(BASELINE);
+    for (name, level) in &curated {
+        let Some(function) = library.functions.iter().find(|function| function.name == *name && replaced.contains(name.as_str())) else {
+            return Err(format!("curated {}: {name} is not a vector the {} handle has", library.module, library.libname.as_deref().unwrap_or("resource")).into());
+        };
+        let expected = if function.version <= floor { 0 } else { function.version };
+        if *level != expected {
+            let block = |level: u32| if level == 0 { "impl Library".to_string() } else { format!("impl V{level}<'_>") };
+            return Err(format!("curated {}: {name} belongs in `{}`, not `{}`", library.module, block(expected), block(*level)).into());
+        }
+    }
     let handle = library.base.is_some() && !methods.is_empty();
     if handle {
         emit_handle(source, library, &methods)?;
+    } else if !curated.is_empty() {
+        return Err(format!("curated {}: the library has no handle", library.module).into());
     }
     Ok(handle)
 }
 
 /// Generates bindings into `out` and returns a one-line summary.
 /// The crate includes `ndk_bindings.rs` from its `OUT_DIR`.
-pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
+///
+/// `curated` is a directory of reviewed files named after library modules,
+/// such as `dos.rs`; each is included in its module and its methods replace
+/// the generated ones.
+pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dyn Error>> {
     for required in ["SFD", "FD", "Include_H"] {
         if !ndk.join(required).is_dir() {
             return Err(format!("{} has no {required} directory", ndk.display()).into());
@@ -1337,6 +1394,17 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
     );
     let mut total = 0;
     let mut handles: Vec<(String, String)> = Vec::new();
+    let mut curated_count = 0;
+    if curated.is_dir() {
+        for entry in fs::read_dir(curated)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if let Some(module) = name.strip_suffix(".rs") {
+                if !libraries.iter().any(|library| library.module == module) {
+                    return Err(format!("curated {name}: no NDK library module is named {module}").into());
+                }
+            }
+        }
+    }
     for library in &libraries {
         let mut source = format!("// @generated by ndkgen from {}. Do not edit.\n\nuse super::types as t;\n", library.file);
         if let Some(name) = &library.libname {
@@ -1346,7 +1414,13 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
             writeln!(source, "\n/// Library base pointer.\npub type Base = {};", types.rust_type(base)?)?;
         }
         total += library.functions.len();
-        if emit_vectors(&mut source, library, &mut types, &autodocs)? {
+        let reviewed = curated.join(format!("{}.rs", library.module));
+        let reviewed_source = reviewed.is_file().then(|| fs::read_to_string(&reviewed)).transpose()?;
+        if let Some(text) = &reviewed_source {
+            curated_count += curated_methods(text).len();
+            writeln!(source, "\ninclude!({:?});", reviewed.to_string_lossy())?;
+        }
+        if emit_vectors(&mut source, library, &mut types, &autodocs, reviewed_source.as_deref())? {
             if let Some(name) = &library.libname {
                 handles.push((handle_name(name), library.module.clone()));
             }
@@ -1390,7 +1464,7 @@ pub fn generate(ndk: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
     fs::write(out.join("ndk_bindings.rs"), modules)?;
 
     Ok(format!(
-        "{} libraries, {total} vector functions ({varargs} varargs, {vector_autodocs} with NDK Autodocs), {support_functions} link-library functions, {constants} NDK constants, {verified} named FD vectors, {} aliases and varargs verified by FD LVO, {} without FD: [{}], {} opaque types",
+        "{} libraries, {total} vector functions ({curated_count} reviewed methods, {varargs} varargs, {vector_autodocs} with NDK Autodocs), {support_functions} link-library functions, {constants} NDK constants, {verified} named FD vectors, {} aliases and varargs verified by FD LVO, {} without FD: [{}], {} opaque types",
         libraries.len(),
         aliases.len(),
         without_fd.len(),
@@ -1479,6 +1553,17 @@ mod tests {
         assert!(output.contains("pub fn fpa(value: u32, text: STRPTR)"));
         let docs = annotate_support(&output, "alib", &HashMap::new()).unwrap();
         assert!(docs.contains("Raw NDK link-library helper `FastRand`"));
+    }
+
+    #[test]
+    fn variadic_note_does_not_depend_on_how_the_declaration_is_wrapped() {
+        let note = "C variadic arguments must match";
+        let wrapped = "unsafe extern \"C\" {\n    pub fn Long(\n        first: ULONG,\n        ...\n    ) -> ULONG;\n    pub fn Fixed(value: ULONG) -> ULONG;\n}\n";
+        let docs = annotate_support(wrapped, "alib", &HashMap::new()).unwrap();
+        assert_eq!(docs.matches(note).count(), 1);
+        assert!(docs.find(note).unwrap() < docs.find("pub fn Long").unwrap());
+        let one_line = "unsafe extern \"C\" {\n    pub fn Short(first: ULONG, ...) -> ULONG;\n}\n";
+        assert_eq!(annotate_support(one_line, "alib", &HashMap::new()).unwrap().matches(note).count(), 1);
     }
 
     #[test]
@@ -1636,7 +1721,7 @@ mod tests {
         let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut source = String::new();
-        assert!(emit_vectors(&mut source, &library, &mut types, &HashMap::new()).unwrap());
+        assert!(emit_vectors(&mut source, &library, &mut types, &HashMap::new(), None).unwrap());
         source
     }
 
@@ -1647,7 +1732,7 @@ mod tests {
         index_autodocs("contents\x0ctyped.library/Plain\n\n   NAME\n\tPlain -- do the plain thing\n\n   FUNCTION\n\tDoes it twice.\n", &mut autodocs);
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut source = String::new();
-        emit_vectors(&mut source, &library, &mut types, &autodocs).unwrap();
+        emit_vectors(&mut source, &library, &mut types, &autodocs, None).unwrap();
         let method = &source[..source.find("pub unsafe fn Plain(&self").unwrap()];
         let method = &method[method.rfind("#[inline(always)]\n    pub unsafe fn").map_or(0, |index| index)..];
         assert!(method.contains("    /// do the plain thing\n"), "{method}");
@@ -1747,7 +1832,7 @@ mod tests {
         device.libname = Some("typed.device".into());
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut output = String::new();
-        assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new()).unwrap());
+        assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None).unwrap());
         assert!(!output.contains("pub fn open("), "a device is not opened with OpenLibrary");
         assert!(output.contains("pub unsafe fn from_raw("));
     }
@@ -1758,9 +1843,45 @@ mod tests {
         library.functions.retain(|function| function.version >= 39);
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
         let mut output = String::new();
-        emit_vectors(&mut output, &library, &mut types, &HashMap::new()).unwrap();
+        emit_vectors(&mut output, &library, &mut types, &HashMap::new(), None).unwrap();
         assert!(output.contains("let version = version.max(39);"));
         assert!(!output.contains("pub struct V39"), "the floor is not a level");
         assert!(output.contains("pub struct V40<'a>(&'a Library);"));
+    }
+
+    fn curated(text: &str) -> Res<String> {
+        let library = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
+        let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
+        let mut source = String::new();
+        emit_vectors(&mut source, &library, &mut types, &HashMap::new(), Some(text)).map(|_| source)
+    }
+
+    #[test]
+    fn reviewed_method_replaces_generated_one_and_keeps_raw_vector() {
+        let source = curated("impl Library {\n    /// Reviewed.\n    pub fn Plain(&self, value: u32) -> i32 { 0 }\n    fn helper(&self) {}\n}\n\nimpl V39<'_> {\n    pub unsafe fn Newer(&self) {}\n}\n").unwrap();
+        assert!(!source.contains("pub unsafe fn Plain(&self"));
+        assert!(!source.contains("pub unsafe fn Newer(&self"));
+        assert!(source.contains("pub unsafe fn Plain(__base: Base"));
+        assert!(source.contains("pub unsafe fn Old36(&self"), "other methods stay generated");
+        assert!(source.contains("pub struct V39<'a>(&'a Library);"), "a level stays even when all its methods are reviewed");
+        assert!(source.contains("impl V39<'_> {\n}"));
+    }
+
+    #[test]
+    fn reviewed_method_must_be_a_vector_of_its_library() {
+        let error = curated("impl Library {\n    pub fn Missing(&self) {}\n}\n").unwrap_err().to_string();
+        assert_eq!(error, "curated typed: Missing is not a vector the typed.library handle has");
+        // The handle has no C-variadic forms to replace.
+        assert!(curated("impl Library {\n    pub fn MakeWindow(&self) {}\n}\n").is_err());
+    }
+
+    #[test]
+    fn reviewed_method_must_sit_at_its_vectors_version_level() {
+        let error = curated("impl Library {\n    pub fn Newer(&self) {}\n}\n").unwrap_err().to_string();
+        assert_eq!(error, "curated typed: Newer belongs in `impl V39<'_>`, not `impl Library`");
+        let error = curated("impl V40<'_> {\n    pub fn Plain(&self) {}\n}\n").unwrap_err().to_string();
+        assert_eq!(error, "curated typed: Plain belongs in `impl Library`, not `impl V40<'_>`");
+        // Methods of the file's own types are not vectors and are not checked.
+        assert!(curated("impl<'a> File<'a> {\n    pub fn as_raw(&self) {}\n}\nimpl Drop for File<'_> {\n    fn drop(&mut self) {}\n}\n").is_ok());
     }
 }

@@ -29,6 +29,15 @@ def fingerprint_rustflags(environment: dict[str, str], library: Path, tools: tup
         digest.update(f"{stat.st_size}:{stat.st_mtime_ns}\0".encode())
     flag = f"metadata=novus{digest.hexdigest()[:16]}"
     target = "CARGO_TARGET_M68020_UNKNOWN_AMIGAOS_RUSTFLAGS"
+    if not host:
+        # Build scripts and their dependencies are compiled for the host by the
+        # same rustc. Its version string does not change when it is rebuilt, so
+        # without this Cargo reuses host artifacts built against an older std.
+        environment["CARGO_UNSTABLE_HOST_CONFIG"] = "true"
+        environment["CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST"] = "true"
+        environment["CARGO_TARGET_APPLIES_TO_HOST"] = "false"
+        environment["CARGO_HOST_RUSTFLAGS"] = " ".join(part for part in
+            (environment.get("CARGO_HOST_RUSTFLAGS", ""), "-C", flag) if part)
     selected = "" if host else environment.get(target, "")
     if "CARGO_ENCODED_RUSTFLAGS" in environment:
         existing = environment["CARGO_ENCODED_RUSTFLAGS"]

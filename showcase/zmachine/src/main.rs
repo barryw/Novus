@@ -1,8 +1,6 @@
 //! A Z-machine interpreter: plays Infocom's text adventures, and the many
 //! written since in the same format, from the AmigaOS shell.
 
-#![cfg_attr(target_os = "amigaos", feature(asm_experimental_arch))]
-
 mod console;
 mod machine;
 mod objects;

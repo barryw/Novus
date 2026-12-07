@@ -117,8 +117,12 @@ const TAG_CAPACITY: usize = 16;
 /// holds up to [`Tags::CAPACITY`] tags; [`Tags::more`] continues a longer list
 /// in another one.
 ///
-/// ```ignore
+/// ```no_run
+/// use amiga_sys::Tags;
+/// use amiga_sys::types::{TAG_DONE, WA_Title, WA_Width};
 /// let tags = Tags::new().tag(WA_Title, c"Hello").tag(WA_Width, 320u32);
+/// assert_eq!(tags.as_slice().len(), 3);
+/// assert_eq!(tags.as_slice()[2].ti_Tag, TAG_DONE);
 /// ```
 pub struct Tags<'a> {
     items: [TagItem; TAG_CAPACITY + 1],

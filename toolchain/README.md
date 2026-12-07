@@ -155,8 +155,22 @@ Documentation. The packaged toolchain includes `rustdoc`. For the SDK crates,
 packaged `rustdoc`) builds the pages; every NDK vector carries its Autodoc.
 For `std`, `x.py doc library/std --stage 1 --target m68020-unknown-amigaos`
 in `rust/` with the bootstrap configuration `build-toolchain.py` writes; it
-reports 65 unresolved links, all to items of other systems. Examples in the
-documentation are not yet compiled or run as tests.
+reports 65 unresolved links, all to items of other systems.
+`smoke/test-ndk-typecheck.py` compiles every example in the `amiga-sys`
+documentation for the target; none is run there, since that needs an Amiga.
+
+Editor support. The packaged toolchain includes `rust-analyzer` and the
+server that expands procedural macros for it (`libexec/`). Point the editor's
+rust-analyzer server path at `dist/<host>/rust/bin/rust-analyzer` and start
+the editor with that `bin` directory first in `PATH`, `RUSTC` set to its
+`rustc`, and `AMIGA_NDK` set, as for a build. Checked with the analyzer's
+batch commands (`rust-analyzer diagnostics .`, `analysis-stats .`) on
+`showcase/zmachine`: `std` for the target, the generated `amiga-sys`
+bindings and the program resolve with no false errors. Not checked: any
+particular editor. The analyzer reports one false error in
+`tools/ndkgen/src/lib.rs` (a `Vec<String>` comparison the compiler accepts).
+
+Generating `amiga-sys` needs no `rustfmt`: bindings are formatted in-process.
 
 Stacks. The main thread and spawned threads get 256 KiB each;
 `-C link-arg=--stack=BYTES` sets the main thread's and

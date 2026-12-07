@@ -27,6 +27,10 @@ class HostSpecTests(unittest.TestCase):
             (stage1 / "bin/rustc").write_text("new compiler")
             cargo = root / "cargo"
             cargo.write_text("new cargo")
+            analyzer = root / "rust-analyzer"
+            analyzer.write_text("analyzer")
+            (stage1 / "libexec").mkdir()
+            (stage1 / "libexec/rust-analyzer-proc-macro-srv").write_text("macro server")
             source = root / "source"
             library = source / "library"
             library.mkdir(parents=True)
@@ -37,9 +41,11 @@ class HostSpecTests(unittest.TestCase):
             output = root / "dist/rust"
             (output / "bin").mkdir(parents=True)
             (output / "stale").write_text("old")
-            install_rust(stage1, cargo, library, output)
+            install_rust(stage1, [cargo, analyzer], library, output)
             self.assertEqual((output / "bin/rustc").read_text(), "new compiler")
             self.assertEqual((output / "bin/cargo").read_text(), "new cargo")
+            self.assertEqual((output / "bin/rust-analyzer").read_text(), "analyzer")
+            self.assertEqual((output / "libexec/rust-analyzer-proc-macro-srv").read_text(), "macro server")
             packaged_source = output / "lib/rustlib/src/rust"
             self.assertFalse(packaged_source.is_symlink())
             self.assertEqual((packaged_source / "library/Cargo.toml").read_text(), "[workspace]")

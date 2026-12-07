@@ -5,6 +5,6 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(dos: &Dos) {
-    let _ = unsafe { dos.Close(5) };
+    let _ = unsafe { dos.UnLockRecord(5, 0, 0) };
 }
 fn main() {}

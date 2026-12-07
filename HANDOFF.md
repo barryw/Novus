@@ -122,7 +122,22 @@ interpreter (story versions 3, 4, 5, 8) built with the toolchain as an
 ordinary `std` program. It passes the czech and praxix conformance stories
 on FS-UAE and on Miggy1200
 ([evidence](hardware-evidence/2026-12-06/README.md)). Its `console.rs`
-calls `dos.library` directly until the `amiga*` crates exist.
+now calls `dos.library` through `amiga-sys` and the program has no unsafe
+code; that build passes czech and praxix on FS-UAE and has not run on
+Miggy1200.
+
+`amiga-sys` (L1) has two tiers. Generated: a typed handle per library with
+every vector as a method (checked pointers, `BPTR`, C strings, tag lists,
+version levels), still `unsafe`. Reviewed: safe methods written by hand in
+`crates/amiga-sys/src/curated/<library>.rs`, which replace the generated
+ones; the generator rejects one that is not a vector of its library or is
+at the wrong version level. Reviewed so far: 15 `dos.library` and 5
+`exec.library` vectors. Everything else, including all of intuition and
+graphics, is still generated only. Checks: `tools/ndkgen` unit tests,
+`smoke/test-ndk-typecheck.py` (programs that must or must not compile, then
+the documentation examples), `stdcheck --novus-check ndk` (KS 2.04, 3.0,
+3.2 on FS-UAE; not on Miggy1200). The L2 crates predate this and are
+expected to be rewritten on top of it.
 
 `toolchain/bench/cratebench` and `toolchain/bench/sdkbench` time candidate
 third-party crates against hand-written code on the target. No list of

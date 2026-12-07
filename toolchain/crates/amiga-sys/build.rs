@@ -14,7 +14,9 @@ fn main() {
     }
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    match ndkgen::generate(Path::new(&ndk), &out) {
+    let curated = Path::new(&env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR")).join("src/curated");
+    println!("cargo:rerun-if-changed={}", curated.display());
+    match ndkgen::generate(Path::new(&ndk), &out, &curated) {
         Ok(summary) => {
             for library in ["amiga", "debug", "ddebug"] {
                 println!("cargo:rustc-link-lib=dylib={library}");

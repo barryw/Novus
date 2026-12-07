@@ -5,6 +5,6 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
 fn check(dos: &Dos) {
-    let _ = unsafe { dos.Open("S:Startup-Sequence", t::MODE_OLDFILE as i32) };
+    let _ = unsafe { dos.LoadSeg("S:Startup-Sequence") };
 }
 fn main() {}

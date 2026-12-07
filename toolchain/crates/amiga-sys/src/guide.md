@@ -57,10 +57,49 @@ A [`Tags`] list holds 16 tags on the stack and always ends with `TAG_DONE`;
 `more` continues a longer list in another one. The C-variadic forms such as
 `OpenWindowTags` are not methods: use the array form with [`Tags`].
 
-The methods are still `unsafe`. The types cannot say whether an argument may
+Most methods are still `unsafe`. The types cannot say whether an argument may
 be NULL, how long the system keeps a pointer, or what must be freed; the
 Autodoc for each vector does. Devices and resources have no `open`; wrap the
 base they return with `from_raw`.
+
+### Reviewed methods
+
+A vector whose rules have been read from its Autodoc and written into its
+signature is a safe method. These live in `src/curated/`, one file per
+library, and replace the generated method of the same name; the generator
+rejects one that names no vector of its library or sits at the wrong version
+level. So far: the core of `dos.library` (files, locks, console modes) and
+of `exec.library` (`AllocVec`, `FindTask`, `Wait`, `SetSignal`).
+
+```rust,no_run
+use amiga_sys::Dos;
+use amiga_sys::dos::{Error, OpenMode};
+
+fn copy_start(dos: &Dos) -> Result<usize, Error> {
+    let from = dos.Open(c"S:Startup-Sequence", OpenMode::Old)?;
+    let to = dos.Open(c"RAM:start", OpenMode::New)?;
+    let mut buffer = [0u8; 256];
+    let read = dos.Read(&from, &mut buffer)?;
+    dos.Write(&to, &buffer[..read])?;
+    // Close reports a failed write of buffered data; `from` closes when dropped.
+    dos.Close(to)?;
+    Ok(read)
+}
+```
+
+| Rule in the Autodoc | In the reviewed method | A program that does this does not compile |
+| --- | --- | --- |
+| a file must be closed, once | [`dos::File`] closes when dropped; `Close` consumes it | uses a file after closing it, or after its library is closed |
+| a lock must be released, once | [`dos::Lock`](struct@dos::Lock), the same way | passes a lock where a file is wanted |
+| buffer and length | a slice | reads into a buffer it may not write |
+| mode constants | [`dos::OpenMode`], [`dos::Access`], [`dos::SeekFrom`], [`dos::ConsoleMode`] | passes a lock mode to `Open`, or a bare number |
+| failure is zero or -1, reason in `IoErr` | `Result<_, dos::Error>` carrying the code | ignores the failure (a warning; an error under `deny(unused_must_use)`) |
+| memory must be freed, once | [`exec::Allocation`] frees when dropped | uses memory after freeing it |
+
+They also check, when the program runs, what no type can: DOS vectors return
+[`dos::Error::NOT_A_PROCESS`] or `None` when called from a plain Exec task,
+`Delay(0)` and `Wait(0)` return at once, and `AllocVec(0)` is `None`.
+`into_raw` takes a handle or memory out of its guard for the raw vectors.
 
 The module functions that take the base as first argument and raw pointers
 throughout, such as [`intuition::OpenWindowTagList`], remain for whatever
@@ -68,7 +107,8 @@ the methods rule out. The examples below use them.
 
 Checks: `tools/ndkgen` tests the generator's rules; `smoke/test-ndk-typecheck.py`
 compiles the programs in `typecheck/`, each of which must or must not
-compile; `stdcheck --novus-check ndk` calls the handles on a running system.
+compile, then compiles every example in this documentation;
+`stdcheck --novus-check ndk` calls the handles on a running system.
 
 ## Example: open and close an Intuition window
 
@@ -110,7 +150,7 @@ use amiga_sys::{dos, types as t};
 fn first_four(base: dos::Base) -> Option<[u8; 4]> {
     // SAFETY: path is NUL-terminated and base belongs to an open dos.library.
     let file = unsafe { dos::Open(base, c"SYS:Startup-Sequence".as_ptr().cast(), t::MODE_OLDFILE as i32) };
-    if file == 0 { return None; }
+    if file.is_null() { return None; }
     let mut bytes = [0u8; 4];
     // SAFETY: bytes has four writable bytes; file stays open through Read.
     let read = unsafe { dos::Read(base, file, bytes.as_mut_ptr().cast(), 4) };
