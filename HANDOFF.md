@@ -114,37 +114,44 @@ section and [board evidence](hardware-evidence/2026-12-05/README.md).
 The M68k backend, the memory routines, the allocator, the default hasher,
 `Instant`, and TLS were tuned and everything was requalified on FS-UAE; see
 "Code generation and runtime tuning" in
-[`STDLIB_PORT_AUDIT.md`](toolchain/STDLIB_PORT_AUDIT.md). The tuned
-`stdcheck` Hunks have not run on Miggy1200.
+[`STDLIB_PORT_AUDIT.md`](toolchain/STDLIB_PORT_AUDIT.md). On 2026-12-08
+the `alloc` unit tests, `alloctests`, `coretests` and the `stdcheck` ndk
+mode ran on Miggy1200 and passed
+([evidence](hardware-evidence/2026-12-08/README.md)); the other `stdcheck`
+modes of the tuned build have not run there.
 
 [`showcase/zmachine`](showcase/zmachine/README.md) is a Z-machine
 interpreter (story versions 3, 4, 5, 8) built with the toolchain as an
 ordinary `std` program. It passes the czech and praxix conformance stories
 on FS-UAE and on Miggy1200
-([evidence](hardware-evidence/2026-12-06/README.md)). Its `console.rs`
-now calls `dos.library` through `amiga-sys` and the program has no unsafe
-code; that build passes czech and praxix on FS-UAE and has not run on
-Miggy1200.
+([evidence](hardware-evidence/2026-12-06/README.md)). It has no unsafe
+code, keeps the engine apart from its input and output, and plays on a
+40- or 80-column screen of its own with `--screen 40|80`; that build passed
+czech, and praxix on its own screen, on Miggy1200 on 2026-12-08
+([evidence](hardware-evidence/2026-12-08/README.md)).
 
 `amiga-sys` (L1) covers all 76 libraries, devices and resources of NDK 3.2:
 a typed handle per library with every vector as a method (checked pointers,
 `BPTR`, C strings, tag lists, version levels). Every one of the 1295 vectors
 has been reviewed against its Autodoc and has a verdict, which the generator
-enforces (a library or vector without one fails the build): 343 are safe
-methods written by hand in `crates/amiga-sys/src/curated/<library>.rs` with
-guards for what must be released, 138 are marked `safe` in
-`curated/<library>.review`, 701 stay `unsafe` with the exact contract from
-that table as their `# Safety` text, and 113 C-variadic forms exist only as
-raw functions. Six adversarial audits of the safe surface followed; their
-confirmed findings are fixed. Not done at L1: safe methods that need a guard
-from another library (drawing into a window's RastPort, a screen's colours,
-ports shared between libraries) are still contracts, and nothing has run on
-Miggy1200. Checks: `tools/ndkgen` unit tests; `smoke/test-ndk-typecheck.py`
-(237 programs that must or must not compile, a build that names every raw
-vector, the documentation examples); `stdcheck --novus-check ndk` with a
-runtime check per library (KS 2.04, 3.0, 3.2 from ROM, and 3.2 with the
-AmigaOS 3.2 disk libraries, on FS-UAE). The L2 crates predate this and are
-expected to be rewritten on top of it.
+enforces (a library or vector without one fails the build): the vectors not
+named in `curated/<library>.review` are safe methods written by hand in
+`crates/amiga-sys/src/curated/<library>.rs` or C-variadic raw forms; the
+review files hold 719 verdicts, 120 `safe` and 599 `unsafe` with the exact
+contract as their `# Safety` text. Safe guards now span libraries (a
+window's or screen's RastPort, bitmap and colour map, BOOPSI objects and
+ReAction windows, device I/O and timer requests, commodities, ARexx ports,
+the DOS list, clipboard, ASL, icons). Defects of the OS that the safe methods
+shield programs from are listed in `toolchain/OS_DEFECTS.md`. Checks:
+`tools/ndkgen` unit tests; `smoke/test-ndk-typecheck.py` (377 programs that
+must or must not compile, a build that names every raw vector, 102
+documentation examples); `stdcheck --novus-check ndk` with a runtime check
+per library (Kickstart 2.04, 3.0, 3.1 and 3.2 from ROM, and 3.2 with the
+AmigaOS 3.2 disk libraries, on FS-UAE), and `--novus-check ndk-only NAME...`
+for single libraries. On 2026-12-08 the whole ndk check, the self-tests of the five
+window showcases and zmachine's conformance stories passed on Miggy1200
+([evidence](hardware-evidence/2026-12-08/README.md)). The L2 crates predate
+this and are expected to be rewritten on top of it.
 
 `toolchain/bench/cratebench` and `toolchain/bench/sdkbench` time candidate
 third-party crates against hand-written code on the target. No list of

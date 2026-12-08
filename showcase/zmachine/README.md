@@ -13,7 +13,8 @@ uses nothing newer than AmigaOS 2.04; so far it has been run on AmigaOS 3.2,
 ![Zork I in an AmigaOS console window](screenshot.png)
 
 Zork I on AmigaOS 3.2 (emulated 68020). Screen captures of the program on
-a Miggy1200 are in `hardware-evidence/2026-12-06`.
+a Miggy1200 are in `hardware-evidence/2026-12-06` and
+`hardware-evidence/2026-12-08`.
 
 ## Run
 
@@ -119,8 +120,9 @@ Results so far:
   A Mind Forever Voyaging (version 4), Border Zone (version 5).
 - On a Miggy1200 (68020, no FPU): czech and praxix pass, and Zork I
   (with save and restore), Trinity and Border Zone play. See
-  `hardware-evidence/2026-12-06`. That was the build before `console.rs`
-  moved to `amiga-sys`; the current one has run only under emulation.
+  `hardware-evidence/2026-12-06`. The current build passes czech, and
+  praxix on its own 40-column screen, on the same machine
+  (`hardware-evidence/2026-12-08`); it has not been played by hand there.
 
 ## Layout
 
