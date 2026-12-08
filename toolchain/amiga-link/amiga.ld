@@ -2,6 +2,9 @@ ENTRY(_start)
 
 PHDRS {
   image PT_LOAD FLAGS(7);
+  /* Data for the custom chips: llvm-amiga-hunk makes this segment a data
+     hunk that LoadSeg puts in chip RAM. */
+  chip PT_LOAD FLAGS(6);
 }
 
 SECTIONS {
@@ -14,4 +17,7 @@ SECTIONS {
   .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) } :image
   .data : { *(.data .data.*) } :image
   .bss : { *(.bss .bss.*) *(COMMON) } :image
+  /* A gap, so no address one past the end of the image is a chip address. */
+  . = ALIGN(8) + 8;
+  .chip : { *(.chip .chip.*) } :chip
 }

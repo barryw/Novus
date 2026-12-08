@@ -162,6 +162,88 @@ pub fn amiga_device(args: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 mod class;
+mod copper;
+mod ilbm;
+mod sprite;
+
+/// Draws a sprite as rows of ASCII art: `.` is transparent and `1`, `2`, `3`
+/// are the sprite's three colours. Every row has the same width, at most 16
+/// pixels; narrower sprites are transparent on the right.
+///
+/// The result is an `amiga::game::Sprite` whose data is in chip RAM, ready
+/// for `Screen::set_pointer` or `Screen::show_sprite`. Declare it `static`.
+///
+/// ```ignore
+/// use amiga::game::{Sprite, sprite};
+///
+/// static ARROW: Sprite = sprite! {
+///     "2.......",
+///     "22......",
+///     "212.....",
+///     "2112....",
+///     "21112...",
+///     "222222..",
+/// };
+/// ```
+#[proc_macro]
+pub fn sprite(input: TokenStream) -> TokenStream {
+    sprite::expand(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Writes a Copper list for a screen, checked at compile time.
+///
+/// `WAIT line, x;` waits for the beam: `line` counts from the top of the
+/// screen, 0 to 255, and `x` is 0 to 222; each wait is at or below the one
+/// before. `MOVE register, value;` writes a register named as in the Amiga
+/// Hardware Reference Manual: `COLOR00`-`COLOR31` (12-bit `$RGB`),
+/// `BPLCON0`-`BPLCON4`, `BPL1MOD`, `BPL2MOD`, or a sprite's `SPRxPOS`,
+/// `SPRxCTL`, `SPRxDATA`, `SPRxDATB`. Registers the Copper may not write
+/// (COPCON) and registers that belong to the system are errors. An optional
+/// `END;` closes the list.
+///
+/// The result is an `amiga::game::CopperList` for `Screen::set_copper`,
+/// which merges it into the system's display.
+///
+/// ```ignore
+/// use amiga::game::{CopperList, copper};
+///
+/// static SKY: CopperList = copper! {
+///     WAIT 0, 0;   MOVE COLOR00, 0x004;
+///     WAIT 64, 0;  MOVE COLOR00, 0x228;
+///     WAIT 128, 0; MOVE COLOR00, 0x66C;
+///     END;
+/// };
+/// ```
+#[proc_macro]
+pub fn copper(input: TokenStream) -> TokenStream {
+    copper::expand(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Includes an IFF ILBM picture, decoded at compile time, with the path
+/// relative to the source file, as for `include_bytes!`.
+///
+/// The result is an `amiga::game::Picture`: planar data in chip RAM (with a
+/// mask plane if the picture has a mask or a transparent colour), its
+/// colours, and its display mode from `CAMG`, or from its size and depth
+/// without one. Pictures of 1 to 8 planes, stored plain or with ByteRun1,
+/// are supported. Declare it `static`.
+///
+/// ```ignore
+/// use amiga::game::{Picture, Screen, include_ilbm};
+///
+/// static TITLE: Picture = include_ilbm!("title.iff");
+///
+/// let screen = Screen::open(&TITLE)?;
+/// ```
+#[proc_macro]
+pub fn include_ilbm(input: TokenStream) -> TokenStream {
+    let directory = proc_macro::Span::call_site()
+        .local_file()
+        .and_then(|file| file.parent().map(std::path::Path::to_path_buf))
+        .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR").map(Into::into))
+        .unwrap_or_default();
+    ilbm::expand(input.into(), &directory).unwrap_or_else(syn::Error::into_compile_error).into()
+}
 
 /// Defines a BOOPSI class in safe Rust from an inline module.
 ///

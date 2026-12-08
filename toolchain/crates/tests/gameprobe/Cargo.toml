@@ -1,0 +1,8 @@
+[package]
+name = "gameprobe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+amiga = { path = "../../amiga" }
+amiga-sys = { path = "../../amiga-sys" }

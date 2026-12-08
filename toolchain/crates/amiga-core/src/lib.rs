@@ -3,7 +3,8 @@
 //! Layer 2 of the SDK: native ownership, subsystems, and the unsafe FFI that
 //! the safe `amiga` crate builds on. Subsystems are modules: [`args`],
 //! [`reaction`], [`commodities`], [`handler`], [`bsdsocket`], [`nfs`],
-//! [`blockdev`], [`mount`], [`rdb`], [`hunk`], [`fileops`], and [`qoi`].
+//! [`blockdev`], [`mount`], [`rdb`], [`hunk`], [`fileops`], [`qoi`], and
+//! [`game`], with [`Chip`] for data in chip RAM.
 //!
 //! Features: `alloc` (default) adds the modules that allocate and needs a
 //! global allocator, from `std` or `runtime`. `std` adds `mem`; `runtime` adds
@@ -20,6 +21,8 @@
 #![deny(missing_docs)]
 #![cfg_attr(all(target_arch = "m68k", feature = "alloc"), feature(asm_experimental_arch))]
 #![cfg_attr(all(feature = "std", target_arch = "m68k"), feature(amigaos_ext))]
+// `chip!` declares link sections for crates that forbid unsafe code.
+#![cfg_attr(target_arch = "m68k", feature(allow_internal_unsafe), allow(internal_features))]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -30,6 +33,10 @@ extern crate std;
 pub mod args;
 #[cfg(feature = "alloc")]
 pub use args::parse_command_line;
+
+mod chip;
+pub use chip::Chip;
+pub mod game;
 
 #[cfg(feature = "alloc")]
 pub mod blockdev;
