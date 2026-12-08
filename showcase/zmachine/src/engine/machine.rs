@@ -1,7 +1,8 @@
 //! The Z-machine processor: memory, stack, routine calls and the
 //! instruction set of versions 3, 4, 5, 6 and 8.
 
-use crate::screen::{BLACK, Io, Key, Line, WHITE};
+use super::{Io, Key, Line};
+use crate::host::{BLACK, Storage, WHITE};
 use std::collections::VecDeque;
 
 /// Where a routine's result goes: a variable number, or one of these.
@@ -76,6 +77,8 @@ pub struct Machine<'a> {
     pub extra_characters: Vec<char>,
     pub halt: Option<Halt>,
     pub screen: Box<dyn Io + 'a>,
+    /// Where saved games are written and read.
+    files: Box<dyn Storage + 'a>,
     /// Default name offered for save files.
     pub save_name: String,
     random: u32,
@@ -117,19 +120,19 @@ pub fn check(story: &[u8]) -> Result<(), String> {
 }
 
 impl<'a> Machine<'a> {
-    /// Loads a story file that [`check`] accepted. `seed`, if given, makes
-    /// random numbers repeatable.
+    /// Loads a story file that [`check`] accepted. `seed` starts the random
+    /// numbers: the same seed, the same numbers.
     pub fn new(
         story: Vec<u8>,
         save_name: String,
-        seed: Option<u32>,
+        seed: u32,
         screen: Box<dyn Io + 'a>,
+        files: Box<dyn Storage + 'a>,
     ) -> Machine<'a> {
         let version = story[0];
         let word =
             |address: usize| u16::from_be_bytes([story[address], story[address + 1]]) as usize;
         let static_base = word(0x0e);
-        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let mut machine = Machine {
             original: story[..static_base].to_vec(),
             version,
@@ -145,10 +148,9 @@ impl<'a> Machine<'a> {
             extra_characters: Vec::new(),
             halt: None,
             screen,
+            files,
             save_name,
-            random: seed.unwrap_or_else(|| {
-                clock.map_or(1, |time| time.subsec_nanos() ^ time.as_secs() as u32)
-            }) | 1,
+            random: seed | 1,
             random_step: 0,
             random_limit: 0,
             screen_output: true,
@@ -885,7 +887,8 @@ impl<'a> Machine<'a> {
     fn save(&mut self) {
         let snapshot = self.snapshot();
         let saved = self.ask_file_name().is_some_and(|name| {
-            let written = std::fs::write(&name, crate::save::encode(self, &snapshot));
+            let data = super::save::encode(self, &snapshot);
+            let written = self.files.write(&name, &data);
             if let Err(error) = &written {
                 self.print_text(&format!("Cannot save to {name}: {error}\r"));
             } else {
@@ -898,9 +901,10 @@ impl<'a> Machine<'a> {
 
     fn restore(&mut self) {
         let restored = self.ask_file_name().and_then(|name| {
-            let loaded = std::fs::read(&name)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| crate::save::decode(self, &bytes));
+            let loaded = self
+                .files
+                .read(&name)
+                .and_then(|bytes| super::save::decode(self, &bytes));
             match loaded {
                 Ok(snapshot) => {
                     self.save_name = name;

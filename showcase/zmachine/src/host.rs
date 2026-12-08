@@ -1,0 +1,144 @@
+//! What the interpreter needs from the machine it runs on. The engine and the
+//! views are portable and reach the machine only through these traits;
+//! `platform` implements them for AmigaOS and for a development host, and a
+//! port to another machine implements them again.
+//!
+//! - [`Input`]: keys, with a time limit, and the pointer.
+//! - [`Terminal`]: a grid of character cells (versions 1 to 5).
+//! - [`Surface`]: a frame of pens and a palette, with a font (version 6).
+//! - [`Console`]: a text window driven by ECMA-48 control sequences, which
+//!   `view::ansi` turns into a [`Terminal`].
+//! - [`Stream`]: standard input and output, for redirected play.
+//! - [`Storage`]: files, for stories, pictures and saved games.
+//!
+//! A platform's screen is a [`Device`]: one [`Terminal`] and [`Surface`].
+
+/// `set_text_style` bits.
+pub const REVERSE: u16 = 1;
+pub const BOLD: u16 = 2;
+pub const ITALIC: u16 = 4;
+
+/// The Z-machine colours of the default background and text.
+pub const BLACK: u8 = 2;
+pub const WHITE: u8 = 9;
+
+/// One key press, as a ZSCII code, or the reason there was none.
+#[derive(Debug, PartialEq)]
+pub enum Key {
+    Char(u16),
+    /// Only input that can be timed reports this.
+    #[allow(dead_code)]
+    Timeout,
+    Eof,
+}
+
+/// Keys and the pointer.
+pub trait Input {
+    /// True when keys arrive one at a time, unechoed, and a wait for one
+    /// can be timed.
+    fn timed(&self) -> bool;
+    /// Waits for a key: ZSCII, with 254 for a click. `tenths`, if not zero,
+    /// limits the wait in tenths of a second.
+    fn read_key(&mut self, tenths: u16) -> Key;
+    /// Where the pointer is, in pixels, and which buttons are down (bit 0
+    /// the left).
+    fn mouse(&self) -> (usize, usize, u16) {
+        (0, 0, 0)
+    }
+    /// Where the last click was, in pixels.
+    fn click(&self) -> (usize, usize) {
+        (0, 0)
+    }
+}
+
+/// How text looks: `set_text_style` bits and the Z-machine colours (2 to 12)
+/// of text and background.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Attr {
+    pub style: u16,
+    pub foreground: u8,
+    pub background: u8,
+}
+
+/// A grid of character cells with a cursor, zero-based, that the text model
+/// of versions 1 to 5 draws on. Keys come from it too.
+pub trait Terminal: Input {
+    /// Rows and columns.
+    fn size(&self) -> (usize, usize);
+    /// True when the colours of an [`Attr`] show.
+    fn colours(&self) -> bool;
+    /// How the text written from now on looks; erasing fills with its background.
+    fn set_attr(&mut self, attr: Attr);
+    /// Writes at the cursor, which moves right.
+    fn write(&mut self, text: &str);
+    fn goto(&mut self, row: usize, column: usize);
+    /// On the bottom row: scrolls the rows from `top` down up by one, and
+    /// puts the cursor at the start of the new bottom row.
+    fn new_line(&mut self, top: usize);
+    /// Erases from the cursor to the end of its row.
+    fn erase_line(&mut self);
+    /// Erases everything.
+    fn clear(&mut self);
+    /// Shows what was written and marks the cursor while a key is awaited,
+    /// or stops marking it. A terminal that marks it itself does nothing.
+    fn show_cursor(&mut self, _shown: bool) {}
+    /// Shows what was written.
+    fn flush(&mut self);
+}
+
+/// A rectangle of the frame, in pixels from its top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Where version 6's frame of pens is shown. Keys and the pointer come from
+/// it too.
+pub trait Surface: Input {
+    /// The 256 characters of ISO 8859-1, eight rows of bits each, the
+    /// leftmost pixel in the top bit. The error says why there are none.
+    fn font(&self) -> Result<Vec<[u8; 8]>, String>;
+    /// Shows an area of the frame, which is `width` pixels a row.
+    fn show(&mut self, frame: &[u8], width: usize, area: Area);
+    /// Moves what an area shows up by `distance` lines, if it can; the
+    /// lines left at the bottom are shown again afterwards.
+    fn scroll(&mut self, area: Area, distance: usize) -> bool;
+    /// Sets the 16 pens' colours, as 0x0RGB.
+    fn palette(&mut self, colours: &[u16; 16]);
+}
+
+/// A screen of the program's own: text cells for versions 1 to 5, a frame
+/// for version 6.
+pub trait Device: Terminal + Surface {}
+impl<T: Terminal + Surface + ?Sized> Device for T {}
+
+/// An interactive text window that takes ECMA-48 control sequences (an
+/// Amiga console window, a terminal emulator), in the machine's character
+/// set.
+pub trait Console: Input {
+    /// Rows and columns, if the window says.
+    fn size(&mut self) -> Option<(usize, usize)>;
+    /// Text and control sequences, written at the next `flush`.
+    fn write(&mut self, text: &str);
+    fn flush(&mut self);
+}
+
+/// Standard input and output, when they are files or pipes: lines in, a
+/// transcript out. As [`Input`], the next character, with a line end as
+/// Return.
+pub trait Stream: Input {
+    /// The next line, without its line end; `None` at the end of input.
+    fn read_line(&mut self) -> Option<String>;
+    /// Text, written at the next `flush`.
+    fn write(&mut self, text: &str);
+    fn flush(&mut self);
+}
+
+/// Files, named as the machine names them.
+pub trait Storage {
+    fn read(&mut self, name: &str) -> Result<Vec<u8>, String>;
+    fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String>;
+}

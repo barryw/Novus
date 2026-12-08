@@ -1,5 +1,5 @@
-//! The Z-machine's screen as the engine sees it ([`Io`]), and the text model
-//! of versions 1 to 5 that provides it ([`Screen`]).
+//! The text model of versions 1 to 5: the Z-machine's screen ([`Io`]) on a
+//! [`Terminal`].
 //!
 //! The lower window is a scrolling stream: text is word-wrapped and written
 //! at the bottom row. The upper window (and the version 3 status line above
@@ -8,188 +8,24 @@
 //!
 //! The text model draws on a [`Terminal`]: a console window, or a screen of
 //! the program's own. Without one the screen is "plain": no upper window,
-//! and the commands read are echoed, so that the output is a complete
-//! transcript.
+//! and the commands read are echoed, so that the output on the [`Stream`]
+//! is a complete transcript.
 
-use crate::console;
-use std::io::{BufRead, Write};
-
-pub const REVERSE: u16 = 1;
-pub const BOLD: u16 = 2;
-pub const ITALIC: u16 = 4;
-
-/// The Z-machine colours of the default background and text.
-pub const BLACK: u8 = 2;
-pub const WHITE: u8 = 9;
-
-/// One key press, as a ZSCII code, or the reason there was none.
-pub enum Key {
-    Char(u16),
-    /// Only a terminal that can time its input reports this.
-    #[cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
-    Timeout,
-    Eof,
-}
-
-/// What a request for a line of input produced.
-pub enum Line {
-    Text(String),
-    /// Version 6: the text, ended by a key other than Return.
-    Key(String, u16),
-    Timeout,
-    Eof,
-}
-
-/// What the engine asks of the screen, at the level of the Z-machine's
-/// instructions. Rows and columns are counted from one, as the story counts
-/// them. Version 6's model, with windows measured in pixels, is another
-/// implementation of this, and alone has the methods after `flush`, whose
-/// positions and sizes are in pixels and whose window numbers take -3 for
-/// the current window.
-pub trait Io {
-    /// Rows and columns, in characters. 255 rows is an endless page, which
-    /// a story must not pause.
-    fn size(&self) -> (usize, usize);
-    /// True when keys can be read with a time limit.
-    fn timed(&self) -> bool;
-    /// True when `set_colour` shows.
-    fn colours(&self) -> bool;
-    /// Prints to the selected window.
-    fn print(&mut self, character: char);
-    /// Sets the version 3 status line: `left` at the left edge, `right` at
-    /// the right, in reverse video.
-    fn set_status(&mut self, left: &str, right: &str);
-    /// `split_window`: gives the upper window `height` rows; `clear` empties
-    /// it, as version 3 does.
-    fn split(&mut self, height: usize, clear: bool);
-    /// `set_window`. Selecting the upper window moves its cursor to the top left.
-    fn select(&mut self, upper: bool);
-    fn in_upper(&self) -> bool;
-    /// `erase_window`: -1 removes the split and clears everything, -2 clears
-    /// everything, 0 and 1 clear the lower and upper windows.
-    fn erase(&mut self, window: i16);
-    /// `erase_line` in the upper window: from the cursor to the end of its row.
-    fn erase_line(&mut self);
-    /// `set_cursor`.
-    fn set_cursor(&mut self, row: usize, column: usize);
-    /// `get_cursor`: the selected window's cursor.
-    fn cursor(&self) -> (usize, usize);
-    /// `set_text_style`: zero clears every style, other values add to it.
-    fn set_style(&mut self, style: u16);
-    /// `set_colour`: 0 keeps a colour, 1 is the default, 2 to 12 the
-    /// standard colours.
-    fn set_colour(&mut self, foreground: u16, background: u16);
-    /// Reads a line. `tenths`, if not zero, limits the wait in tenths of a
-    /// second; what was typed so far is kept for the next call.
-    fn read_line(&mut self, tenths: u16) -> Line;
-    /// Drops what a timed read collected, when the story abandons the read.
-    fn discard_partial(&mut self);
-    /// Reads one key. `tenths`, if not zero, limits the wait.
-    fn read_key(&mut self, tenths: u16) -> Key;
-    /// Shows everything printed so far.
-    fn flush(&mut self);
-
-    /// Every window as a new game has it, in the default colours, and the
-    /// screen cleared.
-    fn restart(&mut self, _foreground: u8, _background: u8) {}
-    /// Lays out what was printed and returns a newline interrupt routine
-    /// due to run before the rest; with `all`, an unfinished word too.
-    /// Call again after running the routine.
-    fn settle(&mut self, _all: bool) -> Option<u16> {
-        None
-    }
-    /// `set_window`.
-    fn set_window(&mut self, _window: u16) {}
-    /// `get_wind_prop`.
-    fn property(&self, _window: u16, _property: u16) -> u16 {
-        0
-    }
-    /// `put_wind_prop`.
-    fn set_property(&mut self, _window: u16, _property: u16, _value: u16) {}
-    fn move_window(&mut self, _window: u16, _y: u16, _x: u16) {}
-    fn window_size(&mut self, _window: u16, _height: u16, _width: u16) {}
-    /// `window_style`: 0 sets the attributes, 1 adds, 2 removes, 3 flips.
-    fn window_style(&mut self, _window: u16, _flags: u16, _operation: u16) {}
-    fn set_margins(&mut self, _left: u16, _right: u16, _window: u16) {}
-    /// `set_cursor` with its window; -1 hides the cursor and -2 shows it.
-    fn set_cursor_in(&mut self, _y: u16, _x: u16, _window: u16) {}
-    /// `set_colour` with its window.
-    fn set_colour_in(&mut self, _foreground: u16, _background: u16, _window: u16) {}
-    /// `scroll_window`: up by `pixels`, or down if negative.
-    fn scroll_window(&mut self, _window: u16, _pixels: u16) {}
-    /// `mouse_window`: -1 for the whole screen.
-    fn set_mouse_window(&mut self, _window: u16) {}
-    /// `read_mouse`: y, x, buttons and menu.
-    fn mouse(&self) -> [u16; 4] {
-        [0; 4]
-    }
-    /// The last click accepted, relative to the mouse window: (x, y).
-    fn click(&self) -> (u16, u16) {
-        (0, 0)
-    }
-    /// `picture_data`: height and width, or for picture 0 the number of
-    /// pictures and the release of their file; `None` if not available.
-    fn picture_data(&self, _picture: u16) -> Option<(u16, u16)> {
-        None
-    }
-    fn draw_picture(&mut self, _picture: u16, _y: u16, _x: u16) {}
-    fn erase_picture(&mut self, _picture: u16, _y: u16, _x: u16) {}
-    /// `erase_line`: 1 erases to the end of the line, more erases that
-    /// many pixels less one.
-    fn erase_pixels(&mut self, _value: u16) {}
-    /// `print_table`'s next row: the cursor down a line, at `x`.
-    fn next_row(&mut self, _x: u16) {}
-    /// The width of a line in a window, for `output_stream` 3.
-    fn line_width(&self, _window: u16) -> u16 {
-        0
-    }
-    /// Reads a line of at most `max` characters, ended by Return or by one
-    /// of `terminators` (255 for every function key and click).
-    fn read_input(&mut self, tenths: u16, _max: usize, _terminators: &[u8]) -> Line {
-        self.read_line(tenths)
-    }
-}
-
-/// How text looks: `set_text_style` bits and the Z-machine colours (2 to 12)
-/// of text and background.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Attr {
-    pub style: u16,
-    pub foreground: u8,
-    pub background: u8,
-}
-
-/// A grid of character cells with a cursor, zero-based, that the text model
-/// draws on.
-pub trait Terminal {
-    /// Rows and columns.
-    fn size(&self) -> (usize, usize);
-    /// True when keys arrive one at a time, unechoed, and can be timed.
-    fn timed(&self) -> bool;
-    /// True when the colours of an [`Attr`] show.
-    fn colours(&self) -> bool;
-    /// How the text written from now on looks; erasing fills with its background.
-    fn set_attr(&mut self, attr: Attr);
-    /// Writes at the cursor, which moves right.
-    fn write(&mut self, text: &str);
-    fn goto(&mut self, row: usize, column: usize);
-    /// On the bottom row: scrolls the rows from `top` down up by one, and
-    /// puts the cursor at the start of the new bottom row.
-    fn new_line(&mut self, top: usize);
-    /// Erases from the cursor to the end of its row.
-    fn erase_line(&mut self);
-    /// Erases everything.
-    fn clear(&mut self);
-    /// Waits for one key. `tenths`, if not zero, limits the wait.
-    fn read_key(&mut self, tenths: u16) -> Key;
-    /// Shows what was written.
-    fn flush(&mut self);
-}
+use crate::engine::{Io, Line};
+use crate::host::{Attr, BLACK, Key, REVERSE, Stream, Terminal, WHITE};
 
 #[derive(Clone, Copy)]
 struct Cell {
     character: char,
     attr: Attr,
+}
+
+/// Waits for a key from the terminal, its cursor shown.
+fn wait_key(terminal: &mut dyn Terminal, tenths: u16) -> Key {
+    terminal.show_cursor(true);
+    let key = terminal.read_key(tenths);
+    terminal.show_cursor(false);
+    key
 }
 
 /// Writes cells at the terminal's cursor, a run of one look at a time.
@@ -204,16 +40,16 @@ fn draw(terminal: &mut dyn Terminal, cells: &[Cell]) {
 pub struct Screen<'t> {
     /// Where the screen is shown; `None` for a plain screen.
     terminal: Option<Box<dyn Terminal + 't>>,
+    /// Standard input and output.
+    stream: Box<dyn Stream + 't>,
     /// Keys come from the terminal. Otherwise lines and keys are read from
-    /// standard input, and the lines are echoed.
+    /// the stream, and the lines are echoed.
     keys: bool,
-    /// The lower window's text, with the commands read, also goes to
-    /// standard output.
+    /// The lower window's text, with the commands read, also goes to the
+    /// stream.
     transcript: bool,
     rows: usize,
     columns: usize,
-    /// Transcript bytes not yet written.
-    out: Vec<u8>,
     /// The version 3 status line, which occupies the top row.
     status: Option<Vec<Cell>>,
     upper: Vec<Vec<Cell>>,
@@ -245,6 +81,7 @@ impl Drop for Screen<'_> {
 impl<'t> Screen<'t> {
     pub fn new(
         terminal: Option<Box<dyn Terminal + 't>>,
+        stream: Box<dyn Stream + 't>,
         keys: bool,
         transcript: bool,
     ) -> Screen<'t> {
@@ -258,11 +95,11 @@ impl<'t> Screen<'t> {
         };
         let mut screen = Screen {
             terminal,
+            stream,
             keys,
             transcript,
             rows,
             columns,
-            out: Vec::new(),
             status: None,
             upper: Vec::new(),
             cursor: (0, 0),
@@ -371,9 +208,8 @@ impl<'t> Screen<'t> {
     /// Writes cells at the lower window's cursor.
     fn put(&mut self, cells: &[Cell]) {
         if self.transcript {
-            for cell in cells {
-                console::encode(cell.character, &mut self.out);
-            }
+            let text: String = cells.iter().map(|cell| cell.character).collect();
+            self.stream.write(&text);
         }
         if let Some(terminal) = &mut self.terminal {
             draw(terminal.as_mut(), cells);
@@ -383,7 +219,7 @@ impl<'t> Screen<'t> {
 
     fn new_line(&mut self) {
         if self.transcript {
-            self.out.push(b'\n');
+            self.stream.write("\n");
         }
         let (blank, top) = (self.blank().attr, self.reserved());
         if let Some(terminal) = &mut self.terminal {
@@ -413,7 +249,7 @@ impl<'t> Screen<'t> {
         }
         self.flush();
         if let Some(terminal) = &mut self.terminal {
-            terminal.read_key(0);
+            wait_key(terminal.as_mut(), 0);
             terminal.goto(bottom, 0);
             terminal.erase_line();
         }
@@ -470,16 +306,14 @@ impl<'t> Screen<'t> {
             let Some(terminal) = &mut self.terminal else {
                 return Line::Eof;
             };
-            match terminal.read_key(tenths) {
+            match wait_key(terminal.as_mut(), tenths) {
                 Key::Timeout => return Line::Timeout,
                 Key::Eof => return Line::Eof,
                 Key::Char(13) => {
                     terminal.new_line(top);
                     if self.transcript {
-                        for character in self.partial.chars() {
-                            console::encode(character, &mut self.out);
-                        }
-                        self.out.push(b'\n');
+                        self.stream.write(&self.partial);
+                        self.stream.write("\n");
                     }
                     self.column = 0;
                     self.flush();
@@ -657,15 +491,9 @@ impl Io for Screen<'_> {
         if self.timed() {
             return self.edit_line(tenths);
         }
-        let mut bytes = Vec::new();
-        match std::io::stdin().lock().read_until(b'\n', &mut bytes) {
-            Ok(0) | Err(_) => return Line::Eof,
-            Ok(_) => {}
-        }
-        while matches!(bytes.last(), Some(b'\n' | b'\r')) {
-            bytes.pop();
-        }
-        let text = console::decode(&bytes);
+        let Some(text) = self.stream.read_line() else {
+            return Line::Eof;
+        };
         if self.keys {
             // The console echoed the line and moved to the next one.
             self.column = 0;
@@ -683,33 +511,14 @@ impl Io for Screen<'_> {
 
     fn read_key(&mut self, tenths: u16) -> Key {
         self.before_input();
-        if let (true, Some(terminal)) = (self.keys, &mut self.terminal) {
-            return terminal.read_key(tenths);
-        }
-        // From a file, the next character; a line end counts as Return.
-        let mut stdin = std::io::stdin().lock();
-        loop {
-            let byte = match stdin.fill_buf() {
-                Ok([first, ..]) => *first,
-                _ => return Key::Eof,
-            };
-            stdin.consume(1);
-            match byte {
-                b'\r' => {}
-                b'\n' => return Key::Char(13),
-                _ => return Key::Char(byte as u16),
-            }
+        match (self.keys, &mut self.terminal) {
+            (true, Some(terminal)) => wait_key(terminal.as_mut(), tenths),
+            _ => self.stream.read_key(tenths),
         }
     }
 
     fn flush(&mut self) {
-        if !self.out.is_empty() {
-            let mut stdout = std::io::stdout().lock();
-            // Nothing useful can be done if the output has gone away.
-            let _ = stdout.write_all(&self.out);
-            let _ = stdout.flush();
-            self.out.clear();
-        }
+        self.stream.flush();
         if let Some(terminal) = &mut self.terminal {
             terminal.flush();
         }

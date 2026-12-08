@@ -1,24 +1,23 @@
 //! A Z-machine interpreter: plays Infocom's text adventures, and the many
 //! written since in the same format, from the AmigaOS shell.
+//!
+//! The engine and the views are portable; everything the interpreter needs
+//! from the machine goes through the traits of [`host`], which [`platform`]
+//! implements for AmigaOS and for a development host.
 
-// Version 6 needs a screen of the program's own, which only AmigaOS has.
-#[cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
-mod blorb;
-mod console;
-#[cfg(target_os = "amigaos")]
-mod display;
-mod machine;
-mod objects;
-mod save;
-mod screen;
-mod text;
-#[cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
-mod v6;
+mod engine;
+mod host;
+mod platform;
+mod view;
 
-use machine::{Halt, Machine};
-use screen::{Io, Screen};
+use engine::{Halt, Io, Machine};
+use host::{Storage, Terminal};
 use std::io::IsTerminal;
 use std::process::ExitCode;
+use view::ansi::Ansi;
+use view::blorb::Blorb;
+use view::screen::Screen;
+use view::v6::{self, V6};
 
 const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] STORY
 
@@ -61,14 +60,15 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let bytes = match std::fs::read(&story) {
+    let mut files = platform::Files;
+    let bytes = match files.read(&story) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("zmachine: cannot read {story}: {error}");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(error) = machine::check(&bytes) {
+    if let Err(error) = engine::check(&bytes) {
         eprintln!("zmachine: {story}: {error}");
         return ExitCode::FAILURE;
     }
@@ -83,9 +83,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     // Version 6's pictures, if they are there.
-    #[cfg(target_os = "amigaos")]
-    let pictures = match std::fs::read(std::path::Path::new(&story).with_extension("blb")) {
-        Ok(data) if version == 6 => match blorb::Blorb::parse(data) {
+    let blorb = std::path::Path::new(&story).with_extension("blb");
+    let pictures = match files.read(&blorb.to_string_lossy()) {
+        Ok(data) if version == 6 => match Blorb::parse(data) {
             Ok(pictures) => Some(pictures),
             Err(error) => {
                 eprintln!("zmachine: {story}: pictures: {error}");
@@ -94,13 +94,12 @@ fn main() -> ExitCode {
         },
         _ => None,
     };
-    #[cfg(target_os = "amigaos")]
     let kind = v6::Story::of(&bytes);
     // Colours from version 5, the first that can ask for them.
-    #[cfg(target_os = "amigaos")]
     let colours = version >= 5;
+    let seed = seed.unwrap_or_else(platform::entropy);
     let play = |screen: Box<dyn Io + '_>| {
-        let mut machine = Machine::new(bytes, save_name, seed, screen);
+        let mut machine = Machine::new(bytes, save_name, seed, screen, Box::new(files));
         match machine.run() {
             Halt::Quit => ExitCode::SUCCESS,
             Halt::Fault(message) => {
@@ -116,21 +115,29 @@ fn main() -> ExitCode {
     );
     match columns {
         None if input && output => play(Box::new(Screen::new(
-            Some(Box::new(console::Console::new())),
+            Some(Box::new(Ansi::new(platform::console()))),
+            Box::new(platform::Stdio::default()),
             true,
             false,
         ))),
         // Input or output redirected: a plain transcript.
-        None => play(Box::new(Screen::new(None, false, true))),
+        None => play(Box::new(Screen::new(
+            None,
+            Box::new(platform::Stdio::default()),
+            false,
+            true,
+        ))),
         // Version 6 on a screen of its own, keys and the mouse from its window.
-        #[cfg(target_os = "amigaos")]
-        Some(columns) if version == 6 => display::run(columns, true, true, |display| {
-            let Some(font) = display.font() else {
-                eprintln!("zmachine: not enough chip memory");
-                return ExitCode::FAILURE;
+        Some(columns) if version == 6 => platform::screen(columns, true, true, |device| {
+            let font = match device.font() {
+                Ok(font) => font,
+                Err(error) => {
+                    eprintln!("zmachine: {error}");
+                    return ExitCode::FAILURE;
+                }
             };
-            play(Box::new(v6::V6::new(
-                Box::new(display),
+            play(Box::new(V6::new(
+                device,
                 columns * 8,
                 200,
                 columns / 40,
@@ -145,10 +152,11 @@ fn main() -> ExitCode {
         }),
         // On a screen of its own, with keys from its window unless input is
         // redirected, and a transcript if output is.
-        #[cfg(target_os = "amigaos")]
-        Some(columns) => display::run(columns, colours, false, |display| {
+        Some(columns) => platform::screen(columns, colours, false, |device| {
+            let terminal: Box<dyn Terminal + '_> = device;
             play(Box::new(Screen::new(
-                Some(Box::new(display)),
+                Some(terminal),
+                Box::new(platform::Stdio::default()),
                 input,
                 !output,
             )))
@@ -157,10 +165,5 @@ fn main() -> ExitCode {
             eprintln!("zmachine: {error}");
             ExitCode::FAILURE
         }),
-        #[cfg(not(target_os = "amigaos"))]
-        Some(_) => {
-            eprintln!("zmachine: --screen needs AmigaOS");
-            ExitCode::FAILURE
-        }
     }
 }

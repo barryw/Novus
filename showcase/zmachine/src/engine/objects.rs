@@ -5,7 +5,7 @@
 //! Object 0 means "nothing": reads of it give zero and writes do nothing,
 //! which is what the original interpreters did and some games rely on.
 
-use crate::machine::Machine;
+use super::machine::Machine;
 
 /// A property found in an object's table.
 struct Property {

@@ -2,7 +2,7 @@
 //! so that saves can be exchanged with other interpreters. Quetzal is an
 //! IFF file, a container format that began on the Amiga.
 
-use crate::machine::{Frame, Machine, Snapshot};
+use super::machine::{Frame, Machine, Snapshot};
 
 /// In a frame's flags, the routine's result is thrown away.
 const DISCARDS: u8 = 0x10;

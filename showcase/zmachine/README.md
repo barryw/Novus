@@ -165,25 +165,28 @@ Results so far:
 
 ## Layout
 
+The engine and the views are portable Rust. Everything they need from the
+machine goes through the traits in `src/host.rs`; `src/platform` implements
+them for AmigaOS and for a development host. A port to another machine is a
+new directory under `src/platform`.
+
 | File | Contents |
 | --- | --- |
-| `src/machine.rs` | Memory, stack, routine calls and the instruction set |
-| `src/objects.rs` | The object tree and its properties |
-| `src/text.rs` | Text decoding and encoding, the dictionary |
-| `src/save.rs` | Quetzal saved games |
-| `src/screen.rs` | What the interpreter asks of the screen (`Io`), and the text model of versions 1 to 5 that provides it: windows, word wrap, status line, `[MORE]`, line editing |
-| `src/v6.rs` | The version 6 model that provides `Io` in pixels: eight windows, pictures, word wrap with the stories' newline interrupts, the mouse; it draws into a frame of pens that a `Surface` shows |
-| `src/blorb.rs` | Blorb files and the PNG pictures in them |
-| `src/console.rs` | The console window as a grid of character cells (`Terminal`): control sequences, keys, timed input, window size |
-| `src/display.rs` | The program's own screen as a grid of character cells, or for version 6 as a `Surface`: screen, window, drawing, keys, the mouse, `timer.device` |
+| `src/host.rs` | The interfaces to the machine: `Input` (keys, timed waits, the pointer), `Terminal` (a grid of character cells), `Surface` (a frame of pens, a palette, a font), `Device` (both: a screen of the program's own), `Console` (a window that takes ECMA-48 control sequences), `Stream` (standard input and output), `Storage` (files) |
+| `src/engine/` | The Z-machine, which reaches the screen through `Io` and saved games through `Storage`: `machine.rs` (memory, stack, routine calls, the instruction set), `objects.rs` (the object tree), `text.rs` (text decoding and encoding, the dictionary), `save.rs` (Quetzal saved games) |
+| `src/view/screen.rs` | The text model of versions 1 to 5 that provides `Io` on a `Terminal`, or as a plain transcript on a `Stream`: windows, word wrap, status line, `[MORE]`, line editing |
+| `src/view/v6.rs` | The version 6 model that provides `Io` in pixels: eight windows, pictures, word wrap with the stories' newline interrupts, the mouse; it draws into a frame of pens that a `Surface` shows |
+| `src/view/blorb.rs` | Blorb files and the PNG pictures in them |
+| `src/view/ansi.rs` | A `Terminal` on a `Console`: cells as control sequences |
+| `src/platform/stdlib.rs` | `Storage`, `Stream` and the random seed from Rust's standard library |
+| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, keys, the mouse, `timer.device`), and ISO 8859-1 text |
+| `src/platform/hosted/` | A development host: line input, UTF-8 text, no screen of its own |
 | `src/main.rs` | Options, and the choice between console, screen and plain transcript |
 
-The interpreter's files reach the screen only through `Io`. The text model
-draws on a `Terminal` (the console window, or the program's own screen) or,
-with input or output redirected, writes a plain transcript. The version 6
-model draws on a `Surface`, the program's own screen.
+The engine's sound effects are not implemented, so there is no sound
+interface yet.
 
-The program has no unsafe code. `console.rs` and `display.rs` call AmigaOS
+The program has no unsafe code. `src/platform/amiga` calls AmigaOS
 (`dos.library`, `exec.library`, `graphics.library`, `intuition.library` and
 `timer.device`) through the Amiga SDK's `amiga-sys` crate, which is why an
 AmigaOS build needs `AMIGA_NDK` set to an NDK 3.2 directory.

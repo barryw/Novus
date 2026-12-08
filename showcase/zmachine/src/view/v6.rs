@@ -15,8 +15,9 @@
 //! A colour already in pen 0 or 1 stays there, so a window with the two
 //! colours swapped (Arthur's error line) changes nothing already drawn.
 
-use crate::blorb::Blorb;
-use crate::screen::{BOLD, ITALIC, Io, Key, Line, REVERSE};
+use super::blorb::Blorb;
+use crate::engine::{Io, Line};
+use crate::host::{Area, BLACK, BOLD, ITALIC, Key, REVERSE, Surface, WHITE};
 use std::collections::VecDeque;
 
 /// Width and height of a character.
@@ -104,34 +105,6 @@ impl Story {
     }
 }
 
-/// A rectangle of the frame, in pixels from its top left.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Area {
-    pub x: usize,
-    pub y: usize,
-    pub width: usize,
-    pub height: usize,
-}
-
-/// Where the frame is shown, and where keys and the mouse come from.
-pub trait Surface {
-    /// Shows an area of the frame, which is `width` pixels a row.
-    fn show(&mut self, frame: &[u8], width: usize, area: Area);
-    /// Moves what an area shows up by `distance` lines, if it can; the
-    /// lines left at the bottom are shown again afterwards.
-    fn scroll(&mut self, area: Area, distance: usize) -> bool;
-    /// Sets the 16 pens' colours, as 0x0RGB.
-    fn palette(&mut self, colours: &[u16; 16]);
-    /// Waits for a key: ZSCII, with 254 for a click. `tenths`, if not zero,
-    /// limits the wait.
-    fn read_key(&mut self, tenths: u16) -> Key;
-    /// Where the pointer is in the frame, and which buttons are down (bit
-    /// 0 the left).
-    fn mouse(&self) -> (usize, usize, u16);
-    /// Where the last click was, in the frame.
-    fn click(&self) -> (usize, usize);
-}
-
 pub struct V6<'s> {
     surface: Box<dyn Surface + 's>,
     pictures: Option<Blorb>,
@@ -200,7 +173,7 @@ impl<'s> V6<'s> {
             click: (0, 0),
             partial: String::new(),
         };
-        model.restart(crate::screen::WHITE, crate::screen::BLACK);
+        model.restart(WHITE, BLACK);
         model
     }
 
@@ -690,12 +663,6 @@ impl<'s> V6<'s> {
         }
         inside
     }
-
-    /// The frame as it is now, for tests.
-    #[cfg(test)]
-    pub fn frame(&self) -> (&[u8], &[u16; 16]) {
-        (&self.frame, &self.colours)
-    }
 }
 
 impl Io for V6<'_> {
@@ -980,8 +947,8 @@ impl Io for V6<'_> {
             0xffff => under.unwrap_or(old),
             _ => old,
         };
-        let foreground = pick(foreground, old & 0xff, crate::screen::WHITE as u16);
-        let background = pick(background, old >> 8, crate::screen::BLACK as u16);
+        let foreground = pick(foreground, old & 0xff, WHITE as u16);
+        let background = pick(background, old >> 8, BLACK as u16);
         self.windows[window][COLOUR] = background << 8 | foreground;
         if window == self.current {
             self.recolour();
@@ -1157,7 +1124,8 @@ impl Io for V6<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{Halt, Machine};
+    use crate::engine::{Halt, Machine};
+    use crate::host::Input;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1181,6 +1149,9 @@ mod tests {
     struct Fake(Rc<RefCell<Shown>>);
 
     impl Surface for Fake {
+        fn font(&self) -> Result<Vec<[u8; 8]>, String> {
+            Ok(font())
+        }
         fn show(&mut self, frame: &[u8], width: usize, area: Area) {
             let mut shown = self.0.borrow_mut();
             shown.width = width;
@@ -1204,6 +1175,12 @@ mod tests {
         }
         fn palette(&mut self, colours: &[u16; 16]) {
             self.0.borrow_mut().colours = *colours;
+        }
+    }
+
+    impl Input for Fake {
+        fn timed(&self) -> bool {
+            false
         }
         fn read_key(&mut self, _tenths: u16) -> Key {
             let mut shown = self.0.borrow_mut();
@@ -1291,8 +1268,9 @@ mod tests {
         }
         let shown = Rc::new(RefCell::new(shown));
         let kind = Story::of(&story);
+        let fake = Fake(shown.clone());
         let model = V6::new(
-            Box::new(Fake(shown.clone())),
+            Box::new(fake),
             columns * 8,
             200,
             columns / 40,
@@ -1300,7 +1278,8 @@ mod tests {
             Some(pictures),
             kind,
         );
-        let mut machine = Machine::new(story, String::new(), Some(1), Box::new(model));
+        let files = Box::new(crate::platform::Files);
+        let mut machine = Machine::new(story, String::new(), 1, Box::new(model), files);
         let result = match machine.run() {
             Halt::Quit => Ok(()),
             Halt::Fault(message) => Err(message),

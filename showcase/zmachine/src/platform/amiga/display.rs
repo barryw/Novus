@@ -4,9 +4,10 @@
 //! is the [`Surface`] that shows the model's frame of pens, 320 or 640 by
 //! 200, with the mouse.
 
-use crate::console::encode;
-use crate::screen::{Attr, BLACK, BOLD, ITALIC, Key, REVERSE, Terminal, WHITE};
-use crate::v6::{Area, Surface};
+use super::encode;
+use crate::host::{
+    Area, Attr, BLACK, BOLD, Device, ITALIC, Input, Key, REVERSE, Surface, Terminal, WHITE,
+};
 use amiga_sys::exec::DeviceRequest;
 use amiga_sys::graphics::BitMap;
 use amiga_sys::intuition::{Screen, ScreenTag, Window, WindowTag};
@@ -34,7 +35,7 @@ fn pen(colour: u8) -> u8 {
     colour.clamp(2, 12) - 2
 }
 
-pub struct Display<'a> {
+struct Display<'a> {
     exec: &'a Exec,
     gfx: &'a Graphics,
     screen: &'a Screen<'a>,
@@ -69,11 +70,11 @@ pub struct Display<'a> {
 /// in white on black, and runs `body` with it; all is closed again when
 /// `body` returns. With `mouse`, as version 6 has it, the pointer shows and
 /// clicks are keys. The error says what could not be opened.
-pub fn run<R>(
+pub fn screen<R>(
     columns: usize,
     colours: bool,
     mouse: bool,
-    body: impl FnOnce(Display<'_>) -> R,
+    body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
     let gfx = Graphics::open(37).map_err(|error| error.to_string())?;
@@ -182,7 +183,7 @@ pub fn run<R>(
     // DOS requesters, such as one for a disk to save to, open on this
     // screen, not behind it on Workbench's.
     Ok(amiga_sys::dos::requesters_on(&window, || {
-        body(Display {
+        body(Box::new(Display {
             exec: &exec,
             gfx: &gfx,
             screen: &screen,
@@ -200,7 +201,7 @@ pub fn run<R>(
             planes: None,
             click: (0, 0),
             button: false,
-        })
+        }))
     }))
 }
 
@@ -340,7 +341,7 @@ impl Display<'_> {
     /// Topaz 8's 256 characters as rows of bits, the leftmost pixel in the
     /// top bit, drawn into a bitmap and read back. `None` without the chip
     /// memory.
-    pub fn font(&self) -> Option<Vec<[u8; 8]>> {
+    fn topaz(&self) -> Option<Vec<[u8; 8]>> {
         let mut bitmap = self.gfx.InitBitMap(1, 128, 128)?;
         {
             let rp = self.gfx.InitRastPort(&bitmap)?;
@@ -373,7 +374,30 @@ impl Display<'_> {
     }
 }
 
+impl Input for Display<'_> {
+    fn timed(&self) -> bool {
+        true
+    }
+
+    fn read_key(&mut self, tenths: u16) -> Key {
+        self.wait_key(tenths)
+    }
+
+    fn mouse(&self) -> (usize, usize, u16) {
+        let (x, y) = self.in_frame(self.window.mouse_x(), self.window.mouse_y());
+        (x, y, self.button as u16)
+    }
+
+    fn click(&self) -> (usize, usize) {
+        self.click
+    }
+}
+
 impl Surface for Display<'_> {
+    fn font(&self) -> Result<Vec<[u8; 8]>, String> {
+        self.topaz().ok_or_else(|| "not enough chip memory".into())
+    }
+
     /// Converts the area, widened to whole bytes, into planes and blits it.
     fn show(&mut self, frame: &[u8], width: usize, area: Area) {
         if self.planes.is_none() {
@@ -433,28 +457,11 @@ impl Surface for Display<'_> {
     fn palette(&mut self, colours: &[u16; 16]) {
         self.gfx.LoadRGB4(self.screen, colours);
     }
-
-    fn read_key(&mut self, tenths: u16) -> Key {
-        self.wait_key(tenths)
-    }
-
-    fn mouse(&self) -> (usize, usize, u16) {
-        let (x, y) = self.in_frame(self.window.mouse_x(), self.window.mouse_y());
-        (x, y, self.button as u16)
-    }
-
-    fn click(&self) -> (usize, usize) {
-        self.click
-    }
 }
 
 impl Terminal for Display<'_> {
     fn size(&self) -> (usize, usize) {
         (ROWS, self.columns)
-    }
-
-    fn timed(&self) -> bool {
-        true
     }
 
     fn colours(&self) -> bool {
@@ -515,23 +522,23 @@ impl Terminal for Display<'_> {
         self.scrolled = (0, 0);
     }
 
-    fn read_key(&mut self, tenths: u16) -> Key {
-        self.flush();
-        // A block shows where the next character goes.
+    /// A block shows where the next character goes; the row is drawn
+    /// again to take it away.
+    fn show_cursor(&mut self, shown: bool) {
         let (row, column) = self.cursor;
-        let shown = row < ROWS && column < self.columns;
+        let on_screen = row < ROWS && column < self.columns;
         if shown {
-            let rp = self.window.rport(self.gfx);
-            let (x, y) = self.position(row, column);
-            self.gfx.SetAPen(&rp, pen(self.attr.foreground));
-            self.gfx.RectFill(&rp, x, y, x + 7, y + 7);
-        }
-        let key = self.wait_key(tenths);
-        if shown {
+            self.flush();
+            if on_screen {
+                let rp = self.window.rport(self.gfx);
+                let (x, y) = self.position(row, column);
+                self.gfx.SetAPen(&rp, pen(self.attr.foreground));
+                self.gfx.RectFill(&rp, x, y, x + 7, y + 7);
+            }
+        } else if on_screen {
             self.dirty[row] = true;
             self.flush();
         }
-        key
     }
 
     fn flush(&mut self) {

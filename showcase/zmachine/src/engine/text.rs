@@ -1,7 +1,7 @@
 //! Z-machine text: decoding packed strings, encoding dictionary words, and
 //! the dictionary itself.
 
-use crate::machine::Machine;
+use super::machine::Machine;
 
 /// The three alphabets of versions 2 and later. In A2, the first two
 /// positions are an escape and a line break, not characters.
