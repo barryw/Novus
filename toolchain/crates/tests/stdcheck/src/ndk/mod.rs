@@ -93,28 +93,6 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("wb", wb::check),
 ];
 
-/// While it lives, AmigaDOS fails a call that needs a volume or assign the
-/// system does not have (`ENV:` on a bare boot) instead of asking a user to
-/// insert it. Libraries that read preferences on their own need this.
-pub struct NoRequesters(*mut core::ffi::c_void);
-
-impl NoRequesters {
-    pub fn new() -> Self {
-        // SAFETY: the caller is a process, which owns its `pr_WindowPtr`.
-        unsafe {
-            let process = (*amiga_sys::exec_base()).ThisTask.cast::<amiga_sys::types::Process>();
-            Self(std::mem::replace(&mut (*process).pr_WindowPtr, usize::MAX as *mut _))
-        }
-    }
-}
-
-impl Drop for NoRequesters {
-    fn drop(&mut self) {
-        // SAFETY: as in `new`; this restores what was there.
-        unsafe { (*(*amiga_sys::exec_base()).ThisTask.cast::<amiga_sys::types::Process>()).pr_WindowPtr = self.0 };
-    }
-}
-
 /// Runs the checks of the libraries named in `only`, or all of them.
 pub fn run(only: &[String]) -> Check {
     if only.iter().any(|name| !CHECKS.iter().any(|(library, _)| library == name)) {

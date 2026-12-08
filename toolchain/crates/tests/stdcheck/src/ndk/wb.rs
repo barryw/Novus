@@ -212,7 +212,10 @@ fn objects(exec: &Exec, intuition: &Intuition, workbench: &Workbench, icon: Opti
 }
 
 pub fn check() -> Check {
-    let _quiet = super::NoRequesters::new();
+    amiga_sys::dos::without_requesters(checked)
+}
+
+fn checked() -> Check {
     let failed = |error: amiga_sys::OpenError| error.to_string();
     let exec = Exec::open(37).map_err(failed)?;
     let dos = Dos::open(37).map_err(failed)?;

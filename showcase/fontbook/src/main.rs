@@ -58,7 +58,7 @@ fn run(command: Command) -> Result<(), String> {
     let libs = sys::Libs::open().map_err(|error| format!("{error}: Kickstart 2.04 or later is needed"))?;
     if command != Command::Window {
         // From the shell a volume that is not there is an error, not a requester to wait at.
-        return sys::without_requesters(&libs, || command_line(&libs, command));
+        return amiga_sys::dos::without_requesters(|| command_line(&libs, command));
     }
     match gui::with_gui(&libs, &fonts::families(&sys::enumerate(&libs)?), |app| app.run()) {
         Ok(result) => result,

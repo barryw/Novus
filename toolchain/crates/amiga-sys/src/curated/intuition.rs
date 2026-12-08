@@ -97,6 +97,20 @@ pub enum Overscan {
     Video = t::OSCAN_VIDEO as u16,
 }
 
+/// A font attribute that never changes, for a tag that points at it.
+struct RomFont(t::TextAttr);
+
+// SAFETY: the attributes and the names they point to are constants that nothing writes.
+unsafe impl Sync for RomFont {}
+
+/// `topaz.font` at 8 and 9 pixels, the sizes in ROM. A screen may keep
+/// pointing at the attribute it opened with, so it lives for good.
+static TOPAZ: [RomFont; 2] = [topaz(8), topaz(9)];
+
+const fn topaz(height: t::UWORD) -> RomFont {
+    RomFont(t::TextAttr { ta_Name: c"topaz.font".as_ptr() as t::STRPTR, ta_YSize: height, ta_Style: 0, ta_Flags: t::FPF_ROMFONT as t::UBYTE })
+}
+
 /// One attribute of a screen to open, for [`Library::OpenScreenTagList`].
 /// Each constructor is the `SA_` tag of the same name with a value that
 /// cannot be wrong for it; the tags that take pointers to other structures
@@ -117,6 +131,15 @@ impl<'a> ScreenTag<'a> {
 
     /// `SA_Overscan`: the display clip, one of the system's overscan regions.
     pub fn Overscan(region: Overscan) -> Self { Self::new(t::SA_Overscan, region as u32) }
+
+    /// `SA_Font` with topaz 8, the font in ROM: the font of the screen's
+    /// title bar, menus, requesters and the windows on it that do not set
+    /// their own, in place of the user's preferred one. Intuition does not
+    /// load fonts from disk, so other fonts are left to the raw vector.
+    pub fn Topaz8() -> Self { Self::new(t::SA_Font, &TOPAZ[0].0 as *const t::TextAttr as u32) }
+
+    /// `SA_Font` with topaz 9, the other size of topaz in ROM; see [`ScreenTag::Topaz8`].
+    pub fn Topaz9() -> Self { Self::new(t::SA_Font, &TOPAZ[1].0 as *const t::TextAttr as u32) }
 
     /// `SA_Pens` with an empty pen array: the screen and its windows get the
     /// embossed look of AmigaOS 2 with the default pens.
@@ -690,6 +713,8 @@ pub struct Window<'a> {
     menus: Option<crate::gadtools::Menus<'a>>,
     /// Workbench's AppWindow for the window.
     app_window: Option<crate::wb::AppWindow<'a>>,
+    /// The chip memory copy of the sprite [`Library::SetPointer`] gave the window, or NULL.
+    pointer: Cell<*mut u8>,
 }
 
 /// [`Window::state`]: `GT_BeginRefresh` was called and `GT_EndRefresh` not yet.
@@ -701,7 +726,7 @@ impl<'a> Window<'a> {
     fn new(intuition: &'a Library, window: NonNull<t::Window>, owned: bool, title: *mut u8, screen_title: *mut u8) -> Self {
         // SAFETY: the window is open and has a RastPort, whose font pointer is read.
         let font = unsafe { (*(*window.as_ptr()).RPort).Font };
-        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, kept: None, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None, app_window: None }
+        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, kept: None, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None, app_window: None, pointer: Cell::new(core::ptr::null_mut()) }
     }
 
     /// Wraps a window obtained elsewhere, which this value then owns.
@@ -742,9 +767,9 @@ impl<'a> Window<'a> {
     /// The window, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Window> { self.window }
 
-    /// Gives up the window without closing it. The copies of its titles are
-    /// never freed and a font it keeps is never closed, so the window stays
-    /// valid for as long as it is open.
+    /// Gives up the window without closing it. The copies of its titles and
+    /// pointer are never freed and a font it keeps is never closed, so the
+    /// window stays valid for as long as it is open.
     pub fn into_raw(self) -> NonNull<t::Window> {
         let window = self.window;
         core::mem::forget(self);
@@ -1059,7 +1084,11 @@ impl Drop for Window<'_> {
             unsafe {
                 free_title(self.title.get());
                 free_title(self.screen_title.get());
+                crate::exec::FreeVec(crate::exec_base(), self.pointer.get().cast());
             }
+        } else if !self.pointer.get().is_null() {
+            // The window stays open: it gets the default pointer back first.
+            self.intuition.ClearPointer(self);
         }
     }
 }
@@ -1818,6 +1847,50 @@ impl Library {
     pub fn ClearPointer(&self, window: &Window<'_>) {
         // SAFETY: the window is open.
         unsafe { ClearPointer(self.as_raw(), window.window.as_ptr()) };
+        // SAFETY: AllocVec made the sprite SetPointer gave the window, or it is
+        // NULL; the window no longer uses it.
+        unsafe { crate::exec::FreeVec(crate::exec_base(), window.pointer.replace(core::ptr::null_mut()).cast()) };
+    }
+
+    /// Gives a window a pointer of its own, shown while the window is active
+    /// (`SetPointer`). Each entry of `image` is one line of the sprite, the
+    /// words of its two bit planes, and the sprite is `width` pixels wide,
+    /// 1 to 16. `xOffset` and `yOffset` place its top-left corner relative to
+    /// the mouse position: -7 centres a 16-pixel sprite across it. One clear
+    /// line, `&[[0, 0]]`, hides the pointer.
+    ///
+    /// The image is copied to chip memory, which the window guard keeps until
+    /// [`Library::ClearPointer`], the next `SetPointer`, or the window closes.
+    /// False, with the pointer unchanged, for an empty image, a width out of
+    /// range, or no chip memory.
+    ///
+    /// ```no_run
+    /// use amiga_sys::intuition::WindowTag;
+    /// let intuition = amiga_sys::Intuition::open(37)?;
+    /// let window = intuition.OpenWindowTagList(&[WindowTag::Title(c"No pointer")]).ok_or("no window")?;
+    /// intuition.SetPointer(&window, &[[0, 0]], 16, 0, 0).then_some(()).ok_or("no chip memory")?;
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn SetPointer(&self, window: &Window<'_>, image: &[[u16; 2]], width: u16, xOffset: i16, yOffset: i16) -> bool {
+        let lines = image.len();
+        if lines == 0 || lines > i16::MAX as usize - 2 || !(1..=16).contains(&width) {
+            return false;
+        }
+        // SAFETY: AllocVec takes any size and these requirements.
+        let sprite = unsafe { crate::exec::AllocVec(crate::exec_base(), ((lines + 2) * 4) as t::ULONG, t::MEMF_CHIP | t::MEMF_CLEAR) }.cast::<[u16; 2]>();
+        if sprite.is_null() {
+            return false;
+        }
+        // SAFETY: the block has room for the clear position words, the lines
+        // and the clear end words, in that order.
+        unsafe { core::ptr::copy_nonoverlapping(image.as_ptr(), sprite.add(1), lines) };
+        // SAFETY: the window is open; the sprite is laid out as the ROM Kernel
+        // Manual requires, in chip memory, and stays there until the window's
+        // next ClearPointer, SetPointer or CloseWindow.
+        unsafe { SetPointer(self.as_raw(), window.window.as_ptr(), sprite.cast(), lines as t::WORD, width as t::WORD, xOffset, yOffset) };
+        // SAFETY: the window now shows the new sprite, not the one it had.
+        unsafe { crate::exec::FreeVec(crate::exec_base(), window.pointer.replace(sprite.cast()).cast()) };
+        true
     }
 
     /// The `ViewPort` of a window's screen (`ViewPortAddress`), valid while

@@ -33,7 +33,7 @@ fn pen(colour: u8) -> u8 {
 pub struct Display<'a> {
     exec: &'a Exec,
     gfx: &'a Graphics,
-    window: Window<'a>,
+    window: &'a Window<'a>,
     timer: DeviceRequest<'a, Unit>,
     columns: usize,
     /// The first line of text. A display taller than 200 lines has a
@@ -107,6 +107,8 @@ pub fn run<R>(
             ScreenTag::Depth(depth),
             ScreenTag::ShowTitle(false),
             ScreenTag::Quiet(true),
+            // Requesters on the screen use it too.
+            ScreenTag::Topaz8(),
             ScreenTag::Colors(&colours4),
             ScreenTag::Colors32(&colours32),
         ])
@@ -140,10 +142,10 @@ pub fn run<R>(
             WindowTag::IDCMP(t::IDCMP_VANILLAKEY | t::IDCMP_RAWKEY),
         ])
         .ok_or("cannot open a window on the screen")?;
-    // ponytail: the mouse pointer stays, and DOS requesters open on the
-    // Workbench screen. amiga-sys has no SetPointer and no way to set
-    // pr_WindowPtr; with them, blank the pointer and point requesters here.
     window.set_font(font);
+    // No mouse pointer over the text. Without the chip memory for a clear
+    // one, the usual pointer stays.
+    intuition.SetPointer(&window, &[[0, 0]], 16, 0, 0);
     let extent = gfx
         .TextExtent(&window.rport(&gfx), b"M")
         .filter(|extent| (extent.te_Width, extent.te_Height) == (8, 8))
@@ -158,10 +160,12 @@ pub fn run<R>(
         foreground: WHITE,
         background: BLACK,
     };
-    Ok(body(Display {
+    // DOS requesters, such as one for a disk to save to, open on this
+    // screen, not behind it on Workbench's.
+    Ok(amiga_sys::dos::requesters_on(&window, || body(Display {
         exec: &exec,
         gfx: &gfx,
-        window,
+        window: &window,
         timer,
         columns,
         colours,
@@ -172,7 +176,7 @@ pub fn run<R>(
         cells: vec![vec![(b' ', attr); columns]; ROWS],
         dirty: vec![false; ROWS],
         scrolled: (0, 0),
-    }))
+    })))
 }
 
 impl Display<'_> {

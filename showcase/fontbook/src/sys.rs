@@ -75,23 +75,6 @@ impl Libs {
     }
 }
 
-/// Runs `run` with the DOS requesters of this process switched off, so that
-/// a missing volume such as `ENVARC:` is an error and not a "Please insert
-/// volume" requester.
-pub fn without_requesters<R>(libs: &Libs, run: impl FnOnce() -> R) -> R {
-    let process = libs.exec.FindTask(None).filter(|_| amiga_sys::in_process()).map(|task| task.cast::<t::Process>());
-    // SAFETY: FindTask(NULL) is the calling task, which `in_process` says is a
-    // Process; pr_WindowPtr is the process's own field, -1 is its documented
-    // "no requesters" value, and the old value is put back below.
-    let old = process.map(|process| unsafe { std::mem::replace(&mut (*process.as_ptr()).pr_WindowPtr, usize::MAX as t::APTR) });
-    let result = run();
-    if let (Some(process), Some(old)) = (process, old) {
-        // SAFETY: as above.
-        unsafe { (*process.as_ptr()).pr_WindowPtr = old };
-    }
-    result
-}
-
 /// A font in the system list, with the number of programs that have it open.
 pub struct Loaded {
     pub entry: Entry,

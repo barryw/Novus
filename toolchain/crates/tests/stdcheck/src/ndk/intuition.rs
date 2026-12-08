@@ -200,6 +200,17 @@ pub fn check() -> Check {
     ensure!(screen_listed(raw_screen));
     // SAFETY: the screen is open; one field is read.
     ensure!(unsafe { (*raw_screen.as_ptr()).DefaultTitle }.cast_const().cast() != given_at);
+    // Topaz from ROM as the screen's font, whatever the user prefers.
+    for (font, height) in [(ScreenTag::Topaz8(), 8), (ScreenTag::Topaz9(), 9)] {
+        let topaz = intuition.OpenScreenTagList(&[font, ScreenTag::Behind(true), ScreenTag::Quiet(true)]).map_err(|code| format!("screen with topaz {height} failed: {code}"))?;
+        // SAFETY: the screen is open; its font attribute and RastPort font are read.
+        let (name, attr, opened) = unsafe {
+            let raw = topaz.as_raw().as_ptr();
+            (CStr::from_ptr((*(*raw).Font).ta_Name.cast()).to_owned(), (*(*raw).Font).ta_YSize, (*(*raw).RastPort.Font).tf_YSize)
+        };
+        println!("ndk: intuition: SA_Font topaz {height}: {name:?} {attr}, RastPort font {opened} high");
+        ensure!(name.as_c_str() == c"topaz.font" && attr == height && opened == height);
+    }
     let hires = intuition.QueryOverscan(t::HIRES_KEY, Overscan::Text).ok_or("no hires overscan")?;
     ensure!(screen.width() == hires.MaxX + 1 && screen.height() == hires.MaxY + 1);
     // SAFETY: the screen is open; its fields are read.
@@ -429,6 +440,33 @@ pub fn check() -> Check {
     intuition.ReportMouse(false, &window);
     ensure!(window.flags() & t::WFLG_REPORTMOUSE == 0);
     intuition.ClearPointer(&window);
+    // A pointer of the window's own: refused without lines or with a width
+    // out of range. The chip memory copy is freed by the next change.
+    ensure!(!intuition.SetPointer(&window, &[], 16, 0, 0) && !intuition.SetPointer(&window, &[[0, 0]], 0, 0, 0) && !intuition.SetPointer(&window, &[[0, 0]], 17, 0, 0));
+    let chip = || exec.AvailMem(t::MEMF_CHIP);
+    let before = chip();
+    for _ in 0..100 {
+        ensure!(intuition.SetPointer(&window, &[[0, 0]], 16, 0, 0));
+        ensure!(intuition.SetPointer(&window, &[[0x8000, 0], [0xC000, 0x4000], [0xE000, 0]], 3, -1, -1));
+        intuition.ClearPointer(&window);
+    }
+    println!("ndk: intuition: {} bytes of chip memory fewer after 100 rounds of pointers", before.wrapping_sub(chip()) as i32);
+    ensure!(chip() + 1000 > before);
+    // The window closes with a pointer of its own.
+    ensure!(intuition.SetPointer(&window, &[[0, 0]], 16, 0, 0));
+    // DOS requesters go to the window's screen, or nowhere, while asked;
+    // the process's setting comes back, also from nested calls.
+    // SAFETY: the calling task is a process; its own field is read.
+    let requester_window = || unsafe { (*task.as_ptr().cast::<t::Process>()).pr_WindowPtr };
+    let own = requester_window();
+    let (on, off, nested) = amiga_sys::dos::requesters_on(&window, || {
+        (requester_window(), amiga_sys::dos::without_requesters(requester_window), requester_window())
+    });
+    ensure!(on == raw_window.as_ptr().cast() && off == usize::MAX as t::APTR && nested == on && requester_window() == own);
+    // Without requesters a volume that is not there is an error at once.
+    let missing = amiga_sys::dos::without_requesters(|| dos.Lock(c"NovusNoSuchVolume:", amiga_sys::dos::Access::Read).err());
+    println!("ndk: intuition: without requesters, Lock of a missing volume: {missing:?}");
+    ensure!(missing.is_some_and(|error| error.code == t::ERROR_DEVICE_NOT_MOUNTED as i32) && requester_window() == own);
     if let Some(v39) = intuition.v39() {
         v39.SetWindowPointerA(&window, true, true);
         v39.SetWindowPointerA(&window, true, false);

@@ -7,7 +7,10 @@ use amiga_sys::types as t;
 use amiga_sys::{Exec, Icon};
 
 pub fn check() -> Check {
-    let _quiet = super::NoRequesters::new();
+    amiga_sys::dos::without_requesters(checked)
+}
+
+fn checked() -> Check {
     let Ok(icon) = Icon::open(37) else {
         println!("ndk: icon skipped");
         return Ok(());

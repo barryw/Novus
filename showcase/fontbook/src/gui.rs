@@ -106,14 +106,14 @@ pub enum Unavailable {
 /// The text of the saved window position, from `ENV:fontbook.prefs`.
 pub fn saved_prefs(libs: &Libs) -> Option<String> {
     let mut buffer = [0u8; 80];
-    let length = sys::without_requesters(libs, || libs.dos.GetVar(PREFS, &mut buffer, t::GVF_GLOBAL_ONLY)).ok()?;
+    let length = amiga_sys::dos::without_requesters(|| libs.dos.GetVar(PREFS, &mut buffer, t::GVF_GLOBAL_ONLY)).ok()?;
     Some(fonts::latin1(&buffer[..length]))
 }
 
 /// Saves the text to `ENV:` and `ENVARC:`, or to `ENV:` alone if there is
 /// no `ENVARC:`; `None` deletes it.
 pub fn save_prefs(libs: &Libs, text: Option<&str>) -> Result<(), String> {
-    sys::without_requesters(libs, || match text {
+    amiga_sys::dos::without_requesters(|| match text {
         Some(text) => {
             let save = |flags| libs.dos.SetVar(PREFS, text.as_bytes(), flags);
             save(t::GVF_GLOBAL_ONLY | t::GVF_SAVE_VAR).or_else(|_| save(t::GVF_GLOBAL_ONLY))

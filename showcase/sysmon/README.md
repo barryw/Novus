@@ -150,13 +150,14 @@ and `locale.library` vectors.
 | File | Before | After |
 | --- | --- | --- |
 | `src/ui.rs` | 12 blocks | 3 blocks |
-| `src/sys.rs` | 27 blocks, 5 `unsafe fn` | 25 blocks, 4 `unsafe fn` |
+| `src/sys.rs` | 27 blocks, 5 `unsafe fn` | 23 blocks, 4 `unsafe fn` |
 | the other seven files | none | none |
 
 Gone: the hand-made `timer.device` request and its `Drop`, the read of
 `GfxBase->DefaultFont`, the scratch bitmap for measuring text, setting the
 font in every drawing guard, the raw `AslRequest` and `FileRequester` read,
-the raw `NextSelect` write, and the raw walk of the DOS list.
+the raw `NextSelect` write, the raw walk of the DOS list, and the guard
+that set `pr_WindowPtr` by hand (now `amiga_sys::dos::without_requesters`).
 
 What is left, and why `amiga-sys` has no safe form for it:
 
@@ -166,7 +167,6 @@ What is left, and why `amiga-sys` has no safe form for it:
 | `sys.rs` Exec lists | 13, 1 `unsafe fn` | walking `LibList`, `DeviceList`, `ResourceList`, `PortList`, `SemaphoreList`, `MemList` and each region's free chunks under `Forbid` | no safe list walker for ExecBase's lists |
 | `sys.rs` tasks | 4, 1 `unsafe fn` | `TaskReady` and `TaskWait` under `Disable`, a copy of each task and its CLI's command name | as above; `Disable` itself is `unsafe` |
 | `sys.rs` names | 3, 2 `unsafe fn` | copying a node's C string name and a BSTR | no safe reader for names in system structures |
-| `sys.rs` `NoRequesters` | 2 | setting and restoring `pr_WindowPtr` to -1 while volumes are asked for their size | no accessor for the process's fields |
 | `sys.rs` hardware | 2 | `AttnFlags`, `VBlankFrequency`, `PowerSupplyFrequency`, `ChipRevBits0`, `DisplayFlags`, library versions | no accessors for these base fields |
 | `sys.rs` locale | 1 | `loc_GroupSeparator` and `loc_Grouping` | no accessor for the `Locale` structure |
 

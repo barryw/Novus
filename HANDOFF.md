@@ -137,7 +137,7 @@ has been reviewed against its Autodoc and has a verdict, which the generator
 enforces (a library or vector without one fails the build): the vectors not
 named in `curated/<library>.review` are safe methods written by hand in
 `crates/amiga-sys/src/curated/<library>.rs` or C-variadic raw forms; the
-review files hold 719 verdicts, 120 `safe` and 599 `unsafe` with the exact
+review files hold 718 verdicts, 120 `safe` and 598 `unsafe` with the exact
 contract as their `# Safety` text. Safe guards now span libraries (a
 window's or screen's RastPort, bitmap and colour map, BOOPSI objects and
 ReAction windows, device I/O and timer requests, commodities, ARexx ports,

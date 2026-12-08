@@ -176,33 +176,6 @@ struct RawDos {
     more: u32,
 }
 
-/// While this lives, AmigaDOS puts up no "Please insert volume" requester
-/// for this process: a call that would need one fails instead.
-struct NoRequesters {
-    process: *mut t::Process,
-    saved: t::APTR,
-}
-
-impl NoRequesters {
-    fn new(exec: &Exec) -> Option<NoRequesters> {
-        if !amiga_sys::in_process() {
-            return None;
-        }
-        let process = exec.FindTask(None)?.as_ptr().cast::<t::Process>();
-        // SAFETY: the calling task is a process, so its Task starts a Process; `pr_WindowPtr` is
-        // the process's own to set, and -1 means "no requesters" (dos/dosextens.h).
-        let saved = unsafe { core::mem::replace(&mut (*process).pr_WindowPtr, usize::MAX as t::APTR) };
-        Some(NoRequesters { process, saved })
-    }
-}
-
-impl Drop for NoRequesters {
-    fn drop(&mut self) {
-        // SAFETY: as in `new`; the guard is not sent to another task.
-        unsafe { (*self.process).pr_WindowPtr = self.saved };
-    }
-}
-
 /// The time since power on and the system's clock.
 pub struct Clock {
     pub uptime: u64,
@@ -463,8 +436,8 @@ impl System {
             raw.extend(list.entries(KINDS).take(CAPACITY).map(|entry| read_dos_entry(&entry)));
         }
 
-        let _quiet = NoRequesters::new(&self.exec);
-        raw.iter()
+        // A volume or assign that is not there is an error, not a requester.
+        amiga_sys::dos::without_requesters(|| raw.iter()
             .filter_map(|raw| {
                 let name = raw.name.text();
                 let path = CString::new([raw.name.as_bytes(), b":"].concat()).ok();
@@ -492,7 +465,7 @@ impl System {
                     DosEntryType::Device => DosEntry::Device { name, started: raw.started },
                 })
             })
-            .collect()
+            .collect())
     }
 
     // ---- Hardware ----

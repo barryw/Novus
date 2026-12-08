@@ -50,6 +50,8 @@ home computer showed these games: 320 by 200 pixels for 40 columns, 640 by
 200 for 80. A PAL display shows a border above and below. Stories of version
 5 and later get the Z-machine's standard colours and can change them;
 earlier ones, which cannot, get a white-on-black screen that draws faster.
+The mouse pointer is hidden, and AmigaOS requesters, such as one asking
+for a disk, open on this screen.
 
 ![Zork I on a 40-column screen](screen-40.png)
 
@@ -159,8 +161,6 @@ AmigaOS build needs `AMIGA_NDK` set to an NDK 3.2 directory.
   the next input.
 - On the program's own screen italic shows as underlined, and text appears
   when the story waits for input rather than line by line.
-- AmigaOS requesters, such as one asking for a disk, open on the Workbench
-  screen, behind the program's own screen.
 - Keys typed while the program is still loading can be lost.
 - Trinity needs at least 62 columns, and A Mind Forever Voyaging and
   Bureaucracy expect 80: a console window that wide, or `--screen 80`.

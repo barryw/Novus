@@ -147,6 +147,59 @@ impl Drop for Lock<'_> {
     }
 }
 
+/// What a process's `pr_WindowPtr` was, put back when dropped: also when a
+/// panic unwinds, before the window it may name is closed.
+struct WindowPtr {
+    process: *mut t::Process,
+    saved: t::APTR,
+}
+
+impl Drop for WindowPtr {
+    fn drop(&mut self) {
+        // SAFETY: the process is the calling one, which owns the field.
+        unsafe { (*self.process).pr_WindowPtr = self.saved };
+    }
+}
+
+/// Runs `run` with the requesters AmigaDOS raises for this process, such
+/// as "Please insert volume", switched off (`pr_WindowPtr` -1): the call
+/// that would have asked the user fails instead. The process's own setting
+/// is put back afterwards. A task that is not a process gets no such
+/// requesters, and `run` just runs.
+///
+/// ```no_run
+/// let dos = amiga_sys::Dos::open(37)?;
+/// let found = amiga_sys::dos::without_requesters(|| dos.Lock(c"ENVARC:", amiga_sys::dos::Access::Read).is_ok());
+/// # Ok::<(), Box<dyn core::error::Error>>(())
+/// ```
+pub fn without_requesters<R>(run: impl FnOnce() -> R) -> R {
+    with_window_ptr(usize::MAX as t::APTR, run)
+}
+
+/// Runs `run` with the requesters AmigaDOS raises for this process shown on
+/// the screen of `window`, not the Workbench screen (`pr_WindowPtr`). The
+/// window stays borrowed, so open, for the call, and the process's own
+/// setting is put back afterwards. A task that is not a process gets no
+/// such requesters, and `run` just runs.
+pub fn requesters_on<R>(window: &crate::intuition::Window<'_>, run: impl FnOnce() -> R) -> R {
+    with_window_ptr(window.as_raw().as_ptr().cast(), run)
+}
+
+/// Runs `run` with the calling process's `pr_WindowPtr` set to `to`, which
+/// must stay -1 or an open window until `run` returns.
+fn with_window_ptr<R>(to: t::APTR, run: impl FnOnce() -> R) -> R {
+    if !crate::in_process() {
+        return run();
+    }
+    // SAFETY: the calling task is a process, so its Task starts a Process,
+    // whose `pr_WindowPtr` it alone uses.
+    let _restore = unsafe {
+        let process = (*crate::exec_base()).ThisTask.cast::<t::Process>();
+        WindowPtr { process, saved: core::mem::replace(&mut (*process).pr_WindowPtr, to) }
+    };
+    run()
+}
+
 impl Library {
     /// The calling process, or the reason DOS cannot be called.
     fn process(&self) -> Result<(), Error> {
@@ -158,6 +211,7 @@ impl Library {
         // SAFETY: only called after `process` succeeded.
         Error { code: unsafe { IoErr(self.as_raw()) } }
     }
+
 
     /// The process's input file handle (`Input`), if it has one. It is not
     /// closed when dropped.

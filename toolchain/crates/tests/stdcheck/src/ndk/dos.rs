@@ -632,28 +632,29 @@ fn notify(dos: &Dos, exec: &Exec) -> crate::Check {
         ensure!(dos.StartNotify(c"RAM:ndkdos/watched", by, flags, 0).err() == Some(code(t::ERROR_BAD_NUMBER)));
     }
     // What the handlers of this system say; only RAM: is known to accept.
-    let quiet = super::NoRequesters::new();
-    let refusals = |print: bool| -> crate::Check {
-        for name in [c"SYS:", c"DF0:", c"CON:", c"RAW:", c"NIL:", c"NIL:x", c"ndknosuch:x", c"n234567890123456789012345678901:x"] {
-            let by_signal = dos.StartNotify(name, NotifyBy::Signal, 0, 0).map(|_| ());
-            let by_message = dos.StartNotify(name, NotifyBy::Message, t::NRF_NOTIFY_INITIAL, 0).map(|_| ());
-            if print {
-                println!("     StartNotify {name:?}: {by_signal:?}, {by_message:?}");
+    amiga_sys::dos::without_requesters(|| -> crate::Check {
+        let refusals = |print: bool| -> crate::Check {
+            for name in [c"SYS:", c"DF0:", c"CON:", c"RAW:", c"NIL:", c"NIL:x", c"ndknosuch:x", c"n234567890123456789012345678901:x"] {
+                let by_signal = dos.StartNotify(name, NotifyBy::Signal, 0, 0).map(|_| ());
+                let by_message = dos.StartNotify(name, NotifyBy::Message, t::NRF_NOTIFY_INITIAL, 0).map(|_| ());
+                if print {
+                    println!("     StartNotify {name:?}: {by_signal:?}, {by_message:?}");
+                }
+                ensure!(by_signal == by_message && by_signal != Err(code(0)));
+                // No request is made of a handler that is not a filing system, or of none.
+                ensure!(matches!(name.to_bytes()[0], b'S' | b'D') || by_signal == Err(code(t::ERROR_ACTION_NOT_KNOWN)));
             }
-            ensure!(by_signal == by_message && by_signal != Err(code(0)));
-            // No request is made of a handler that is not a filing system, or of none.
-            ensure!(matches!(name.to_bytes()[0], b'S' | b'D') || by_signal == Err(code(t::ERROR_ACTION_NOT_KNOWN)));
+            Ok(())
+        };
+        refusals(true)?;
+        let before = free();
+        for _ in 0..20 {
+            refusals(false)?;
         }
+        println!("     {} bytes fewer free after 20 rounds of refusals", before.wrapping_sub(free()) as i32);
+        ensure!(free() + 1000 > before);
         Ok(())
-    };
-    refusals(true)?;
-    let before = free();
-    for _ in 0..20 {
-        refusals(false)?;
-    }
-    println!("     {} bytes fewer free after 20 rounds of refusals", before.wrapping_sub(free()) as i32);
-    ensure!(free() + 1000 > before);
-    drop(quiet);
+    })?;
     // A path with no device, and one that starts at the root of the current volume.
     ensure!(dos.CurrentDir(&dos.Lock(c"RAM:ndkdos", Access::Read).map_err(|error| error.to_string())?, || dos.StartNotify(c"watched", NotifyBy::Signal, 0, 0).is_ok() && dos.StartNotify(c":ndkdos/watched", NotifyBy::Message, 0, 0).is_ok() && dos.StartNotify(c"", NotifyBy::Signal, 0, 0).is_ok()) == Ok(true));
 

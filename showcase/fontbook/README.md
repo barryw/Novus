@@ -155,20 +155,20 @@ through `wb::AppPort`; diskfont; `AllocBitMap` or `InitBitMap`; the
 | File | Before | After |
 | --- | --- | --- |
 | `src/boopsi.rs` | 18 | 0 |
-| `src/sys.rs` | 22 | 15 |
+| `src/sys.rs` | 22 | 13 |
 | the other six files | none | none |
 
 Gone: the hand-made ReAction toolkit (raw `NewObjectA`, `SetGadgetAttrsA`,
 `GetAttr`, `CallHookPkt` methods, label lists freed by hand, a `borrow_raw`
 window guard), as the window object owns its gadgets, texts, lists, port
 and window; the raw AppIcon, designed-size `OpenDiskFont`, bitmap field
-reads, `NextSelect` write and `Signal` to its own task (now `SetSignal`).
+reads, `NextSelect` write, `Signal` to its own task (now `SetSignal`), and
+the `pr_WindowPtr` writes (now `amiga_sys::dos::without_requesters`).
 
 What is left, and why `amiga-sys` has no safe form for it:
 
 | Where | Blocks | What | Why |
 | --- | --- | --- | --- |
-| `without_requesters` | 2 | setting and restoring `pr_WindowPtr` to -1 | no accessor for the process's fields |
 | `memory_fonts` | 1 | walking `GfxBase->TextFonts` under `Forbid` | no safe walker for the system font list |
 | `open_font` | 1 | `OpenDiskFont` of a scaled size and its `TextFont` guard | the safe method opens designed sizes only (the scaler fails at sizes it does not refuse) |
 | `metrics` | 1 | `tf_CharLoc`, `tf_CharSpace`, `tf_CharKern` | no accessor for a font's glyph tables |
