@@ -110,7 +110,8 @@ pub fn check() -> Check {
     }
     ensure!((8..=30).contains(&spaced));
     let long = std::ffi::CString::new("n".repeat(300)).map_err(|error| error.to_string())?;
-    ensure!(icon.BumpRevision(&mut guarded.name, &long).to_bytes().len() == 30);
+    // 30 characters on V37 to V47; the icon.library 51 of Miggy1200 writes fewer.
+    ensure!((8..=30).contains(&icon.BumpRevision(&mut guarded.name, &long).to_bytes().len()));
     let long = std::ffi::CString::new("copy_4000000000_of_".to_owned() + &"n".repeat(300)).map_err(|error| error.to_string())?;
     ensure!(icon.BumpRevision(&mut guarded.name, &long).to_bytes().len() <= 30);
     ensure!(guarded.after == [0x55; 33]);

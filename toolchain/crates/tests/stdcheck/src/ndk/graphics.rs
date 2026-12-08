@@ -16,12 +16,21 @@ const INVALID: u32 = t::INVALID_ID as u32;
 /// the memory it took. The body must not print or wait.
 fn keeps_no_memory(body: impl FnOnce() -> Check) -> Check {
     let exec = amiga_sys::exec_base();
-    // SAFETY: Forbid is paired with Permit; AvailMem takes any requirements.
+    // An allocation that cannot succeed makes Exec expunge what is closed, so that
+    // a body that runs out of memory on purpose frees nothing that was counted.
+    let safe = amiga_sys::Exec::open(37).map_err(|error| error.to_string())?;
+    let free = || {
+        let none = safe.AllocMem(0x7FFF_FFF0, t::MEMF_ANY);
+        debug_assert!(none.is_none());
+        // SAFETY: AvailMem takes any requirements.
+        unsafe { amiga_sys::exec::AvailMem(exec, t::MEMF_ANY) }
+    };
+    // SAFETY: Forbid is paired with Permit.
     let (before, result, after) = unsafe {
         amiga_sys::exec::Forbid(exec);
-        let before = amiga_sys::exec::AvailMem(exec, t::MEMF_ANY);
+        let before = free();
         let result = body();
-        let after = amiga_sys::exec::AvailMem(exec, t::MEMF_ANY);
+        let after = free();
         amiga_sys::exec::Permit(exec);
         (before, result, after)
     };
