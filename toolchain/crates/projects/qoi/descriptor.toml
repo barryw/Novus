@@ -1,4 +1,0 @@
-# QOI image signature and picture.datatype group.
-magic = "qoif"
-group = "pict"
-kind = "binary"

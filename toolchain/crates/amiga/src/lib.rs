@@ -6,14 +6,14 @@
 //! This crate contains no unsafe code; the native implementations live in
 //! `amiga-core`. The portable parts, such as [`layout`] and [`FileOps`], also
 //! build on the host for unit tests.
-#![cfg_attr(target_arch = "m68k", doc = include_str!("guide.md"))]
+#![cfg_attr(all(target_arch = "m68k", any(feature = "std", feature = "compact")), doc = include_str!("guide.md"))]
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-#[cfg(all(not(feature = "std"), not(feature = "compact")))]
-compile_error!("amiga without std requires the compact feature");
+#[cfg(all(not(feature = "std"), not(feature = "compact"), not(feature = "resident")))]
+compile_error!("amiga without std requires the compact or resident feature");
 
 pub mod layout;
 
@@ -22,7 +22,7 @@ pub use amiga_sys as sys;
 #[cfg(all(feature = "std", target_arch = "m68k"))]
 #[doc(inline)]
 pub use amiga_core::mem;
-#[cfg(target_arch = "m68k")]
+#[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
 pub use amiga_core::hardware;
 
@@ -40,6 +40,30 @@ pub mod device {
         pub use amiga_macros::amiga_device;
     }
 }
+/// Declarative BOOPSI classes (feature `resident`).
+#[cfg(all(target_arch = "m68k", feature = "resident"))]
+pub mod class {
+    /// Imports for defining a BOOPSI class.
+    pub mod prelude {
+        pub use amiga_macros::amiga_class;
+        pub use amiga_core::resident::class::{
+            Active, AttrValue, Class, Draw, Event, Gadget, HitTest, Image, Inactive, Input, Message, Pen,
+        };
+    }
+    #[doc(hidden)]
+    pub use amiga_core::resident::class as __private;
+}
+/// Declarative picture datatypes (feature `resident`).
+#[cfg(all(target_arch = "m68k", feature = "resident"))]
+pub mod datatype {
+    /// Imports for defining a picture datatype.
+    pub mod prelude {
+        pub use amiga_macros::amiga_datatype;
+        pub use amiga_core::resident::datatype::{Error, File, Format, Picture};
+    }
+    #[doc(hidden)]
+    pub use amiga_core::resident::datatype as __private;
+}
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench};
 pub use amiga_core::{parse_command_line, parse_decimal_u32};
@@ -48,7 +72,7 @@ pub use amiga_core::fileops::FileOps;
 pub use amiga_core::fileops::DosFiles;
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
-#[cfg(target_arch = "m68k")]
+#[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
 pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder};
 
@@ -91,10 +115,10 @@ pub mod prelude {
     #[cfg(target_arch = "m68k")]
     pub use crate::{Dos, DosWriter, Reaction};
     // Rustdoc shows these as links, as before they moved to amiga-core.
-    #[cfg(target_arch = "m68k")]
+    #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
     pub use crate::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder};
-    #[cfg(target_arch = "m68k")]
+    #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
     pub use crate::hardware::{Chipset, CpuClass, FpuClass};
     #[cfg(target_arch = "m68k")]

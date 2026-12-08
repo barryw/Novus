@@ -10,7 +10,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 binaries = root / "crates/target/m68020-unknown-amigaos/release"
-files = ("classprobe", "romprobe", "handlerprobe", "boopsi-stub.class",
+files = ("classprobe", "romprobe", "handlerprobe", "boopsi-stub.image",
          "rom-stub.rommod", "handler-stub.handler")
 for name in files:
     if not (binaries / name).is_file():
@@ -27,11 +27,11 @@ with tempfile.TemporaryDirectory() as directory:
         (drive / folder).mkdir(parents=True, exist_ok=True)
     for name in files[:3]:
         shutil.copy2(binaries / name, drive / name)
-    shutil.copy2(binaries / "boopsi-stub.class", drive / "Libs/boopsi-stub.class")
+    shutil.copy2(binaries / "boopsi-stub.image", drive / "Libs/boopsi-stub.image")
     shutil.copy2(binaries / "rom-stub.rommod", drive / "rom-stub.rommod")
     shutil.copy2(binaries / "handler-stub.handler", drive / "L/handler-stub.handler")
     (drive / "S/Startup-Sequence").write_text(
-        "classprobe SYS:Libs/boopsi-stub.class object >SYS:class-result.txt\n"
+        "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image >SYS:class-result.txt\n"
         "romprobe SYS:rom-stub.rommod rom-stub.resource >SYS:rom-result.txt\n"
         "handlerprobe SYS:L/handler-stub.handler >SYS:handler-result.txt\n"
     )

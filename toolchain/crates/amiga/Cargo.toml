@@ -8,6 +8,8 @@ description = "Safe, Rust-native AmigaOS API"
 default = ["std"]
 std = ["amiga-core/std"]
 compact = ["amiga-core/runtime"]
+# BOOPSI classes and datatypes: resident callbacks with an Exec heap.
+resident = ["amiga-core/resident"]
 
 [dependencies]
 amiga-macros = { path = "../amiga-macros" }

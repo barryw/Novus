@@ -4,6 +4,9 @@
 use core::ffi::CStr;
 use core::{ffi::c_void, panic::PanicInfo};
 
+pub mod class;
+pub mod datatype;
+
 /// Exec library base passed to resident lifecycle hooks.
 pub type LibraryBase = amiga_sys::types::Library;
 /// Exec device base passed to resident lifecycle hooks.
@@ -151,6 +154,9 @@ pub trait ClassHooks {
     /// Optional library that publishes the superclass, such as `datatypes.library`.
     const DEPENDENCY: Option<&'static CStr> = None;
 
+    /// Bytes of instance data `MakeClass` reserves in each object.
+    const INSTANCE_SIZE: u16 = 0;
+
     /// Called after class creation. Return `false` to reject library loading.
     /// If this stores state in `cl_UserData`, [`Self::expunge`] releases it even
     /// on rejection.
@@ -206,117 +212,34 @@ pub unsafe fn super_method(
 /// Invoke once after implementing [`ClassHooks`]. Pair with
 /// `crates/resident/class.s`, which returns the class at LVO -30. Open the
 /// output `.class` via Exec `OpenLibrary`; obtain the class from that vector.
+/// `#[amiga_class]` and `#[amiga_datatype]` reach the same [`class`] entry
+/// points without this macro.
 #[macro_export]
 macro_rules! export_class {
     ($type:ty) => {
-        unsafe extern "C" {
-            fn class_dispatch_entry() -> u32;
-        }
-
         #[unsafe(no_mangle)]
         extern "C" fn rust_library_init(base: *mut $crate::resident::ClassContext) -> i32 {
-            use amiga_sys::{exec, intuition};
-            let intuition = unsafe {
-                exec::OpenLibrary(
-                    amiga_sys::exec_base(),
-                    c"intuition.library".as_ptr().cast(),
-                    37,
-                )
-            };
-            if intuition.is_null() {
-                return 0;
-            }
-            let dependency = if let Some(name) = <$type as $crate::resident::ClassHooks>::DEPENDENCY {
-                unsafe { exec::OpenLibrary(amiga_sys::exec_base(), name.as_ptr().cast(), 37) }
-            } else {
-                core::ptr::null_mut()
-            };
-            if <$type as $crate::resident::ClassHooks>::DEPENDENCY.is_some() && dependency.is_null() {
-                unsafe { exec::CloseLibrary(amiga_sys::exec_base(), intuition) };
-                return 0;
-            }
-            let class = unsafe {
-                intuition::MakeClass(
-                    intuition.cast(),
-                    <$type as $crate::resident::ClassHooks>::CLASS_ID
-                        .map_or(core::ptr::null(), |name| name.as_ptr().cast()),
-                    <$type as $crate::resident::ClassHooks>::SUPERCLASS.as_ptr().cast(),
-                    core::ptr::null(),
-                    0,
-                    0,
-                )
-            };
-            if class.is_null() {
-                unsafe {
-                    if !dependency.is_null() {
-                        exec::CloseLibrary(amiga_sys::exec_base(), dependency);
-                    }
-                    exec::CloseLibrary(amiga_sys::exec_base(), intuition);
-                }
-                return 0;
-            }
-            unsafe {
-                (*class).cl_Dispatcher.h_Entry = Some(class_dispatch_entry);
-                (*class).cl_UserData = 0;
-                (*base).class = class;
-                (*base).dependency = dependency;
-                (*base).intuition = intuition;
-            }
-            if !<$type as $crate::resident::ClassHooks>::initialize(class) {
-                let user_data = unsafe { (*class).cl_UserData };
-                unsafe {
-                    intuition::FreeClass(intuition.cast(), class);
-                    <$type as $crate::resident::ClassHooks>::expunge(user_data);
-                    if !dependency.is_null() {
-                        exec::CloseLibrary(amiga_sys::exec_base(), dependency);
-                    }
-                    exec::CloseLibrary(amiga_sys::exec_base(), intuition);
-                }
-                return 0;
-            }
-            if <$type as $crate::resident::ClassHooks>::CLASS_ID.is_some() {
-                unsafe { intuition::AddClass(intuition.cast(), class) };
-            }
-            1
+            unsafe { $crate::resident::class::init::<$type>(base) }
         }
 
         #[unsafe(no_mangle)]
         extern "C" fn rust_library_open(base: *mut $crate::resident::ClassContext) -> i32 {
-            let class = unsafe { (*base).class };
-            i32::from(<$type as $crate::resident::ClassHooks>::open(class))
+            unsafe { $crate::resident::class::open::<$type>(base) }
         }
 
         #[unsafe(no_mangle)]
         extern "C" fn rust_library_close(base: *mut $crate::resident::ClassContext) {
-            let class = unsafe { (*base).class };
-            <$type as $crate::resident::ClassHooks>::close(class)
+            unsafe { $crate::resident::class::close::<$type>(base) }
         }
 
         #[unsafe(no_mangle)]
         extern "C" fn rust_library_expunge(base: *mut $crate::resident::ClassContext) -> i32 {
-            use amiga_sys::{exec, intuition, types as t};
-            let class: *mut t::IClass = unsafe { (*base).class };
-            let intuition = unsafe { (*base).intuition as intuition::Base };
-            let user_data = unsafe { (*class).cl_UserData };
-            if unsafe { intuition::FreeClass(intuition, class) } == 0 {
-                if <$type as $crate::resident::ClassHooks>::CLASS_ID.is_some() {
-                    unsafe { intuition::AddClass(intuition, class) };
-                }
-                return 0;
-            }
-            <$type as $crate::resident::ClassHooks>::expunge(user_data);
-            unsafe {
-                if !(*base).dependency.is_null() {
-                    exec::CloseLibrary(amiga_sys::exec_base(), (*base).dependency);
-                }
-                exec::CloseLibrary(amiga_sys::exec_base(), intuition.cast());
-            }
-            1
+            unsafe { $crate::resident::class::expunge::<$type>(base) }
         }
 
         #[unsafe(no_mangle)]
         extern "C" fn rust_library_value(base: *mut $crate::resident::ClassContext) -> u32 {
-            unsafe { (*base).class as u32 }
+            unsafe { $crate::resident::class::value::<$type>(base) }
         }
 
         #[unsafe(no_mangle)]
@@ -476,6 +399,30 @@ macro_rules! export_device {
         }
     };
 }
+
+/// Exec heap of resident code built with `alloc`, such as classes using the
+/// `amiga` crate. Callable from any task, not from interrupts.
+#[cfg(feature = "alloc")]
+struct ExecHeap;
+
+// SAFETY: AllocVec blocks are 4-byte aligned; larger alignments fail.
+#[cfg(feature = "alloc")]
+unsafe impl core::alloc::GlobalAlloc for ExecHeap {
+    unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
+        if layout.align() > 4 {
+            return core::ptr::null_mut();
+        }
+        unsafe { amiga_sys::exec::AllocVec(amiga_sys::exec_base(), layout.size() as u32, 0) }.cast()
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, _layout: core::alloc::Layout) {
+        unsafe { amiga_sys::exec::FreeVec(amiga_sys::exec_base(), pointer.cast()) }
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[global_allocator]
+static HEAP: ExecHeap = ExecHeap;
 
 #[panic_handler]
 fn panic(_: &PanicInfo<'_>) -> ! {

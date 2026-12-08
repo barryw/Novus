@@ -1,10 +1,9 @@
-# {{PROJECT_NAME}} datatype class
+# {{PROJECT_NAME}} picture datatype
 
-This project builds a resident subclass of `datatypesclass` plus an IFF DTYP
-descriptor. `amiga_core::resident` opens `datatypes.library` and `intuition.library`,
-creates the private class, installs the Rust dispatcher, and returns its
-pointer from LVO -30. The starter answers custom method `0x80004d47` with
-`42` and forwards inherited methods.
+This project builds a `picture.datatype` subclass in safe Rust with
+`#[amiga_datatype]`. Its format is minimal: the bytes `RUSTDT`, the width and
+height as big-endian 16-bit numbers, then three bytes (red, green, blue) per
+pixel, row by row from the top. The project needs no unsafe code.
 
 ## Build and install
 
@@ -19,36 +18,32 @@ Outputs appear under `toolchain/crates/target/m68020-unknown-amigaos/release/`:
 | Output | Install as |
 | --- | --- |
 | `{{PROJECT_NAME}}.datatype` | `SYS:Classes/DataTypes/{{PROJECT_NAME}}.datatype` |
-| `{{PROJECT_NAME}}.dtyp` | `DEVS:DataTypes/{{PROJECT_NAME}}` (drop `.dtyp`) |
+| `{{PROJECT_NAME}}.dtyp` | `DEVS:DataTypes/{{PROJECT_NAME}}.dtyp` |
 
-Run `C:AddDataTypes REFRESH` after installing the descriptor. The starter
-descriptor is ASCII text in group `text` whose first six bytes are `RUSTDT`.
-Its `name` and class base name come from the Cargo package name. Edit
-`descriptor.toml` to change `magic`, four-character `group`, or `kind`
-(`ascii`, `binary`, or `iff`); rebuild afterward. Match descriptor flags to
-the actual data format. The shared descriptor writer matches an ASCII magic
-prefix at byte zero; formats needing binary signatures, masks, or offsets
-need a custom descriptor writer. LLVM Hunk and DTYP production are tested;
-`ObtainDataTypeA` and `NewDTObjectA` lifecycle testing remains pending.
-See [`datatypeprobe`](../../tests/datatypeprobe/src/main.rs) for an existing
-probe that still needs the LLVM executable build path.
+Run `C:AddDataTypes REFRESH` or reboot, then open a file with MultiView. The
+descriptor is generated from the macro: the descriptor name is the project
+name, the group is `pict`, and files are recognized by the `magic` bytes at
+their start. The datatype needs `picture.datatype` V43 or later, as in
+AmigaOS 3.5 and 3.2.
 
-## Implement a format
+## Write a decoder
 
-Edit `src/lib.rs` to handle `OM_NEW` and decode the source. Call the
-superclass first, read `DTA_Handle` and `DTA_SourceType` through their NDK
-contracts, populate object attributes for your group, and dispose the object
-on a failed decode. Return other methods to `super_method`. The starter only
-provides the class and recognition path; it does not parse or render file
-contents. Use a suitable datatype superclass for finished text, picture,
-sound, or animation formats. The commented hook example shows where setup
-belongs: it opens `dos.library`, stores its base in `cl_UserData`, and closes
-it after class expunge. Shared code closes `datatypes.library` and
-`intuition.library`. Never claim that matching a descriptor proves decoding
-works.
+`src/lib.rs` is the whole datatype: one function with the attribute
 
-Keep class library open while objects exist. Callbacks are `no_std` and cannot
-use DOS process startup or unwind. A project-local `resident-llvm.s` can extend
-vectors; shared class assembly supplies normal lifecycle and expunge handling.
+```rust
+#[amiga_datatype(name = "{{PROJECT_NAME}}.datatype", version = 1, revision = 0, magic = b"RUSTDT")]
+pub fn decode(file: &mut File<'_>, picture: &mut Picture<'_>) -> Result<(), Error>
+```
 
-References: [AmigaOS datatype class guide](https://wiki.amigaos.net/wiki/Writing_Datatype_Classes), [datatype API](https://developer.amigaos3.net/autodocs/datatypes.library/).
+`magic` is 1 to 64 bytes; an optional `pattern = "#?.ext"` also requires the
+file name to match. `File` reads the file from its start (`read`,
+`read_exact`). `Picture::rows(width, height, format, fill)` sets the size and
+calls `fill` for each row with a buffer to fill: `Format::Rgb`,
+`Format::Rgba`, or `Format::Indexed(palette)` with one byte per pixel.
+Return `Error::Invalid` for bad data and `Error::Truncated` for a short file;
+the object is then refused and the error set for the caller. The decoder runs
+on the task that opens the file.
+
+The `qoi` project is a complete example. `amiga_core::resident::ClassHooks`
+with `amiga_core::export_class!` and a `descriptor.toml` remains the path for
+other datatype groups. References: [AmigaOS datatype class guide](https://wiki.amigaos.net/wiki/Writing_Datatype_Classes), [datatype API](https://developer.amigaos3.net/autodocs/datatypes.library/).

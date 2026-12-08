@@ -1,53 +1,20 @@
-//! Private datatypesclass subclass; add format decoding in its dispatcher.
+//! Picture datatype for a tiny format: `RUSTDT`, width and height as
+//! big-endian 16-bit numbers, then three bytes (red, green, blue) per pixel,
+//! row by row from the top.
 #![no_std]
+#![forbid(unsafe_code)]
 
-use amiga_core::resident::ClassHooks;
-use amiga_sys::types as t;
+use amiga::datatype::prelude::*;
 
-struct Example;
-
-impl ClassHooks for Example {
-    const SUPERCLASS: &'static core::ffi::CStr = c"datatypesclass";
-    const DEPENDENCY: Option<&'static core::ffi::CStr> = Some(c"datatypes.library");
-    // Give public datatypes a stable class ID before installing in DEVS:Datatypes.
-    // const CLASS_ID: Option<&'static core::ffi::CStr> = Some(c"myformat.datatype");
-
-    unsafe fn dispatch(class: *mut t::IClass, object: t::APTR, message: t::Msg) -> u32 {
-        if message.is_null() {
-            return 0;
-        }
-        if unsafe { (*message).MethodID } == 0x8000_4d47 {
-            return 42;
-        }
-        unsafe { amiga_core::resident::super_method(class, object, message) }
+/// Opens files that start with `RUSTDT`.
+#[amiga_datatype(name = "datatype-stub.datatype", version = 1, revision = 0, magic = b"RUSTDT")]
+pub fn decode(file: &mut File<'_>, picture: &mut Picture<'_>) -> Result<(), Error> {
+    let mut header = [0u8; 10];
+    file.read_exact(&mut header)?;
+    if &header[..6] != b"RUSTDT" {
+        return Err(Error::Invalid);
     }
-
-    // Optional: called before each successful OpenLibrary and each CloseLibrary.
-    // fn open(_class: *mut t::IClass) -> bool { true }
-    // fn close(_class: *mut t::IClass) {}
-
-    // Optional example: retain dos.library for future OM_NEW format decoding.
-    // Remove /* and */ to enable. Actual decoding belongs in dispatch above.
-    /*
-    fn initialize(class: *mut t::IClass) -> bool {
-        let dos = unsafe {
-            amiga_sys::exec::OpenLibrary(
-                amiga_sys::exec_base(), c"dos.library".as_ptr().cast(), 37)
-        };
-        if dos.is_null() { return false; }
-        unsafe { (*class).cl_UserData = dos as u32 };
-        true
-    }
-
-    fn expunge(user_data: u32) {
-        if user_data != 0 {
-            unsafe {
-                amiga_sys::exec::CloseLibrary(
-                    amiga_sys::exec_base(), user_data as *mut t::Library)
-            };
-        }
-    }
-    */
+    let width = u16::from_be_bytes([header[6], header[7]]);
+    let height = u16::from_be_bytes([header[8], header[9]]);
+    picture.rows(width.into(), height.into(), Format::Rgb, |_, row| file.read_exact(row))
 }
-
-amiga_core::export_class!(Example);

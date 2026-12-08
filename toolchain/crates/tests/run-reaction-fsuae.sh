@@ -16,7 +16,6 @@ if [ "$mode" = commodity ]; then
     program=commodityprobe
 elif [ "$mode" = datatype ]; then
     sh build.sh datatypeprobe >/dev/null
-    sh build.sh classprobe >/dev/null
     program=datatypeprobe
 elif [ "$mode" = qoi ]; then
     sh build.sh --datatype qoi >/dev/null
@@ -72,8 +71,9 @@ if [ "$mode" = datatype ] || [ "$mode" = qoi ]; then
     if [ "$mode" = qoi ]; then
         python3 tests/make-qoi-fixture.py "$work/dh0"
     else
-        cp target/m68020-unknown-amigaos/release/classprobe "$work/dh0/C/"
-        printf 'RUSTDT fixture\n' > "$work/dh0/sample.rdt"
+        # datatype-stub format: RUSTDT, 16-bit width and height, RGB rows.
+        printf 'RUSTDT\000\002\000\002\377\000\000\000\377\000\000\000\377\377\377\377' > "$work/dh0/sample.rdt"
+        printf 'RUSTDT\000\002\000\002\377\000\000' > "$work/dh0/broken.rdt"
     fi
 fi
 awk -v mode="$mode" -v commodity="$commodity_name" -v workbench="$workbench_name" -v datatype="$datatype_name" '
@@ -94,8 +94,7 @@ awk -v mode="$mode" -v commodity="$commodity_name" -v workbench="$workbench_name
         }
         else if (mode == "datatype") {
             print "C:AddDataTypes REFRESH >SYS:adddatatypes.txt"
-            print "C:classprobe SYS:Classes/DataTypes/" datatype ".datatype method >SYS:datatype-class.txt"
-            print "C:datatypeprobe SYS:sample.rdt " datatype " >SYS:reaction-result.txt"
+            print "C:datatypeprobe SYS:sample.rdt " datatype " SYS:broken.rdt >SYS:reaction-result.txt"
         }
         else if (mode == "qoi") {
             print "C:AddDataTypes REFRESH >SYS:adddatatypes.txt"
@@ -139,8 +138,6 @@ while [ "$elapsed" -lt "$timeout_seconds" ]; do
             [ -n "$commodity_name" ] || grep -q '^PASS commodity queued commands$' "$work/dh0/reaction-result.txt"
         elif [ "$mode" = datatype ]; then
             cat "$work/dh0/adddatatypes.txt"
-            cat "$work/dh0/datatype-class.txt"
-            grep -q '^PASS class library and dispatcher$' "$work/dh0/datatype-class.txt"
             grep -q '^PASS datatype descriptor and object$' "$work/dh0/reaction-result.txt"
         elif [ "$mode" = qoi ]; then
             cat "$work/dh0/adddatatypes.txt"

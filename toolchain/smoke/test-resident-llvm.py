@@ -23,7 +23,9 @@ with tempfile.TemporaryDirectory() as directory:
                           ("device", "device-stub"),
                           ("device", "device-macro-smoke"),
                           ("boopsi", "boopsi-stub"),
+                          ("boopsi", "class-macro-smoke"),
                           ("datatype", "datatype-stub"),
+                          ("datatype", "qoi"),
                           ("rom", "rom-stub")):
         artifact = build(kind, package)
         data = artifact.read_bytes()

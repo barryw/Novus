@@ -10,8 +10,9 @@
 //! `runtime`, the compact `no_std` program runtime; either adds `hardware` and
 //! the window layer in `display`. `resident` adds `resident`, support for
 //! libraries, devices, classes, and ROM residents, which have no allocator:
-//! build them with `default-features = false`. `runtime` and `resident` each
-//! define the panic handler.
+//! build them with `default-features = false`, or with `alloc`, which then
+//! uses an Exec heap, as `amiga`'s `resident` feature does for classes and
+//! datatypes. `runtime` and `resident` each define the panic handler.
 //!
 //! Pure modules build and test on the host; code that calls AmigaOS is m68k only.
 #![cfg_attr(target_arch = "m68k", doc = include_str!("guide.md"))]

@@ -1,9 +1,9 @@
 # QOI picture datatype
 
-Rust `picture.datatype` subclass for Quite OK Image (`.qoi`) files. `amiga_core::qoi`
-holds format decoding without AmigaOS dependencies; this project supplies the
-AmigaOS class, file I/O, palette, and picture pixel buffer. No Miggy1200
-hardware is required.
+Rust `picture.datatype` subclass for Quite OK Image (`.qoi`) files, written in
+safe Rust with `#[amiga_datatype]`. `amiga_core::qoi` decodes the format
+without AmigaOS dependencies; `src/lib.rs` feeds it the file and writes the
+pixels row by row. No Miggy1200 hardware is required.
 
 ## Build and install
 
@@ -19,19 +19,17 @@ Install both outputs from `crates/target/m68020-unknown-amigaos/release/`:
 | Build output | Amiga destination |
 | --- | --- |
 | `qoi.datatype` | `SYS:Classes/DataTypes/qoi.datatype` |
-| `qoi.dtyp` | `DEVS:DataTypes/qoi` (remove `.dtyp`) |
+| `qoi.dtyp` | `DEVS:DataTypes/qoi.dtyp` |
 
 Run `C:AddDataTypes REFRESH`, then open a `.qoi` file in MultiView or another
-DataTypes client. Requires AmigaOS 3.2 picture.datatype with
-`PDTA_ObtainPixelBuffer`. The descriptor recognizes QOI magic `qoif`, not just
-the filename extension.
+DataTypes client. Requires `picture.datatype` V43 or later (AmigaOS 3.5, 3.2).
+The descriptor recognizes QOI magic `qoif`, not the file name.
 
-Decoder streams file data and keeps one RGBA row in memory. On an indexed
-picture buffer, colors are mapped to a fixed 256-color 3:3:2 palette and
-transparent pixels are composited onto white; full RGBA buffers keep alpha.
-Malformed or truncated QOI files fail object creation. Images wider or taller
-than 32767 pixels are rejected because `BitMapHeader` page dimensions are
-signed 16-bit values.
+The decoder streams file data through a 4 KB buffer and keeps one row in
+memory. RGBA images keep their alpha channel; `picture.datatype` maps colors
+to the screen. Malformed or truncated QOI files fail object creation. Images
+wider or taller than 32767 pixels are rejected because `BitMapHeader` page
+dimensions are signed 16-bit values.
 
 ## Test
 
@@ -46,5 +44,3 @@ REACTION_MODE=qoi sh crates/tests/run-reaction-fsuae.sh
 Test installs both files on a disposable OS copy. Probe checks descriptor
 recognition, `NewDTObjectA`, dimensions, RGB pixels through
 `PDTM_READPIXELARRAY`, `DisposeDTObject`, and rejection of truncated input.
-The same probe passed on Miggy1200; MultiView also rendered a 128x96 QOI and
-closed cleanly. Both installation files remain on that machine's DH0.
