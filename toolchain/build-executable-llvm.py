@@ -79,8 +79,34 @@ def build(kind: str, package: str) -> Path:
         subprocess.run([DRIVER, "icon", "tool", f"{output}.info"], check=True)
     if kind == "handler":
         shutil.copy2(output, output.with_suffix(".handler"))
+        install_handler(output)
         return output.with_suffix(".handler")
     return output
+
+
+def install_handler(output: Path) -> None:
+    """Writes <package>-install/L/<package> and DEVS/DOSDrivers/<DEVICE> (+ .info)
+    from the mount file #[amiga_handler] embeds; handlers without one get none."""
+    data = output.read_bytes()
+    marker = b"NOVUS_HANDLER_V1\0"
+    if data.count(marker) == 0:
+        return
+    if data.count(marker) > 1:
+        raise ValueError("more than one #[amiga_handler] in one program")
+    fields = data[data.index(marker) + len(marker):].split(b"\0", 3)
+    if len(fields) < 4:
+        raise ValueError("handler mount manifest truncated")
+    device, package, mount = (field.decode("ascii") for field in fields[:3])
+    if package != output.name:
+        raise ValueError(f"handler manifest names {package}, not {output.name}")
+    install = output.parent / f"{package}-install"
+    shutil.rmtree(install, ignore_errors=True)
+    drivers = install / "DEVS/DOSDrivers"
+    drivers.mkdir(parents=True)
+    (install / "L").mkdir()
+    shutil.copy2(output, install / "L" / package)
+    (drivers / device).write_bytes(mount.encode("ascii"))
+    subprocess.run([DRIVER, "icon", "project", drivers / f"{device}.info", "C:Mount"], check=True)
 
 
 if __name__ == "__main__":

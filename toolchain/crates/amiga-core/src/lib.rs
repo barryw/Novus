@@ -2,7 +2,7 @@
 //!
 //! Layer 2 of the SDK: native ownership, subsystems, and the unsafe FFI that
 //! the safe `amiga` crate builds on. Subsystems are modules: [`reaction`],
-//! [`commodities`], [`handler`], [`bsdsocket`], [`nfs`], [`blockdev`],
+//! [`commodities`], [`handler`], [`arexx`], [`bsdsocket`], [`nfs`], [`blockdev`],
 //! [`mount`], [`rdb`], [`hunk`], [`fileops`], and [`qoi`].
 //!
 //! Features: `alloc` (default) adds the modules that allocate and needs a
@@ -30,6 +30,8 @@ mod args;
 #[cfg(feature = "alloc")]
 pub use args::parse_command_line;
 
+#[cfg(feature = "alloc")]
+pub mod arexx;
 #[cfg(feature = "alloc")]
 pub mod blockdev;
 #[cfg(feature = "alloc")]
@@ -77,7 +79,7 @@ pub use worker::{Work, Worker, WorkerError};
 pub mod bsdsocket;
 #[cfg(target_arch = "m68k")]
 pub mod commodities;
-#[cfg(target_arch = "m68k")]
+#[cfg(feature = "alloc")]
 pub mod handler;
 #[cfg(all(target_arch = "m68k", feature = "alloc"))]
 pub mod mount;

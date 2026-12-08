@@ -44,6 +44,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "arexx-counter"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -197,8 +204,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 name = "handler-stub"
 version = "0.1.0"
 dependencies = [
- "amiga-core",
- "amiga-sys",
+ "amiga",
 ]
 
 [[package]]
@@ -346,6 +352,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ramfs-handler"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
 name = "reactioncheck"
 version = "0.1.0"
 dependencies = [
@@ -458,6 +471,13 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "upper-handler"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
 
 [[package]]
 name = "windows-link"

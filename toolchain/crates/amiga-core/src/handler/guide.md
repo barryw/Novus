@@ -1,10 +1,85 @@
+# DOS handlers
 
-# DOS handler packet loop
+A DOS handler is a program under `L:` that DOS starts when a device is
+mounted. It answers DOS packets for that device: a filesystem such as
+`RAM:`, or a stream such as `PIPE:`.
 
-Use [`serve`] in a program installed under `L:` and started by a DOS mount
-entry. It receives the startup packet, connects the mount's `DosList` node
-to its process port, replies, and dispatches later packets to a Rust callback.
-It handles `ACTION_DIE` and returns when DOS asks the handler to stop.
+## FileSystem and `#[amiga_handler]`
+
+Implement [`FileSystem`] and mark the `impl` with `#[amiga_handler]` from
+`amiga::handler::prelude`. The attribute writes `main`, which calls [`run`]:
+it takes the startup packet, adds the volume, answers packets until DOS
+sends `ACTION_DIE` while nothing is open, and removes the volume. The
+packet loop converts BCPL strings and pointers, resolves paths against
+locks, keeps lock and open-file state, seek positions, and directory
+listings, and turns each [`Error`] into the packet's `Res2`.
+
+```rust,ignore
+use amiga::handler::prelude::*;
+
+struct Hello;
+
+#[amiga_handler(device = "HELLO", volume = "Hello")]
+impl FileSystem for Hello {
+    type File = ();
+    fn start(_startup: &str) -> Result<Self, Error> { Ok(Hello) }
+    fn examine(&mut self, path: &str) -> Result<Entry, Error> {
+        if same_name(path, "greeting") { Ok(Entry::file("greeting", 6, Date::default())) }
+        else { Err(Error::OBJECT_NOT_FOUND) }
+    }
+    fn list(&mut self, _path: &str) -> Result<Vec<Entry>, Error> {
+        Ok(vec![Entry::file("greeting", 6, Date::default())])
+    }
+    fn open(&mut self, path: &str, mode: OpenMode) -> Result<(), Error> {
+        if mode == OpenMode::Read && same_name(path, "greeting") { Ok(()) } else { Err(Error::OBJECT_NOT_FOUND) }
+    }
+    fn read(&mut self, _file: &mut (), offset: u32, buffer: &mut [u8]) -> Result<usize, Error> {
+        let rest = b"hello\n".get(offset as usize..).unwrap_or_default();
+        let count = rest.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&rest[..count]);
+        Ok(count)
+    }
+}
+```
+
+Attribute arguments:
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `device` | Device name, without the colon | package name in capitals |
+| `volume` | Volume name; without it, a stream handler | none |
+| `startup` | Text passed to `FileSystem::start` | empty |
+| `stack` | `StackSize` of the mount file | 4096 |
+| `priority` | `Priority` of the mount file | 5 |
+
+A filesystem must implement `examine`, `list`, and `read`; a stream handler
+`read` or `write`. The attribute rejects the others at compile time.
+
+`build-executable-llvm.py handler <package>` links the handler and writes
+`<package>-install/L/<package>` and `DEVS/DOSDrivers/<DEVICE>`, the mount
+file, with its icon. Copy both to the Amiga. AmigaOS 3.x mounts it with
+`Mount <DEVICE>:`, AmigaOS 2.04 with `Mount DEVS:DOSDrivers/<DEVICE>`, and
+both at boot.
+
+`Mount <DEVICE>: SHUTDOWN` (AmigaOS 3.2) sends `ACTION_DIE`. The device
+stays in the DOS list, and its next use loads `L:<package>` again, so a new
+build takes effect. The old code stays in memory until reboot.
+
+Paths are relative to the volume root with `/` between components; the
+root is `""`. DOS names ignore case: compare with [`same_name`] or key maps
+by [`fold_case`]. The handler checks lock and open conflicts before it
+calls `open` and `delete`, refuses `ACTION_DIE` while locks or files are
+open, and answers `ACTION_SET_COMMENT`, `ACTION_SET_FILE_SIZE`, record
+locks, and notification with `ERROR_ACTION_NOT_KNOWN`. Methods run in the
+handler process: they must not use DOS on their own volume, or the
+handler waits for itself.
+
+## Raw packets
+
+For a handler that answers packets itself, [`serve`] receives the startup
+packet, connects the mount's `DosList` node to the process port, replies,
+and passes later packets to a callback. It handles `ACTION_DIE` without
+checking for open files.
 
 ```rust,no_run
 use amiga_core::handler::serve;
@@ -20,8 +95,6 @@ fn main() -> Result<(), amiga_core::handler::HandlerError> {
 }
 ```
 
-The seven arguments in [`Request`] are raw packet words. Some encode BPTRs or
-buffers; inspect the NDK contract for each action and validate pointers before
-dereferencing. The stub returns `ERROR_ACTION_NOT_KNOWN` for every ordinary
-request, so it is not a usable filesystem. Mount it only on a disposable
-test volume while implementing its packet protocol.
+The seven arguments in [`Request`] are raw packet words. Some encode BPTRs
+or buffers; inspect the NDK contract for each action and validate pointers
+before dereferencing.
