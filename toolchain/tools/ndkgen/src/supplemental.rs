@@ -35,6 +35,22 @@ pub(crate) fn vector_doc(module: &str, name: &str) -> Option<&'static str> {
     })
 }
 
+/// What amiga-sys's own link-library function does beyond, or against, the
+/// NDK 3.2R4 library of the same name; shown after its Autodoc.
+pub(crate) fn support_note(module: &str, name: &str) -> Option<&'static str> {
+    Some(match (module, name) {
+        ("alib", "ArgArrayInit") => "From Workbench this opens `icon.library` itself, which `ArgArrayDone` closes; NDK 3.2R4's uses the program's `IconBase`.",
+        ("alib", "ArgString" | "ArgInt" | "HotKey") => "Opens the library it needs for the call; NDK 3.2R4's uses the program's global base.",
+        ("alib", "InvertString") => "Escapes are as this Autodoc gives them, and one it does not list refuses the string. NDK 3.2R4's `amiga.lib` makes every escape a backslash.",
+        ("alib", "dbf") => "Bit 16 of `exp` is the sign of the number, as documented; NDK 3.2R4's C entry drops it.",
+        ("ddebug", "DDoFmt") => "Sends each character to `putChProc` with `putChData` in A3, as this Autodoc says; NDK 3.2R4's `ddebug.lib` sends them to the parallel port.",
+        ("ddebug", "DGetChar" | "dgetchar" | "dgetch" | "DGetCh" | "dgetc" | "DGetNum" | "dgetnum") => "`ddebug.lib` reads nothing from the parallel port: like NDK 3.2R4's, this never returns.",
+        ("ddebug", "DMayGetChar" | "DMayGetCh") => "Always -1: `ddebug.lib` reads nothing from the parallel port.",
+        ("ddebug", "DPutChar" | "dputchar" | "dputch" | "DPutCh" | "dputc" | "DPutStr" | "dputstr" | "dputs" | "DPutS" | "DPutFmt" | "DPrintF" | "dprintf") => "Waits for the parallel port's BUSY line to clear before each byte, for ever if nothing takes the output.",
+        _ => return None,
+    })
+}
+
 pub(crate) fn support_doc(module: &str, name: &str) -> Option<&'static str> {
     Some(match (module, name) {
         ("alib", "waitbeam") => "Waits for a display beam position using the NDK `amiga.lib` helper. Its local C prototype supplies no detailed timing or valid-range contract; use documented `graphics.library/WaitTOF` for a frame wait.",

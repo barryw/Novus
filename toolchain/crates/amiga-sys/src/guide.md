@@ -803,3 +803,11 @@ header, and nearby NDK comment when available. Some NDK declarations have no
 explanatory prose; their pages retain the C declaration and Rust value without
 inventing behavior. Conflicting header definitions are displayed together.
 No NDK files are copied into this repository.
+
+The functions of `alib`, `debug` and `ddebug` are `amiga.lib`, `debug.lib`
+and `ddebug.lib` written anew in this crate, in Rust where the C stack ABI
+allows and in assembly where registers or C varargs need it. Each is also
+exported under its C name, so C built with clang links against them. They
+open the libraries they need rather than use a program's global bases. Where
+NDK 3.2R4's library and its Autodoc differ, the function follows the Autodoc
+and its page says so.

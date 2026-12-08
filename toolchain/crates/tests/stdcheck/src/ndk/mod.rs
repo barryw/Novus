@@ -4,6 +4,7 @@
 
 use crate::Check;
 
+mod alib;
 mod amigaguide;
 mod asl;
 mod battclock;
@@ -49,6 +50,7 @@ mod wb;
 
 /// Each library's module and its `check` function.
 const CHECKS: &[(&str, fn() -> Check)] = &[
+    ("alib", alib::check),
     ("amigaguide", amigaguide::check),
     ("asl", asl::check),
     ("battclock", battclock::check),
