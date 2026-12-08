@@ -92,6 +92,8 @@ pub struct Machine<'a> {
     interrupt_result: u16,
     /// True while a routine called for timed input is running.
     interrupting: bool,
+    /// Version 6 newline interrupt routines running, one inside another.
+    newline_depth: u8,
     font: u16,
     codes: Vec<u16>,
 }
@@ -154,6 +156,7 @@ impl<'a> Machine<'a> {
             undo: VecDeque::new(),
             interrupt_result: 0,
             interrupting: false,
+            newline_depth: 0,
             font: 1,
             codes: Vec::new(),
             memory: story,
@@ -526,12 +529,21 @@ impl<'a> Machine<'a> {
 
     /// Version 6: has the screen lay out what was printed, running newline
     /// interrupt routines as they fall due; with `all`, the last word too.
+    ///
+    /// A routine that prints new lines can make another fall due, which runs
+    /// inside it on the interpreter's own stack. ponytail: past 8 deep a due
+    /// routine is skipped, so a story cannot nest them until the stack
+    /// overflows. The scripted plays of Zork Zero and Arthur never nest them.
     fn settle(&mut self, all: bool) {
         while let Some(routine) = self.screen.settle(all) {
             if self.halt.is_some() {
                 return;
             }
-            self.run_routine(routine);
+            if self.newline_depth < 8 {
+                self.newline_depth += 1;
+                self.run_routine(routine);
+                self.newline_depth -= 1;
+            }
         }
     }
 

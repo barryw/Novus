@@ -156,7 +156,14 @@ pub fn png(data: &[u8]) -> Option<Picture> {
     let header = header?;
     let (width, height) = (word(header, 0)? as usize, word(header, 4)? as usize);
     let (depth, kind, interlace) = (*header.get(8)?, *header.get(9)?, *header.get(12)?);
-    if kind != 3 || interlace != 0 || !matches!(depth, 1 | 2 | 4 | 8) || width == 0 || height == 0 {
+    // Infocom's pictures are at most 640 wide; the limit keeps a damaged
+    // file from asking for more memory than an Amiga has.
+    if kind != 3
+        || interlace != 0
+        || !matches!(depth, 1 | 2 | 4 | 8)
+        || !(1..=1024).contains(&width)
+        || !(1..=1024).contains(&height)
+    {
         return None;
     }
     let stride = (width * depth as usize).div_ceil(8);
@@ -304,9 +311,10 @@ const DISTANCE_EXTRA: [u8; 30] = [
     13,
 ];
 
-/// Inflates a deflate stream (RFC 1951). `None` for a damaged stream.
-pub fn inflate(data: &[u8], expected: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(expected);
+/// Inflates a deflate stream (RFC 1951) of at most `limit` bytes. `None`
+/// for a damaged stream or a longer one.
+pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(limit);
     let mut bits = Bits {
         data,
         at: 0,
@@ -323,6 +331,9 @@ pub fn inflate(data: &[u8], expected: usize) -> Option<Vec<u8>> {
                 let length =
                     u16::from_le_bytes(data.get(bits.at..bits.at + 2)?.try_into().ok()?) as usize;
                 bits.at += 4;
+                if out.len() + length > limit {
+                    return None;
+                }
                 out.extend_from_slice(data.get(bits.at..bits.at + length)?);
                 bits.at += length;
             }
@@ -365,6 +376,9 @@ pub fn inflate(data: &[u8], expected: usize) -> Option<Vec<u8>> {
                 loop {
                     let symbol = bits.decode(&literals)? as usize;
                     if symbol < 256 {
+                        if out.len() == limit {
+                            return None;
+                        }
                         out.push(symbol as u8);
                     } else if symbol == 256 {
                         break;
@@ -376,6 +390,9 @@ pub fn inflate(data: &[u8], expected: usize) -> Option<Vec<u8>> {
                         let distance = *DISTANCE_BASE.get(index)? as usize
                             + bits.bits(*DISTANCE_EXTRA.get(index)? as u32)? as usize;
                         let start = out.len().checked_sub(distance)?;
+                        if out.len() + length > limit {
+                            return None;
+                        }
                         for offset in 0..length {
                             out.push(out[start + offset]);
                         }
@@ -398,10 +415,13 @@ mod tests {
     fn inflates_stored_fixed_and_dynamic_blocks() {
         // Raw deflate from Python's zlib: level 9 (fixed codes), then level 0 (stored).
         let fixed = [0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x90, 0x00];
-        assert_eq!(inflate(&fixed, 0).unwrap(), b"hello hello hello");
+        assert_eq!(inflate(&fixed, 17).unwrap(), b"hello hello hello");
         let stored = [0x01, 0x05, 0x00, 0xfa, 0xff, b'a', b'b', b'c', b'd', b'e'];
-        assert_eq!(inflate(&stored, 0).unwrap(), b"abcde");
-        assert!(inflate(&[0x07], 0).is_none());
+        assert_eq!(inflate(&stored, 5).unwrap(), b"abcde");
+        assert!(inflate(&[0x07], 5).is_none());
+        // Longer than the limit: refused, whatever kind of block runs over.
+        assert!(inflate(&fixed, 16).is_none() && inflate(&fixed, 6).is_none());
+        assert!(inflate(&stored, 4).is_none());
     }
 
     /// Every picture of the stories' Blorb files, against what PIL decoded
