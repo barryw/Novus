@@ -5,14 +5,21 @@ use amiga::device::prelude::*;
 
 #[amiga_device(name = "device-stub.device", version = 1, revision = 0)]
 mod device {
-    // Synchronous commands with no request payload need only a safe handler.
-    #[command(1)] // CMD_RESET
+    // A quick command may complete inside BeginIO, in the caller's task or an
+    // interrupt: it must not wait, allocate, or call DOS.
+    #[command(CMD_RESET, quick)]
     pub fn reset() -> i8 { 0 }
 
-    // Add synchronous commands with distinct numbers. Return IOERR_* on
-    // failure; 0 means success. Unknown commands return IOERR_NOCMD.
-    // #[command(2)]
-    // pub fn status() -> i8 { 0 }
+    // Other commands run in order on the unit's own task. Add `unit = Disk`
+    // (and `units = N`) to #[amiga_device] for per-unit state. Handlers take
+    // the unit, io_Offset, and io_Data as a slice, each optional, and return
+    // an IOERR_* value or a Result whose Ok sets io_Actual.
+    // #[command(CMD_READ)]
+    // pub fn read(disk: &mut Disk, offset: u32, data: &mut [u8]) -> Result<u32, i8> {
+    //     let bytes = disk.bytes.get(offset as usize..).and_then(|rest| rest.get(..data.len()));
+    //     data.copy_from_slice(bytes.ok_or(IOERR_BADLENGTH)?);
+    //     Ok(data.len() as u32)
+    // }
 }
 
 // Full control: replace the module above with `DeviceHooks` and

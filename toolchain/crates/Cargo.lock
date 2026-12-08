@@ -154,6 +154,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-async-smoke"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
 name = "device-macro-smoke"
 version = "0.1.0"
 dependencies = [
@@ -165,6 +172,13 @@ name = "device-stub"
 version = "0.1.0"
 dependencies = [
  "amiga",
+]
+
+[[package]]
+name = "deviceprobe"
+version = "0.1.0"
+dependencies = [
+ "amiga-sys",
 ]
 
 [[package]]
@@ -254,6 +268,13 @@ dependencies = [
 
 [[package]]
 name = "library-macro-smoke"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
+name = "library-opener-smoke"
 version = "0.1.0"
 dependencies = [
  "amiga",

@@ -6,7 +6,7 @@ members = [
     # Shipped starter projects and generated applications
     "projects/*",
     # Target integration probes
-    "tests/classprobe", "tests/commodityprobe", "tests/crashapp", "tests/datatypeprobe", "tests/fsprobe", "tests/handlerprobe", "tests/hunkcheck", "tests/launchapp", "tests/launchprobe", "tests/qoiprobe", "tests/romprobe",
+    "tests/classprobe", "tests/commodityprobe", "tests/crashapp", "tests/datatypeprobe", "tests/deviceprobe", "tests/fsprobe", "tests/handlerprobe", "tests/hunkcheck", "tests/launchapp", "tests/launchprobe", "tests/qoiprobe", "tests/romprobe",
     "tests/reactioncheck", "tests/residentprobe", "tests/runtimecheck", "tests/stdcheck", "tests/threadcheck", "tests/workerprobe",
 ]
 

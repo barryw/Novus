@@ -1,0 +1,327 @@
+use crate::library::{check_plain, parse_definition};
+use proc_macro2::TokenStream;
+use quote::{ToTokens, quote, quote_spanned};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::{Expr, FnArg, Item, ItemMod, Lit, LitByteStr, Meta, ReturnType, Token, Type};
+
+/// Standard command names a `#[command]` may use.
+const NAMED: [(&str, u16); 5] = [("CMD_RESET", 1), ("CMD_READ", 2), ("CMD_WRITE", 3), ("CMD_UPDATE", 4), ("CMD_CLEAR", 5)];
+/// Commands the device runtime always handles.
+const BUILT_IN: [(&str, u16); 4] = [("CMD_STOP", 6), ("CMD_START", 7), ("CMD_FLUSH", 8), ("NSCMD_DEVICEQUERY", 0x4000)];
+
+fn integer<T: std::str::FromStr>(value: &Expr, what: &str) -> syn::Result<T>
+where T::Err: std::fmt::Display {
+    match value {
+        Expr::Lit(literal) => match &literal.lit {
+            Lit::Int(number) => number.base10_parse(),
+            _ => Err(syn::Error::new_spanned(value, format!("{what} must be an integer"))),
+        },
+        _ => Err(syn::Error::new_spanned(value, format!("{what} must be an integer"))),
+    }
+}
+
+/// Command number and quick flag from `#[command(N)]`, `#[command(CMD_READ, quick)]`.
+fn parse_command(attribute: &syn::Attribute) -> syn::Result<(u16, bool)> {
+    let parts = attribute.parse_args_with(Punctuated::<Expr, Token![,]>::parse_terminated)?;
+    let mut parts = parts.into_iter();
+    let Some(command) = parts.next() else {
+        return Err(syn::Error::new_spanned(attribute, "expected #[command(N)] or #[command(N, quick)]"));
+    };
+    let quick = match parts.next() {
+        None => false,
+        Some(Expr::Path(path)) if path.path.is_ident("quick") => true,
+        Some(other) => return Err(syn::Error::new_spanned(other, "expected `quick`")),
+    };
+    if let Some(extra) = parts.next() {
+        return Err(syn::Error::new_spanned(extra, "expected #[command(N)] or #[command(N, quick)]"));
+    }
+    let number = match &command {
+        Expr::Path(path) => {
+            let name = path.path.get_ident().map(|ident| ident.to_string()).unwrap_or_default();
+            match NAMED.iter().chain(&BUILT_IN).find(|(known, _)| *known == name) {
+                Some((_, number)) => *number,
+                None => return Err(syn::Error::new_spanned(&command,
+                    "expected a command number or CMD_RESET, CMD_READ, CMD_WRITE, CMD_UPDATE, or CMD_CLEAR")),
+            }
+        }
+        _ => integer::<u16>(&command, "command")?,
+    };
+    if number == 0 {
+        return Err(syn::Error::new_spanned(&command, "command 0 is CMD_INVALID"));
+    }
+    if let Some((name, _)) = BUILT_IN.iter().find(|(_, built_in)| *built_in == number) {
+        return Err(syn::Error::new_spanned(&command, format!("{name} is handled by the device runtime")));
+    }
+    Ok((number, quick))
+}
+
+/// How a handler's parameters map to request fields.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Parameter {
+    Unit,
+    Offset,
+    Data { mutable: bool },
+}
+
+fn classify(index: usize, ty: &Type) -> Option<Parameter> {
+    match ty {
+        Type::Reference(reference) => match &*reference.elem {
+            Type::Slice(slice) if matches!(&*slice.elem, Type::Path(path) if path.path.is_ident("u8")) => {
+                Some(Parameter::Data { mutable: reference.mutability.is_some() })
+            }
+            Type::Slice(_) => None,
+            _ if index == 0 => Some(Parameter::Unit),
+            _ => None,
+        },
+        Type::Path(path) if path.path.is_ident("u32") => Some(Parameter::Offset),
+        _ => None,
+    }
+}
+
+pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
+    let definition = parse_definition(args, ".device")?;
+    let mut unit: Option<Type> = None;
+    let mut units = None;
+    let mut exclusive = false;
+    let mut device_type = None;
+    let mut stack = None;
+    for option in &definition.options {
+        let unknown = || syn::Error::new_spanned(option,
+            "unknown or repeated device option; expected unit = Type, units = N, exclusive, device_type = N, or stack = N");
+        match option {
+            Meta::Path(path) if path.is_ident("exclusive") && !exclusive => exclusive = true,
+            Meta::NameValue(pair) if pair.path.is_ident("unit") && unit.is_none() => {
+                unit = Some(syn::parse2(pair.value.to_token_stream())?);
+            }
+            Meta::NameValue(pair) if pair.path.is_ident("units") && units.is_none() => {
+                let count = integer::<u32>(&pair.value, "units")?;
+                if count == 0 {
+                    return Err(syn::Error::new_spanned(&pair.value, "units must be at least 1"));
+                }
+                units = Some(count);
+            }
+            Meta::NameValue(pair) if pair.path.is_ident("device_type") && device_type.is_none() => {
+                device_type = Some(integer::<u16>(&pair.value, "device_type")?);
+            }
+            Meta::NameValue(pair) if pair.path.is_ident("stack") && stack.is_none() => {
+                let bytes = integer::<u32>(&pair.value, "stack")?;
+                if !(1024..=1 << 20).contains(&bytes) {
+                    return Err(syn::Error::new_spanned(&pair.value, "stack must be 1024 to 1048576 bytes"));
+                }
+                stack = Some(bytes);
+            }
+            _ => return Err(unknown()),
+        }
+    }
+    let (units, device_type, stack) = (units.unwrap_or(1), device_type.unwrap_or(0), stack.unwrap_or(4096));
+
+    let mut module: ItemMod = syn::parse2(input)?;
+    let module_span = module.ident.span();
+    let (_, items) = module.content.as_mut()
+        .ok_or_else(|| syn::Error::new(module_span, "device module must be inline"))?;
+    let mut commands: Vec<(u16, bool)> = Vec::new();
+    let mut arms = Vec::new();
+    for item in items.iter_mut() {
+        let Item::Fn(function) = item else { continue };
+        let annotations: Vec<_> = function.attrs.iter().filter(|attr| attr.path().is_ident("command")).cloned().collect();
+        if annotations.is_empty() {
+            continue;
+        }
+        if annotations.len() != 1 {
+            return Err(syn::Error::new_spanned(&function.sig, "duplicate #[command]"));
+        }
+        let (number, quick) = parse_command(&annotations[0])?;
+        if commands.iter().any(|(existing, _)| *existing == number) {
+            return Err(syn::Error::new_spanned(&annotations[0], "duplicate device command number"));
+        }
+        function.attrs.retain(|attr| !attr.path().is_ident("command"));
+        check_plain(function, "command")?;
+        let mut parameters = Vec::new();
+        for (index, input) in function.sig.inputs.iter().enumerate() {
+            let FnArg::Typed(argument) = input else {
+                return Err(syn::Error::new_spanned(input, "command cannot have a receiver"));
+            };
+            let parameter = classify(index, &argument.ty)
+                .filter(|parameter| parameters.last().is_none_or(|last| last < parameter))
+                .ok_or_else(|| syn::Error::new_spanned(&argument.ty,
+                    "command parameters are (unit: &mut Unit, offset: u32, data: &[u8] or &mut [u8]), each optional, in that order"))?;
+            if parameter == Parameter::Unit && unit.is_none() {
+                return Err(syn::Error::new_spanned(&argument.ty, "command takes unit state, but the device has no `unit = Type`"));
+            }
+            parameters.push(parameter);
+        }
+        let result = match &function.sig.output {
+            ReturnType::Type(_, result) => result.to_token_stream().to_string().split_whitespace().collect(),
+            ReturnType::Default => String::new(),
+        };
+        if !matches!(result.as_str(), "i8" | "Result<u32,i8>" | "Result<(),i8>") {
+            return Err(syn::Error::new_spanned(&function.sig, "command must return i8, Result<u32, i8>, or Result<(), i8>"));
+        }
+        let ident = &function.sig.ident;
+        let arguments = parameters.iter().map(|parameter| match parameter {
+            Parameter::Unit => quote!(__novus_unit),
+            Parameter::Offset => quote!(__novus_offset),
+            Parameter::Data { .. } => quote!(__novus_data),
+        });
+        let offset = if parameters.contains(&Parameter::Offset) { quote!(__novus_offset) } else { quote!(_) };
+        let call = quote!(#ident(#(#arguments),*));
+        arms.push(match parameters.last() {
+            Some(Parameter::Data { mutable: true }) => quote!(#number => __novus_request.read(|#offset, __novus_data| #call),),
+            Some(Parameter::Data { mutable: false }) => quote!(#number => __novus_request.write(|#offset, __novus_data| #call),),
+            _ if parameters.contains(&Parameter::Offset) => quote!(#number => __novus_request.offset(|__novus_offset| #call),),
+            _ => quote!(#number => __novus_request.plain(|| #call),),
+        });
+        commands.push((number, quick));
+    }
+    if commands.is_empty() {
+        return Err(syn::Error::new(module_span, "device must have at least one #[command(N)] function"));
+    }
+    let modes = commands.iter().map(|(number, quick)| quote!(#number => ::core::option::Option::Some(#quick),));
+    let mut supported: Vec<u16> = commands.iter().map(|(number, _)| *number).chain([1]).chain(BUILT_IN.map(|(_, number)| number)).collect();
+    supported.sort_unstable();
+    supported.dedup();
+    supported.push(0);
+    let unit_type = match &unit {
+        Some(ty) => quote_spanned!(ty.span()=> #ty),
+        None => quote!(()),
+    };
+    let name = definition.name.value();
+    let manifest = format!("NOVUS_DEVICE_V2\0{name}\0{}\0{}\0", definition.version, definition.revision);
+    let manifest_bytes = LitByteStr::new(manifest.as_bytes(), definition.name.span());
+    let manifest_len = manifest.len();
+    let generated = quote! {
+        #[doc(hidden)]
+        pub struct __NovusDevice;
+        impl ::amiga::device::DeviceDefinition for __NovusDevice {
+            type Unit = #unit_type;
+            const UNITS: u32 = #units;
+            const EXCLUSIVE: bool = #exclusive;
+            const STACK: u32 = #stack;
+            const DEVICE_TYPE: u16 = #device_type;
+            const COMMANDS: &'static [u16] = &[#(#supported),*];
+            fn mode(command: u16) -> ::core::option::Option<bool> {
+                match command {
+                    #(#modes)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+            #[allow(unused_variables)]
+            fn run(__novus_unit: &mut #unit_type, __novus_request: &mut ::amiga::device::Request) {
+                match __novus_request.command() {
+                    #(#arms)*
+                    _ => {}
+                }
+            }
+        }
+        #[doc(hidden)]
+        extern "C" fn __novus_device_open(device: ::amiga::device::DeviceHandle, request: ::amiga::device::RequestHandle,
+                                          unit: u32, flags: u32) -> i32 {
+            ::amiga::device::device_open::<__NovusDevice>(device, request, unit, flags)
+        }
+        #[doc(hidden)]
+        extern "C" fn __novus_device_close(device: ::amiga::device::DeviceHandle, request: ::amiga::device::RequestHandle) -> i32 {
+            ::amiga::device::device_close::<__NovusDevice>(device, request);
+            0
+        }
+        #[doc(hidden)]
+        extern "C" fn __novus_device_begin_io(request: ::amiga::device::RequestHandle) -> i32 {
+            ::amiga::device::device_begin_io::<__NovusDevice>(request)
+        }
+        #[doc(hidden)]
+        extern "C" fn __novus_device_abort_io(request: ::amiga::device::RequestHandle) -> i32 {
+            ::amiga::device::device_abort_io::<__NovusDevice>(request)
+        }
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[used]
+        pub static __NOVUS_DEVICE_OPEN: extern "C" fn(::amiga::device::DeviceHandle, ::amiga::device::RequestHandle, u32, u32) -> i32 = __novus_device_open;
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[used]
+        pub static __NOVUS_DEVICE_CLOSE: extern "C" fn(::amiga::device::DeviceHandle, ::amiga::device::RequestHandle) -> i32 = __novus_device_close;
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[used]
+        pub static __NOVUS_DEVICE_BEGIN_IO: extern "C" fn(::amiga::device::RequestHandle) -> i32 = __novus_device_begin_io;
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[used]
+        pub static __NOVUS_DEVICE_ABORT_IO: extern "C" fn(::amiga::device::RequestHandle) -> i32 = __novus_device_abort_io;
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[used]
+        pub static __NOVUS_DEVICE_MANIFEST: [u8; #manifest_len] = *#manifest_bytes;
+    };
+    items.push(Item::Verbatim(generated));
+    Ok(quote!(#module))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_device;
+    use quote::quote;
+
+    fn error(options: proc_macro2::TokenStream, module: proc_macro2::TokenStream) -> String {
+        expand_device(options, module).unwrap_err().to_string()
+    }
+
+    fn basic() -> proc_macro2::TokenStream {
+        quote!(name = "example.device", version = 1, revision = 0)
+    }
+
+    #[test]
+    fn rejects_duplicate_device_commands() {
+        assert!(error(basic(), quote!(mod example {
+            #[command(1)] pub fn first() -> i8 { 0 }
+            #[command(CMD_RESET)] pub fn second() -> i8 { 0 }
+        })).contains("duplicate device command"));
+    }
+
+    #[test]
+    fn rejects_unsafe_device_commands() {
+        assert!(error(basic(), quote!(mod example { #[command(1)] pub unsafe fn reset() -> i8 { 0 } })).contains("public, safe"));
+    }
+
+    #[test]
+    fn rejects_built_in_and_invalid_commands() {
+        assert!(error(basic(), quote!(mod e { #[command(CMD_STOP)] pub fn f() -> i8 { 0 } })).contains("CMD_STOP is handled by the device runtime"));
+        assert!(error(basic(), quote!(mod e { #[command(16384)] pub fn f() -> i8 { 0 } })).contains("NSCMD_DEVICEQUERY is handled"));
+        assert!(error(basic(), quote!(mod e { #[command(0)] pub fn f() -> i8 { 0 } })).contains("CMD_INVALID"));
+        assert!(error(basic(), quote!(mod e { #[command(CMD_BOGUS)] pub fn f() -> i8 { 0 } })).contains("expected a command number"));
+        assert!(error(basic(), quote!(mod e { #[command(9, slow)] pub fn f() -> i8 { 0 } })).contains("expected `quick`"));
+    }
+
+    #[test]
+    fn rejects_bad_handlers_and_options() {
+        assert!(error(basic(), quote!(mod e {})).contains("at least one #[command(N)]"));
+        assert!(error(basic(), quote!(mod e { #[command(9)] pub fn f(d: &mut [u8], o: u32) -> i8 { 0 } })).contains("in that order"));
+        assert!(error(basic(), quote!(mod e { #[command(9)] pub fn f(u: &mut U) -> i8 { 0 } })).contains("no `unit = Type`"));
+        assert!(error(basic(), quote!(mod e { #[command(9)] pub fn f() -> u32 { 0 } })).contains("must return i8"));
+        let options = quote!(name = "example.device", version = 1, revision = 0, units = 0);
+        assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("units must be at least 1"));
+        let options = quote!(name = "example.device", version = 1, revision = 0, stack = 100);
+        assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("stack must be"));
+        let options = quote!(name = "example.device", version = 1, revision = 0, shared);
+        assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("unknown or repeated device option"));
+    }
+
+    #[test]
+    fn dispatch_lists_commands_and_modes() {
+        let tokens = expand_device(
+            quote!(name = "example.device", version = 2, revision = 1, unit = Disk, units = 3, exclusive, device_type = 5),
+            quote!(mod e {
+                #[derive(Default)] pub struct Disk;
+                #[command(CMD_READ)] pub fn read(disk: &mut Disk, offset: u32, data: &mut [u8]) -> Result<u32, i8> { Ok(0) }
+                #[command(20, quick)] pub fn size(disk: &Disk) -> Result<u32, i8> { Ok(1) }
+            }),
+        ).unwrap().to_string();
+        assert!(tokens.contains("const COMMANDS : & 'static [u16] = & [1u16 , 2u16 , 6u16 , 7u16 , 8u16 , 20u16 , 16384u16 , 0u16]"), "{tokens}");
+        assert!(tokens.contains("2u16 => :: core :: option :: Option :: Some (false)"), "{tokens}");
+        assert!(tokens.contains("20u16 => :: core :: option :: Option :: Some (true)"), "{tokens}");
+        assert!(tokens.contains("__novus_request . read (| __novus_offset , __novus_data | read (__novus_unit , __novus_offset , __novus_data))"), "{tokens}");
+        assert!(tokens.contains("const EXCLUSIVE : bool = true"), "{tokens}");
+        assert!(tokens.contains("const UNITS : u32 = 3u32"), "{tokens}");
+        assert!(tokens.contains("NOVUS_DEVICE_V2\\0example.device"), "{tokens}");
+    }
+}

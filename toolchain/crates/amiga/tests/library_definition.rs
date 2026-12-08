@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use amiga::library::prelude::*;
+use core::ptr::null_mut;
 
 #[amiga_library(name = "mathutils.library", version = 1, revision = 0)]
 mod mathutils {
@@ -16,14 +17,10 @@ mod mathutils {
 }
 
 #[test]
-fn safe_library_definition_keeps_metadata_and_exports() {
+fn safe_library_definition_keeps_manifest_and_exports() {
     assert_eq!(mathutils::add(2, 3), 5);
     assert_eq!(mathutils::multiply(2, 3), 6);
-    assert_eq!(&__NOVUS_LIBRARY_NAME, b"mathutils.library\0");
-    assert_eq!(__NOVUS_LIBRARY_VERSION, 1);
-    assert_eq!(__NOVUS_LIBRARY_REVISION, 0);
-    assert_eq!(__NOVUS_LIBRARY_ABI_VERSION, 1);
-    let _: extern "C" fn(i32, i32) -> i32 = __NOVUS_EXPORT_mathutils_add;
-    assert_eq!(__NOVUS_EXPORT_mathutils_add(2, 3), 5);
-    assert_eq!(__NOVUS_EXPORT_mathutils_multiply(2, 3), 6);
+    assert!(mathutils::__NOVUS_LIBRARY_MANIFEST.starts_with(b"NOVUS_LIBRARY_V2\0mathutils.library\01\00\0"));
+    assert_eq!((mathutils::__NOVUS_EXPORT_mathutils_add)(null_mut(), 2, 3), 5);
+    assert_eq!((mathutils::__NOVUS_EXPORT_mathutils_multiply)(null_mut(), 2, 3), 6);
 }

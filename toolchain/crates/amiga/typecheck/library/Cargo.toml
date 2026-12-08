@@ -6,7 +6,7 @@ description = "Libraries and devices that must, or must not, compile; run by smo
 publish = false
 
 [dependencies]
-amiga = { path = "../..", default-features = false, features = ["compact"] }
+amiga = { path = "../..", default-features = false, features = ["resident"] }
 
 [workspace]
 

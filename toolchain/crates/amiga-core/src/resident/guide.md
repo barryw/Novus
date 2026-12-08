@@ -1,6 +1,11 @@
 
 # Resident callback runtime
 
+Most libraries and devices use `#[amiga_library]` and `#[amiga_device]` from
+the `amiga` crate, which need no unsafe code. Their runtime lives here: per-opener
+library bases, and device units with request queues served by unit tasks.
+The hooks below are the full-control path.
+
 Resident libraries and devices enter through Exec vectors, without AmigaDOS
 process startup. Use a `no_std` static library, implement [`LibraryHooks`] or
 [`DeviceHooks`], then invoke [`export_library!`](crate::export_library!) or [`export_device!`](crate::export_device!) once.
@@ -46,8 +51,9 @@ release partial allocations before rejecting initialization; shared code
 frees the base after a `false` result. An open hook that rejects its caller
 must release any resources it acquired before returning.
 
-Callbacks must not unwind into Exec. This runtime has no Rust global
-allocator; use Exec allocation APIs explicitly if needed. Its panic handler
+Callbacks must not unwind into Exec. With the `alloc` feature this runtime's
+global allocator takes memory from Exec (`MEMF_PUBLIC`); never allocate in
+code that may run in an interrupt. Its panic handler
 spins the calling task if a callback panics. Keep hooks bounded, infallible,
 and synchronized across callers. The standard `amiga` executable runtime and
 its `std` APIs are for DOS processes, not resident vectors.

@@ -1,398 +1,126 @@
 use proc_macro::TokenStream;
-use quote::{format_ident, quote};
-use syn::parse::Parser;
-use syn::punctuated::Punctuated;
-use syn::{
-    Expr, FnArg, Item, ItemMod, Lit, LitByteStr, LitStr, MetaNameValue, ReturnType, Token, Type, Visibility,
-};
 
-/// Defines a resident library and marks public functions for Exec vector generation.
+mod device;
+mod interface;
+mod library;
+
+/// Defines an Exec shared library from a module of safe Rust functions.
 ///
-/// The exported functions remain ordinary safe Rust. The linker consumes the
-/// retained metadata and function pointers when building the resident image.
+/// ```rust,ignore
+/// #[amiga_library(name = "counter.library", version = 1, revision = 0, per_opener = State)]
+/// mod counter {
+///     #[derive(Default)]
+///     pub struct State { total: i32 }
+///
+///     #[export(d0)]                 // LVO -30: LONG Add(LONG value)(d0)
+///     pub fn add(state: &mut State, value: i32) -> i32 { state.total += value; state.total }
+///
+///     #[export(a0, d1)]             // LVO -36: ULONG Mix(ULONG a, UWORD b)(a0,d1)
+///     pub fn mix(a: u32, b: u16) -> u32 { a ^ u32::from(b) }
+///
+///     #[export(private)]            // LVO -42: a retired slot
+///     pub fn retired() -> i32 { -1 }
+/// }
+/// ```
+///
+/// Each `#[export]` function becomes an Exec vector in declaration order.
+/// Arguments are `i8`, `u8`, `i16`, `u16`, `i32`, or `u32`; the result is one
+/// of those or nothing. Name each argument's register in `#[export(...)]`
+/// from `d0`-`d7` and `a0`-`a5`; without names, arguments take `d0`, `d1`, and
+/// so on. The result returns in `d0`. `private` keeps a function out of the C
+/// headers and marks it private in the `.fd`.
+///
+/// `per_opener = State` gives every `OpenLibrary` its own base with a fresh
+/// `State::default()`, dropped by `CloseLibrary`. An export whose first
+/// parameter is `&mut State` or `&State` gets the caller's state. Without it,
+/// all openers share one base. `State::default` and `Drop` run under `Forbid`
+/// in the opener's task: they must not wait or panic.
+///
+/// C names are the function names in `CamelCase`. The build writes the
+/// library and a `NAME-dev` directory with `FD/NAME_lib.fd`,
+/// `SFD/NAME_lib.sfd`, `Include_H/clib`, `Include_H/proto`, `Include_H/inline`
+/// (GCC and Clang, and vbcc `_protos.h`), and the `NAME.lvo` lock.
+///
+/// # Changing a published library
+///
+/// Each function's LVO is its position: -30, -36, ... after the four standard
+/// vectors (Open, Close, Expunge, reserved) at -6 to -24. Clients compile those
+/// offsets in.
+///
+/// - Add new functions only at the end, and raise `version` so clients can
+///   `OpenLibrary(name, N)` for the version that has them.
+/// - Never reorder, remove, or insert in the middle, and never change a
+///   published function's arguments, registers, or result. A changed function
+///   is a new function at the end. To retire one, keep its slot: a stub that
+///   returns an error, marked `#[export(private)]`.
+/// - A public base structure only grows at the end.
+///
+/// The LVO lock enforces this. When you publish, copy `NAME-dev/NAME.lvo`
+/// from the build into the project directory beside `Cargo.toml`. From then
+/// on, a moved, removed, inserted, or changed locked function is a compile
+/// error naming the function and the fix. After adding functions at the end,
+/// copy the new lock over the old one. A deliberate break needs a new library
+/// name; never edit the lock to allow one.
 #[proc_macro_attribute]
 pub fn amiga_library(args: TokenStream, input: TokenStream) -> TokenStream {
-    match expand(args.into(), input.into()) {
+    match library::expand(args.into(), input.into()) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
 }
 
-/// Defines an Exec device with safe handlers for synchronous command numbers.
+/// Defines an Exec device from a module of safe command handlers.
+///
+/// ```rust,ignore
+/// #[amiga_device(name = "ramdisk.device", version = 1, revision = 0, unit = Disk, units = 2)]
+/// mod ramdisk {
+///     use amiga::device::prelude::*;
+///
+///     #[derive(Default)]
+///     pub struct Disk { bytes: [u8; 32] }
+///
+///     #[command(CMD_READ)]
+///     pub fn read(disk: &mut Disk, offset: u32, data: &mut [u8]) -> Result<u32, i8> {
+///         let bytes = disk.bytes.get(offset as usize..).and_then(|rest| rest.get(..data.len()));
+///         data.copy_from_slice(bytes.ok_or(IOERR_BADLENGTH)?);
+///         Ok(data.len() as u32)
+///     }
+///
+///     #[command(20, quick)]
+///     pub fn size(disk: &Disk) -> Result<u32, i8> { Ok(disk.bytes.len() as u32) }
+/// }
+/// ```
+///
+/// Options: `unit = Type` is the state of one unit, made by `Default` on the
+/// unit's first `OpenDevice` and dropped on its last `CloseDevice`; `units = N`
+/// accepts unit numbers 0 to N-1 (default 1); `exclusive` lets a unit have one
+/// opener at a time (others get `IOERR_UNITBUSY`); `device_type = N` is the
+/// `NSDEVTYPE_*` value (default 0); `stack = N` sizes each unit task's stack
+/// (default 4096).
+///
+/// `#[command(N)]` takes a number or `CMD_RESET`, `CMD_READ`, `CMD_WRITE`,
+/// `CMD_UPDATE`, or `CMD_CLEAR`. A handler's parameters are, each optional
+/// and in this order: the unit (`&mut Unit` or `&Unit`), `io_Offset` as `u32`,
+/// and `io_Data` as `&[u8]` or `&mut [u8]` of `io_Length` bytes. It returns
+/// an `i8` error, `Result<(), i8>`, or `Result<u32, i8>` whose `Ok` sets
+/// `io_Actual`. Payload handlers need an `IOStdReq`.
+///
+/// Each unit has an Exec task that runs its queued commands in order and
+/// replies. `quick` commands run at once inside `BeginIO` when the unit is idle
+/// and the caller set `IOF_QUICK`, and are queued otherwise. A quick handler
+/// may run in the caller's task or an interrupt: it must not wait, allocate, or
+/// call DOS. Queued handlers run on the unit task, which is not a DOS process.
+/// A unit runs one handler at a time.
+///
+/// The runtime handles `CMD_STOP`, `CMD_START`, `CMD_FLUSH`, and
+/// `NSCMD_DEVICEQUERY`, and `AbortIO` replies a queued request with
+/// `IOERR_ABORTED`. `CMD_RESET` first restarts the unit and aborts its queue,
+/// then runs its handler if there is one. Other commands get `IOERR_NOCMD`.
+/// Once a device is published, a command number never changes meaning.
 #[proc_macro_attribute]
 pub fn amiga_device(args: TokenStream, input: TokenStream) -> TokenStream {
-    match expand_device(args.into(), input.into()) {
+    match device::expand_device(args.into(), input.into()) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
-    }
-}
-
-fn parse_definition(args: proc_macro2::TokenStream, suffix: &str) -> syn::Result<(LitStr, u16, u16)> {
-    let arguments = Punctuated::<MetaNameValue, Token![,]>::parse_terminated.parse2(args)?;
-    let mut name = None;
-    let mut version = None;
-    let mut revision = None;
-    for argument in arguments {
-        let key = argument.path.get_ident().ok_or_else(|| {
-            syn::Error::new_spanned(&argument, "expected name, version, or revision")
-        })?;
-        let value = match &argument.value {
-            Expr::Lit(literal) => &literal.lit,
-            _ => {
-                return Err(syn::Error::new_spanned(
-                    &argument.value,
-                    "expected a literal",
-                ))
-            }
-        };
-        match key.to_string().as_str() {
-            "name" if name.is_none() => match value {
-                Lit::Str(value) => name = Some(value.clone()),
-                _ => return Err(syn::Error::new_spanned(value, "name must be a string")),
-            },
-            "version" if version.is_none() => match value {
-                Lit::Int(value) => version = Some(value.base10_parse::<u16>()?),
-                _ => return Err(syn::Error::new_spanned(value, "version must be an integer")),
-            },
-            "revision" if revision.is_none() => match value {
-                Lit::Int(value) => revision = Some(value.base10_parse::<u16>()?),
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        value,
-                        "revision must be an integer",
-                    ))
-                }
-            },
-            _ => {
-                return Err(syn::Error::new_spanned(
-                    key,
-                "duplicate or unknown module field",
-                ))
-            }
-        }
-    }
-    let name = name
-        .ok_or_else(|| syn::Error::new(proc_macro2::Span::call_site(), "missing module name"))?;
-    let version = version.ok_or_else(|| {
-        syn::Error::new(proc_macro2::Span::call_site(), "missing module version")
-    })?;
-    let revision = revision.ok_or_else(|| {
-        syn::Error::new(proc_macro2::Span::call_site(), "missing module revision")
-    })?;
-    if version == 0 {
-        return Err(syn::Error::new_spanned(&name, "version must be at least 1"));
-    }
-    let module_name = name.value();
-    if !module_name.ends_with(suffix)
-        || !module_name.is_ascii()
-        || module_name
-            .bytes()
-            .any(|byte| byte == 0 || byte.is_ascii_whitespace()
-                || matches!(byte, b'/' | b'\\' | b':'))
-    {
-        return Err(syn::Error::new_spanned(
-            &name,
-            format!("name must be an ASCII {suffix} filename without spaces or paths"),
-        ));
-    }
-    Ok((name, version, revision))
-}
-
-fn expand(
-    args: proc_macro2::TokenStream,
-    input: proc_macro2::TokenStream,
-) -> syn::Result<proc_macro2::TokenStream> {
-    let (name, version, revision) = parse_definition(args, ".library")?;
-    let library_name = name.value();
-
-    let mut module: ItemMod = syn::parse2(input)?;
-    let module_span = module.ident.span();
-    let (_, items) = module
-        .content
-        .as_mut()
-        .ok_or_else(|| syn::Error::new(module_span, "library module must be inline"))?;
-    let mut exports = Vec::new();
-    let mut export_entries = Vec::new();
-    for item in items {
-        let Item::Fn(function) = item else { continue };
-        let exported = function
-            .attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident("export"))
-            .count();
-        if exported == 0 {
-            continue;
-        }
-        if exported != 1 {
-            return Err(syn::Error::new_spanned(
-                &function.sig.ident,
-                "duplicate #[export]",
-            ));
-        }
-        function
-            .attrs
-            .retain(|attr| !attr.path().is_ident("export"));
-        if !matches!(function.vis, Visibility::Public(_))
-            || function.sig.unsafety.is_some()
-            || function.sig.asyncness.is_some()
-            || function.sig.abi.is_some()
-            || !function.sig.generics.params.is_empty()
-            || function.sig.variadic.is_some()
-        {
-            return Err(syn::Error::new_spanned(
-                &function.sig,
-                "export must be a public, safe, synchronous Rust function without generics",
-            ));
-        }
-        let mut args = Vec::new();
-        for input in &function.sig.inputs {
-            let FnArg::Typed(arg) = input else {
-                return Err(syn::Error::new_spanned(
-                    input,
-                    "export cannot have a receiver",
-                ));
-            };
-            check_integer(&arg.ty)?;
-            args.push(&arg.ty);
-        }
-        if args.len() > 2 {
-            return Err(syn::Error::new_spanned(
-                &function.sig,
-                "export currently supports at most two integer arguments",
-            ));
-        }
-        let ReturnType::Type(_, result) = &function.sig.output else {
-            return Err(syn::Error::new_spanned(
-                &function.sig,
-                "export must return an integer",
-            ));
-        };
-        check_integer(result)?;
-        let symbol = format_ident!("__NOVUS_EXPORT_{}_{}", module.ident, function.sig.ident);
-        if !module.ident.to_string().is_ascii() || !function.sig.ident.to_string().is_ascii() {
-            return Err(syn::Error::new_spanned(&function.sig.ident,
-                "exported module and function names must be ASCII"));
-        }
-        let bridge = format_ident!("__novus_abi_{}_{}", module.ident, function.sig.ident);
-        let ident = &function.sig.ident;
-        let module_ident = &module.ident;
-        let parameters: Vec<_> = (0..args.len()).map(|index| format_ident!("arg_{index}")).collect();
-        export_entries.push((ident.to_string(), args.len()));
-        exports.push(quote! {
-            #[doc(hidden)]
-            extern "C" fn #bridge(#(#parameters: #args),*) -> #result {
-                #module_ident::#ident(#(#parameters),*)
-            }
-            #[doc(hidden)]
-            #[allow(non_upper_case_globals)]
-            #[used]
-            pub static #symbol: extern "C" fn(#(#args),*) -> #result = #bridge;
-        });
-    }
-    if exports.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &module.ident,
-            "library must have at least one #[export] function",
-        ));
-    }
-    let name_bytes = LitByteStr::new(format!("{library_name}\0").as_bytes(), name.span());
-    let name_len = library_name.len() + 1;
-    let mut manifest_value = format!("NOVUS_LIBRARY_V1\0{library_name}\0{version}\0{revision}\0{}\0{}\0",
-                                     module.ident, export_entries.len());
-    for (export_name, argc) in export_entries {
-        manifest_value.push_str(&format!("{export_name}\0{argc}\0"));
-    }
-    let manifest_bytes = LitByteStr::new(manifest_value.as_bytes(), name.span());
-    let manifest_len = manifest_value.len();
-    Ok(quote! {
-        #module
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_LIBRARY_NAME: [u8; #name_len] = *#name_bytes;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_LIBRARY_VERSION: u16 = #version;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_LIBRARY_REVISION: u16 = #revision;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_LIBRARY_ABI_VERSION: u16 = 1;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_LIBRARY_MANIFEST: [u8; #manifest_len] = *#manifest_bytes;
-        #(#exports)*
-    })
-}
-
-fn expand_device(
-    args: proc_macro2::TokenStream,
-    input: proc_macro2::TokenStream,
-) -> syn::Result<proc_macro2::TokenStream> {
-    let (name, version, revision) = parse_definition(args, ".device")?;
-    let mut module: ItemMod = syn::parse2(input)?;
-    let module_span = module.ident.span();
-    let (_, items) = module.content.as_mut().ok_or_else(|| {
-        syn::Error::new(module_span, "device module must be inline")
-    })?;
-    let mut commands = Vec::new();
-    for item in items {
-        let Item::Fn(function) = item else { continue };
-        let annotations: Vec<_> = function.attrs.iter()
-            .filter(|attr| attr.path().is_ident("command")).collect();
-        if annotations.is_empty() { continue; }
-        if annotations.len() != 1 {
-            return Err(syn::Error::new_spanned(&function.sig, "duplicate #[command]"));
-        }
-        let command: syn::LitInt = annotations[0].parse_args()?;
-        let number = command.base10_parse::<u16>()?;
-        if commands.iter().any(|(existing, _)| *existing == number) {
-            return Err(syn::Error::new_spanned(command, "duplicate device command number"));
-        }
-        if !matches!(function.vis, Visibility::Public(_))
-            || function.sig.unsafety.is_some()
-            || function.sig.asyncness.is_some()
-            || function.sig.abi.is_some()
-            || !function.sig.generics.params.is_empty()
-            || !function.sig.inputs.is_empty()
-            || function.sig.variadic.is_some()
-            || !matches!(&function.sig.output,
-                ReturnType::Type(_, result) if matches!(&**result, Type::Path(path)
-                    if path.path.is_ident("i8")))
-        {
-            return Err(syn::Error::new_spanned(&function.sig,
-                "command must be a public, safe, synchronous fn() -> i8"));
-        }
-        function.attrs.retain(|attr| !attr.path().is_ident("command"));
-        commands.push((number, function.sig.ident.clone()));
-    }
-    if commands.is_empty() {
-        return Err(syn::Error::new_spanned(&module.ident,
-            "device must have at least one #[command(N)] function"));
-    }
-    let module_ident = &module.ident;
-    let arms = commands.iter().map(|(number, ident)| quote!(#number => #module_ident::#ident(),));
-    let name_value = name.value();
-    let name_bytes = LitByteStr::new(format!("{name_value}\0").as_bytes(), name.span());
-    let name_len = name_value.len() + 1;
-    let manifest_value = format!("NOVUS_DEVICE_V1\0{name_value}\0{version}\0{revision}\0");
-    let manifest_bytes = LitByteStr::new(manifest_value.as_bytes(), name.span());
-    let manifest_len = manifest_value.len();
-    Ok(quote! {
-        #module
-        #[doc(hidden)]
-        extern "C" fn __novus_device_dispatch(command: u16) -> i8 {
-            match command {
-                #(#arms)*
-                _ => -3,
-            }
-        }
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_DEVICE_DISPATCH: extern "C" fn(u16) -> i8 = __novus_device_dispatch;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_DEVICE_NAME: [u8; #name_len] = *#name_bytes;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_DEVICE_VERSION: u16 = #version;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_DEVICE_REVISION: u16 = #revision;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_DEVICE_ABI_VERSION: u16 = 1;
-        #[doc(hidden)]
-        #[used]
-        pub static __NOVUS_DEVICE_MANIFEST: [u8; #manifest_len] = *#manifest_bytes;
-    })
-}
-
-fn check_integer(value: &Type) -> syn::Result<()> {
-    let Type::Path(path) = value else {
-        return Err(syn::Error::new_spanned(
-            value,
-            "export ABI currently supports integer types only",
-        ));
-    };
-    let Some(ident) = path.path.get_ident() else {
-        return Err(syn::Error::new_spanned(
-            value,
-            "export ABI currently supports integer types only",
-        ));
-    };
-    if matches!(
-        ident.to_string().as_str(),
-        "i8" | "u8" | "i16" | "u16" | "i32" | "u32"
-    ) {
-        Ok(())
-    } else {
-        Err(syn::Error::new_spanned(
-            value,
-            "export ABI currently supports i8, u8, i16, u16, i32, or u32",
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{expand, expand_device};
-    use quote::quote;
-
-    #[test]
-    fn rejects_non_abi_types() {
-        let error = expand(
-            quote!(name = "mathutils.library", version = 1, revision = 0),
-            quote!(
-                mod mathutils {
-                    #[export]
-                    pub fn add(a: String) -> i32 {
-                        a.len() as i32
-                    }
-                }
-            ),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("export ABI currently supports"));
-    }
-
-    #[test]
-    fn rejects_private_exports() {
-        let error = expand(
-            quote!(name = "mathutils.library", version = 1, revision = 0),
-            quote!(
-                mod mathutils {
-                    #[export]
-                    fn add(a: i32) -> i32 {
-                        a
-                    }
-                }
-            ),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("public, safe"));
-    }
-
-    #[test]
-    fn rejects_duplicate_device_commands() {
-        let error = expand_device(
-            quote!(name = "example.device", version = 1, revision = 0),
-            quote!(mod example {
-                #[command(1)] pub fn first() -> i8 { 0 }
-                #[command(1)] pub fn second() -> i8 { 0 }
-            }),
-        ).unwrap_err();
-        assert!(error.to_string().contains("duplicate device command"));
-    }
-
-    #[test]
-    fn rejects_unsafe_device_commands() {
-        let error = expand_device(
-            quote!(name = "example.device", version = 1, revision = 0),
-            quote!(mod example {
-                #[command(1)] pub unsafe fn reset() -> i8 { 0 }
-            }),
-        ).unwrap_err();
-        assert!(error.to_string().contains("public, safe"));
     }
 }

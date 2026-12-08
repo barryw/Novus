@@ -1,0 +1,3 @@
+# Fixture: the case drops Second.
+-30 LONG First(LONG)(d0)
+-36 LONG Second(LONG)(d0)

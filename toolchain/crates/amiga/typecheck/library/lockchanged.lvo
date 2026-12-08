@@ -1,0 +1,2 @@
+# Fixture: the cases change First's type or register.
+-30 LONG First(LONG)(d0)

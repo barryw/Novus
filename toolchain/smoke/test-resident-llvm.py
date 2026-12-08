@@ -20,8 +20,10 @@ with tempfile.TemporaryDirectory() as directory:
     volume.mkdir()
     for kind, package in (("library", "library-stub"),
                           ("library", "library-macro-smoke"),
+                          ("library", "library-opener-smoke"),
                           ("device", "device-stub"),
                           ("device", "device-macro-smoke"),
+                          ("device", "device-async-smoke"),
                           ("boopsi", "boopsi-stub"),
                           ("datatype", "datatype-stub"),
                           ("rom", "rom-stub")):
@@ -31,6 +33,15 @@ with tempfile.TemporaryDirectory() as directory:
         assert b"\x4a\xfc" in data
         shutil.copy2(artifact, volume / artifact.name)
         print(f"PASS LLVM {package} Hunk ({len(data)} bytes)")
+        assert b"NOVUS_LIBRARY_" not in data and b"NOVUS_DEVICE_" not in data, "manifest left in the Hunk"
+        if kind == "library":
+            stem = artifact.stem
+            developer = artifact.parent / f"{package}-dev"
+            for relative in (f"FD/{stem}_lib.fd", f"SFD/{stem}_lib.sfd", f"Include_H/clib/{stem}_protos.h",
+                             f"Include_H/proto/{stem}.h", f"Include_H/inline/{stem}.h",
+                             f"Include_H/inline/{stem}_protos.h", f"{stem}.lvo"):
+                assert (developer / relative).is_file(), f"missing {developer / relative}"
+            print(f"PASS LLVM {package} interface files in {developer.name}")
         if kind == "datatype":
             descriptor = artifact.with_suffix(".dtyp").read_bytes()
             assert descriptor.startswith(b"FORM") and b"DTYP" in descriptor

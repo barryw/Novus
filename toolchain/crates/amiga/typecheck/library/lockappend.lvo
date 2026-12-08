@@ -1,0 +1,2 @@
+# Fixture: one published function.
+-30 LONG First(LONG)(d0)

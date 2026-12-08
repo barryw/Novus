@@ -9,9 +9,16 @@ mod library {
     pub fn value() -> u32 { 42 }
 
     // Add more public safe functions with #[export]. Declaration order fixes
-    // LVO order, so append new exports after published ones.
-    // #[export]
+    // LVO order: once published, add new exports only at the end (see
+    // README, "Changing a published library"). Name argument registers with
+    // #[export(d0, a0)]; without names they take d0, d1, and so on.
+    // #[export(d0, d1)]
     // pub fn add(left: i32, right: i32) -> i32 { left + right }
+
+    // Per-opener state: add `per_opener = State` to #[amiga_library] and take
+    // `state: &mut State` as an export's first parameter.
+    // #[derive(Default)]
+    // pub struct State { total: i32 }
 }
 
 // Full control: replace the module above with `LibraryHooks` and

@@ -8,6 +8,8 @@ description = "Safe, Rust-native AmigaOS API"
 default = ["std"]
 std = ["amiga-core/std"]
 compact = ["amiga-core/runtime"]
+# Exec libraries and devices from #[amiga_library] and #[amiga_device].
+resident = ["amiga-core/resident"]
 
 [dependencies]
 amiga-macros = { path = "../amiga-macros" }

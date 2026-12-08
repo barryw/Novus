@@ -1,0 +1,17 @@
+[package]
+name = "amiga-typecheck-device"
+version = "0.1.0"
+edition = "2024"
+description = "Devices that must, or must not, compile; run by smoke/test-sdk-typecheck.py"
+publish = false
+
+[dependencies]
+amiga = { path = "../..", default-features = false, features = ["resident"] }
+
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

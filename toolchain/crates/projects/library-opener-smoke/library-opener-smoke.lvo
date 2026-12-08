@@ -1,0 +1,7 @@
+# LVO lock for library-opener-smoke.library. Published functions keep their slot; add new ones at the end.
+# Publish by copying this file from the build's dev directory into the project.
+-30 LONG Add(LONG)(d0)
+-36 UWORD Calls()()
+-42 LONG Mix(ULONG,WORD,UBYTE)(a0,d2,a3)
+-48 LONG Retired()()
+-54 VOID Clear()()

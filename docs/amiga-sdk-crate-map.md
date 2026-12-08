@@ -44,7 +44,8 @@ m68k. The host build of both crates is their pure code, so `cargo test
 ## Features
 
 - `amiga`: `std` (default) enables `amiga-core/std`; `compact` enables
-  `amiga-core/runtime` for `no_std` programs.
+  `amiga-core/runtime` for `no_std` programs; `resident` enables
+  `amiga-core/resident` for `#[amiga_library]` and `#[amiga_device]` crates.
 - `amiga-core`: `std`, `runtime`, `resident`. `runtime` and `resident` each
   define the program's panic handler, and `runtime` its global allocator:
   enable at most one of them, never with `std`. Build one package at a time
