@@ -2,10 +2,11 @@
 
 A Z-machine interpreter for AmigaOS, written in Rust with the Novus toolchain.
 It plays Infocom's text adventures (Zork, Trinity, A Mind Forever Voyaging,
-Border Zone and the rest) and the many games written since in the same format.
+Border Zone and the rest), the many games written since in the same format,
+and two of Infocom's graphical games, Zork Zero and Arthur.
 
-It is the first Novus showcase: an ordinary `std` Rust program, about 3,300
-lines, that builds to a 236 KB AmigaOS executable for a 68020 or better and
+It is the first Novus showcase: an ordinary `std` Rust program, about 5,700
+lines, that builds to a 303 KB AmigaOS executable for a 68020 or better and
 runs from the shell, in its console window or on a screen of its own. It
 uses nothing newer than AmigaOS 2.04; so far it has been run on AmigaOS 3.2,
 3.1, 3.0 and 2.04 under emulation and on a real 68020 (Miggy1200).
@@ -25,9 +26,9 @@ zmachine --screen 80 STORY
 zmachine --seed 7 STORY
 ```
 
-`STORY` is a story file of version 3, 4, 5 or 8 (`.z3`, `.z4`, `.z5`, `.z8`).
-`--screen` plays on a screen of its own (below). `--seed` makes the story's
-random numbers repeatable.
+`STORY` is a story file of version 3, 4, 5, 6 or 8 (`.z3`, `.z4`, `.z5`,
+`.z6`, `.z8`). `--screen` plays on a screen of its own (below); a version 6
+story needs it. `--seed` makes the story's random numbers repeatable.
 
 In a console window the interpreter draws the status line and upper window
 over the top rows, wraps text to the window's width, pauses with `[MORE]`
@@ -50,8 +51,8 @@ home computer showed these games: 320 by 200 pixels for 40 columns, 640 by
 200 for 80. A PAL display shows a border above and below. Stories of version
 5 and later get the Z-machine's standard colours and can change them;
 earlier ones, which cannot, get a white-on-black screen that draws faster.
-The mouse pointer is hidden, and AmigaOS requesters, such as one asking
-for a disk, open on this screen.
+The mouse pointer is hidden (except for version 6, below), and AmigaOS
+requesters, such as one asking for a disk, open on this screen.
 
 ![Zork I on a 40-column screen](screen-40.png)
 
@@ -74,6 +75,29 @@ with output redirected the file receives the same transcript as without
 ```
 zmachine --screen 80 zork1.z3 <commands >transcript
 ```
+
+### Graphical stories (version 6)
+
+```
+zmachine --screen 80 zork0.z6
+```
+
+A version 6 story draws pictures, text and its own windows in pixels. The
+pictures come from the Blorb file with the story's name and `.blb` in place
+of its extension (`zork0.blb` beside `zork0.z6`); the program reads Blorb
+and PNG itself. The screen is 640 by 200 pixels at 80 columns, each picture
+pixel two screen pixels wide, or 320 by 200 at 40 columns. Text is topaz 8.
+
+![Zork Zero on an 80-column screen](screen-zork0.png)
+
+Zork Zero's opening on AmigaOS 3.2 (emulated 68020).
+
+The screen has 16 colours, as the Amiga versions of these games had: two
+for the text and its background, and fourteen that a picture sets from its
+palette when it is drawn, so a picture can change the colours of one drawn
+before it. The pointer shows, and a click with the left button reaches the
+story, as on Zork Zero's compass rose. Keys and clicks come from the screen
+whether or not input and output are redirected; there is no transcript.
 
 ## Build
 
@@ -102,6 +126,13 @@ conformance stories, `czech.z5` and `praxix.z5`, which you put in `stories/`
 (from the IF Archive, under `infocom/interpreters/tools`). Story files are
 not part of this repository.
 
+`cargo test --release --target aarch64-apple-darwin` runs the version 6
+checks with `zork0.z6`, `zork0.blb`, `arthur.z6` and `arthur.blb` in
+`stories/` (each is skipped without its files): the decompressor, every
+picture of both Blorb files against the same pictures decoded by Python's
+PIL (`python3 pix.py stories/zork0.blb stories/zork0.pix`, and the same for
+Arthur), and both games played for a few commands on an imitation screen.
+
 Results so far:
 
 - czech: 406 passed, 0 failed. praxix: all tests passed.
@@ -120,6 +151,12 @@ Results so far:
   build also plays Zork I in an AmigaOS console window.
 - Played in an AmigaOS console: Zork I (version 3), Nord and Bert and
   A Mind Forever Voyaging (version 4), Border Zone (version 5).
+- Version 6, under emulation: Zork Zero (release 393) and Arthur (release
+  74) played for about ten commands each on AmigaOS 3.2 at 80 columns,
+  Zork Zero also at 40 columns and on Kickstart 2.04, with a click on Zork
+  Zero's compass rose moving the player. All 396 pictures of Zork Zero and
+  137 of Arthur decode as PIL decodes them. Two games in a row leave the same
+  free memory after each. Not yet run on a Miggy1200.
 - On a Miggy1200 (68020, no FPU): czech and praxix pass, and Zork I
   (with save and restore), Trinity and Border Zone play. See
   `hardware-evidence/2026-12-06`. The current build passes czech, and
@@ -135,13 +172,16 @@ Results so far:
 | `src/text.rs` | Text decoding and encoding, the dictionary |
 | `src/save.rs` | Quetzal saved games |
 | `src/screen.rs` | What the interpreter asks of the screen (`Io`), and the text model of versions 1 to 5 that provides it: windows, word wrap, status line, `[MORE]`, line editing |
+| `src/v6.rs` | The version 6 model that provides `Io` in pixels: eight windows, pictures, word wrap with the stories' newline interrupts, the mouse; it draws into a frame of pens that a `Surface` shows |
+| `src/blorb.rs` | Blorb files and the PNG pictures in them |
 | `src/console.rs` | The console window as a grid of character cells (`Terminal`): control sequences, keys, timed input, window size |
-| `src/display.rs` | The program's own screen as a grid of character cells: screen, window, drawing, keys, `timer.device` |
+| `src/display.rs` | The program's own screen as a grid of character cells, or for version 6 as a `Surface`: screen, window, drawing, keys, the mouse, `timer.device` |
 | `src/main.rs` | Options, and the choice between console, screen and plain transcript |
 
 The interpreter's files reach the screen only through `Io`. The text model
 draws on a `Terminal` (the console window, or the program's own screen) or,
-with input or output redirected, writes a plain transcript.
+with input or output redirected, writes a plain transcript. The version 6
+model draws on a `Surface`, the program's own screen.
 
 The program has no unsafe code. `console.rs` and `display.rs` call AmigaOS
 (`dos.library`, `exec.library`, `graphics.library`, `intuition.library` and
@@ -150,9 +190,12 @@ AmigaOS build needs `AMIGA_NDK` set to an NDK 3.2 directory.
 
 ## Limits
 
-- No version 6 (graphical) stories, and no versions 1, 2 or 7.
-- No sound, pictures or mouse, and colour only on the program's own screen.
-  Stories are told so and do without.
+- No versions 1, 2 or 7. Of the version 6 stories only Zork Zero and Arthur
+  have been played; Shogun and Journey have not.
+- No sound. Pictures and the mouse only for version 6, and colour only on
+  the program's own screen. Stories are told so and do without.
+- Version 6: no menus in the screen's title bar (stories are told so, and
+  Zork Zero and Arthur do without), no double clicks, no proportional font.
 - No character-graphics font (font 3). Beyond Zork draws its map and frames
   in it anyway, so they show as punctuation.
 - No transcript or command-recording streams.

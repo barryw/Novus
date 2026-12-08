@@ -34,14 +34,18 @@ pub enum Key {
 /// What a request for a line of input produced.
 pub enum Line {
     Text(String),
+    /// Version 6: the text, ended by a key other than Return.
+    Key(String, u16),
     Timeout,
     Eof,
 }
 
 /// What the engine asks of the screen, at the level of the Z-machine's
 /// instructions. Rows and columns are counted from one, as the story counts
-/// them. A version 6 model, with windows measured in pixels, would be
-/// another implementation of this.
+/// them. Version 6's model, with windows measured in pixels, is another
+/// implementation of this, and alone has the methods after `flush`, whose
+/// positions and sizes are in pixels and whose window numbers take -3 for
+/// the current window.
 pub trait Io {
     /// Rows and columns, in characters. 255 rows is an endless page, which
     /// a story must not pause.
@@ -84,6 +88,66 @@ pub trait Io {
     fn read_key(&mut self, tenths: u16) -> Key;
     /// Shows everything printed so far.
     fn flush(&mut self);
+
+    /// Every window as a new game has it, in the default colours, and the
+    /// screen cleared.
+    fn restart(&mut self, _foreground: u8, _background: u8) {}
+    /// Lays out what was printed and returns a newline interrupt routine
+    /// due to run before the rest; with `all`, an unfinished word too.
+    /// Call again after running the routine.
+    fn settle(&mut self, _all: bool) -> Option<u16> {
+        None
+    }
+    /// `set_window`.
+    fn set_window(&mut self, _window: u16) {}
+    /// `get_wind_prop`.
+    fn property(&self, _window: u16, _property: u16) -> u16 {
+        0
+    }
+    /// `put_wind_prop`.
+    fn set_property(&mut self, _window: u16, _property: u16, _value: u16) {}
+    fn move_window(&mut self, _window: u16, _y: u16, _x: u16) {}
+    fn window_size(&mut self, _window: u16, _height: u16, _width: u16) {}
+    /// `window_style`: 0 sets the attributes, 1 adds, 2 removes, 3 flips.
+    fn window_style(&mut self, _window: u16, _flags: u16, _operation: u16) {}
+    fn set_margins(&mut self, _left: u16, _right: u16, _window: u16) {}
+    /// `set_cursor` with its window; -1 hides the cursor and -2 shows it.
+    fn set_cursor_in(&mut self, _y: u16, _x: u16, _window: u16) {}
+    /// `set_colour` with its window.
+    fn set_colour_in(&mut self, _foreground: u16, _background: u16, _window: u16) {}
+    /// `scroll_window`: up by `pixels`, or down if negative.
+    fn scroll_window(&mut self, _window: u16, _pixels: u16) {}
+    /// `mouse_window`: -1 for the whole screen.
+    fn set_mouse_window(&mut self, _window: u16) {}
+    /// `read_mouse`: y, x, buttons and menu.
+    fn mouse(&self) -> [u16; 4] {
+        [0; 4]
+    }
+    /// The last click accepted, relative to the mouse window: (x, y).
+    fn click(&self) -> (u16, u16) {
+        (0, 0)
+    }
+    /// `picture_data`: height and width, or for picture 0 the number of
+    /// pictures and the release of their file; `None` if not available.
+    fn picture_data(&self, _picture: u16) -> Option<(u16, u16)> {
+        None
+    }
+    fn draw_picture(&mut self, _picture: u16, _y: u16, _x: u16) {}
+    fn erase_picture(&mut self, _picture: u16, _y: u16, _x: u16) {}
+    /// `erase_line`: 1 erases to the end of the line, more erases that
+    /// many pixels less one.
+    fn erase_pixels(&mut self, _value: u16) {}
+    /// `print_table`'s next row: the cursor down a line, at `x`.
+    fn next_row(&mut self, _x: u16) {}
+    /// The width of a line in a window, for `output_stream` 3.
+    fn line_width(&self, _window: u16) -> u16 {
+        0
+    }
+    /// Reads a line of at most `max` characters, ended by Return or by one
+    /// of `terminators` (255 for every function key and click).
+    fn read_input(&mut self, tenths: u16, _max: usize, _terminators: &[u8]) -> Line {
+        self.read_line(tenths)
+    }
 }
 
 /// How text looks: `set_text_style` bits and the Z-machine colours (2 to 12)

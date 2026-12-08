@@ -1,5 +1,5 @@
 //! The Z-machine processor: memory, stack, routine calls and the
-//! instruction set of versions 3, 4, 5 and 8.
+//! instruction set of versions 3, 4, 5, 6 and 8.
 
 use crate::screen::{BLACK, Io, Key, Line, WHITE};
 use std::collections::VecDeque;
@@ -29,6 +29,20 @@ pub struct Frame {
 }
 
 /// Everything a saved game holds.
+/// An output stream 3 table.
+struct Table {
+    /// The length word of the line being written.
+    address: usize,
+    length: usize,
+    /// Version 6: the pixels a line may hold, or `u16::MAX` when the text
+    /// is not broken into lines; the pixels on this line and on those before
+    /// it; and the word not yet written.
+    width: u16,
+    used: u16,
+    total: u16,
+    word: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub dynamic: Vec<u8>,
@@ -72,7 +86,7 @@ pub struct Machine<'a> {
     /// Output stream 1: false while the story has turned the screen off.
     screen_output: bool,
     /// Output stream 3: tables receiving text, and how much each has.
-    memory_output: Vec<(usize, usize)>,
+    memory_output: Vec<Table>,
     /// States saved by `save_undo`, oldest first.
     undo: VecDeque<Snapshot>,
     interrupt_result: u16,
@@ -88,9 +102,9 @@ pub fn check(story: &[u8]) -> Result<(), String> {
         return Err("not a story file: shorter than a Z-machine header".into());
     }
     let version = story[0];
-    if !matches!(version, 3 | 4 | 5 | 8) {
+    if !matches!(version, 3 | 4 | 5 | 6 | 8) {
         return Err(format!(
-            "this is a version {version} story; versions 3, 4, 5 and 8 are supported"
+            "this is a version {version} story; versions 3, 4, 5, 6 and 8 are supported"
         ));
     }
     let static_base = u16::from_be_bytes([story[0x0e], story[0x0f]]) as usize;
@@ -160,10 +174,16 @@ impl<'a> Machine<'a> {
             argument_count: 0,
             result: DISCARD,
         });
-        self.pc = self.word(0x06) as usize;
         self.memory_output.clear();
         self.screen_output = true;
         self.describe_interpreter();
+        // Version 6 starts by calling its main routine; the others at an
+        // instruction.
+        if self.version == 6 {
+            self.call(&[self.word(0x06)], DISCARD, 0);
+        } else {
+            self.pc = self.word(0x06) as usize;
+        }
     }
 
     /// Fills in the header fields that tell the story what this interpreter
@@ -185,14 +205,30 @@ impl<'a> Machine<'a> {
                 flags & !0x80
             };
             // Interpreter number 4 is the Amiga. An endless page (255 rows)
-            // tells a story not to pause output that goes to a file.
-            self.memory[0x1e] = 4;
+            // tells a story not to pause output that goes to a file. Version
+            // 6 stories are told MS-DOS (6), as Frotz tells the releases of
+            // Zork Zero and Arthur whose MCGA pictures Blorb files hold.
+            self.memory[0x1e] = if self.version == 6 { 6 } else { 4 };
             self.memory[0x1f] = b'N';
             self.memory[0x20] = rows.min(255) as u8;
             self.memory[0x21] = columns.min(255) as u8;
         }
         self.memory[1] = flags;
-        if self.version >= 5 {
+        if self.version == 6 {
+            // Pixels, and pictures if there are any.
+            let pictures = self.screen.picture_data(0).is_some();
+            self.memory[1] = self.memory[1] & !0x22 | (pictures as u8) << 1;
+            let (width, height) = ((columns * 8) as u16, (rows * 8) as u16);
+            self.memory[0x22..0x26]
+                .copy_from_slice(&[width.to_be_bytes(), height.to_be_bytes()].concat());
+            self.memory[0x26] = 8;
+            self.memory[0x27] = 8;
+            self.memory[0x2c] = BLACK;
+            self.memory[0x2d] = WHITE;
+            // Pictures and the mouse; no sound or menus.
+            self.memory[0x10] &= !0x01;
+            self.memory[0x11] &= if pictures { !0x80 } else { !0x88 };
+        } else if self.version >= 5 {
             // Screen size in units, and a font one unit wide and high.
             let (width, height) = (self.memory[0x21], self.memory[0x20]);
             self.memory[0x22..0x26].copy_from_slice(&[0, width, 0, height]);
@@ -203,8 +239,10 @@ impl<'a> Machine<'a> {
             self.memory[0x2d] = WHITE;
         }
         // No pictures, mouse, sound or menus; colours only if the screen has them.
-        self.memory[0x10] &= !0x01;
-        self.memory[0x11] &= if colours { !0xa8 } else { !0xe8 };
+        if self.version != 6 {
+            self.memory[0x10] &= !0x01;
+            self.memory[0x11] &= if colours { !0xa8 } else { !0xe8 };
+        }
         // Standard 1.0.
         self.memory[0x32] = 1;
         self.memory[0x33] = 0;
@@ -265,17 +303,28 @@ impl<'a> Machine<'a> {
         self.word(self.pc - 2)
     }
 
-    /// Address of a routine or string from its packed form.
+    /// Address of a routine from its packed form.
     fn unpack(&self, packed: u16) -> usize {
-        packed as usize * self.scale()
+        self.unpack_at(packed, 0x28)
     }
 
-    /// What packed addresses and the header's file length are multiplied by.
+    /// Address of a routine or string, whose offset in version 6 is in the
+    /// header at `offset`.
+    fn unpack_at(&self, packed: u16, offset: usize) -> usize {
+        match self.version {
+            3 => packed as usize * 2,
+            6 => packed as usize * 4 + self.word(offset) as usize * 8,
+            8 => packed as usize * 8,
+            _ => packed as usize * 4,
+        }
+    }
+
+    /// What the header's file length is multiplied by.
     fn scale(&self) -> usize {
         match self.version {
             3 => 2,
-            8 => 8,
-            _ => 4,
+            4 | 5 => 4,
+            _ => 8,
         }
     }
 
@@ -461,13 +510,29 @@ impl<'a> Machine<'a> {
         if routine == 0 || self.interrupting {
             return 0;
         }
+        self.interrupting = true;
+        let result = self.run_routine(routine);
+        self.interrupting = false;
+        result
+    }
+
+    fn run_routine(&mut self, routine: u16) -> u16 {
         let depth = self.frames.len();
         self.interrupt_result = 0;
         self.call(&[routine], INTERRUPT, self.pc);
-        self.interrupting = true;
         self.run_frames(depth);
-        self.interrupting = false;
         self.interrupt_result
+    }
+
+    /// Version 6: has the screen lay out what was printed, running newline
+    /// interrupt routines as they fall due; with `all`, the last word too.
+    fn settle(&mut self, all: bool) {
+        while let Some(routine) = self.screen.settle(all) {
+            if self.halt.is_some() {
+                return;
+            }
+            self.run_routine(routine);
+        }
     }
 
     // ---- Text output ----
@@ -475,14 +540,91 @@ impl<'a> Machine<'a> {
     fn print_code(&mut self, code: u16) {
         if code == 0 {
             // ZSCII 0 is "no character", on every output stream.
-        } else if let Some(&mut (table, ref mut length)) = self.memory_output.last_mut() {
-            *length += 1;
-            let address = table + 1 + *length;
-            self.set_byte(address, code as u8);
+        } else if !self.memory_output.is_empty() {
+            self.print_to_table(code as u8);
         } else if self.screen_output
             && let Some(character) = self.character(code)
         {
             self.screen.print(character);
+            if self.version == 6 {
+                self.settle(false);
+            }
+        }
+    }
+
+    /// Output stream 3. Version 6 measures the text and, given a width,
+    /// breaks it into lines of words for `print_form`, as Frotz does.
+    fn print_to_table(&mut self, code: u8) {
+        let advance = u16::from(self.byte(0x27));
+        let Some(table) = self.memory_output.last_mut() else {
+            return;
+        };
+        if table.width == u16::MAX {
+            if code == 13 {
+                table.total = table.total.saturating_add(table.used);
+                table.used = 0;
+            } else {
+                table.used = table.used.saturating_add(advance);
+            }
+            self.write_to_table(&[code]);
+        } else if code == 13 {
+            self.flush_word();
+            self.end_table_line();
+        } else {
+            if code == b' ' || table.word.last() == Some(&b'-') && code != b'-' {
+                self.flush_word();
+            }
+            if let Some(table) = self.memory_output.last_mut() {
+                table.word.push(code);
+            }
+        }
+    }
+
+    /// Writes the waiting word, on a new line if it does not fit; a space
+    /// starting it is dropped there.
+    fn flush_word(&mut self) {
+        let advance = u16::from(self.byte(0x27));
+        let Some(table) = self.memory_output.last_mut() else {
+            return;
+        };
+        let mut word = std::mem::take(&mut table.word);
+        let mut width = (word.len() as u16).saturating_mul(advance);
+        if table.used > 0 && table.used.saturating_add(width) > table.width {
+            if word.first() == Some(&b' ') {
+                word.remove(0);
+                width -= advance;
+            }
+            self.end_table_line();
+        }
+        if let Some(table) = self.memory_output.last_mut() {
+            table.used = table.used.saturating_add(width);
+        }
+        self.write_to_table(&word);
+    }
+
+    /// Ends a line of a table being broken into lines: the next starts with
+    /// its own length word.
+    fn end_table_line(&mut self) {
+        let Some(table) = self.memory_output.last_mut() else {
+            return;
+        };
+        table.total = table.total.saturating_add(table.used);
+        table.used = 0;
+        let (address, length) = (table.address, table.length);
+        table.address = address + 2 + length;
+        table.length = 0;
+        self.set_word(address, length as u16);
+        self.set_word(address + 2 + length, 0);
+    }
+
+    fn write_to_table(&mut self, codes: &[u8]) {
+        let Some(table) = self.memory_output.last_mut() else {
+            return;
+        };
+        let start = table.address + 2 + table.length;
+        table.length += codes.len();
+        for (index, &code) in codes.iter().enumerate() {
+            self.set_byte(start + index, code);
         }
     }
 
@@ -543,10 +685,29 @@ impl<'a> Machine<'a> {
 
     /// Reads a line from the player, running the timed-input routine when
     /// the time limit passes. `None` means the routine ended the input.
-    fn read_line(&mut self, tenths: u16, routine: u16) -> Option<String> {
+    /// The text comes with the key that ended it.
+    fn read_line(&mut self, tenths: u16, routine: u16, max: usize) -> Option<(String, u16)> {
+        // Version 6 lines also end with the keys of the story's table.
+        let table = self.word(0x2e) as usize;
+        let terminators: Vec<u8> = if self.version == 6 && table != 0 {
+            (table..)
+                .map(|address| self.byte(address))
+                .take_while(|&code| code != 0)
+                .take(32)
+                .collect()
+        } else {
+            Vec::new()
+        };
         loop {
-            match self.screen.read_line(tenths) {
-                Line::Text(text) => return Some(text),
+            self.settle(true);
+            let line = self.screen.read_input(tenths, max, &terminators);
+            self.settle(true);
+            match line {
+                Line::Text(text) => return Some((text, 13)),
+                Line::Key(text, code) => {
+                    self.note_click(code);
+                    return Some((text, code));
+                }
                 Line::Eof => {
                     self.halt.get_or_insert(Halt::Quit);
                     return None;
@@ -573,9 +734,15 @@ impl<'a> Machine<'a> {
         let result = (self.version >= 5).then(|| self.fetch_byte());
         self.show_status();
 
-        let line = self.read_line(tenths, routine);
-        let ended = line.is_some();
+        let max = if self.version >= 5 {
+            self.byte(text) as usize
+        } else {
+            255
+        };
+        let line = self.read_line(tenths, routine, max);
+        let ended = line.as_ref().map_or(0, |line| line.1);
         let codes: Vec<u8> = line
+            .map(|line| line.0)
             .unwrap_or_default()
             .chars()
             .flat_map(char::to_lowercase)
@@ -597,11 +764,11 @@ impl<'a> Machine<'a> {
             }
             self.set_byte(text + 1 + length, 0);
         }
-        if parse != 0 && ended {
+        if parse != 0 && ended != 0 {
             self.tokenise(text, parse, 0, false);
         }
         if let Some(variable) = result {
-            self.set_variable(variable, if ended { 13 } else { 0 });
+            self.set_variable(variable, ended);
         }
     }
 
@@ -609,10 +776,16 @@ impl<'a> Machine<'a> {
     fn read_char(&mut self, a: &[u16]) {
         let (tenths, routine) = if a.len() >= 3 { (a[1], a[2]) } else { (0, 0) };
         let result = self.fetch_byte();
+        self.settle(true);
         let code = loop {
             match self.screen.read_key(tenths) {
                 // Delete, Return, Escape, the cursor keys and F1 to F12.
                 Key::Char(code @ (8 | 13 | 27 | 129..=144)) => break code,
+                // Version 6: a click and a double click.
+                Key::Char(code @ (253 | 254)) => {
+                    self.note_click(code);
+                    break code;
+                }
                 Key::Char(code) => {
                     if let Some(character) = char::from_u32(code as u32).filter(|c| !c.is_control())
                     {
@@ -631,6 +804,16 @@ impl<'a> Machine<'a> {
             }
         };
         self.set_variable(result, code);
+    }
+
+    /// After a click: where it was, in the header extension table.
+    fn note_click(&mut self, code: u16) {
+        let table = self.word(0x36) as usize;
+        if matches!(code, 253 | 254) && table != 0 && self.word(table) >= 2 {
+            let (x, y) = self.screen.click();
+            self.set_word(table + 2, x);
+            self.set_word(table + 4, y);
+        }
     }
 
     // ---- Saved games ----
@@ -677,7 +860,10 @@ impl<'a> Machine<'a> {
         for character in prompt.chars() {
             self.screen.print(character);
         }
-        match self.screen.read_line(0) {
+        self.settle(true);
+        let line = self.screen.read_line(0);
+        self.settle(true);
+        match line {
             Line::Text(name) if name.trim().is_empty() => Some(self.save_name.clone()),
             Line::Text(name) => Some(name.trim().to_string()),
             _ => None,
@@ -726,7 +912,11 @@ impl<'a> Machine<'a> {
     fn restart(&mut self) {
         self.undo.clear();
         self.load_dynamic(&self.original.clone());
-        self.screen.erase(-1);
+        if self.version == 6 {
+            self.screen.restart(WHITE, BLACK);
+        } else {
+            self.screen.erase(-1);
+        }
         self.start();
     }
 
@@ -893,6 +1083,11 @@ impl<'a> Machine<'a> {
             }
             25 if self.version >= 4 => self.call_instruction(a, true),
             26 if self.version >= 5 => self.call_instruction(a, false),
+            27 if self.version == 6 => {
+                self.settle(true);
+                self.screen
+                    .set_colour_in(x, y, a.get(2).copied().unwrap_or(-3i16 as u16));
+            }
             27 if self.version >= 5 => self.screen.set_colour(x, y),
             28 if self.version >= 5 => self.throw(x, y),
             _ => self.fault(format!("unknown two-operand instruction {number}")),
@@ -928,7 +1123,7 @@ impl<'a> Machine<'a> {
             11 => self.return_value(x),
             12 => self.pc = (self.pc as i32 + x as i16 as i32 - 2) as usize,
             13 => {
-                self.print_string(self.unpack(x));
+                self.print_string(self.unpack_at(x, 0x2a));
             }
             14 => {
                 let value = self.peek_variable(x);
@@ -990,9 +1185,38 @@ impl<'a> Machine<'a> {
                 self.store(value);
             }
             8 => self.push(x),
+            // pull: in version 6 from a user stack if one is given, stored.
+            9 if self.version == 6 => {
+                let value = if a.is_empty() {
+                    self.pop()
+                } else {
+                    let free = self.word(x as usize).wrapping_add(1);
+                    self.set_word(x as usize, free);
+                    self.word(x as usize + 2 * free as usize)
+                };
+                self.store(value);
+            }
             9 => {
                 let value = self.pop();
                 self.poke_variable(x, value);
+            }
+            10 | 11 | 13 | 14 | 15 | 16 if self.version == 6 => {
+                self.settle(true);
+                match number {
+                    10 => self.screen.split(x as usize, false),
+                    11 => self.screen.set_window(x),
+                    13 => self.screen.erase(x as i16),
+                    14 => self.screen.erase_pixels(x),
+                    15 => {
+                        self.screen
+                            .set_cursor_in(x, y, if a.len() > 2 { z } else { -3i16 as u16 })
+                    }
+                    _ => {
+                        let (row, column) = self.screen.cursor();
+                        self.set_word(x as usize, row as u16);
+                        self.set_word(x as usize + 2, column as u16);
+                    }
+                }
             }
             10 => self.screen.split(x as usize, self.version == 3),
             11 => self.screen.select(x == 1),
@@ -1007,7 +1231,7 @@ impl<'a> Machine<'a> {
             17 => self.screen.set_style(x),
             // buffer_mode: output is always word-wrapped.
             18 => {}
-            19 => self.select_output(x as i16, y as usize),
+            19 => self.select_output(x as i16, y as usize, a.get(2).copied()),
             // input_stream and sound_effect: no command files and no sound.
             20 | 21 => {}
             22 => self.read_char(a),
@@ -1050,9 +1274,14 @@ impl<'a> Machine<'a> {
                 // print_table: a rectangle of text, `y` wide and `z` high.
                 let height = if a.len() > 2 { z as usize } else { 1 };
                 let stride = y as usize + argument(a, 3) as usize;
+                self.settle(true);
                 let (row, column) = self.screen.cursor();
                 for line in 0..height {
-                    if line > 0 && self.screen.in_upper() && self.memory_output.is_empty() {
+                    if line > 0 && self.version == 6 && self.memory_output.is_empty() {
+                        // Each row starts below the last, where the first did.
+                        self.settle(true);
+                        self.screen.next_row(column as u16);
+                    } else if line > 0 && self.screen.in_upper() && self.memory_output.is_empty() {
                         self.screen.set_cursor(row + line, column);
                     } else if line > 0 {
                         // The lower window has no cursor to move.
@@ -1086,17 +1315,102 @@ impl<'a> Machine<'a> {
                 self.store(value);
             }
             4 => {
-                // set_font: the normal and fixed-pitch fonts are the same here.
-                let previous = self.font;
+                // set_font: the normal and fixed-pitch fonts are the same
+                // here. In version 6 each window has its own.
+                let previous = if self.version == 6 {
+                    self.screen.property(-3i16 as u16, 12)
+                } else {
+                    self.font
+                };
                 match x {
                     0 => self.store(previous),
                     1 | 4 => {
                         self.font = x;
+                        if self.version == 6 {
+                            self.screen.set_property(-3i16 as u16, 12, x);
+                        }
                         self.store(previous);
                     }
                     _ => self.store(0),
                 }
             }
+            5..=8 | 0x10..=0x14 | 0x19 if self.version == 6 => {
+                self.settle(true);
+                let z = argument(a, 2);
+                // The window operand, where it is optional.
+                let window = if a.len() > 2 { z } else { -3i16 as u16 };
+                match number {
+                    5 => self.screen.draw_picture(x, y, z),
+                    6 => {
+                        let data = self.screen.picture_data(x);
+                        if let Some((first, second)) = data {
+                            self.set_word(y as usize, first);
+                            self.set_word(y as usize + 2, second);
+                        }
+                        self.branch(data.is_some());
+                    }
+                    7 => self.screen.erase_picture(x, y, z),
+                    8 => self.screen.set_margins(x, y, window),
+                    0x10 => self.screen.move_window(x, y, z),
+                    0x11 => self.screen.window_size(x, y, z),
+                    0x12 => self.screen.window_style(x, y, z),
+                    0x13 => {
+                        let value = self.screen.property(x, y);
+                        self.store(value);
+                    }
+                    0x14 => self.screen.scroll_window(x, y),
+                    _ => self.screen.set_property(x, y, z),
+                }
+            }
+            // pop_stack: from a user stack if one is given.
+            0x15 if self.version == 6 => {
+                if a.len() > 1 {
+                    let free = self.word(y as usize).wrapping_add(x);
+                    self.set_word(y as usize, free);
+                } else {
+                    for _ in 0..x {
+                        self.pop();
+                    }
+                }
+            }
+            0x16 if self.version == 6 => {
+                for (index, value) in self.screen.mouse().into_iter().enumerate() {
+                    self.set_word(x as usize + 2 * index, value);
+                }
+            }
+            0x17 if self.version == 6 => self.screen.set_mouse_window(x),
+            // push_stack: onto a user stack, branching if there was room.
+            0x18 if self.version == 6 => {
+                let free = self.word(y as usize);
+                if free != 0 {
+                    self.set_word(y as usize + 2 * free as usize, x);
+                    self.set_word(y as usize, free - 1);
+                }
+                self.branch(free != 0);
+            }
+            // print_form: lines of a length word and that many characters.
+            0x1a if self.version == 6 => {
+                let mut address = x as usize;
+                loop {
+                    let length = self.word(address) as usize;
+                    if length == 0 {
+                        break;
+                    }
+                    if address != x as usize {
+                        self.print_code(13);
+                    }
+                    for index in 0..length {
+                        self.print_code(self.byte(address + 2 + index) as u16);
+                    }
+                    address += 2 + length;
+                }
+            }
+            // make_menu: the header says there are no menus.
+            0x1b if self.version == 6 => self.branch(false),
+            // picture_table: pictures are read when drawn.
+            0x1c if self.version == 6 => {}
+            // buffer_screen: the screen is updated at once, as mode 0 asks.
+            0x1d if self.version == 6 => self.store(0),
             9 => {
                 // Each state is a copy of dynamic memory: keep only a few.
                 if self.undo.len() == UNDO_LEVELS {
@@ -1136,15 +1450,54 @@ impl<'a> Machine<'a> {
 
     /// `output_stream`: turns the screen (1) or a memory table (3) on, or
     /// with a negative number off. Transcripts and command files are not kept.
-    fn select_output(&mut self, stream: i16, table: usize) {
+    /// Version 6 may give a table a width: a window's (zero or more) or a
+    /// number of pixels (negative); the header gets the width of the text.
+    fn select_output(&mut self, stream: i16, table: usize, width: Option<u16>) {
+        let formatted = |machine: &Self| {
+            machine
+                .memory_output
+                .last()
+                .is_some_and(|table| table.width != u16::MAX)
+        };
         match stream {
             1 => self.screen_output = true,
             -1 => self.screen_output = false,
-            3 if self.memory_output.len() < 16 => self.memory_output.push((table, 0)),
+            3 if self.memory_output.len() < 16 => {
+                if formatted(self) {
+                    self.flush_word();
+                }
+                let width = match width {
+                    Some(window) if self.version == 6 && window as i16 >= 0 => {
+                        self.screen.line_width(window)
+                    }
+                    Some(pixels) if self.version == 6 => (pixels as i16).unsigned_abs(),
+                    _ => u16::MAX,
+                };
+                self.memory_output.push(Table {
+                    address: table,
+                    length: 0,
+                    width,
+                    used: 0,
+                    total: 0,
+                    word: Vec::new(),
+                });
+            }
             3 => self.fault("more than 16 nested memory output streams".into()),
             -3 => {
-                if let Some((table, length)) = self.memory_output.pop() {
-                    self.set_word(table, length as u16);
+                if formatted(self) {
+                    self.flush_word();
+                    self.end_table_line();
+                }
+                if let Some(table) = self.memory_output.pop() {
+                    self.set_word(table.address, table.length as u16);
+                    if self.version == 6 {
+                        let width = if table.width == u16::MAX {
+                            table.used
+                        } else {
+                            table.total
+                        };
+                        self.set_word(0x30, width);
+                    }
                 }
             }
             _ => {}

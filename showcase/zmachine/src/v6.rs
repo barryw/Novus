@@ -1,0 +1,1345 @@
+//! The screen model of version 6 (Standard §8.8): eight windows measured
+//! in pixels, each with its own position, size, cursor, margins, text
+//! style, colours and attributes; text in a font 8 pixels square; pictures
+//! from a Blorb file. It draws into a frame of pens, a byte a pixel, that a
+//! [`Surface`] shows.
+//!
+//! A Z-machine pixel is a pixel of the screen. The pictures, made for
+//! 320 by 200, are drawn `scale` screen pixels wide each: two on a screen
+//! 640 wide.
+//!
+//! Colours work as Blorb's retro rendering describes Infocom's Amiga and
+//! MCGA interpreters: pens 0 and 1 hold the current window's text and
+//! background colours, so changing them recolours what is drawn in them,
+//! and pens 2 to 15 the palette of the last picture drawn that has its own.
+//! A colour already in pen 0 or 1 stays there, so a window with the two
+//! colours swapped (Arthur's error line) changes nothing already drawn.
+
+use crate::blorb::Blorb;
+use crate::screen::{BOLD, ITALIC, Io, Key, Line, REVERSE};
+use std::collections::VecDeque;
+
+/// Width and height of a character.
+const FONT: usize = 8;
+
+// Window properties (Standard §8.8.3.2).
+const Y: usize = 0;
+const X: usize = 1;
+const HEIGHT: usize = 2;
+const WIDTH: usize = 3;
+const CURSOR_Y: usize = 4;
+const CURSOR_X: usize = 5;
+const LEFT: usize = 6;
+const RIGHT: usize = 7;
+const ROUTINE: usize = 8;
+const COUNTDOWN: usize = 9;
+const STYLE: usize = 10;
+const COLOUR: usize = 11;
+const FONT_NUMBER: usize = 12;
+const FONT_SIZE: usize = 13;
+const ATTRIBUTES: usize = 14;
+const LINES: usize = 15;
+
+// Window attributes.
+const WRAP: u16 = 1;
+const SCROLL: u16 = 2;
+const BUFFER: u16 = 8;
+
+/// The Z-machine's colours 2 (black) to 12 (dark grey) as 0x0RGB.
+const COLOURS: [u16; 11] = [
+    0x000, 0xE00, 0x0D0, 0xEE0, 0x00B, 0xE0E, 0x0EE, 0xFFF, 0xBBB, 0x888, 0x555,
+];
+
+/// Pictures that Infocom's MCGA graphics split in three: picture, then the
+/// two that go below it at its left and right edges (as Frotz has them).
+const ZORK_ZERO_SPLIT: [(u16, u16, u16); 4] =
+    [(5, 497, 498), (6, 501, 502), (7, 499, 500), (8, 503, 504)];
+const ARTHUR_SPLIT: [(u16, u16, u16); 1] = [(54, 170, 171)];
+
+/// Which story this is, where the screen must treat it specially.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Story {
+    /// Zork Zero; the release matters for newline interrupts.
+    ZorkZero(u16),
+    Arthur,
+    Other,
+}
+
+impl Story {
+    /// From the header's release number and serial code.
+    pub fn of(story: &[u8]) -> Story {
+        let release = u16::from_be_bytes([story[2], story[3]]);
+        match (release, &story[0x12..0x18]) {
+            (0 | 1 | 74 | 96 | 153 | 242 | 296 | 366 | 383 | 392 | 393, serial)
+                if [
+                    &b"870831"[..],
+                    b"871030",
+                    b"880114",
+                    b"880224",
+                    b"880510",
+                    b"880830",
+                    b"880901",
+                    b"881019",
+                    b"890323",
+                    b"890602",
+                    b"890714",
+                ]
+                .contains(&serial) =>
+            {
+                Story::ZorkZero(release)
+            }
+            (40 | 41 | 54 | 63 | 74, b"890502" | b"890504" | b"890606" | b"890622" | b"890714") => {
+                Story::Arthur
+            }
+            _ => Story::Other,
+        }
+    }
+
+    fn split(self) -> &'static [(u16, u16, u16)] {
+        match self {
+            Story::ZorkZero(_) => &ZORK_ZERO_SPLIT,
+            Story::Arthur => &ARTHUR_SPLIT,
+            Story::Other => &[],
+        }
+    }
+}
+
+/// A rectangle of the frame, in pixels from its top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Where the frame is shown, and where keys and the mouse come from.
+pub trait Surface {
+    /// Shows an area of the frame, which is `width` pixels a row.
+    fn show(&mut self, frame: &[u8], width: usize, area: Area);
+    /// Moves what an area shows up by `distance` lines, if it can; the
+    /// lines left at the bottom are shown again afterwards.
+    fn scroll(&mut self, area: Area, distance: usize) -> bool;
+    /// Sets the 16 pens' colours, as 0x0RGB.
+    fn palette(&mut self, colours: &[u16; 16]);
+    /// Waits for a key: ZSCII, with 254 for a click. `tenths`, if not zero,
+    /// limits the wait.
+    fn read_key(&mut self, tenths: u16) -> Key;
+    /// Where the pointer is in the frame, and which buttons are down (bit
+    /// 0 the left).
+    fn mouse(&self) -> (usize, usize, u16);
+    /// Where the last click was, in the frame.
+    fn click(&self) -> (usize, usize);
+}
+
+pub struct V6<'s> {
+    surface: Box<dyn Surface + 's>,
+    pictures: Option<Blorb>,
+    story: Story,
+    scale: usize,
+    width: usize,
+    height: usize,
+    frame: Vec<u8>,
+    /// The part of the frame not yet shown: left, top, right, bottom.
+    dirty: Option<(usize, usize, usize, usize)>,
+    /// Eight rows of bits, the leftmost pixel in the top bit, a character.
+    font: Vec<[u8; 8]>,
+    windows: [[u16; 16]; 8],
+    current: usize,
+    colours: [u16; 16],
+    /// Text printed and not yet laid out, with the style of each character.
+    queue: VecDeque<(char, u16)>,
+    /// The word being collected while the window buffers text.
+    word: VecDeque<(char, u16)>,
+    /// The word is being drawn, character by character.
+    placing: bool,
+    /// A newline waits for the interrupt routine to run first.
+    newline_waits: bool,
+    /// A newline interrupt routine to run before text continues.
+    due: Option<u16>,
+    cursor: bool,
+    mouse_window: i16,
+    /// The last click inside the mouse window, relative to it, from (1, 1).
+    click: (u16, u16),
+    /// What a timed read had collected.
+    partial: String,
+}
+
+impl<'s> V6<'s> {
+    /// A screen `width` by `height` pixels. `font` has the 256 characters
+    /// of ISO 8859-1; `scale` is how wide a picture's pixel is drawn.
+    pub fn new(
+        surface: Box<dyn Surface + 's>,
+        width: usize,
+        height: usize,
+        scale: usize,
+        font: Vec<[u8; 8]>,
+        pictures: Option<Blorb>,
+        story: Story,
+    ) -> V6<'s> {
+        let mut model = V6 {
+            surface,
+            pictures,
+            story,
+            scale,
+            width,
+            height,
+            frame: vec![0; width * height],
+            dirty: None,
+            font,
+            windows: [[0; 16]; 8],
+            current: 0,
+            colours: [0; 16],
+            queue: VecDeque::new(),
+            word: VecDeque::new(),
+            placing: false,
+            newline_waits: false,
+            due: None,
+            cursor: true,
+            mouse_window: 1,
+            click: (0, 0),
+            partial: String::new(),
+        };
+        model.restart(crate::screen::WHITE, crate::screen::BLACK);
+        model
+    }
+
+    // ---- Helpers of the engine's side ----
+
+    fn window(&self) -> &[u16; 16] {
+        &self.windows[self.current]
+    }
+
+    /// A window operand: -3 is the current window.
+    fn resolve(&self, window: u16) -> usize {
+        if window as i16 == -3 {
+            self.current
+        } else {
+            (window as usize).min(7)
+        }
+    }
+
+    /// Draws a picture with its top left at (x, y), counted from (1, 1).
+    fn draw(&mut self, number: u16, y: usize, x: usize) {
+        let Some(pictures) = &self.pictures else {
+            return;
+        };
+        let Some(picture) = pictures.picture(number) else {
+            return;
+        };
+        if picture.pixels.is_empty() {
+            return;
+        }
+        if !pictures.adaptive(number) {
+            for (pen, rgb) in picture.palette.iter().enumerate().skip(2).take(14) {
+                self.colours[pen] = rgb.iter().fold(0, |colour, &part| {
+                    colour << 4 | (part as u16 * 15 + 127) / 255
+                });
+            }
+            self.flush();
+            self.surface.palette(&self.colours);
+        }
+        let (left, top) = (x.saturating_sub(1), y.saturating_sub(1));
+        for row in 0..picture.height {
+            let y = top + row;
+            if y >= self.height {
+                break;
+            }
+            for (column, &pen) in picture.pixels[row * picture.width..][..picture.width]
+                .iter()
+                .enumerate()
+            {
+                if Some(pen) == picture.transparent {
+                    continue;
+                }
+                let x = left + column * self.scale;
+                let end = (x + self.scale).min(self.width);
+                if x < end {
+                    self.frame[y * self.width + x..y * self.width + end].fill(pen);
+                }
+            }
+        }
+        let area = self.clip(
+            (top + 1) as u16,
+            (left + 1) as u16,
+            picture.height as u16,
+            (picture.width * self.scale) as u16,
+        );
+        self.touch(area);
+    }
+
+    /// Reads one key; a click counts only inside the mouse window.
+    fn read_char(&mut self, tenths: u16) -> Key {
+        loop {
+            let key = self.wait(tenths);
+            if let Key::Char(253 | 254) = key
+                && !self.accept_click()
+            {
+                continue;
+            }
+            if let Key::Char(_) = key {
+                self.reset_line_counts();
+            }
+            return key;
+        }
+    }
+
+    // ---- Layout ----
+
+    /// Units from the cursor to the right margin. Text in window 1 never
+    /// wraps, as with Frotz, so that it cannot garble a status line.
+    fn units_left(&self) -> u16 {
+        if self.current == 1 {
+            return 999;
+        }
+        let window = self.window();
+        (window[WIDTH] as i32 - window[RIGHT] as i32 - window[CURSOR_X] as i32 + 1).max(0) as u16
+    }
+
+    /// Takes printed text from the queue until it is all laid out or a
+    /// newline interrupt is due.
+    fn drain(&mut self) {
+        while self.due.is_none() {
+            if self.newline_waits {
+                self.newline_waits = false;
+                self.line_feed();
+                continue;
+            }
+            if self.placing {
+                match self.word.front() {
+                    Some(&(character, style)) => {
+                        if self.place_char(character, style) {
+                            self.word.pop_front();
+                        }
+                    }
+                    None => self.placing = false,
+                }
+                continue;
+            }
+            let Some(&(character, style)) = self.queue.front() else {
+                return;
+            };
+            let buffered = self.window()[ATTRIBUTES] & BUFFER != 0;
+            let breaks = character == '\n'
+                || character == ' '
+                || self
+                    .word
+                    .back()
+                    .is_some_and(|last| last.0 == '-' && character != '-');
+            if !self.word.is_empty() && (breaks || !buffered) {
+                self.place_word();
+                continue;
+            }
+            self.queue.pop_front();
+            if character == '\n' {
+                self.new_line();
+            } else if buffered {
+                self.word.push_back((character, style));
+            } else {
+                self.word.push_back((character, style));
+                self.placing = true;
+            }
+        }
+    }
+
+    /// Starts drawing the word: on a new line if it does not fit on this
+    /// one and the window wraps, without the space before it.
+    fn place_word(&mut self) {
+        let width = (self.word.len() * FONT) as u16;
+        if self.window()[ATTRIBUTES] & WRAP != 0 && self.units_left() < width {
+            if self.word.front().is_some_and(|first| first.0 == ' ') {
+                self.word.pop_front();
+            }
+            if self.word.is_empty() {
+                return;
+            }
+            self.new_line();
+        }
+        self.placing = true;
+    }
+
+    /// Draws a character at the cursor; false when a new line came first.
+    fn place_char(&mut self, character: char, style: u16) -> bool {
+        let window = self.window();
+        if self.units_left() < FONT as u16 && window[CURSOR_X] > window[LEFT] + 1 {
+            if window[ATTRIBUTES] & WRAP == 0 {
+                // Clipped at the right margin.
+                return true;
+            }
+            self.new_line();
+            return false;
+        }
+        self.draw_text(character, style);
+        true
+    }
+
+    /// Draws a character at the cursor and moves it on.
+    fn draw_text(&mut self, character: char, style: u16) {
+        let window = &mut self.windows[self.current];
+        let (y, x) = (
+            (window[Y] + window[CURSOR_Y]) as usize,
+            (window[X] + window[CURSOR_X]) as usize,
+        );
+        window[CURSOR_X] += FONT as u16;
+        let (top, left) = (y.saturating_sub(2), x.saturating_sub(2));
+        let glyph = self.font[if (character as u32) < 256 {
+            character as usize
+        } else {
+            b'?' as usize
+        }];
+        let (ink, paper) = (self.pen(self.current, 0), self.pen(self.current, 8));
+        let (ink, paper) = if style & REVERSE != 0 {
+            (paper, ink)
+        } else {
+            (ink, paper)
+        };
+        for (row, &bits) in glyph.iter().enumerate() {
+            let y = top + row;
+            if y >= self.height {
+                break;
+            }
+            // ponytail: italic is underlined, as in the text model.
+            let bits = if style & ITALIC != 0 && row == FONT - 1 {
+                0xff
+            } else {
+                bits
+            };
+            let bits = if style & BOLD != 0 {
+                bits | bits >> 1
+            } else {
+                bits
+            };
+            for column in 0..FONT {
+                if left + column < self.width {
+                    self.frame[y * self.width + left + column] = if bits & 0x80 >> column != 0 {
+                        ink
+                    } else {
+                        paper
+                    };
+                }
+            }
+        }
+        let area = self.clip(top as u16 + 1, left as u16 + 1, FONT as u16, FONT as u16);
+        self.touch(area);
+    }
+
+    /// A newline: the cursor to the left margin of the next line, the
+    /// window scrolling or the cursor going back to the top at the bottom,
+    /// a [MORE] prompt when a window's worth has gone by, and the newline
+    /// interrupt when its countdown runs out (Standard §8.8.3.2.2).
+    fn new_line(&mut self) {
+        // Zork Zero release 393 with interpreter number 6 wants the
+        // interrupt after the cursor moves; every other story before.
+        if self.story != Story::ZorkZero(393) && self.countdown() {
+            self.newline_waits = true;
+            return;
+        }
+        self.line_feed();
+        if self.story == Story::ZorkZero(393) {
+            self.countdown();
+        }
+    }
+
+    /// True when the countdown ran out and the routine is due.
+    fn countdown(&mut self) -> bool {
+        let window = &mut self.windows[self.current];
+        if window[COUNTDOWN] != 0 {
+            window[COUNTDOWN] -= 1;
+            if window[COUNTDOWN] == 0 && window[ROUTINE] != 0 {
+                self.due = Some(window[ROUTINE]);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn line_feed(&mut self) {
+        let current = self.current;
+        let window = &mut self.windows[current];
+        window[CURSOR_X] = window[LEFT] + 1;
+        let scrolls = window[ATTRIBUTES] & SCROLL != 0;
+        if window[CURSOR_Y] as usize + 2 * FONT - 1 > window[HEIGHT] as usize {
+            if scrolls {
+                let (y, x, height, width) = (window[Y], window[X], window[HEIGHT], window[WIDTH]);
+                let area = self.clip(y, x, height, width);
+                self.scroll(area, FONT as isize);
+            } else {
+                window[CURSOR_Y] = 1;
+            }
+        } else {
+            window[CURSOR_Y] += FONT as u16;
+        }
+        let window = &mut self.windows[current];
+        if scrolls && window[LINES] as i16 != -999 {
+            let above = (window[CURSOR_Y] as usize - 1) / FONT;
+            let below =
+                (window[HEIGHT] as usize + 1).saturating_sub(window[CURSOR_Y] as usize) / FONT;
+            window[LINES] = window[LINES].wrapping_add(1);
+            if window[LINES] as i16 as isize >= (above + below) as isize - 1 {
+                window[LINES] = 0;
+                self.more();
+            }
+        }
+    }
+
+    /// Shows [MORE] at the cursor until a key is pressed.
+    fn more(&mut self) {
+        let window = self.window();
+        let (y, x) = (window[CURSOR_Y], window[CURSOR_X]);
+        for character in "[MORE]".chars() {
+            self.draw_text(character, 0);
+        }
+        let _ = self.wait(0);
+        self.windows[self.current][CURSOR_X] = x;
+        let window = self.window();
+        let area = self.clip(
+            window[Y] + y - 1,
+            window[X] + x - 1,
+            FONT as u16,
+            6 * FONT as u16,
+        );
+        self.fill(area, self.pen(self.current, 8));
+    }
+
+    fn reset_cursor(&mut self, window: usize) {
+        let properties = &mut self.windows[window];
+        properties[CURSOR_Y] = 1;
+        properties[CURSOR_X] = properties[LEFT] + 1;
+    }
+
+    fn reset_line_counts(&mut self) {
+        for window in &mut self.windows {
+            window[LINES] = 0;
+        }
+    }
+
+    // ---- The frame ----
+
+    /// An area from 1-based screen coordinates, cut to the screen.
+    fn clip(&self, y: u16, x: u16, height: u16, width: u16) -> Area {
+        let (x, y) = (
+            (x as usize).saturating_sub(1).min(self.width),
+            (y as usize).saturating_sub(1).min(self.height),
+        );
+        Area {
+            x,
+            y,
+            width: (width as usize).min(self.width - x),
+            height: (height as usize).min(self.height - y),
+        }
+    }
+
+    fn touch(&mut self, area: Area) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let (right, bottom) = (area.x + area.width, area.y + area.height);
+        self.dirty = Some(match self.dirty {
+            None => (area.x, area.y, right, bottom),
+            Some((x0, y0, x1, y1)) => (
+                x0.min(area.x),
+                y0.min(area.y),
+                x1.max(right),
+                y1.max(bottom),
+            ),
+        });
+    }
+
+    fn fill(&mut self, area: Area, pen: u8) {
+        for row in area.y..area.y + area.height {
+            self.frame[row * self.width + area.x..][..area.width].fill(pen);
+        }
+        self.touch(area);
+    }
+
+    /// Moves an area's pixels up by `distance` lines (down if negative) and
+    /// fills those left behind with the background.
+    fn scroll(&mut self, area: Area, distance: isize) {
+        let shift = distance.unsigned_abs().min(area.height);
+        if shift == 0 {
+            return;
+        }
+        // The display moves its pixels too when the scroll is up: what it
+        // shows must be the frame as it was.
+        self.flush();
+        for index in 0..area.height - shift {
+            let (to, from) = if distance > 0 {
+                (area.y + index, area.y + index + shift)
+            } else {
+                (
+                    area.y + area.height - 1 - index,
+                    area.y + area.height - 1 - index - shift,
+                )
+            };
+            self.frame.copy_within(
+                from * self.width + area.x..from * self.width + area.x + area.width,
+                to * self.width + area.x,
+            );
+        }
+        let vacated = if distance > 0 {
+            Area {
+                y: area.y + area.height - shift,
+                height: shift,
+                ..area
+            }
+        } else {
+            Area {
+                height: shift,
+                ..area
+            }
+        };
+        let paper = self.pen(self.current, 8);
+        if distance > 0 && shift < area.height && self.surface.scroll(area, shift) {
+            self.fill(vacated, paper);
+        } else {
+            self.fill(vacated, paper);
+            self.touch(area);
+        }
+    }
+
+    /// The pen of a window's text (`shift` 0) or background (8): pen 1 or 0,
+    /// whichever holds the colour, or the pen of a colour above 15 less 16,
+    /// which `set_colour` -1 gives, the colour under the cursor (as Frotz).
+    fn pen(&self, window: usize, shift: u16) -> u8 {
+        let colour = self.windows[window][COLOUR] >> shift & 0xff;
+        if colour >= 16 {
+            return (colour - 16) as u8 & 15;
+        }
+        let order = if shift == 0 { [1, 0] } else { [0, 1] };
+        let wanted = colour
+            .checked_sub(2)
+            .and_then(|index| COLOURS.get(index as usize));
+        order
+            .into_iter()
+            .find(|&pen| wanted == Some(&self.colours[pen]))
+            .unwrap_or(order[0]) as u8
+    }
+
+    /// Puts the current window's colours in pens 0 and 1, which pictures
+    /// leave alone. A colour either pen already holds stays where it is, so
+    /// a window with the colours swapped changes nothing on the screen.
+    fn recolour(&mut self) {
+        let colour = self.window()[COLOUR];
+        let value = |colour: u16| {
+            colour
+                .checked_sub(2)
+                .and_then(|index| COLOURS.get(index as usize))
+                .copied()
+        };
+        let (ink, paper) = (value(colour & 0xff), value(colour >> 8));
+        let before = self.colours;
+        for (preferred, wanted, other) in [(0, paper, ink), (1, ink, paper)] {
+            if let Some(wanted) = wanted
+                && !self.colours[..2].contains(&wanted)
+            {
+                let pen = if other == Some(self.colours[preferred]) {
+                    1 - preferred
+                } else {
+                    preferred
+                };
+                self.colours[pen] = wanted;
+            }
+        }
+        if self.colours != before {
+            self.surface.palette(&self.colours);
+        }
+    }
+
+    /// Shows the cursor if it is on, waits for a key, and hides it.
+    fn wait(&mut self, tenths: u16) -> Key {
+        let window = self.window();
+        let cell = self.clip(
+            window[Y] + window[CURSOR_Y] - 1,
+            window[X] + window[CURSOR_X] - 1,
+            FONT as u16,
+            FONT as u16,
+        );
+        let saved: Vec<u8> = (cell.y..cell.y + cell.height)
+            .flat_map(|row| self.frame[row * self.width + cell.x..][..cell.width].to_vec())
+            .collect();
+        if self.cursor {
+            self.fill(cell, self.pen(self.current, 0));
+        }
+        self.flush();
+        let key = self.surface.read_key(tenths);
+        if self.cursor {
+            for (index, row) in (cell.y..cell.y + cell.height).enumerate() {
+                self.frame[row * self.width + cell.x..][..cell.width]
+                    .copy_from_slice(&saved[index * cell.width..][..cell.width]);
+            }
+            self.touch(cell);
+            self.flush();
+        }
+        key
+    }
+
+    /// True when the last click was inside the mouse window; it is then
+    /// kept, relative to that window.
+    fn accept_click(&mut self) -> bool {
+        let (x, y) = self.surface.click();
+        let (x, y) = (x as u16 + 1, y as u16 + 1);
+        if self.mouse_window < 0 {
+            self.click = (x, y);
+            return true;
+        }
+        let window = &self.windows[self.mouse_window as usize];
+        let inside = (window[Y]..window[Y] + window[HEIGHT]).contains(&y)
+            && (window[X]..window[X] + window[WIDTH]).contains(&x);
+        if inside {
+            self.click = (x - window[X] + 1, y - window[Y] + 1);
+        }
+        inside
+    }
+
+    /// The frame as it is now, for tests.
+    #[cfg(test)]
+    pub fn frame(&self) -> (&[u8], &[u16; 16]) {
+        (&self.frame, &self.colours)
+    }
+}
+
+impl Io for V6<'_> {
+    fn size(&self) -> (usize, usize) {
+        (self.height / FONT, self.width / FONT)
+    }
+
+    fn timed(&self) -> bool {
+        true
+    }
+
+    fn colours(&self) -> bool {
+        true
+    }
+
+    fn print(&mut self, character: char) {
+        let character = if character == '\r' { '\n' } else { character };
+        self.queue.push_back((character, self.window()[STYLE]));
+        self.drain();
+    }
+
+    fn set_status(&mut self, _left: &str, _right: &str) {}
+
+    /// `split_window` in pixels: window 1 takes the top `height` lines and
+    /// window 0 the rest; their cursors stay inside them.
+    fn split(&mut self, height: usize, _clear: bool) {
+        let height = height.min(self.height) as u16;
+        let upper = &mut self.windows[1];
+        upper[CURSOR_Y] = (upper[CURSOR_Y] + upper[Y]).saturating_sub(1);
+        upper[Y] = 1;
+        upper[HEIGHT] = height;
+        if upper[CURSOR_Y] > height {
+            self.reset_cursor(1);
+        }
+        let lower = &mut self.windows[0];
+        let cursor = lower[CURSOR_Y] as i32 + lower[Y] as i32 - 1 - height as i32;
+        lower[Y] = 1 + height;
+        lower[HEIGHT] = self.height as u16 - height;
+        lower[CURSOR_Y] = cursor.max(0) as u16;
+        if cursor < 1 {
+            self.reset_cursor(0);
+        }
+    }
+
+    fn select(&mut self, upper: bool) {
+        self.set_window(upper as u16);
+    }
+
+    /// `print_table` moves the cursor down a row in every window.
+    fn in_upper(&self) -> bool {
+        true
+    }
+
+    /// `erase_window`: -1 clears the screen, unsplits it and selects window
+    /// 0; -2 clears the screen; otherwise the window is cleared.
+    fn erase(&mut self, window: i16) {
+        let all = Area {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        };
+        let paper = self.pen(self.current, 8);
+        match window {
+            -1 => {
+                self.fill(all, paper);
+                self.split(0, false);
+                self.set_window(0);
+                self.reset_cursor(0);
+            }
+            -2 => self.fill(all, paper),
+            _ => {
+                let number = self.resolve(window as u16);
+                let properties = &self.windows[number];
+                let area = self.clip(
+                    properties[Y],
+                    properties[X],
+                    properties[HEIGHT],
+                    properties[WIDTH],
+                );
+                self.fill(area, self.pen(number, 8));
+                self.reset_cursor(number);
+            }
+        }
+        if window < 0 {
+            self.reset_line_counts();
+        } else {
+            let number = self.resolve(window as u16);
+            self.windows[number][LINES] = 0;
+        }
+    }
+
+    fn erase_line(&mut self) {
+        self.erase_pixels(1);
+    }
+
+    fn set_cursor(&mut self, row: usize, column: usize) {
+        self.set_cursor_in(row as u16, column as u16, self.current as u16);
+    }
+
+    fn cursor(&self) -> (usize, usize) {
+        (
+            self.window()[CURSOR_Y] as usize,
+            self.window()[CURSOR_X] as usize,
+        )
+    }
+
+    fn set_style(&mut self, style: u16) {
+        let window = &mut self.windows[self.current];
+        window[STYLE] = if style == 0 { 0 } else { window[STYLE] | style };
+    }
+
+    fn set_colour(&mut self, foreground: u16, background: u16) {
+        self.set_colour_in(foreground, background, self.current as u16);
+    }
+
+    fn read_line(&mut self, tenths: u16) -> Line {
+        match self.read_input(tenths, 255, &[]) {
+            Line::Key(text, _) => Line::Text(text),
+            line => line,
+        }
+    }
+
+    fn discard_partial(&mut self) {
+        self.partial.clear();
+    }
+
+    fn read_key(&mut self, tenths: u16) -> Key {
+        self.read_char(tenths)
+    }
+
+    fn flush(&mut self) {
+        if let Some((x0, y0, x1, y1)) = self.dirty.take() {
+            self.surface.show(
+                &self.frame,
+                self.width,
+                Area {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                },
+            );
+        }
+    }
+
+    /// Every window as a new game has it (Frotz's `restart_screen`), in
+    /// the default colours; then the screen is cleared and unsplit.
+    fn restart(&mut self, foreground: u8, background: u8) {
+        for window in &mut self.windows {
+            *window = [0; 16];
+            window[Y] = 1;
+            window[X] = 1;
+            window[CURSOR_Y] = 1;
+            window[CURSOR_X] = 1;
+            window[COLOUR] = (background as u16) << 8 | foreground as u16;
+            window[FONT_NUMBER] = 1;
+            window[FONT_SIZE] = (FONT << 8 | FONT) as u16;
+            window[ATTRIBUTES] = BUFFER;
+        }
+        self.windows[0][ATTRIBUTES] = WRAP | SCROLL | 4 | BUFFER;
+        self.windows[0][WIDTH] = self.width as u16;
+        self.windows[1][WIDTH] = self.width as u16;
+        self.mouse_window = 1;
+        self.cursor = true;
+        self.queue.clear();
+        self.word.clear();
+        self.placing = false;
+        self.newline_waits = false;
+        self.due = None;
+        // Text and paper start in pens 1 and 0.
+        self.colours = [0; 16];
+        self.colours[0] = COLOURS[usize::from(background.clamp(2, 12)) - 2];
+        self.colours[1] = COLOURS[usize::from(foreground.clamp(2, 12)) - 2];
+        self.surface.palette(&self.colours);
+        self.erase(-1);
+    }
+    /// Lays out text printed so far and returns a newline interrupt routine
+    /// that must run before the rest is; with `all`, the word being
+    /// collected is laid out too. Call again after running the routine.
+    fn settle(&mut self, all: bool) -> Option<u16> {
+        loop {
+            self.drain();
+            if self.due.is_some() || !all || self.word.is_empty() && !self.placing {
+                return self.due.take();
+            }
+            self.place_word();
+        }
+    }
+    /// `set_window`.
+    fn set_window(&mut self, window: u16) {
+        self.current = self.resolve(window);
+        self.recolour();
+    }
+    /// `get_wind_prop`.
+    fn property(&self, window: u16, property: u16) -> u16 {
+        self.windows[self.resolve(window)]
+            .get(property as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+    /// `put_wind_prop`.
+    fn set_property(&mut self, window: u16, property: u16, value: u16) {
+        let window = self.resolve(window);
+        if let Some(slot) = self.windows[window].get_mut(property as usize) {
+            *slot = value;
+        }
+        if property as usize == COLOUR && window == self.current {
+            self.recolour();
+        }
+    }
+    /// `move_window`.
+    fn move_window(&mut self, window: u16, y: u16, x: u16) {
+        let window = &mut self.windows[self.resolve(window)];
+        window[Y] = y;
+        window[X] = x;
+    }
+    /// `window_size`.
+    fn window_size(&mut self, window: u16, height: u16, width: u16) {
+        let window = self.resolve(window);
+        let properties = &mut self.windows[window];
+        properties[HEIGHT] = height;
+        properties[WIDTH] = width;
+        if properties[CURSOR_Y] > height || properties[CURSOR_X] > width {
+            self.reset_cursor(window);
+        }
+    }
+    /// `window_style`: 0 sets the attributes, 1 adds, 2 removes, 3 flips.
+    fn window_style(&mut self, window: u16, flags: u16, operation: u16) {
+        let attributes = &mut self.windows[self.resolve(window)][ATTRIBUTES];
+        *attributes = match operation {
+            0 => flags,
+            1 => *attributes | flags,
+            2 => *attributes & !flags,
+            3 => *attributes ^ flags,
+            _ => *attributes,
+        };
+    }
+    /// `set_margins`, moving the cursor inside them if it is outside.
+    fn set_margins(&mut self, left: u16, right: u16, window: u16) {
+        let window = &mut self.windows[self.resolve(window)];
+        window[LEFT] = left;
+        window[RIGHT] = right;
+        if window[CURSOR_X] <= left || window[CURSOR_X] > window[WIDTH].saturating_sub(right) {
+            window[CURSOR_X] = left + 1;
+        }
+    }
+    /// `set_cursor` with its window; -1 hides the cursor and -2 shows it.
+    fn set_cursor_in(&mut self, y: u16, x: u16, window: u16) {
+        match y as i16 {
+            -1 => self.cursor = false,
+            -2 => self.cursor = true,
+            ..=-3 => {}
+            _ => {
+                let window = &mut self.windows[self.resolve(window)];
+                let y = if y == 0 { window[CURSOR_Y] } else { y };
+                let mut x = if x == 0 { window[CURSOR_X] } else { x };
+                if x <= window[LEFT] || x > window[WIDTH].saturating_sub(window[RIGHT]) {
+                    x = window[LEFT] + 1;
+                }
+                window[CURSOR_Y] = y;
+                window[CURSOR_X] = x;
+            }
+        }
+    }
+    /// `set_colour` with its window; -1 is the colour under the cursor. Pens
+    /// 0 and 1 change only for the current window's colours.
+    fn set_colour_in(&mut self, foreground: u16, background: u16, window: u16) {
+        let window = self.resolve(window);
+        let old = self.windows[window][COLOUR];
+        let properties = &self.windows[window];
+        let (y, x) = (
+            (properties[Y] + properties[CURSOR_Y]) as usize,
+            (properties[X] + properties[CURSOR_X]) as usize,
+        );
+        let under = (y >= 2 && x >= 2 && y - 2 < self.height && x - 2 < self.width)
+            .then(|| self.frame[(y - 2) * self.width + x - 2] as u16 + 16);
+        let pick = |colour: u16, old: u16, default: u16| match colour {
+            0 => old,
+            1 => default,
+            2..=12 => colour,
+            0xffff => under.unwrap_or(old),
+            _ => old,
+        };
+        let foreground = pick(foreground, old & 0xff, crate::screen::WHITE as u16);
+        let background = pick(background, old >> 8, crate::screen::BLACK as u16);
+        self.windows[window][COLOUR] = background << 8 | foreground;
+        if window == self.current {
+            self.recolour();
+        }
+    }
+    /// `scroll_window`: up by `pixels`, or down if negative.
+    fn scroll_window(&mut self, window: u16, pixels: u16) {
+        let window = &self.windows[self.resolve(window)];
+        let area = self.clip(window[Y], window[X], window[HEIGHT], window[WIDTH]);
+        self.scroll(area, pixels as i16 as isize);
+    }
+    /// `mouse_window`: -1 for the whole screen.
+    fn set_mouse_window(&mut self, window: u16) {
+        self.mouse_window = if window as i16 == -1 {
+            -1
+        } else {
+            self.resolve(window) as i16
+        };
+    }
+    /// `read_mouse`: y, x and buttons; menus are not offered.
+    fn mouse(&self) -> [u16; 4] {
+        let (x, y, buttons) = self.surface.mouse();
+        [y as u16 + 1, x as u16 + 1, buttons, 0]
+    }
+    /// The last click accepted, relative to the mouse window: (x, y).
+    fn click(&self) -> (u16, u16) {
+        self.click
+    }
+    /// `picture_data`: height and width, and whether the picture can be
+    /// drawn; for picture 0, the number of pictures and the release of the
+    /// file.
+    fn picture_data(&self, picture: u16) -> Option<(u16, u16)> {
+        let pictures = self.pictures.as_ref()?;
+        if picture == 0 {
+            return (pictures.count() > 0).then(|| (pictures.count() as u16, pictures.release()));
+        }
+        // The pieces a picture was split into stand in for it alone.
+        let split = self.story.split();
+        if split
+            .iter()
+            .any(|&(_, left, right)| picture == left || picture == right)
+        {
+            return None;
+        }
+        let (width, mut height) = pictures.size(picture)?;
+        if let Some(&(_, _, right)) = split.iter().find(|piece| piece.0 == picture) {
+            height += pictures.size(right)?.1;
+        }
+        Some((height as u16, (width * self.scale) as u16))
+    }
+    /// `draw_picture` at a place in the current window: 0 is the cursor's.
+    fn draw_picture(&mut self, picture: u16, y: u16, x: u16) {
+        let window = self.window();
+        let y = if y == 0 { window[CURSOR_Y] } else { y } as usize + window[Y] as usize - 1;
+        let x = if x == 0 { window[CURSOR_X] } else { x } as usize + window[X] as usize - 1;
+        if let Some(&(_, left, right)) = self.story.split().iter().find(|piece| piece.0 == picture)
+            && let Some(pictures) = &self.pictures
+            && let (Some(size), Some(right_size)) = (pictures.size(picture), pictures.size(right))
+        {
+            // Arthur's pieces sit a little in from the edges, as Frotz has them.
+            let inset = if self.story == Story::Arthur {
+                self.width / 160
+            } else {
+                0
+            };
+            let below = y + size.1;
+            self.draw(left, below, x + inset);
+            self.draw(
+                right,
+                below,
+                (x + (size.0 - right_size.0) * self.scale).saturating_sub(inset),
+            );
+        }
+        self.draw(picture, y, x);
+    }
+    /// `erase_picture`: the picture's area in the background colour.
+    fn erase_picture(&mut self, picture: u16, y: u16, x: u16) {
+        let Some((width, height)) = self
+            .pictures
+            .as_ref()
+            .and_then(|pictures| pictures.size(picture))
+        else {
+            return;
+        };
+        let window = self.window();
+        let y = if y == 0 { window[CURSOR_Y] } else { y } + window[Y] - 1;
+        let x = if x == 0 { window[CURSOR_X] } else { x } + window[X] - 1;
+        let area = self.clip(y, x, height as u16, (width * self.scale) as u16);
+        self.fill(area, self.pen(self.current, 8));
+    }
+    /// `erase_line` in pixels: 1 erases to the end of the line.
+    fn erase_pixels(&mut self, value: u16) {
+        let left = self.units_left();
+        let pixels = if value <= 1 || value - 1 > left {
+            left
+        } else {
+            value - 1
+        };
+        let window = self.window();
+        let area = self.clip(
+            window[Y] + window[CURSOR_Y] - 1,
+            window[X] + window[CURSOR_X] - 1,
+            FONT as u16,
+            pixels,
+        );
+        self.fill(area, self.pen(self.current, 8));
+    }
+    /// `print_table`'s next row: the cursor down a line, at `x`.
+    fn next_row(&mut self, x: u16) {
+        let window = &mut self.windows[self.current];
+        window[CURSOR_Y] += FONT as u16;
+        window[CURSOR_X] = x;
+    }
+    /// The width of a line in a window, for `output_stream` 3 with a width.
+    fn line_width(&self, window: u16) -> u16 {
+        let window = &self.windows[self.resolve(window)];
+        window[WIDTH].saturating_sub(window[LEFT] + window[RIGHT])
+    }
+    /// Reads a line into the current window. `terminators` are the codes
+    /// besides Return that end it (255 for every function key); `Line::Key`
+    /// reports one. Return also moves to a new line, which may be due an
+    /// interrupt: call [`V6::settle`] after.
+    fn read_input(&mut self, tenths: u16, max: usize, terminators: &[u8]) -> Line {
+        let mut text = std::mem::take(&mut self.partial);
+        loop {
+            let key = self.wait(tenths);
+            let code = match key {
+                Key::Timeout => {
+                    self.partial = text;
+                    return Line::Timeout;
+                }
+                Key::Eof => return Line::Eof,
+                Key::Char(code) => code,
+            };
+            self.reset_line_counts();
+            match code {
+                13 => {
+                    self.queue.push_back(('\n', 0));
+                    return Line::Text(text);
+                }
+                8 => {
+                    if text.pop().is_some() {
+                        let window = &mut self.windows[self.current];
+                        window[CURSOR_X] -= FONT as u16;
+                        let (y, x) = (
+                            window[Y] + window[CURSOR_Y] - 1,
+                            window[X] + window[CURSOR_X] - 1,
+                        );
+                        let area = self.clip(y, x, FONT as u16, FONT as u16);
+                        self.fill(area, self.pen(self.current, 8));
+                    }
+                }
+                _ if terminators.contains(&255) && matches!(code, 129..=154 | 252..=254)
+                    || terminators.contains(&(code as u8)) && code > 128 =>
+                {
+                    if code < 252 || self.accept_click() {
+                        return Line::Key(text, code);
+                    }
+                }
+                32..=126 | 160..=255
+                    if text.chars().count() < max && self.units_left() >= FONT as u16 =>
+                {
+                    let character = char::from_u32(code as u32).unwrap_or('?');
+                    text.push(character);
+                    self.draw_text(character, self.window()[STYLE]);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::{Halt, Machine};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// What a test surface shows, and the keys it gives.
+    #[derive(Default)]
+    struct Shown {
+        pixels: Vec<u8>,
+        width: usize,
+        colours: [u16; 16],
+        keys: VecDeque<u16>,
+        /// Where each click (ZSCII 254 in `keys`) is, and the last one.
+        clicks: VecDeque<(usize, usize)>,
+        click: (usize, usize),
+        waits: usize,
+        /// The whole frame as it was at the last `show`.
+        frame: Vec<u8>,
+        /// Waits for a key when what is shown was not the frame.
+        stale: usize,
+    }
+
+    struct Fake(Rc<RefCell<Shown>>);
+
+    impl Surface for Fake {
+        fn show(&mut self, frame: &[u8], width: usize, area: Area) {
+            let mut shown = self.0.borrow_mut();
+            shown.width = width;
+            shown.frame = frame.to_vec();
+            shown.pixels.resize(frame.len(), 0);
+            for y in area.y..area.y + area.height {
+                let row = y * width + area.x..y * width + area.x + area.width;
+                shown.pixels[row.clone()].copy_from_slice(&frame[row]);
+            }
+        }
+        fn scroll(&mut self, area: Area, distance: usize) -> bool {
+            let mut shown = self.0.borrow_mut();
+            let width = shown.width;
+            for y in area.y..area.y + area.height - distance {
+                let from = (y + distance) * width + area.x;
+                shown
+                    .pixels
+                    .copy_within(from..from + area.width, y * width + area.x);
+            }
+            true
+        }
+        fn palette(&mut self, colours: &[u16; 16]) {
+            self.0.borrow_mut().colours = *colours;
+        }
+        fn read_key(&mut self, _tenths: u16) -> Key {
+            let mut shown = self.0.borrow_mut();
+            shown.waits += 1;
+            // Everything drawn is shown before a wait.
+            if shown.pixels != shown.frame {
+                shown.stale += 1;
+            }
+            // Snapshots of each wait for a key, as PPM files, when asked for.
+            if let Ok(directory) = std::env::var("ZM_SHOTS") {
+                let mut ppm = format!(
+                    "P6 {} {} 15\n",
+                    shown.width,
+                    shown.pixels.len() / shown.width.max(1)
+                )
+                .into_bytes();
+                for &pen in &shown.pixels {
+                    let colour = shown.colours[pen as usize & 15];
+                    ppm.extend([
+                        (colour >> 8) as u8,
+                        (colour >> 4 & 15) as u8,
+                        (colour & 15) as u8,
+                    ]);
+                }
+                std::fs::write(format!("{directory}/wait-{:03}.ppm", shown.waits), ppm).unwrap();
+            }
+            let key = shown.keys.pop_front();
+            if key == Some(254) {
+                shown.click = shown.clicks.pop_front().unwrap_or_default();
+            }
+            key.map_or(Key::Eof, Key::Char)
+        }
+        fn mouse(&self) -> (usize, usize, u16) {
+            let (x, y) = self.0.borrow().click;
+            (x, y, 0)
+        }
+        fn click(&self) -> (usize, usize) {
+            self.0.borrow().click
+        }
+    }
+
+    /// A font whose characters are boxes, or the one in `ZM_FONT`: 256
+    /// characters of 8 bytes.
+    fn font() -> Vec<[u8; 8]> {
+        match std::env::var("ZM_FONT")
+            .ok()
+            .and_then(|path| std::fs::read(path).ok())
+        {
+            Some(bytes) => bytes
+                .chunks_exact(8)
+                .map(|glyph| glyph.try_into().unwrap())
+                .collect(),
+            None => (0..256)
+                .map(|code| {
+                    if code > 32 {
+                        [0, 0x7c, 0x44, 0x44, 0x44, 0x7c, 0, 0]
+                    } else {
+                        [0; 8]
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Plays a story on a test surface of 40 or 80 columns with keys (`\n`
+    /// for Return, `{x,y}` for a click on that pixel); the result and how
+    /// many times it waited for a key.
+    fn play(name: &str, columns: usize, keys: &str) -> Option<(Result<(), String>, usize)> {
+        let story = std::fs::read(format!("stories/{name}.z6")).ok()?;
+        let pictures = Blorb::parse(std::fs::read(format!("stories/{name}.blb")).ok()?).unwrap();
+        let mut shown = Shown::default();
+        for (index, part) in keys.split(['{', '}']).enumerate() {
+            if index % 2 == 1 {
+                let (x, y) = part.split_once(',').unwrap();
+                shown.keys.push_back(254);
+                shown
+                    .clicks
+                    .push_back((x.parse().unwrap(), y.parse().unwrap()));
+            } else {
+                shown.keys.extend(
+                    part.chars()
+                        .map(|key| if key == '\n' { 13 } else { key as u16 }),
+                );
+            }
+        }
+        let shown = Rc::new(RefCell::new(shown));
+        let kind = Story::of(&story);
+        let model = V6::new(
+            Box::new(Fake(shown.clone())),
+            columns * 8,
+            200,
+            columns / 40,
+            font(),
+            Some(pictures),
+            kind,
+        );
+        let mut machine = Machine::new(story, String::new(), Some(1), Box::new(model));
+        let result = match machine.run() {
+            Halt::Quit => Ok(()),
+            Halt::Fault(message) => Err(message),
+        };
+        let shown = shown.borrow();
+        assert_eq!(shown.stale, 0, "waits with the frame not all shown");
+        Some((result, shown.waits))
+    }
+
+    /// Zork Zero's opening, a click on the compass's E (to the Kitchen) and
+    /// ten commands; `ZM_KEYS` replaces the keys. Skipped without the story
+    /// and its pictures.
+    #[test]
+    fn plays_zork_zero() {
+        let keys = std::env::var("ZM_KEYS").unwrap_or_else(|_| " {350,20}inventory\nexamine bones\nnortheast\nlook\nsouthwest\nwest\neast\nsouth\nnorth\nscore\n".into());
+        if let Some((result, waits)) = play("zork0", 80, &keys) {
+            assert_eq!(result, Ok(()));
+            assert!(waits > 10, "{waits} waits");
+        }
+    }
+
+    #[test]
+    fn plays_zork_zero_in_40_columns() {
+        let keys =
+            std::env::var("ZM_KEYS").unwrap_or_else(|_| " inventory\nnortheast\nlook\n".into());
+        if let Some((result, waits)) = play("zork0", 40, &keys) {
+            assert_eq!(result, Ok(()));
+            assert!(waits > 3, "{waits} waits");
+        }
+    }
+
+    #[test]
+    fn plays_arthur() {
+        let keys = std::env::var("ZM_KEYS").unwrap_or_else(|_| {
+            " n    look\ninventory\nexamine torque\ntake torque\nnorth\nwait\n".into()
+        });
+        if let Some((result, waits)) = play("arthur", 80, &keys) {
+            assert_eq!(result, Ok(()));
+            assert!(waits > 3, "{waits} waits");
+        }
+    }
+}

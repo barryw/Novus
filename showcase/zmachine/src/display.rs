@@ -1,11 +1,15 @@
 //! The `--screen` front end: a screen of the program's own, 40 or 80
 //! columns by 25 rows of the ROM's topaz 8 in the Z-machine's colours, keys
-//! from its window, and time limits from `timer.device`.
+//! from its window, and time limits from `timer.device`. For version 6 it
+//! is the [`Surface`] that shows the model's frame of pens, 320 or 640 by
+//! 200, with the mouse.
 
 use crate::console::encode;
 use crate::screen::{Attr, BLACK, BOLD, ITALIC, Key, REVERSE, Terminal, WHITE};
+use crate::v6::{Area, Surface};
 use amiga_sys::exec::DeviceRequest;
-use amiga_sys::intuition::{ScreenTag, Window, WindowTag};
+use amiga_sys::graphics::BitMap;
+use amiga_sys::intuition::{Screen, ScreenTag, Window, WindowTag};
 use amiga_sys::timer::{Command, Unit};
 use amiga_sys::types as t;
 use amiga_sys::{Exec, Graphics, Intuition};
@@ -33,6 +37,7 @@ fn pen(colour: u8) -> u8 {
 pub struct Display<'a> {
     exec: &'a Exec,
     gfx: &'a Graphics,
+    screen: &'a Screen<'a>,
     window: &'a Window<'a>,
     timer: DeviceRequest<'a, Unit>,
     columns: usize,
@@ -52,14 +57,22 @@ pub struct Display<'a> {
     /// scrolled since `flush`. A scroll moves most of the screen through
     /// the blitter, so a burst of output is drawn with one, not one a line.
     scrolled: (usize, usize),
+    /// Version 6: the planes `show` converts the frame into, to be blitted.
+    planes: Option<BitMap<'a>>,
+    /// Where the last click was, in frame pixels, and whether the left
+    /// button is down.
+    click: (usize, usize),
+    button: bool,
 }
 
 /// Opens a screen `columns` (40 or 80) wide, in the Z-machine's colours or
 /// in white on black, and runs `body` with it; all is closed again when
-/// `body` returns. The error says what could not be opened.
+/// `body` returns. With `mouse`, as version 6 has it, the pointer shows and
+/// clicks are keys. The error says what could not be opened.
 pub fn run<R>(
     columns: usize,
     colours: bool,
+    mouse: bool,
     body: impl FnOnce(Display<'_>) -> R,
 ) -> Result<R, String> {
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
@@ -139,13 +152,19 @@ pub fn run<R>(
             WindowTag::Activate(true),
             WindowTag::RMBTrap(true),
             WindowTag::NoCareRefresh(true),
-            WindowTag::IDCMP(t::IDCMP_VANILLAKEY | t::IDCMP_RAWKEY),
+            WindowTag::IDCMP(
+                t::IDCMP_VANILLAKEY
+                    | t::IDCMP_RAWKEY
+                    | if mouse { t::IDCMP_MOUSEBUTTONS } else { 0 },
+            ),
         ])
         .ok_or("cannot open a window on the screen")?;
     window.set_font(font);
     // No mouse pointer over the text. Without the chip memory for a clear
     // one, the usual pointer stays.
-    intuition.SetPointer(&window, &[[0, 0]], 16, 0, 0);
+    if !mouse {
+        intuition.SetPointer(&window, &[[0, 0]], 16, 0, 0);
+    }
     let extent = gfx
         .TextExtent(&window.rport(&gfx), b"M")
         .filter(|extent| (extent.te_Width, extent.te_Height) == (8, 8))
@@ -162,21 +181,27 @@ pub fn run<R>(
     };
     // DOS requesters, such as one for a disk to save to, open on this
     // screen, not behind it on Workbench's.
-    Ok(amiga_sys::dos::requesters_on(&window, || body(Display {
-        exec: &exec,
-        gfx: &gfx,
-        window: &window,
-        timer,
-        columns,
-        colours,
-        top: (height - 200) / 2,
-        baseline: -extent.te_Extent.MinY,
-        cursor: (0, 0),
-        attr,
-        cells: vec![vec![(b' ', attr); columns]; ROWS],
-        dirty: vec![false; ROWS],
-        scrolled: (0, 0),
-    })))
+    Ok(amiga_sys::dos::requesters_on(&window, || {
+        body(Display {
+            exec: &exec,
+            gfx: &gfx,
+            screen: &screen,
+            window: &window,
+            timer,
+            columns,
+            colours,
+            top: (height - 200) / 2,
+            baseline: -extent.te_Extent.MinY,
+            cursor: (0, 0),
+            attr,
+            cells: vec![vec![(b' ', attr); columns]; ROWS],
+            dirty: vec![false; ROWS],
+            scrolled: (0, 0),
+            planes: None,
+            click: (0, 0),
+            button: false,
+        })
+    }))
 }
 
 impl Display<'_> {
@@ -238,11 +263,23 @@ impl Display<'_> {
     }
 
     /// The next key the window reports, if one is waiting.
-    fn next_key(&self) -> Option<Key> {
+    fn next_key(&mut self) -> Option<Key> {
         while let Some(message) = self.window.get_msg() {
-            let (class, code) = (message.class(), message.code());
+            let (class, code, x, y) = (
+                message.class(),
+                message.code(),
+                message.mouse_x(),
+                message.mouse_y(),
+            );
             drop(message);
             match class {
+                // A click is ZSCII 254. ponytail: no double clicks (253).
+                t::IDCMP_MOUSEBUTTONS if code == t::SELECTDOWN as u16 => {
+                    self.button = true;
+                    self.click = self.in_frame(x, y);
+                    return Some(Key::Char(254));
+                }
+                t::IDCMP_MOUSEBUTTONS if code == t::SELECTUP as u16 => self.button = false,
                 t::IDCMP_VANILLAKEY => {
                     return Some(match code {
                         // Ctrl-C ends the input, which quits.
@@ -296,6 +333,118 @@ impl Display<'_> {
         self.exec.AbortIO(&self.timer);
         self.exec.WaitIO(&mut self.timer);
         key
+    }
+}
+
+impl Display<'_> {
+    /// Topaz 8's 256 characters as rows of bits, the leftmost pixel in the
+    /// top bit, drawn into a bitmap and read back. `None` without the chip
+    /// memory.
+    pub fn font(&self) -> Option<Vec<[u8; 8]>> {
+        let mut bitmap = self.gfx.InitBitMap(1, 128, 128)?;
+        {
+            let rp = self.gfx.InitRastPort(&bitmap)?;
+            self.gfx.SetFont(&rp, self.window.font()?);
+            self.gfx.SetAPen(&rp, 1);
+            self.gfx.SetDrMd(&rp, t::JAM1 as u8);
+            for code in 0..=255u8 {
+                let (x, y) = (code as i16 % 16 * 8, code as i16 / 16 * 8);
+                self.gfx.Move(&rp, x, y + self.baseline);
+                self.gfx.Text(&rp, &[code]);
+            }
+        }
+        let stride = bitmap.bytes_per_row();
+        let [plane, ..] = bitmap.planes_mut()?;
+        Some(
+            (0..256)
+                .map(|code| {
+                    core::array::from_fn(|row| plane[(code / 16 * 8 + row) * stride + code % 16])
+                })
+                .collect(),
+        )
+    }
+
+    /// A position in the window as a pixel of the frame, kept inside it.
+    fn in_frame(&self, x: i16, y: i16) -> (usize, usize) {
+        (
+            x.clamp(0, self.columns as i16 * 8 - 1) as usize,
+            (y - self.top).clamp(0, 199) as usize,
+        )
+    }
+}
+
+impl Surface for Display<'_> {
+    /// Converts the area, widened to whole bytes, into planes and blits it.
+    fn show(&mut self, frame: &[u8], width: usize, area: Area) {
+        if self.planes.is_none() {
+            self.planes = self.gfx.InitBitMap(4, width as u16, 200);
+        }
+        let Some(bitmap) = &mut self.planes else {
+            return;
+        };
+        let stride = bitmap.bytes_per_row();
+        let Some([plane0, plane1, plane2, plane3, ..]) = bitmap.planes_mut() else {
+            return;
+        };
+        let (first, last) = (area.x / 8, (area.x + area.width).div_ceil(8));
+        for y in area.y..area.y + area.height {
+            for byte in first..last {
+                let (mut bits0, mut bits1, mut bits2, mut bits3) = (0u8, 0u8, 0u8, 0u8);
+                for &pen in &frame[y * width + byte * 8..][..8] {
+                    bits0 = bits0 << 1 | pen & 1;
+                    bits1 = bits1 << 1 | pen >> 1 & 1;
+                    bits2 = bits2 << 1 | pen >> 2 & 1;
+                    bits3 = bits3 << 1 | pen >> 3 & 1;
+                }
+                let at = y * stride + byte;
+                (plane0[at], plane1[at], plane2[at], plane3[at]) = (bits0, bits1, bits2, bits3);
+            }
+        }
+        let (x, size) = (first as i16 * 8, (last - first) as i16 * 8);
+        let rp = self.window.rport(self.gfx);
+        self.gfx.BltBitMapRastPort(
+            bitmap,
+            x,
+            area.y as i16,
+            &rp,
+            x,
+            self.top + area.y as i16,
+            size,
+            area.height as i16,
+            0xC0,
+        );
+    }
+
+    fn scroll(&mut self, area: Area, distance: usize) -> bool {
+        let rp = self.window.rport(self.gfx);
+        self.gfx.SetBPen(&rp, 0);
+        let (left, top) = (area.x as i16, self.top + area.y as i16);
+        self.gfx.ScrollRaster(
+            &rp,
+            0,
+            distance as i16,
+            left,
+            top,
+            left + area.width as i16 - 1,
+            top + area.height as i16 - 1,
+        )
+    }
+
+    fn palette(&mut self, colours: &[u16; 16]) {
+        self.gfx.LoadRGB4(self.screen, colours);
+    }
+
+    fn read_key(&mut self, tenths: u16) -> Key {
+        self.wait_key(tenths)
+    }
+
+    fn mouse(&self) -> (usize, usize, u16) {
+        let (x, y) = self.in_frame(self.window.mouse_x(), self.window.mouse_y());
+        (x, y, self.button as u16)
+    }
+
+    fn click(&self) -> (usize, usize) {
+        self.click
     }
 }
 
