@@ -1,7 +1,8 @@
-//! Pictures from a Blorb file (Blorb 2.0): the resource index, PNG
-//! pictures with a palette (what Infocom's graphics became), `Rect`
-//! placeholders, the release number and which pictures are adaptive.
-//! PNG decoding, inflate included, is done here.
+//! Pictures and sounds from a Blorb file (Blorb 2.0): the resource index,
+//! PNG pictures with a palette (what Infocom's graphics became), `Rect`
+//! placeholders, the release number, which pictures are adaptive, AIFF
+//! sounds and which of them loop. PNG and AIFF decoding, inflate included,
+//! is done here.
 
 use std::collections::BTreeMap;
 
@@ -16,10 +17,21 @@ pub struct Picture {
     pub transparent: Option<u8>,
 }
 
+/// One sound: 8-bit signed PCM, one channel, and the rate it was
+/// recorded at.
+pub struct Sound {
+    pub pcm: Vec<i8>,
+    pub rate: u32,
+}
+
 pub struct Blorb {
     data: Vec<u8>,
     /// Picture number to the offset of its chunk.
     pictures: BTreeMap<u16, usize>,
+    /// Sound number to the offset of its chunk.
+    sounds: BTreeMap<u16, usize>,
+    /// Version 3: the sounds that repeat until stopped.
+    looping: Vec<u16>,
     adaptive: Vec<u16>,
     release: u16,
 }
@@ -36,6 +48,8 @@ impl Blorb {
         let mut blorb = Blorb {
             data: Vec::new(),
             pictures: BTreeMap::new(),
+            sounds: BTreeMap::new(),
+            looping: Vec::new(),
             adaptive: Vec::new(),
             release: 0,
         };
@@ -47,12 +61,24 @@ impl Blorb {
             match id {
                 b"RIdx" => {
                     for entry in body.get(4..).unwrap_or(&[]).chunks_exact(12) {
-                        if &entry[..4] == b"Pict" {
-                            let (number, start) =
-                                (word(entry, 4).unwrap_or(0), word(entry, 8).unwrap_or(0));
-                            blorb.pictures.insert(number as u16, start as usize);
+                        let (number, start) = (
+                            word(entry, 4).unwrap_or(0) as u16,
+                            word(entry, 8).unwrap_or(0),
+                        );
+                        match &entry[..4] {
+                            b"Pict" => _ = blorb.pictures.insert(number, start as usize),
+                            b"Snd " => _ = blorb.sounds.insert(number, start as usize),
+                            _ => {}
                         }
                     }
+                }
+                // Each entry a sound and its repeats: 0 for until stopped.
+                b"Loop" => {
+                    blorb.looping = body
+                        .chunks_exact(8)
+                        .filter(|entry| word(entry, 4) == Some(0))
+                        .map(|entry| word(entry, 0).unwrap_or(0) as u16)
+                        .collect()
                 }
                 b"APal" => {
                     blorb.adaptive = body
@@ -87,7 +113,10 @@ impl Blorb {
 
     /// The chunk's type and body.
     fn chunk(&self, number: u16) -> Option<(&[u8], &[u8])> {
-        let at = *self.pictures.get(&number)?;
+        self.chunk_at(*self.pictures.get(&number)?)
+    }
+
+    fn chunk_at(&self, at: usize) -> Option<(&[u8], &[u8])> {
         let length = word(&self.data, at + 4)? as usize;
         Some((
             self.data.get(at..at + 4)?,
@@ -122,6 +151,65 @@ impl Blorb {
             _ => None,
         }
     }
+
+    /// Whether the file holds any sounds.
+    pub fn has_sounds(&self) -> bool {
+        !self.sounds.is_empty()
+    }
+
+    /// Version 3: whether the sound repeats until stopped.
+    pub fn loops(&self, number: u16) -> bool {
+        self.looping.contains(&number)
+    }
+
+    /// The sound, decoded. `None` for a sound that is not in the file, or
+    /// that is not an AIFF of a kind decoded here.
+    pub fn sound(&self, number: u16) -> Option<Sound> {
+        match self.chunk_at(*self.sounds.get(&number)?)? {
+            (b"FORM", body) if body.get(..4)? == b"AIFF" => aiff(&body[4..]),
+            _ => None,
+        }
+    }
+}
+
+/// Decodes the chunks of an AIFF form: samples of 1 to 16 bits, the first
+/// channel of each frame, kept to their top 8 bits.
+pub fn aiff(mut chunks: &[u8]) -> Option<Sound> {
+    let (mut format, mut samples) = (None, None);
+    while chunks.len() >= 8 {
+        let length = word(chunks, 4)? as usize;
+        let body = chunks.get(8..8 + length)?;
+        match &chunks[..4] {
+            b"COMM" if length >= 18 => format = Some(body),
+            // The data begins `offset` bytes in.
+            b"SSND" if length >= 8 => samples = Some(body.get(8 + word(body, 0)? as usize..)?),
+            _ => {}
+        }
+        chunks = chunks.get(8 + length + (length & 1)..).unwrap_or(&[]);
+    }
+    let (format, samples) = (format?, samples?);
+    let channels = u16::from_be_bytes([format[0], format[1]]) as usize;
+    let frames = word(format, 2)? as usize;
+    let bits = u16::from_be_bytes([format[6], format[7]]);
+    if channels == 0 || !(1..=16).contains(&bits) {
+        return None;
+    }
+    // The rate is an 80-bit extended float: sign and exponent, then a
+    // 64-bit mantissa with its point after the top bit.
+    let exponent = (u16::from_be_bytes([format[8], format[9]]) & 0x7fff) as i32 - 16383 - 63;
+    let mantissa = u64::from_be_bytes(format[10..18].try_into().ok()?);
+    if exponent >= 0 {
+        return None;
+    }
+    let rate = mantissa.checked_shr(exponent.unsigned_abs()).unwrap_or(0);
+    let rate = u32::try_from(rate).ok().filter(|&rate| rate > 0)?;
+    let width = bits.div_ceil(8) as usize;
+    let pcm = samples
+        .chunks_exact(width * channels)
+        .take(frames)
+        .map(|frame| frame[0] as i8)
+        .collect::<Vec<_>>();
+    (!pcm.is_empty()).then_some(Sound { pcm, rate })
 }
 
 /// Decodes a PNG with a palette (colour type 3), not interlaced, of 1, 2,
@@ -422,6 +510,65 @@ mod tests {
         // Longer than the limit: refused, whatever kind of block runs over.
         assert!(inflate(&fixed, 16).is_none() && inflate(&fixed, 6).is_none());
         assert!(inflate(&stored, 4).is_none());
+    }
+
+    #[test]
+    fn decodes_aiff() {
+        // 2 channels, 3 frames, 16 bits, 22050 Hz; an odd-length chunk
+        // first, and a fourth frame past the count.
+        let mut form = b"NAME\0\0\0\x01x\0".to_vec();
+        form.extend(b"COMM\0\0\0\x12\0\x02\0\0\0\x03\0\x10\x40\x0d\xac\x44\0\0\0\0\0\0");
+        form.extend(b"SSND\0\0\0\x18\0\0\0\0\0\0\0\0");
+        form.extend([
+            0x7f, 0x10, 0, 0, 0x80, 0, 1, 1, 0xff, 0xff, 0, 0, 5, 5, 5, 5,
+        ]);
+        let sound = aiff(&form).unwrap();
+        assert_eq!((sound.pcm, sound.rate), (vec![127, -128, -1], 22050));
+        // No data: nothing to play.
+        assert!(aiff(&form[..10 + 26]).is_none());
+    }
+
+    /// Every sound of Sherlock's and The Lurking Horror's Blorb files
+    /// decodes: their count, total frames and rates, and the sounds that
+    /// loop. Skipped when the files are not there.
+    #[test]
+    fn decodes_the_stories_sounds() {
+        let stories = [
+            (
+                "sherlock",
+                15,
+                487_545,
+                15360,
+                vec![6, 7, 8, 10, 11, 12, 13, 14, 16, 17],
+            ),
+            (
+                "lurking",
+                14,
+                582_072,
+                9676,
+                vec![4, 10, 13, 15, 16, 17, 18],
+            ),
+        ];
+        for (story, count, frames, first_rate, looping) in stories {
+            let path = format!("{}/stories/{story}.blb", env!("CARGO_MANIFEST_DIR"));
+            let Ok(data) = std::fs::read(path) else {
+                continue;
+            };
+            let blorb = Blorb::parse(data).unwrap();
+            let sounds: Vec<_> = (0..100).filter_map(|n| blorb.sound(n)).collect();
+            assert_eq!(sounds.len(), count, "{story}");
+            assert_eq!(
+                sounds.iter().map(|s| s.pcm.len()).sum::<usize>(),
+                frames,
+                "{story}"
+            );
+            assert_eq!(sounds[0].rate, first_rate, "{story}");
+            assert!(sounds.iter().all(|s| (4000..=32000).contains(&s.rate)));
+            assert_eq!(
+                (0..100).filter(|&n| blorb.loops(n)).collect::<Vec<_>>(),
+                looping
+            );
+        }
     }
 
     /// Every picture of the stories' Blorb files, against what PIL decoded

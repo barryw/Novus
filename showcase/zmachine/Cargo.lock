@@ -12,6 +12,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "amiga-core"
+version = "0.1.0"
+dependencies = [
+ "amiga-sys",
+]
+
+[[package]]
 name = "amiga-sys"
 version = "0.1.0"
 dependencies = [
@@ -238,5 +245,6 @@ checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 name = "zmachine"
 version = "0.1.0"
 dependencies = [
+ "amiga-core",
  "amiga-sys",
 ]

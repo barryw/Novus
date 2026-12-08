@@ -2,7 +2,7 @@
 //! only after Return, time limits are ignored, and there is no screen of
 //! the program's own.
 
-use crate::host::{Console, Device, Input, Key};
+use crate::host::{Console, Device, Input, Key, Speaker};
 use std::io::{BufRead, Write};
 
 pub fn console() -> Box<dyn Console> {
@@ -16,6 +16,11 @@ pub fn screen<R>(
     _body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {
     Err("--screen needs AmigaOS".into())
+}
+
+/// No sound on a development host.
+pub fn speaker() -> Option<Box<dyn Speaker>> {
+    None
 }
 
 pub fn encode(character: char, bytes: &mut Vec<u8>) {

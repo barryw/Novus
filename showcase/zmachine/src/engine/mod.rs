@@ -1,6 +1,7 @@
 //! The Z-machine: memory, instructions, objects, text, and saved games. It
-//! is portable: it shows text through [`Io`], which the views implement, and
-//! reads and writes saved games through [`Storage`](crate::host::Storage).
+//! is portable: it shows text through [`Io`] and plays sound effects through
+//! [`Sounds`], which the views implement, and reads and writes saved games
+//! through [`Storage`](crate::host::Storage).
 
 mod machine;
 mod objects;
@@ -127,4 +128,26 @@ pub trait Io {
     fn read_input(&mut self, tenths: u16, _max: usize, _terminators: &[u8]) -> Line {
         self.read_line(tenths)
     }
+}
+
+/// Sound effects as the Z-machine numbers them: 1 and 2 are a high and a
+/// low bleep, the story's own sounds 3 and up.
+pub trait Sounds {
+    /// True if sounds beyond a bleep can play.
+    fn available(&self) -> bool;
+    /// Bleep 1 or 2.
+    fn bleep(&mut self, number: u16);
+    /// Loads a sound ahead of playing it.
+    fn prepare(&mut self, number: u16);
+    /// Plays a sound in place of any other, at `volume` 1 to 8, `plays`
+    /// times or, with `None`, until stopped. False if it cannot.
+    fn start(&mut self, number: u16, volume: u8, plays: Option<u16>) -> bool;
+    /// Stops the sound playing.
+    fn stop(&mut self);
+    /// Forgets a sound, stopping it if it is playing.
+    fn finish_with(&mut self, number: u16);
+    /// Version 3: whether the sound repeats until stopped.
+    fn loops(&self, number: u16) -> bool;
+    /// True, once, when the sound last started has ended by itself.
+    fn ended(&mut self) -> bool;
 }

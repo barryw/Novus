@@ -1,11 +1,14 @@
 //! AmigaOS, through the Amiga SDK's `amiga-sys`: the console window through
 //! `dos.library`, and a screen of the program's own through Intuition,
-//! `graphics.library` and `timer.device`.
+//! `graphics.library` and `timer.device`. Sound through `amiga-core`'s
+//! Paula.
 
 mod console;
 mod display;
+mod speaker;
 
 pub use display::screen;
+pub use speaker::speaker;
 
 use crate::host::Console;
 

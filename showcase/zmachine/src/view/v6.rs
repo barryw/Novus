@@ -19,6 +19,7 @@ use super::blorb::Blorb;
 use crate::engine::{Io, Line};
 use crate::host::{Area, BLACK, BOLD, ITALIC, Key, REVERSE, Surface, WHITE};
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// Width and height of a character.
 const FONT: usize = 8;
@@ -107,7 +108,7 @@ impl Story {
 
 pub struct V6<'s> {
     surface: Box<dyn Surface + 's>,
-    pictures: Option<Blorb>,
+    pictures: Option<Rc<Blorb>>,
     story: Story,
     scale: usize,
     width: usize,
@@ -147,7 +148,7 @@ impl<'s> V6<'s> {
         height: usize,
         scale: usize,
         font: Vec<[u8; 8]>,
-        pictures: Option<Blorb>,
+        pictures: Option<Rc<Blorb>>,
         story: Story,
     ) -> V6<'s> {
         let mut model = V6 {
@@ -1275,11 +1276,12 @@ mod tests {
             200,
             columns / 40,
             font(),
-            Some(pictures),
+            Some(Rc::new(pictures)),
             kind,
         );
         let files = Box::new(crate::platform::Files);
-        let mut machine = Machine::new(story, String::new(), 1, Box::new(model), files);
+        let sounds = Box::new(crate::view::sound::Effects::new(None, None));
+        let mut machine = Machine::new(story, String::new(), 1, Box::new(model), files, sounds);
         let result = match machine.run() {
             Halt::Quit => Ok(()),
             Halt::Fault(message) => Err(message),

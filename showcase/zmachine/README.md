@@ -99,6 +99,21 @@ before it. The pointer shows, and a click with the left button reaches the
 story, as on Zork Zero's compass rose. Keys and clicks come from the screen
 whether or not input and output are redirected; there is no transcript.
 
+## Sound
+
+Sherlock and The Lurking Horror play their sampled sounds from the Blorb file
+of the story's name (`sherlock.blb` beside `sherlock.z5`), on Paula through
+`audio.device`: one channel on each side playing the same sound, or one
+channel if only one is free. The program asks for channels only when the
+Blorb file has sounds, and gives them back when it ends. The sounds are AIFF,
+which the program decodes itself; one faster than Paula can play (one of The
+Lurking Horror's is 31250 Hz) is played at half its rate from half its
+samples. A sound's volume (1 to 8) and repeats are the story's; in version 3
+the Blorb file says which sounds repeat until stopped. When a sound a version
+5 story started ends, the story's routine for it runs while the story waits
+for input, as a timed-input routine does. Bleeps 1 and 2 are a tenth of a
+second of square wave.
+
 ## Build
 
 For AmigaOS, with the Novus toolchain as the compiler:
@@ -128,7 +143,9 @@ not part of this repository.
 
 `cargo test --release --target aarch64-apple-darwin` runs the version 6
 checks with `zork0.z6`, `zork0.blb`, `arthur.z6` and `arthur.blb` in
-`stories/` (each is skipped without its files): the decompressor, every
+`stories/`, and the sound checks with `sherlock.blb` and `lurking.blb` (each
+is skipped without its files): the AIFF decoder and every sound of both
+sound files, the decompressor, every
 picture of both Blorb files against the same pictures decoded by Python's
 PIL (`python3 pix.py stories/zork0.blb stories/zork0.pix`, and the same for
 Arthur), and both games played for a few commands on an imitation screen.
@@ -172,31 +189,34 @@ new directory under `src/platform`.
 
 | File | Contents |
 | --- | --- |
-| `src/host.rs` | The interfaces to the machine: `Input` (keys, timed waits, the pointer), `Terminal` (a grid of character cells), `Surface` (a frame of pens, a palette, a font), `Device` (both: a screen of the program's own), `Console` (a window that takes ECMA-48 control sequences), `Stream` (standard input and output), `Storage` (files) |
-| `src/engine/` | The Z-machine, which reaches the screen through `Io` and saved games through `Storage`: `machine.rs` (memory, stack, routine calls, the instruction set), `objects.rs` (the object tree), `text.rs` (text decoding and encoding, the dictionary), `save.rs` (Quetzal saved games) |
+| `src/host.rs` | The interfaces to the machine: `Input` (keys, timed waits, the pointer), `Terminal` (a grid of character cells), `Surface` (a frame of pens, a palette, a font), `Device` (both: a screen of the program's own), `Console` (a window that takes ECMA-48 control sequences), `Stream` (standard input and output), `Storage` (files), `Speaker` (sampled sound) |
+| `src/engine/` | The Z-machine, which reaches the screen through `Io`, sound through `Sounds` and saved games through `Storage`: `machine.rs` (memory, stack, routine calls, the instruction set), `objects.rs` (the object tree), `text.rs` (text decoding and encoding, the dictionary), `save.rs` (Quetzal saved games) |
 | `src/view/screen.rs` | The text model of versions 1 to 5 that provides `Io` on a `Terminal`, or as a plain transcript on a `Stream`: windows, word wrap, status line, `[MORE]`, line editing |
 | `src/view/v6.rs` | The version 6 model that provides `Io` in pixels: eight windows, pictures, word wrap with the stories' newline interrupts, the mouse; it draws into a frame of pens that a `Surface` shows |
-| `src/view/blorb.rs` | Blorb files and the PNG pictures in them |
+| `src/view/blorb.rs` | Blorb files and the PNG pictures and AIFF sounds in them |
+| `src/view/sound.rs` | The Z-machine's sound effects on a `Speaker`: the story's sounds and the two bleeps |
 | `src/view/ansi.rs` | A `Terminal` on a `Console`: cells as control sequences |
 | `src/platform/stdlib.rs` | `Storage`, `Stream` and the random seed from Rust's standard library |
-| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, keys, the mouse, `timer.device`), and ISO 8859-1 text |
-| `src/platform/hosted/` | A development host: line input, UTF-8 text, no screen of its own |
+| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, keys, the mouse, `timer.device`), `speaker.rs` (Paula as a `Speaker`), and ISO 8859-1 text |
+| `src/platform/hosted/` | A development host: line input, UTF-8 text, no screen of its own, no sound |
 | `src/main.rs` | Options, and the choice between console, screen and plain transcript |
-
-The engine's sound effects are not implemented, so there is no sound
-interface yet.
 
 The program has no unsafe code. `src/platform/amiga` calls AmigaOS
 (`dos.library`, `exec.library`, `graphics.library`, `intuition.library` and
-`timer.device`) through the Amiga SDK's `amiga-sys` crate, which is why an
-AmigaOS build needs `AMIGA_NDK` set to an NDK 3.2 directory.
+`timer.device`) through the Amiga SDK's `amiga-sys` crate, and plays sound
+through `amiga-core`'s Paula, which is why an AmigaOS build needs
+`AMIGA_NDK` set to an NDK 3.2 directory.
 
 ## Limits
 
 - No versions 1, 2 or 7. Of the version 6 stories only Zork Zero and Arthur
   have been played; Shogun and Journey have not.
-- No sound. Pictures and the mouse only for version 6, and colour only on
-  the program's own screen. Stories are told so and do without.
+- Sound on AmigaOS only, sampled sounds (AIFF) only, and none without a
+  Blorb file. A sound's routine runs only while the story waits for input.
+  The Lurking Horror's rule that a sound started since the last key plays
+  once through before the next replaces it is not followed. Pictures and the
+  mouse only for version 6, and colour only on the program's own screen.
+  Stories are told so and do without.
 - Version 6: no menus in the screen's title bar (stories are told so, and
   Zork Zero and Arthur do without), no double clicks, no proportional font.
 - No character-graphics font (font 3). Beyond Zork draws its map and frames

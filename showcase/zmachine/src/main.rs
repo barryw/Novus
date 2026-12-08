@@ -14,14 +14,18 @@ use engine::{Halt, Io, Machine};
 use host::{Storage, Terminal};
 use std::io::IsTerminal;
 use std::process::ExitCode;
+use std::rc::Rc;
 use view::ansi::Ansi;
 use view::blorb::Blorb;
 use view::screen::Screen;
+use view::sound::Effects;
 use view::v6::{self, V6};
 
 const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] STORY
 
-Plays a Z-machine story file of version 3, 4, 5, 6 or 8.
+Plays a Z-machine story file of version 3, 4, 5, 6 or 8, with the
+pictures (version 6) and sounds of the Blorb file of the story's name
+ending .blb.
 --seed makes the story's random numbers repeatable.
 --screen plays on a screen of its own, 40 or 80 columns wide: 320 or 640
 by 200 pixels for version 6, whose pictures come from the Blorb file of
@@ -82,24 +86,41 @@ fn main() -> ExitCode {
         eprintln!("zmachine: {story}: a version 6 story needs --screen 40 or 80");
         return ExitCode::FAILURE;
     }
-    // Version 6's pictures, if they are there.
-    let blorb = std::path::Path::new(&story).with_extension("blb");
-    let pictures = match files.read(&blorb.to_string_lossy()) {
-        Ok(data) if version == 6 => match Blorb::parse(data) {
-            Ok(pictures) => Some(pictures),
+    // Pictures (version 6) and sounds from the Blorb file of the story's
+    // name, if it is there.
+    let blorb_name = std::path::Path::new(&story).with_extension("blb");
+    let blorb = match files.read(&blorb_name.to_string_lossy()) {
+        Ok(data) => match Blorb::parse(data) {
+            Ok(blorb) => Some(Rc::new(blorb)),
             Err(error) => {
-                eprintln!("zmachine: {story}: pictures: {error}");
+                eprintln!("zmachine: {}: {error}", blorb_name.display());
                 return ExitCode::FAILURE;
             }
         },
-        _ => None,
+        Err(_) => None,
     };
+    let pictures = blorb.clone().filter(|_| version == 6);
+    // The speaker is opened only for a story with sounds: it holds sound
+    // channels other programs could use.
+    let speaker = blorb
+        .as_ref()
+        .is_some_and(|blorb| blorb.has_sounds())
+        .then(platform::speaker)
+        .flatten();
+    let sounds = Effects::new(speaker, blorb);
     let kind = v6::Story::of(&bytes);
     // Colours from version 5, the first that can ask for them.
     let colours = version >= 5;
     let seed = seed.unwrap_or_else(platform::entropy);
     let play = |screen: Box<dyn Io + '_>| {
-        let mut machine = Machine::new(bytes, save_name, seed, screen, Box::new(files));
+        let mut machine = Machine::new(
+            bytes,
+            save_name,
+            seed,
+            screen,
+            Box::new(files),
+            Box::new(sounds),
+        );
         match machine.run() {
             Halt::Quit => ExitCode::SUCCESS,
             Halt::Fault(message) => {

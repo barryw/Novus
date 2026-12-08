@@ -4,6 +4,8 @@
 //! - `console()`: the window the program was started in, as a [`Console`](crate::host::Console).
 //! - `screen(columns, colours, mouse, body)`: a screen of the program's own,
 //!   as a [`Device`](crate::host::Device), for as long as `body` runs.
+//! - `speaker()`: sampled sound, as a [`Speaker`](crate::host::Speaker), if
+//!   the machine can play it now.
 //! - `encode` and `decode`: text to and from the machine's character set.
 //!
 //! [`Files`], [`Stdio`] and [`entropy`] come from Rust's standard library,
@@ -21,5 +23,5 @@ mod hosted;
 #[cfg(not(target_os = "amigaos"))]
 use hosted as machine;
 
-pub use machine::{console, screen};
+pub use machine::{console, screen, speaker};
 use machine::{decode, encode};

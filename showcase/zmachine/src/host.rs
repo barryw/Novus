@@ -10,6 +10,7 @@
 //!   `view::ansi` turns into a [`Terminal`].
 //! - [`Stream`]: standard input and output, for redirected play.
 //! - [`Storage`]: files, for stories, pictures and saved games.
+//! - [`Speaker`]: sampled sound, one sound at a time.
 //!
 //! A platform's screen is a [`Device`]: one [`Terminal`] and [`Surface`].
 
@@ -141,4 +142,22 @@ pub trait Stream: Input {
 pub trait Storage {
     fn read(&mut self, name: &str) -> Result<Vec<u8>, String>;
     fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String>;
+}
+
+/// Sampled sound: one sound plays at a time, as the Z-machine plays one
+/// sample at a time.
+pub trait Speaker {
+    /// Makes 8-bit signed PCM, recorded at `rate` Hz, ready to play as sound
+    /// `id`. The error says why it cannot be.
+    fn load(&mut self, id: u16, pcm: &[i8], rate: u32) -> Result<(), String>;
+    /// Forgets sound `id`, stopping it if it is playing.
+    fn unload(&mut self, id: u16);
+    /// Plays sound `id` in place of any other, at `volume` 1 to 8 (8 the
+    /// loudest), `plays` times or, with `None`, until stopped. False if it
+    /// cannot.
+    fn play(&mut self, id: u16, volume: u8, plays: Option<u16>) -> bool;
+    /// Stops the sound playing. A stopped sound has not ended.
+    fn stop(&mut self);
+    /// True, once, when the sound last played has ended by itself.
+    fn ended(&mut self) -> bool;
 }

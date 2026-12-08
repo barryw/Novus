@@ -1,7 +1,7 @@
 //! The Z-machine processor: memory, stack, routine calls and the
 //! instruction set of versions 3, 4, 5, 6 and 8.
 
-use super::{Io, Key, Line};
+use super::{Io, Key, Line, Sounds};
 use crate::host::{BLACK, Storage, WHITE};
 use std::collections::VecDeque;
 
@@ -79,6 +79,12 @@ pub struct Machine<'a> {
     pub screen: Box<dyn Io + 'a>,
     /// Where saved games are written and read.
     files: Box<dyn Storage + 'a>,
+    sounds: Box<dyn Sounds + 'a>,
+    /// Version 5 on: the routine to call when the sound playing ends by
+    /// itself; zero for none.
+    sound_routine: u16,
+    /// The sound last started, until it is stopped; zero for none.
+    sound_playing: u16,
     /// Default name offered for save files.
     pub save_name: String,
     random: u32,
@@ -128,6 +134,7 @@ impl<'a> Machine<'a> {
         seed: u32,
         screen: Box<dyn Io + 'a>,
         files: Box<dyn Storage + 'a>,
+        sounds: Box<dyn Sounds + 'a>,
     ) -> Machine<'a> {
         let version = story[0];
         let word =
@@ -149,6 +156,9 @@ impl<'a> Machine<'a> {
             halt: None,
             screen,
             files,
+            sounds,
+            sound_routine: 0,
+            sound_playing: 0,
             save_name,
             random: seed | 1,
             random_step: 0,
@@ -170,6 +180,7 @@ impl<'a> Machine<'a> {
 
     /// Puts the processor at the story's first instruction.
     fn start(&mut self) {
+        self.stop_sound();
         self.stack.clear();
         self.frames.clear();
         self.frames.push(Frame {
@@ -196,6 +207,7 @@ impl<'a> Machine<'a> {
     fn describe_interpreter(&mut self) {
         let (rows, columns) = self.screen.size();
         let colours = self.screen.colours();
+        let sound = self.sounds.available();
         let mut flags = self.memory[1];
         if self.version <= 3 {
             // Status line available (bit 4 clear) and the screen can split.
@@ -220,9 +232,9 @@ impl<'a> Machine<'a> {
         }
         self.memory[1] = flags;
         if self.version == 6 {
-            // Pixels, and pictures if there are any.
+            // Pixels, pictures and sounds if there are any.
             let pictures = self.screen.picture_data(0).is_some();
-            self.memory[1] = self.memory[1] & !0x22 | (pictures as u8) << 1;
+            self.memory[1] = self.memory[1] & !0x22 | (pictures as u8) << 1 | (sound as u8) << 5;
             let (width, height) = ((columns * 8) as u16, (rows * 8) as u16);
             self.memory[0x22..0x26]
                 .copy_from_slice(&[width.to_be_bytes(), height.to_be_bytes()].concat());
@@ -230,9 +242,9 @@ impl<'a> Machine<'a> {
             self.memory[0x27] = 8;
             self.memory[0x2c] = BLACK;
             self.memory[0x2d] = WHITE;
-            // Pictures and the mouse; no sound or menus.
+            // Pictures, sounds and the mouse; no menus.
             self.memory[0x10] &= !0x01;
-            self.memory[0x11] &= if pictures { !0x80 } else { !0x88 };
+            self.memory[0x11] &= !(if pictures { 0 } else { 0x08 } | if sound { 0 } else { 0x80 });
         } else if self.version >= 5 {
             // Screen size in units, and a font one unit wide and high.
             let (width, height) = (self.memory[0x21], self.memory[0x20]);
@@ -243,10 +255,12 @@ impl<'a> Machine<'a> {
             self.memory[0x2c] = BLACK;
             self.memory[0x2d] = WHITE;
         }
-        // No pictures, mouse, sound or menus; colours only if the screen has them.
+        // No pictures, mouse or menus; colours only if the screen has them,
+        // sounds only if there are some to play.
         if self.version != 6 {
             self.memory[0x10] &= !0x01;
-            self.memory[0x11] &= if colours { !0xa8 } else { !0xe8 };
+            self.memory[0x11] &=
+                !(0x28 | if colours { 0 } else { 0x40 } | if sound { 0 } else { 0x80 });
         }
         // Standard 1.0.
         self.memory[0x32] = 1;
@@ -712,9 +726,15 @@ impl<'a> Machine<'a> {
         } else {
             Vec::new()
         };
+        let mut waited = 0;
         loop {
             self.settle(true);
-            let line = self.screen.read_input(tenths, max, &terminators);
+            let wait = self.input_wait(tenths, waited);
+            if self.halt.is_some() {
+                self.screen.discard_partial();
+                return None;
+            }
+            let line = self.screen.read_input(wait, max, &terminators);
             self.settle(true);
             match line {
                 Line::Text(text) => return Some((text, 13)),
@@ -727,9 +747,13 @@ impl<'a> Machine<'a> {
                     return None;
                 }
                 Line::Timeout => {
-                    if self.interrupt(routine) != 0 || self.halt.is_some() {
-                        self.screen.discard_partial();
-                        return None;
+                    waited += wait;
+                    if tenths != 0 && waited >= tenths {
+                        waited = 0;
+                        if self.interrupt(routine) != 0 || self.halt.is_some() {
+                            self.screen.discard_partial();
+                            return None;
+                        }
                     }
                 }
             }
@@ -791,8 +815,13 @@ impl<'a> Machine<'a> {
         let (tenths, routine) = if a.len() >= 3 { (a[1], a[2]) } else { (0, 0) };
         let result = self.fetch_byte();
         self.settle(true);
+        let mut waited = 0;
         let code = loop {
-            match self.screen.read_key(tenths) {
+            let wait = self.input_wait(tenths, waited);
+            if self.halt.is_some() {
+                break 0;
+            }
+            match self.screen.read_key(wait) {
                 // Delete, Return, Escape, the cursor keys and F1 to F12.
                 Key::Char(code @ (8 | 13 | 27 | 129..=144)) => break code,
                 // Version 6: a click and a double click.
@@ -811,13 +840,107 @@ impl<'a> Machine<'a> {
                     break 0;
                 }
                 Key::Timeout => {
-                    if self.interrupt(routine) != 0 || self.halt.is_some() {
-                        break 0;
+                    waited += wait;
+                    if tenths != 0 && waited >= tenths {
+                        waited = 0;
+                        if self.interrupt(routine) != 0 || self.halt.is_some() {
+                            break 0;
+                        }
                     }
                 }
             }
         };
         self.set_variable(result, code);
+    }
+
+    /// Runs the routine of a sound that has ended, then says how long to
+    /// wait for input, in tenths: what is left of the story's time limit,
+    /// `tenths` (zero for none), of which `waited` has passed; at most a
+    /// tenth while a sound's routine waits for it to end.
+    fn input_wait(&mut self, tenths: u16, waited: u16) -> u16 {
+        self.sound_ended();
+        let left = tenths.saturating_sub(waited);
+        if self.sound_routine != 0 && self.screen.timed() {
+            if tenths == 0 { 1 } else { left.min(1) }
+        } else {
+            left
+        }
+    }
+
+    /// Calls the routine of a sound that has ended by itself; its result
+    /// means nothing. Not inside another interrupt, which would refuse it:
+    /// the sound is noticed when that one returns.
+    ///
+    /// ponytail: sounds are noticed only while input is awaited, where a
+    /// story spends its time; a sound that ends during a long computation
+    /// calls its routine at the next input.
+    fn sound_ended(&mut self) {
+        if self.sound_routine == 0 || self.interrupting || !self.sounds.ended() {
+            return;
+        }
+        self.sound_playing = 0;
+        let routine = std::mem::take(&mut self.sound_routine);
+        self.interrupt(routine);
+    }
+
+    fn stop_sound(&mut self) {
+        self.sounds.stop();
+        self.sound_routine = 0;
+        self.sound_playing = 0;
+    }
+
+    /// `sound_effect`: bleeps 1 and 2, and the story's sounds from 3, which
+    /// are prepared, started, stopped and finished with. Number 0 stops, or
+    /// finishes with, whatever is playing.
+    fn sound_effect(&mut self, a: &[u16]) {
+        let number = a.first().copied().unwrap_or(1);
+        // Missing operands: start, at the loudest.
+        let effect = if a.len() >= 2 { a[1] } else { 2 };
+        let volume = if a.len() >= 3 { a[2] } else { 8 };
+        match (number, effect) {
+            // A bleep takes the place of any sound playing.
+            (1 | 2, _) => {
+                self.stop_sound();
+                self.sounds.bleep(number);
+            }
+            (_, 1) => self.sounds.prepare(number),
+            (0, 2) => {}
+            (_, 2) => {
+                // The low byte is the volume, 1 to 8 (255 the loudest); from
+                // version 5 the high byte is how many times to play it, 255
+                // for until stopped. In version 3 the Blorb file says
+                // whether it loops.
+                let level = match volume as u8 {
+                    level @ 1..=8 => level,
+                    _ => 8,
+                };
+                let plays = if self.version >= 5 {
+                    match volume >> 8 {
+                        255 => None,
+                        plays => Some(plays.max(1)),
+                    }
+                } else if self.sounds.loops(number) {
+                    None
+                } else {
+                    Some(1)
+                };
+                // A sound interrupted does not call its routine.
+                self.stop_sound();
+                if self.sounds.start(number, level, plays) {
+                    self.sound_playing = number;
+                    self.sound_routine = if self.version >= 5 { argument(a, 3) } else { 0 };
+                }
+            }
+            (_, 3 | 4) => {
+                if number == 0 || number == self.sound_playing {
+                    self.stop_sound();
+                }
+                if effect == 4 && number != 0 {
+                    self.sounds.finish_with(number);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// After a click: where it was, in the header extension table.
@@ -1248,8 +1371,9 @@ impl<'a> Machine<'a> {
             // buffer_mode: output is always word-wrapped.
             18 => {}
             19 => self.select_output(x as i16, y as usize, a.get(2).copied()),
-            // input_stream and sound_effect: no command files and no sound.
-            20 | 21 => {}
+            // input_stream: no command files.
+            20 => {}
+            21 => self.sound_effect(a),
             22 => self.read_char(a),
             23 => {
                 // scan_table: the form's top bit selects words, the rest is

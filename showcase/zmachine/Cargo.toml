@@ -2,10 +2,11 @@
 name = "zmachine"
 version = "0.1.0"
 edition = "2024"
-description = "Z-machine interpreter for AmigaOS: plays version 3, 4, 5 and 8 story files"
+description = "Z-machine interpreter for AmigaOS: plays version 3, 4, 5, 6 and 8 story files, with pictures and sound"
 
 [target.'cfg(target_os = "amigaos")'.dependencies]
 amiga-sys = { path = "../../toolchain/crates/amiga-sys" }
+amiga-core = { path = "../../toolchain/crates/amiga-core", features = ["std"] }
 
 [profile.release]
 opt-level = 2
