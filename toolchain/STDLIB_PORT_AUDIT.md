@@ -769,8 +769,9 @@ and everything was qualified again with the result.
   on AmigaOS, which is not collision-resistant against chosen keys.
 - `amiga-link` TLS: keys index a per-task array; the current task comes
   from `ExecBase` and is cached.
-- `crates/Cargo.toml` builds workspace code at `opt-level = 2`;
-  dependencies stay at `"s"`.
+- `crates/Cargo.toml` built workspace code at `opt-level = 2` and
+  dependencies at `"s"`. Since 2026-12-08 everything is built at `"s"`,
+  with `#[inline(always)]` where a hot loop needs speed (see its comment).
 
 Defects found and fixed during this work, none of them in a committed
 compiler or `std`:

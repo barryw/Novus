@@ -10,16 +10,16 @@ members = [
     "tests/reactioncheck", "tests/residentprobe", "tests/runtimecheck", "tests/stdcheck", "tests/threadcheck", "tests/workerprobe",
 ]
 
-# Project code is optimized for speed so that std's small generic functions
-# inline into it. Dependencies and std stay size-optimized: compiling them
-# for speed adds 30% to a binary for a few percent of speed. A project can
-# override one dependency with [profile.release.package.NAME].
+# Everything is optimized for size: memory is scarce on the target, and
+# against opt-level 2 this makes programs 4 to 19% smaller (cli-stub,
+# first-app, audioprobe, stdcheck). Where speed matters, mark the small
+# functions a hot loop calls #[inline(always)]: the Z-machine interpreter
+# built this way is a third smaller and 24% faster than at opt-level 2
+# (showcase/zmachine). A crate can also be built for speed with
+# [profile.release.package.NAME] opt-level = 2.
 [profile.release]
-opt-level = 2
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
 debug = false
-
-[profile.release.package."*"]
-opt-level = "s"
