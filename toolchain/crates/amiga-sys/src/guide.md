@@ -124,7 +124,12 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | GadTools gadgets must leave their window before they are freed, and their `VisualInfo` freed after them | `AddGList` moves the [`gadtools::GadgetList`] into the [`intuition::Window`], which owns it until `RemoveGList` gives it back; the list borrows its [`gadtools::VisualInfo`] | frees a list that is in a window, uses it after it was added, or frees the `VisualInfo` first |
 | menus are changed only while detached, and freed after the strip is cleared | `SetMenuStrip` moves the [`gadtools::Menus`] into the [`intuition::Window`]; `ClearMenuStrip` gives them back, [`intuition::Window::menu_strip`] reads them meanwhile | changes or frees attached menus |
 | a window's messages pass through GadTools while it has GadTools gadgets, and a refresh is bracketed | `GT_GetIMsg` takes the window and serves it with or without a list; `GT_BeginRefresh` borrows the window exclusively | holds a message across `RemoveGList`, `ClearMenuStrip` or `CloseWindow`, or calls anything but drawing during a refresh |
-| a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped | closes a font a window's RastPort guard still has |
+| a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped; [`intuition::Window::set_font`] moves a font into the window, which closes it after itself | closes a font a window's RastPort guard still has, or uses a font the window took |
+| a public screen's display belongs to other programs | [`intuition::Screen::rport`] and [`intuition::Screen::bitmap`] of a locked public screen only read; the drawing methods refuse them when the program runs | closes or unlocks the screen while holding either |
+| a colour table names only registers the colour map has, and ends with a terminator | [`intuition::ScreenTag::Colors`] and [`intuition::ScreenTag::Colors32`] take slices, check them against the depth and build the table | gives 32-bit colours where `ColorSpec`s are wanted, or a table that is gone before the screen opens |
+| a clipboard is closed after the IFF context that uses it, by the task that opened it, and nothing else does I/O on it meanwhile | `InitIFFasClip` moves the [`iffparse::ClipboardHandle`] into the [`iffparse::Handle`], whose drop runs `CloseIFF`, `CloseClipboard`, `FreeIFF` | uses or closes a clipboard a handle has, gives it to two handles, or sends it to another task |
+| a requester's tags stay in effect, with the strings and the window they point to | [`asl::FileTag`], [`asl::FontTag`], [`asl::ScreenModeTag`]; the [`asl::Request`] keeps copies of the texts, and a window must be given again in each request | gives a tag of one kind of requester among those of another, a raw `TagItem`, or closes the window a tag holds |
+| a requester's results are valid until the next request or the free | the `fr_`, `fo_` and `sm_` methods of [`asl::Request`] borrow it | keeps a file name across the next `AslRequest` or past `FreeAslRequest` |
 | an AppWindow is removed before its window closes, and its port outlives both | `AddAppWindowA` moves the AppWindow into the [`intuition::Window`], which removes it before it closes and borrows the [`wb::AppPort`] | deletes the port under an AppWindow, AppIcon or AppMenuItem, or uses one after its `RemoveApp...` call |
 | an `AppMessage` is replied, its locks and names are Workbench's until then, and the port is looked at once more before it goes | [`wb::AppMessage`] replies when dropped and lends its [`wb::WBArg`]s; a dropped [`wb::AppPort`] replies what is left | uses an argument after the reply, or releases Workbench's lock |
 | tool types of the program's own are put in for `PutDiskObject` and taken out before `FreeDiskObject` | [`icon::DiskObject::set_do_ToolTypes`] and `set_do_DefaultTool` keep their copies in the guard, which puts the icon's own back | changes the tool types while holding one of them |
@@ -190,6 +195,167 @@ structures) go through the module functions of the same names, with
 `intuition.as_raw()` and `window.as_raw()`. A window that someone else closes,
 such as a window.class object's, gets a guard from the unsafe
 [`intuition::Window::borrow_raw`]; every window method then works on it.
+
+### The clipboard
+
+iffparse.library reads and writes clipboard.device through a
+`ClipboardHandle`. `OpenClipboard` returns a guard for one, and
+`InitIFFasClip` moves it into an IFF handle, which from then on is used
+exactly as one on a file. What was written reaches the clipboard at
+`CloseIFF`, or when the handle is dropped. Text is a `FORM FTXT` with one
+`CHRS` chunk; a picture is the `FORM ILBM` a file would hold.
+
+```rust,no_run
+use amiga_sys::Iffparse;
+use amiga_sys::iffparse::{Control, Error, Mode};
+use amiga_sys::types::PRIMARY_CLIP;
+
+const FORM: u32 = u32::from_be_bytes(*b"FORM");
+const FTXT: u32 = u32::from_be_bytes(*b"FTXT");
+const CHRS: u32 = u32::from_be_bytes(*b"CHRS");
+
+/// Edit > Copy.
+fn copy(iffparse: &Iffparse, text: &[u8]) -> Result<(), Error> {
+    // `None` without clipboard.device and before iffparse.library V39.
+    let clipboard = iffparse.OpenClipboard(PRIMARY_CLIP as u8).ok_or(Error::NOHOOK)?;
+    let mut iff = iffparse.AllocIFF().ok_or(Error::NOMEM)?;
+    iffparse.InitIFFasClip(&mut iff, clipboard)?;
+    iffparse.OpenIFF(&mut iff, Mode::Write)?;
+    iffparse.PushChunk(&mut iff, FTXT, FORM, None)?;
+    iffparse.PushChunk(&mut iff, 0, CHRS, None)?;
+    iffparse.WriteChunkBytes(&iff, text)?;
+    iffparse.PopChunk(&mut iff)?;
+    iffparse.PopChunk(&mut iff)
+    // Dropped here: CloseIFF posts the clip, CloseClipboard, FreeIFF.
+}
+
+/// Edit > Paste: the first `CHRS` chunk of the clip, if it is text.
+fn paste(iffparse: &Iffparse, text: &mut [u8]) -> Result<usize, Error> {
+    let clipboard = iffparse.OpenClipboard(PRIMARY_CLIP as u8).ok_or(Error::NOHOOK)?;
+    let mut iff = iffparse.AllocIFF().ok_or(Error::NOMEM)?;
+    iffparse.InitIFFasClip(&mut iff, clipboard)?;
+    iffparse.OpenIFF(&mut iff, Mode::Read)?;
+    iffparse.StopChunk(&mut iff, FTXT, CHRS)?;
+    iffparse.ParseIFF(&mut iff, Control::Scan)?;
+    iffparse.ReadChunkBytes(&iff, text)
+}
+```
+
+The device is loaded from `DEVS:`; `OpenClipboard` is `None` where it is
+missing. The unit is a `u8`. A handle keeps its clipboard until it is dropped
+or given another stream; [`iffparse::Handle::clipboard`] lends it for raw
+clipboard.device I/O.
+
+### ASL requesters
+`AslRequest` takes the guard `AllocAslRequest` returned and a slice of typed
+tags: [`asl::FileTag`], [`asl::FontTag`] or [`asl::ScreenModeTag`], whose
+constructors are the `ASLFR_`, `ASLFO_` and `ASLSM_` tags. It returns
+`Ok(true)` when the user chose, and the choice is then read with the methods
+named after the requester's fields.
+
+```rust,no_run
+use amiga_sys::asl::{FileTag, Refused, RequestType};
+use amiga_sys::intuition::Window;
+use amiga_sys::Asl;
+use std::ffi::CString;
+
+fn save_as(asl: &Asl, window: &Window<'_>) -> Result<Option<(CString, CString)>, Refused> {
+    let Some(mut request) = asl.AllocAslRequest(RequestType::File) else { return Ok(None) };
+    if !asl.AslRequest(&mut request, &[
+        FileTag::Window(window), FileTag::SleepWindow(true), FileTag::TitleText(c"Save as"),
+        FileTag::InitialDrawer(c"RAM:"), FileTag::DoSaveMode(true),
+    ])? {
+        return Ok(None);
+    }
+    let drawer = request.fr_Drawer().unwrap_or(c"").to_owned();
+    Ok(request.fr_File().map(|file| (drawer, file.to_owned())))
+}
+```
+
+With `FileTag::DoMultiSelect(true)` the files are `request.fr_ArgList()`:
+each has a `wa_Name` and, through `wa_Lock(&dos)`, a lock of the program's
+own on its directory.
+
+What the method does that the raw vector leaves to the caller:
+
+- Texts are copied, and the copies live until the requester is freed, since
+  a requester keeps what its tags pointed to. A requester used again and
+  again with new texts grows by each until then.
+- A window is borrowed for the call. Because the requester still points to
+  it afterwards, a later request on the same requester must give a window
+  again, or is refused with [`asl::Refused::WindowNotGiven`].
+- A parent window that is simple refresh, or has no IDCMP port to share,
+  gets `PrivateIDCMP`; `SleepWindow` is passed on only with a window.
+- A tag the open asl.library is too old for is left out. Version 37 has no
+  boolean tags: `DoSaveMode`, `DoMultiSelect`, `DoPatterns`, `DrawersOnly`,
+  `FilterDrawers`, `PrivateIDCMP` and the font requester's `Do...` tags and
+  `FixedWidthOnly` are given to it as the bits of `ASLFR_Flags1`,
+  `ASLFR_Flags2` and `ASLFO_Flags`. It has no screen mode requester.
+- Sizes that are not 1 to 32767, a font height of zero and a sample text
+  over 80 characters are refused with [`asl::Refused::BadValue`].
+
+Hooks, callbacks, parsed patterns, fonts, locales, screens, the sort tags and
+`AbortAslRequest` are for the raw vectors, with `request.as_raw()`. The
+requester cannot be shown without a user: no tag makes it answer itself.
+
+
+### Text, fonts and a screen's pixels
+
+Text is measured on a RastPort that has no bitmap: `InitRastPort(None)`,
+then `SetFont`, as in C. Such a RastPort measures (`TextLength`,
+`TextExtent`, `TextFit`) and refuses to draw. A font from
+`diskfont.library` becomes a font the graphics methods take with
+[`diskfont::Font::into_text_font`]. The system's default font and the font
+of a screen's RastPort are read as a [`graphics::FontAttr`], a name and
+size copied while no other task runs, to open with `OpenFont`; the name
+needs no buffer.
+
+```rust,no_run
+use amiga_sys::graphics::FontAttr;
+use amiga_sys::intuition::{ScreenTag, WindowTag};
+use amiga_sys::{Graphics, Intuition};
+
+fn show(intuition: &Intuition, gfx: &Graphics) -> Option<()> {
+    // How wide is the text in the system's default font? No bitmap is needed to know.
+    let attr = FontAttr::default_font(gfx)?;
+    let font = gfx.OpenFont(attr.ta_Name(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags)?;
+    let wide = {
+        let ruler = gfx.InitRastPort(None)?;
+        gfx.SetFont(&ruler, &font);
+        gfx.TextLength(&ruler, b"Hello")?
+    };
+    // A screen with its own palette, and a window that keeps the font.
+    let colours = [[0u32; 3], [!0, !0, !0], [!0, 0, 0], [0, 0, !0]];
+    let screen = intuition.OpenScreenTagList(&[ScreenTag::Depth(2), ScreenTag::Colors32(&colours), ScreenTag::Pens(&[1, 0, 1, 1, 1, 3, 1, 0, 2])]).ok()?;
+    let mut window = intuition.OpenWindowTagList(&[
+        WindowTag::Screen(&screen), WindowTag::InnerWidth(wide as u16 + 20), WindowTag::InnerHeight(40),
+        WindowTag::MaxWidth(WindowTag::NO_LIMIT), WindowTag::MaxHeight(WindowTag::NO_LIMIT),
+    ])?;
+    window.set_font(font);
+    let rp = window.rport(gfx);
+    gfx.Move(&rp, 20, 30);
+    gfx.Text(&rp, b"Hello");
+    // What the screen shows, title bar included, through a RastPort of the program's own.
+    let pixels = screen.rport(gfx)?;
+    let _pen = gfx.ReadPixel(&pixels, 0, 0)?;
+    Some(())
+}
+```
+
+[`intuition::Screen::rport`] is not the screen's own RastPort, which
+Intuition draws through, but one of the guard's on the same bitmap, without
+a layer. What it reads is what the bitmap holds at that moment: the Autodocs
+ask for `LockLayerInfo` only around operations on the screen's layers, and
+a lock that keeps windows from moving meanwhile stops Intuition for
+everyone, so it stays with the raw layers.library vectors.
+
+Whether the user is typing in a GadTools string gadget
+([`gadtools::Gadget::is_active`]) is a reading of a flag Intuition changes
+from its own task: it is out of date as soon as it is read, and nothing
+unsafe may depend on it. The texts a gadget shows are copied out with
+[`gadtools::Gadget::string_into`] and [`gadtools::Gadget::label`], a menu
+item's label and pen read with [`gadtools::MenuItem::text`] and
+[`gadtools::MenuItem::text_pen`].
 
 Checks: `tools/ndkgen` tests the generator's rules; `smoke/test-ndk-typecheck.py`
 compiles the programs in `typecheck/`, each of which must or must not

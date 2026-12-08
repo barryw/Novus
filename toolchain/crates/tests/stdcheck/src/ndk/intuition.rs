@@ -2,9 +2,9 @@
 //! methods, on a screen of the check's own that opens behind the others.
 
 use crate::Check;
-use amiga_sys::intuition::{BadFormat, EasyStruct, Overscan, ScreenTag, Title, WindowTag};
+use amiga_sys::intuition::{BadFormat, EasyStruct, Overscan, Screen, ScreenTag, Title, Window, WindowTag};
 use amiga_sys::types as t;
-use amiga_sys::{Dos, Exec, Intuition};
+use amiga_sys::{Dos, Exec, Graphics, Intuition};
 use std::ffi::{CStr, CString};
 
 /// Waits up to five seconds for the window to have this left, top, width and
@@ -528,5 +528,196 @@ pub fn check() -> Check {
     ensure!(screen_listed(raw_dropped));
     drop(dropped);
     ensure!(!screen_listed(raw_dropped) && visitors(raw_workbench)? == held - 1);
+    drawing(&intuition, &exec, &dos)
+}
+
+/// One colour of an open screen, as `GetRGB4` gives it.
+fn colour(gfx: &Graphics, screen: &Screen<'_>, register: i32) -> u32 {
+    // SAFETY: the screen is open; its ViewPort's colour map is read by the vector that reads one.
+    unsafe { amiga_sys::graphics::GetRGB4(gfx.as_raw(), (*screen.view_port().as_ptr()).ColorMap, register) }
+}
+
+/// The palette a screen opens with, the RastPort and bitmap of a screen, the
+/// font a window keeps and the size limits a window opens with.
+fn drawing(intuition: &Intuition, exec: &Exec, dos: &Dos) -> Check {
+    let Ok(gfx) = Graphics::open(37) else {
+        println!("ndk: intuition: no graphics.library, drawing skipped");
+        return Ok(());
+    };
+    println!("ndk: intuition: colours, screen RastPorts, window fonts");
+    // The colour map of a screen has a register for every colour the tags may name, in every mode and depth.
+    for (name, mode) in [("hires", t::HIRES_KEY), ("lores", t::LORES_KEY), ("HAM", t::HAM_KEY), ("EHB", t::EXTRAHALFBRITE_KEY)] {
+        let (mut counts, mut enough) = (String::new(), true);
+        for depth in 1..=8u8 {
+            let Ok(screen) = intuition.OpenScreenTagList(&[ScreenTag::Depth(depth), ScreenTag::DisplayID(mode), ScreenTag::Behind(true), ScreenTag::Quiet(true)]) else {
+                counts += " -";
+                continue;
+            };
+            // SAFETY: the screen is open; its colour map's size is read.
+            let count = unsafe { (*(*screen.view_port().as_ptr()).ColorMap).Count };
+            counts += &format!(" {count}");
+            enough &= usize::from(count) >= if intuition.version() >= 39 { (1usize << depth).clamp(32, 256) } else { 32 };
+        }
+        println!("ndk: intuition: colour map registers of {name} screens at depths 1 to 8:{counts}");
+        ensure!(enough);
+    }
+    let spec = |index: i16, red: u16, green: u16, blue: u16| t::ColorSpec { ColorIndex: index, Red: red, Green: green, Blue: blue };
+    let behind = [ScreenTag::Depth(2), ScreenTag::DisplayID(t::HIRES_KEY), ScreenTag::Behind(true), ScreenTag::Quiet(true)];
+    let with = |more: &[ScreenTag<'_>]| intuition.OpenScreenTagList(&[behind.as_slice(), more].concat());
+    // Refused before Intuition sees them: a register the colour map has not, a tag twice, more colours than registers.
+    ensure!(with(&[ScreenTag::Colors(&[spec(0, 1, 2, 3), spec(32, 1, 2, 3)])]).err() == Some(0));
+    ensure!(with(&[ScreenTag::Colors(&[spec(i16::MAX, 1, 2, 3)])]).err() == Some(0));
+    ensure!(with(&[ScreenTag::Colors(&[]), ScreenTag::Colors(&[])]).err() == Some(0));
+    ensure!(with(&[ScreenTag::Colors32(&[[0; 3]; 33])]).err() == Some(0) && with(&[ScreenTag::Colors32(&[]), ScreenTag::Colors32(&[])]).err() == Some(0));
+    let mut free = [0u32; 8];
+    for round in 0..free.len() {
+        {
+            // Colours that are gone once the call returns; an entry with a negative index ends them; only four bits count.
+            let screen = {
+                let colours = vec![spec(0, 1, 2, 3), spec(3, 15, 0xF8, 0), spec(31, 4, 5, 6), spec(-1, 0, 0, 0), spec(1, 5, 5, 5)];
+                let screen = with(&[ScreenTag::Colors(&colours), ScreenTag::Pens(&[1, 0, 1, 2, 1, 3, 1, 0, 2])]).map_err(|code| format!("coloured screen refused: {code}"))?;
+                drop(colours);
+                screen
+            };
+            ensure!(colour(&gfx, &screen, 0) == 0x123 && colour(&gfx, &screen, 3) == 0xF80 && colour(&gfx, &screen, 31) == 0x456 && colour(&gfx, &screen, 1) != 0x555);
+            drop(screen);
+            // 32-bit colours win over the others from V39 on; before, the tag is left out.
+            let screen = {
+                let (wide, narrow) = (vec![[!0, 0, 0], [0, !0, 0], [0x8000_0000, 0x4000_0000, 0xC000_0000]], vec![spec(0, 1, 2, 3), spec(3, 7, 7, 7)]);
+                let screen = with(&[ScreenTag::Colors(&narrow), ScreenTag::Colors32(&wide)]).map_err(|code| format!("coloured screen refused: {code}"))?;
+                drop((wide, narrow));
+                screen
+            };
+            let seen = [colour(&gfx, &screen, 0), colour(&gfx, &screen, 1), colour(&gfx, &screen, 2), colour(&gfx, &screen, 3)];
+            if intuition.version() >= 39 {
+                ensure!(seen == [0xF00, 0x0F0, 0x84C, 0x777]);
+            } else {
+                ensure!(seen[0] == 0x123 && seen[3] == 0x777);
+            }
+            ensure!(with(&[ScreenTag::Colors32(&[[0; 3]; 32]), ScreenTag::Colors(&[]), ScreenTag::Colors32(&[])]).err() == Some(0));
+            ensure!(with(&[ScreenTag::Colors32(&[[0; 3]; 32])]).is_ok() && with(&[ScreenTag::Colors32(&[]), ScreenTag::Colors(&[])]).is_ok());
+
+            // The screen's bitmap through a RastPort of the program's own: a screen it opened is drawn into and read.
+            let (wide, tall) = (screen.width(), screen.height());
+            {
+                let rp = screen.rport(&gfx).ok_or("no RastPort on the screen")?;
+                ensure!(!rp.is_read_only() && rp.as_raw() != screen.rast_port());
+                gfx.SetAPen(&rp, 3);
+                ensure!(gfx.RectFill(&rp, wide - 8, tall - 4, wide - 1, tall - 1) && gfx.ReadPixel(&rp, wide - 1, tall - 1) == Some(3) && gfx.ReadPixel(&rp, wide - 9, tall - 1) != Some(3));
+                ensure!(!gfx.WritePixel(&rp, wide, 0) && gfx.ReadPixel(&rp, 0, tall).is_none());
+                let bitmap = screen.bitmap(&gfx).ok_or("the screen's bitmap is not a standard one")?;
+                ensure!(!bitmap.is_read_only() && bitmap.depth() == 2 && bitmap.width() >= wide as u32 && bitmap.height() >= tall as u32);
+                let copy = gfx.InitBitMap(2, 16, 4).ok_or("InitBitMap failed")?;
+                ensure!(gfx.BltBitMap(&bitmap, wide - 16, tall - 4, &copy, 0, 0, 16, 4, 0xC0, 0xFF) == Some(2));
+                let copied = gfx.InitRastPort(&copy).ok_or("InitRastPort failed")?;
+                ensure!(gfx.ReadPixel(&copied, 7, 3) != Some(3) && gfx.ReadPixel(&copied, 8, 0) == Some(3) && gfx.ReadPixel(&copied, 15, 3) == Some(3));
+                // And back into the screen.
+                ensure!(gfx.BltBitMap(&copy, 8, 0, &bitmap, wide - 16, tall - 4, 8, 4, 0xC0, 0xFF) == Some(2) && gfx.ReadPixel(&rp, wide - 16, tall - 4) == Some(3));
+            }
+
+            // A public screen's is only read: its title bar comes out, nothing goes in.
+            {
+                let workbench = intuition.LockPubScreen(None).ok_or("no public screen")?;
+                let rp = workbench.rport(&gfx).ok_or("no RastPort on the public screen")?;
+                ensure!(rp.is_read_only());
+                let (bar, across) = (i16::from(workbench.bar_height()) + 1, workbench.width().min(64));
+                let pens: Vec<u32> = (0..across).filter_map(|x| gfx.ReadPixel(&rp, x, bar / 2)).collect();
+                ensure!(pens.len() == across as usize);
+                gfx.SetAPen(&rp, 1);
+                gfx.Move(&rp, 0, 8);
+                ensure!(!gfx.WritePixel(&rp, 0, 0) && !gfx.RectFill(&rp, 0, 0, 3, 3) && !gfx.Draw(&rp, 5, 5) && !gfx.Text(&rp, b"no"));
+                gfx.SetRast(&rp, 1);
+                let depth = match workbench.bitmap(&gfx) {
+                    Some(bitmap) => {
+                        ensure!(bitmap.is_read_only() && bitmap.width() >= workbench.width() as u32);
+                        let own = gfx.InitBitMap(bitmap.depth() as i8, 64, 16).ok_or("InitBitMap failed")?;
+                        ensure!(gfx.BltBitMap(&own, 0, 0, &bitmap, 0, 0, 16, 4, 0xC0, 0xFF).is_none());
+                        ensure!(gfx.BltBitMap(&bitmap, 0, bar / 2, &own, 0, 0, across, 1, 0xC0, 0xFF) == Some(i32::from(bitmap.depth())));
+                        let copied = gfx.InitRastPort(&own).ok_or("InitRastPort failed")?;
+                        ensure!((0..across).all(|x| gfx.ReadPixel(&copied, x, 0) == Some(pens[x as usize])));
+                        // The same row through ClipBlit and through ReadPixelArray8.
+                        ensure!(gfx.ClipBlit(&rp, 0, bar / 2, &copied, 0, 8, across, 1, 0xC0) && !gfx.ClipBlit(&copied, 0, 0, &rp, 0, 0, 8, 1, 0xC0));
+                        ensure!((0..across).all(|x| gfx.ReadPixel(&copied, x, 8) == Some(pens[x as usize])));
+                        let scratch = gfx.InitBitMap(bitmap.depth() as i8, 64, 1).ok_or("InitBitMap failed")?;
+                        let temprp = gfx.InitRastPort(&scratch).ok_or("InitRastPort failed")?;
+                        let mut row = [0xEEu8; 64];
+                        ensure!(gfx.ReadPixelArray8(&rp, 0, (bar / 2) as u16, across as u16 - 1, (bar / 2) as u16, &mut row, &temprp).is_some());
+                        ensure!((0..across as usize).all(|x| u32::from(row[x]) == pens[x]));
+                        ensure!(!gfx.BltBitMapRastPort(&own, 0, 0, &rp, 0, 0, 8, 1, 0xC0));
+                        Some(bitmap.depth())
+                    }
+                    None => None,
+                };
+                // Nothing went in.
+                ensure!((0..across).all(|x| gfx.ReadPixel(&rp, x, bar / 2) == Some(pens[x as usize])));
+                if round == 0 {
+                    println!("ndk: intuition: the public screen's title bar read through its RastPort; its bitmap is standard with depth {depth:?}");
+                }
+            }
+
+            // A window keeps the font it is given: every RastPort guard draws in it.
+            let raw_nine = gfx.OpenFont(c"topaz.font", 9, 0, 0).ok_or("no topaz 9")?.as_raw();
+            // SAFETY: topaz 9 is in ROM and stays a font; its count of openings is read.
+            let openings = || unsafe { (*raw_nine.as_ptr()).tf_Accessors };
+            // Before the window is open: Intuition opens a font for each window, which may be this one.
+            let closed = openings();
+            let mut window = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Width(200), WindowTag::Height(60)]).ok_or("no window")?;
+            // SAFETY: the window is open; the font of its RastPort is read.
+            let font_now = |window: &Window<'_>| unsafe { (*window.rast_port().as_ptr()).Font };
+            let opened_with = font_now(&window);
+            let nine = gfx.OpenFont(c"topaz.font", 9, 0, 0).ok_or("no topaz 9")?;
+            let eight = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz 8")?;
+            ensure!(nine.as_raw() == raw_nine);
+            let before = openings();
+            ensure!(window.font().is_none() && window.take_font().is_none() && window.set_font(nine).is_none());
+            ensure!(font_now(&window) == raw_nine.as_ptr() && window.font().map(|font| font.as_raw()) == Some(raw_nine));
+            {
+                let rp = window.rport(&gfx);
+                ensure!(gfx.TextLength(&rp, b"nine") == Some(40) && gfx.SetFont(&rp, &eight) && gfx.TextLength(&rp, b"nine") == Some(32));
+            }
+            // The guard's own font is gone with it; the window's stays.
+            ensure!(font_now(&window) == raw_nine.as_ptr() && gfx.TextLength(&window.rport(&gfx), b"nine") == Some(40));
+            let back = window.take_font().ok_or("the window kept no font")?;
+            ensure!(back.as_raw() == raw_nine && font_now(&window) == opened_with && window.font().is_none() && openings() == before);
+            ensure!(window.set_font(back).is_none());
+            let replaced = window.set_font(gfx.OpenFont(c"topaz.font", 9, 0, 0).ok_or("no topaz 9")?).ok_or("the window kept no font")?;
+            ensure!(openings() == before + 1 && replaced.as_raw() == raw_nine);
+            drop(replaced);
+            ensure!(openings() == before && font_now(&window) == raw_nine.as_ptr());
+            // Closing the window closes the font it keeps.
+            drop(window);
+            ensure!(openings() == closed);
+        }
+        dos.Delay(5);
+        free[round] = exec.AvailMem(t::MEMF_ANY);
+    }
+    println!("ndk: intuition: free after each round of colours, RastPorts and fonts: {free:?}");
+    ensure!(free[3..].iter().all(|after| after.abs_diff(free[2]) < 1024));
+
+    // The size limits a window opens with: none, one below its size, real ones, and no limit at all, which
+    // Intuition keeps as the largest UWORD whether it is given as a word or as C's ~0.
+    let screen = with(&[]).map_err(|code| format!("screen refused: {code}"))?;
+    let limits = |window: std::ptr::NonNull<t::Window>| {
+        // SAFETY: the window is open; its limits are read.
+        unsafe { ((*window.as_ptr()).MaxWidth, (*window.as_ptr()).MaxHeight) }
+    };
+    for (limit, kept) in [(0, (200, 60)), (150, (200, 150)), (300, (300, 300)), (20000, (20000, 20000)), (0x8000, (0x8000, 0x8000)), (WindowTag::NO_LIMIT, (!0, !0))] {
+        let window = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Width(200), WindowTag::Height(60), WindowTag::MaxWidth(limit), WindowTag::MaxHeight(limit)]).ok_or("no window")?;
+        if limits(window.as_raw()) != kept {
+            return Err(format!("limits of {limit} are {:?}, not {kept:?}", limits(window.as_raw())));
+        }
+    }
+    let tags = amiga_sys::Tags::new().tag(t::WA_CustomScreen, screen.as_raw().as_ptr() as u32).tag(t::WA_Width, 200u32).tag(t::WA_Height, 60u32).tag(t::WA_MaxWidth, !0u32).tag(t::WA_MaxHeight, !0u32);
+    // SAFETY: a terminated tag list of values and the address of an open screen; the window is closed again.
+    let as_longword = unsafe {
+        let window = std::ptr::NonNull::new(amiga_sys::intuition::OpenWindowTagList(intuition.as_raw(), std::ptr::null(), tags.as_ptr())).ok_or("no window")?;
+        let kept = limits(window);
+        amiga_sys::intuition::CloseWindow(intuition.as_raw(), window.as_ptr());
+        kept
+    };
+    ensure!(as_longword == (!0, !0));
+    // `WindowLimits` takes the same word for no limit.
+    let window = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Width(200), WindowTag::Height(60)]).ok_or("no window")?;
+    ensure!(limits(window.as_raw()) == (200, 60) && intuition.WindowLimits(&window, 0, 0, WindowTag::NO_LIMIT, WindowTag::NO_LIMIT) && limits(window.as_raw()) == (!0, !0));
     Ok(())
 }

@@ -11,6 +11,12 @@ fn check(diskfont: &Diskfont, dos: &Dos) -> Result<(), AvailFontsError> {
     let font: Option<Font<'_>> = diskfont.OpenDiskFont(c"topaz.font", 8, 0, 0);
     let font = diskfont.OpenDiskFont(c"topaz.font", 9, t::FSF_BOLD as u8, t::FPF_DESIGNED as u8).unwrap();
     let raw: NonNull<t::TextFont> = font.as_raw();
+    // As a graphics.library font: measured with, set in a RastPort, kept by a window.
+    if let Ok(gfx) = amiga_sys::Graphics::open(37) {
+        let measured: amiga_sys::graphics::TextFont<'_> = diskfont.OpenDiskFont(c"topaz.font", 8, 0, 0).unwrap().into_text_font(&gfx);
+        let ruler = gfx.InitRastPort(None).unwrap();
+        let _: (bool, Option<i16>) = (gfx.SetFont(&ruler, &measured), gfx.TextLength(&ruler, b"text"));
+    }
     let kept = font.into_raw();
     // SAFETY: compile-only.
     drop(unsafe { Font::from_raw(diskfont, kept) });

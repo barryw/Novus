@@ -242,6 +242,22 @@ impl<'v> App<'v> {
         };
         // SAFETY: the menus are alive; the name of their first `Menu` is read.
         ensure!(unsafe { CStr::from_ptr(recent.as_raw().as_ref().MenuName.cast()) } == c"Recent");
+        ensure!(intuition.ItemAddress(&recent, FULLMENUNUM(0, 0, NOSUB)).and_then(|item| item.text()) == Some(c"RAM:one"));
+        // The pen of an item's text: `GTMN_FrontPen` when the menus are made, and again when they are laid out from V39 on.
+        {
+            let array = [NewMenu::new(TITLE, c"Pens", None, 0, 0, 0), NewMenu::new(ITEM, c"Item", None, 0, 0, 0), NewMenu::new(SUB, c"Sub", None, 0, 0, 0), NewMenu::END];
+            let mut pens = gadtools.CreateMenusA(&array, &[MenuTag::GTMN_FrontPen(3)]).map_err(|code| format!("CreateMenusA: {code}"))?;
+            let pen = |menus: &amiga_sys::gadtools::Menus<'_>, number| intuition.ItemAddress(menus, number).and_then(|item| item.text_pen());
+            ensure!(pen(&pens, FULLMENUNUM(0, 0, NOSUB)) == Some(3) && pen(&pens, FULLMENUNUM(0, 0, 0)) == Some(3));
+            ensure!(gadtools.LayoutMenusA(&mut pens, vi, &[MenuTag::GTMN_FrontPen(2)]));
+            let laid_out = if gadtools.version() >= 39 { 2 } else { 3 };
+            ensure!(pen(&pens, FULLMENUNUM(0, 0, NOSUB)) == Some(laid_out) && pen(&pens, FULLMENUNUM(0, 0, 0)) == Some(laid_out));
+            // A chain of selections as only the user makes it otherwise, written while the menus are detached.
+            pens.item_mut(FULLMENUNUM(0, 0, NOSUB)).ok_or("no item")?.set_next_select(FULLMENUNUM(0, 0, 0));
+            pens.item_mut(FULLMENUNUM(0, 0, 0)).ok_or("no sub-item")?.set_next_select(t::MENUNULL as u16);
+            let first = intuition.ItemAddress(&pens, FULLMENUNUM(0, 0, NOSUB)).ok_or("no item")?;
+            ensure!(first.next_select() == FULLMENUNUM(0, 0, 0) && intuition.ItemAddress(&pens, first.next_select()).map(|next| next.next_select()) == Some(t::MENUNULL as u16));
+        }
         // Not laid out: no strip, and the menus come back.
         let Err(mut menus) = intuition.SetMenuStrip(&mut self.window, menus) else {
             return Err("menus that were not laid out became a strip".into());
@@ -264,6 +280,11 @@ impl<'v> App<'v> {
             ensure!((MENUNUM(save), ITEMNUM(save), SUBNUM(save)) == (0, 2, NOSUB));
             let item = |number| intuition.ItemAddress(menus, number);
             ensure!(item(FULLMENUNUM(0, 0, NOSUB)).map(|item| item.user_data()) == Some(1));
+            // An item's text is the menus' copy of its label; a separator bar is an image and has neither text nor pen.
+            ensure!(item(FULLMENUNUM(0, 0, NOSUB)).and_then(|item| item.text()) == Some(c"New") && item(FULLMENUNUM(0, 4, 2)).and_then(|item| item.text()) == Some(c"Letter quality"));
+            ensure!(item(FULLMENUNUM(0, 0, NOSUB)).is_some_and(|item| item.text_pen().is_some()));
+            ensure!(item(FULLMENUNUM(0, 3, NOSUB)).is_some_and(|bar| bar.text().is_none() && bar.text_pen().is_none()));
+            ensure!(item(FULLMENUNUM(0, 4, 1)).is_some_and(|bar| bar.text().is_none() && bar.text_pen().is_none()));
             ensure!(item(save).map(|item| (item.user_data(), item.flags() & ENABLED)) == Some((3, 0)));
             ensure!(item(FULLMENUNUM(0, 4, 0)).map(|item| item.user_data()) == Some(41) && item(FULLMENUNUM(0, 4, 2)).map(|item| item.user_data()) == Some(42));
             ensure!(item(icons).map(|item| item.flags() & (CHECKED | t::MENUTOGGLE as u16 | t::CHECKIT as u16)) == Some(CHECKED | t::MENUTOGGLE as u16 | t::CHECKIT as u16));
@@ -423,7 +444,7 @@ impl<'v> App<'v> {
         intuition.RefreshGList(&self.window);
         ensure!(!refreshing());
 
-        self.attributes(&set)?;
+        self.attributes(&set, first)?;
 
         // Activation: only an enabled string or integer gadget of the window's list is passed on.
         intuition.ActivateWindow(&self.window);
@@ -431,6 +452,11 @@ impl<'v> App<'v> {
         ensure!(!intuition.ActivateGadget(&set.button, &self.window));
         ensure!(self.set(3, &[GadgetTag::GA_Disabled(true)]) && !intuition.ActivateGadget(&set.integer, &self.window) && self.set(3, &[GadgetTag::GA_Disabled(false)]));
         let activated = intuition.ActivateGadget(&set.string, &self.window);
+        let typing = set.string.is_active(&self.window);
+        if first {
+            println!("ndk: gadtools: ActivateGadget {activated}, the string gadget active {typing:?}");
+        }
+        ensure!(typing == Some(activated) && set.integer.is_active(&self.window) == Some(false));
         self.dos.Delay(5);
         // Messages go through GadTools; whatever waits is taken and given back.
         let (classes, ids) = self.pump()?;
@@ -541,7 +567,7 @@ impl<'v> App<'v> {
     }
 
     /// Attributes of the first gadget set: each is set, then read back where GadTools can be asked.
-    fn attributes(&self, set: &Set) -> Check {
+    fn attributes(&self, set: &Set, first: bool) -> Check {
         let (gadtools, window) = (self.gadtools, &self.window);
         let mut buffer = [0u8; 32];
         // The string was cut to its ten characters; a short buffer cuts the copy.
@@ -559,6 +585,54 @@ impl<'v> App<'v> {
             };
         }
         let is = |value: Option<u32>, wanted: u32| v39.is_none() || value == Some(wanted);
+        // The texts the gadgets show, as the list holds them: in every version, with no GadTools call.
+        let label = |gadget: &Gadget, index: usize| {
+            let mut text = [0xFFu8; 16];
+            gadget.label(window, index, &mut text).map(|length| String::from_utf8_lossy(&text[..length]).into_owned())
+        };
+        ensure!(set.listview.label_count(window) == Some(5) && label(&set.listview, 0).as_deref() == Some("one") && label(&set.listview, 4).as_deref() == Some("five") && label(&set.listview, 5).is_none());
+        ensure!(set.cycle.label_count(window) == Some(3) && label(&set.cycle, 1).as_deref() == Some("Second") && label(&set.cycle, 3).is_none());
+        ensure!(set.mx.label_count(window) == Some(3) && label(&set.mx, 2).as_deref() == Some("Third") && label(&set.mx, usize::MAX).is_none());
+        ensure!(label(&set.text, 0).as_deref() == Some("shown") && label(&set.text, 1).is_none() && label(&set.button, 0).is_none() && label(&set.string, 0).is_none());
+        ensure!(set.button.label_count(window).is_none() && set.text.label_count(window).is_none());
+        // A short buffer cuts the copy and still ends it; an empty one takes nothing.
+        let mut short = [0xFFu8; 3];
+        ensure!(set.listview.label(window, 2, &mut short) == Some(2) && short == *b"th\0" && set.listview.label(window, 2, &mut []).is_none());
+        // A string gadget's text with its length, the buffer left to the caller.
+        let mut typed = [0xFFu8; 32];
+        ensure!(set.string.string_into(window, &mut typed) == Some(10) && typed[..12] == *b"0123456789\0\xFF" && set.string.string_into(window, &mut typed[..4]) == Some(3));
+        ensure!(set.button.string_into(window, &mut typed).is_none() && set.string.string_into(window, &mut []).is_none());
+        // Nobody types in the gadgets; only string and integer gadgets can be asked.
+        ensure!(set.string.is_active(window) == Some(false) && set.integer.is_active(window) == Some(false) && set.button.is_active(window).is_none() && set.listview.is_active(window).is_none());
+        if let Some(v39) = &v39 {
+            // The attributes that are addresses name the list's own copies.
+            let (mut rows, mut choices, mut shown, mut buffer_at, mut table) = (0u32, 0u32, 0u32, 0u32, 0xDEAD_BEEFu32);
+            ensure!(v39.GT_GetGadgetAttrsA(&set.listview, window, &mut [GetTag::GTLV_Labels(&mut rows)]) == 1 && rows != 0);
+            ensure!(v39.GT_GetGadgetAttrsA(&set.cycle, window, &mut [GetTag::GTCY_Labels(&mut choices)]) == 1 && choices != 0);
+            ensure!(v39.GT_GetGadgetAttrsA(&set.text, window, &mut [GetTag::GTTX_Text(&mut shown)]) == 1 && shown != 0);
+            ensure!(v39.GT_GetGadgetAttrsA(&set.string, window, &mut [GetTag::GTST_String(&mut buffer_at)]) == 1 && buffer_at != 0);
+            // SAFETY: the addresses are those of the Exec list, the label array and the two texts of gadgets
+            // in this window, which nothing changes before they are read here.
+            unsafe {
+                ensure!(CStr::from_ptr((*(*(rows as *const t::List)).lh_Head).ln_Name.cast()) == c"one");
+                ensure!(CStr::from_ptr((choices as *const *const std::ffi::c_char).read()) == c"First");
+                ensure!(CStr::from_ptr(shown as *const _) == c"shown" && CStr::from_ptr(buffer_at as *const _) == c"0123456789");
+            }
+            let colours = v39.GT_GetGadgetAttrsA(&set.palette, window, &mut [GetTag::GTPA_ColorTable(&mut table)]);
+            // A tag of another kind reads nothing.
+            ensure!(v39.GT_GetGadgetAttrsA(&set.button, window, &mut [GetTag::GTLV_Labels(&mut rows)]) == 0 && v39.GT_GetGadgetAttrsA(&set.listview, window, &mut [GetTag::GTST_String(&mut rows)]) == 0);
+            let (mut total, mut visible) = (0xDEAD_BEEFu32, 0xDEAD_BEEFu32);
+            let counted = v39.GT_GetGadgetAttrsA(&set.listview, window, &mut [GetTag::GTLV_Total(&mut total), GetTag::GTLV_Visible(&mut visible)]);
+            if first {
+                println!("ndk: gadtools: GTPA_ColorTable read {colours}: {table:#x}; GTLV_Total and GTLV_Visible read {counted}: {} {}", total as i32, visible as i32);
+            }
+            ensure!(colours == 1 && table == 0);
+            if gadtools.version() >= 47 {
+                ensure!(counted == 2 && total as u16 == 5 && visible as u16 >= 1);
+            } else {
+                ensure!(counted == 0 && (total, visible) == (0xDEAD_BEEF, 0xDEAD_BEEF));
+            }
+        }
         // As created.
         ensure!(is(read!(&set.checkbox, GTCB_Checked).map(|value| u32::from(value != 0)), 1) && is(read!(&set.cycle, GTCY_Active), 1));
         ensure!(is(read!(&set.mx, GTMX_Active), 2) && is(read!(&set.integer, GTIN_Number), -12i32 as u32) && is(read!(&set.number, GTNM_Number), 1234));
@@ -637,11 +711,13 @@ fn rounds() -> Check {
     let screen = intuition.LockPubScreen(None).ok_or("no public screen")?;
     let font = screen.font().ok_or("the screen has no font")?;
     ensure!(!font.ta_Name.is_empty() && font.ta_YSize > 0 && screen.width() > 0);
-    let mut name = [0u8; 64];
-    let fixed = screen.rast_port_font(&mut name).ok_or("the screen's RastPort has no font")?;
-    ensure!(!fixed.ta_Name.is_empty() && fixed.ta_YSize > 0 && screen.rast_port_font(&mut []).is_none());
-    ensure!(screen.rast_port_font(&mut [0; 3]).map(|cut| cut.ta_Name.to_bytes().len()) == Some(2));
-    println!("ndk: gadtools: V{}, font {:?} {}, RastPort font {:?} {}", gadtools.version(), font.ta_Name, font.ta_YSize, fixed.ta_Name, fixed.ta_YSize);
+    // The font of the screen's RastPort, with a name of its own: no buffer to size.
+    let fixed = screen.rast_port_font().ok_or("the screen's RastPort has no font")?;
+    ensure!(!fixed.ta_Name().is_empty() && fixed.ta_Name().to_bytes().len() < amiga_sys::graphics::MAXFONTNAME && fixed.ta_YSize > 0);
+    let as_attr: TextAttr<'_> = (&fixed).into();
+    ensure!(as_attr.ta_Name == fixed.ta_Name() && (as_attr.ta_YSize, as_attr.ta_Style, as_attr.ta_Flags) == (fixed.ta_YSize, fixed.ta_Style, fixed.ta_Flags));
+    ensure!(gfx.OpenFont(fixed.ta_Name(), fixed.ta_YSize, fixed.ta_Style, fixed.ta_Flags).is_some());
+    println!("ndk: gadtools: V{}, font {:?} {}, RastPort font {:?} {}", gadtools.version(), font.ta_Name, font.ta_YSize, fixed.ta_Name(), fixed.ta_YSize);
     let vi = gadtools.GetVisualInfoA(&screen).ok_or("no visual info")?;
     let round = |first: bool| App::open(&dos, &intuition, &gadtools, &gfx, &screen, &vi)?.life(first);
     // Twice to let the system load and cache what it needs, then twenty times with free memory watched.

@@ -121,6 +121,31 @@ fn titles(intuition: &Intuition) -> Option<(Window<'_>, Screen<'_>)> {
     Some((window, screen))
 }
 
+/// The palette a screen opens with, its RastPort and bitmap, and the font a window keeps.
+fn drawing<'a>(intuition: &'a Intuition, gfx: &'a Graphics, colours: &[t::ColorSpec], wide: &[[u32; 3]]) -> Option<Window<'a>> {
+    let screen = intuition.OpenScreenTagList(&[ScreenTag::Depth(2), ScreenTag::Colors(colours), ScreenTag::Colors32(wide), ScreenTag::Pens(&[0, 1])]).ok()?;
+    {
+        let rp: amiga_sys::graphics::RastPort<'_> = screen.rport(gfx)?;
+        let bitmap: amiga_sys::graphics::BitMap<'_> = screen.bitmap(gfx)?;
+        let _: (bool, bool, Option<u32>) = (rp.is_read_only(), bitmap.is_read_only(), gfx.ReadPixel(&rp, 0, 0));
+        let own = gfx.InitBitMap(2, 64, 16)?;
+        let _: Option<i32> = gfx.BltBitMap(&bitmap, 0, 0, &own, 0, 0, 64, 16, 0xC0, 0xFF);
+        let _: bool = gfx.ClipBlit(&rp, 0, 0, &gfx.InitRastPort(&own)?, 0, 0, 64, 16, 0xC0);
+    }
+    let attr: amiga_sys::graphics::FontAttr = screen.rast_port_font()?;
+    let _: amiga_sys::intuition::TextAttr<'_> = (&attr).into();
+    drop(screen);
+    let mut window = intuition.OpenWindowTagList(&[WindowTag::MaxWidth(WindowTag::NO_LIMIT), WindowTag::MaxHeight(WindowTag::NO_LIMIT)])?;
+    let _: bool = intuition.WindowLimits(&window, 0, 0, WindowTag::NO_LIMIT, WindowTag::NO_LIMIT);
+    let before: Option<amiga_sys::graphics::TextFont<'_>> = window.set_font(gfx.OpenFont(attr.ta_Name(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags)?);
+    let _: Option<&amiga_sys::graphics::TextFont<'_>> = window.font();
+    let _: Option<i16> = gfx.TextLength(&window.rport(gfx), b"in the window's font");
+    let taken: Option<amiga_sys::graphics::TextFont<'_>> = window.take_font();
+    window.set_font(taken?);
+    // The window owns the font: it leaves the function with it.
+    Some(window)
+}
+
 fn rest(intuition: &Intuition) {
     let _: (u32, u32) = intuition.CurrentTime();
     let _: Option<t::Rectangle> = intuition.QueryOverscan(t::HIRES_KEY, Overscan::Max);

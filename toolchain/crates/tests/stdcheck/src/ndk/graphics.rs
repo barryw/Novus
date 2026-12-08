@@ -242,6 +242,8 @@ fn tabled_font(gfx: &Graphics) -> Check {
     let mut copy = unsafe { std::ptr::read(topaz.as_raw().as_ptr()) };
     ensure!(copy.tf_CharSpace.is_null() && copy.tf_CharKern.is_null() && copy.tf_Flags as u32 & t::FPF_PROPORTIONAL == 0);
     let mut spacing = [8i16; 257];
+    // One wider character, to tell the ends of a text apart.
+    spacing[usize::from(b'W' - copy.tf_LoChar)] = 12;
     copy.tf_CharSpace = spacing.as_mut_ptr().cast();
     // The copy has no extension of its own yet (`tf_Extension`).
     copy.tf_Message.mn_ReplyPort = std::ptr::null_mut();
@@ -270,6 +272,18 @@ fn tabled_font(gfx: &Graphics) -> Check {
         ensure!(gfx.Text(&rp, b"AB"));
         gfx.SetAPen(&rp, 1);
         ensure!(gfx.RectFill(&rp, 8, 0, 23, 7) && count(gfx, &rp, ALL)?.0 == WIDE as u32 * TALL as u32);
+        // What fits 28 pixels, counted from each end: "iiW" is 28 wide, "WW" 24 and "iWW" 32.
+        let ruler = gfx.InitRastPort(None).ok_or("InitRastPort failed")?;
+        ensure!(gfx.SetFont(&ruler, &font) && gfx.TextLength(&ruler, b"iiWW") == Some(40));
+        let forward = gfx.TextFit(&ruler, b"iiWW", None, 1, 28, 8).ok_or("TextFit failed")?;
+        let backward = gfx.TextFit(&ruler, b"iiWW", None, -1, 28, 8).ok_or("TextFit failed")?;
+        println!("ndk: graphics TextFit in 28 pixels of 8, 8, 12, 12: {} forwards ({} wide), {} backwards ({} wide)", forward.0, forward.1.te_Width, backward.0, backward.1.te_Width);
+        if gfx.version() >= 39 {
+            ensure!((forward.0, forward.1.te_Width, backward.0, backward.1.te_Width) == (3, 28, 2, 24));
+        } else {
+            // V37 gives one character too few for a proportional font, as the Autodoc notes.
+            ensure!((2..=3).contains(&forward.0) && (1..=2).contains(&backward.0));
+        }
         Ok((extent.MinX, extent.MaxX))
     })();
     let _ = font.into_raw();
@@ -282,6 +296,90 @@ fn tabled_font(gfx: &Graphics) -> Check {
 
 /// A rectangle operation with no memory left: from V41 the region is
 /// unchanged, before that it is poisoned and never touched again.
+/// Text measured on a RastPort that has no bitmap, pixels read as an array,
+/// the system's default font, and a bitmap from a V39 handle that is gone.
+fn measuring(gfx: &Graphics) -> Result<(i32, Option<u32>, Option<u32>), String> {
+    let topaz = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz 8")?;
+    let ruler = gfx.InitRastPort(None).ok_or("InitRastPort failed")?;
+    // No font yet: nothing to measure with.
+    ensure!(gfx.TextLength(&ruler, b"hello").is_none() && gfx.TextExtent(&ruler, b"hello").is_none() && gfx.TextFit(&ruler, b"hello", None, 1, 100, 8).is_none());
+    ensure!(gfx.SetFont(&ruler, &topaz));
+    ensure!(gfx.TextLength(&ruler, b"hello") == Some(40) && gfx.TextLength(&ruler, b"") == Some(0));
+    let extent = gfx.TextExtent(&ruler, b"hello").ok_or("TextExtent failed")?;
+    ensure!(extent.te_Width == 40 && extent.te_Height == 8 && extent.te_Extent.MinX == 0 && extent.te_Extent.MaxX == 39);
+    let (fits, fitted) = gfx.TextFit(&ruler, b"cut to a column", None, 1, 60, 8).ok_or("TextFit failed")?;
+    ensure!(fits == 7 && fitted.te_Width == 56 && gfx.TextFit(&ruler, b"cut to a column", None, -1, 60, 8).map(|(fits, _)| fits) == Some(7));
+    // Nothing fits a space lower than the font; all of a short text fits a wide one.
+    ensure!(gfx.TextFit(&ruler, b"cut", None, 1, 60, 7).map(|(fits, _)| fits) == Some(0) && gfx.TextFit(&ruler, b"cut", None, 1, 32767, 32767).map(|(fits, _)| fits) == Some(3));
+    ensure!(gfx.TextFit(&ruler, b"", None, 1, 60, 8).map(|(fits, extent)| (fits, extent.te_Width)) == Some((0, 0)));
+    // An extent to stay inside. What counts as inside it is the ROM's own: the Autodoc does not say, and
+    // the versions differ (the check prints what each gives). It never adds characters.
+    let within = t::TextExtent { te_Width: 24, te_Height: 8, te_Extent: t::Rectangle { MinX: 0, MinY: -6, MaxX: 23, MaxY: 1 } };
+    let inside = gfx.TextFit(&ruler, b"cut to a column", Some(&within), 1, 60, 8).map(|(fits, _)| fits);
+    let roomier = t::TextExtent { te_Width: 25, te_Height: 8, te_Extent: t::Rectangle { MinX: 0, MinY: -6, MaxX: 24, MaxY: 1 } };
+    let inside_roomier = gfx.TextFit(&ruler, b"cut to a column", Some(&roomier), 1, 60, 8).map(|(fits, _)| fits);
+    ensure!(inside.is_some_and(|fits| fits <= 3) && inside_roomier.is_some_and(|fits| fits <= 3) && inside <= inside_roomier);
+    if gfx.version() >= 47 {
+        ensure!(inside == Some(2) && inside_roomier == Some(3));
+    }
+    // Refused: another direction, sizes that are negative as words.
+    for (direction, wide, tall) in [(0, 60, 8), (2, 60, 8), (-2, 60, 8), (1, 0x8000, 8), (1, 60, 0xFFFF)] {
+        ensure!(gfx.TextFit(&ruler, b"cut", None, direction, wide, tall).is_none());
+    }
+    // It measures and nothing else: there is no bitmap to draw into or read.
+    gfx.Move(&ruler, 0, 6);
+    ensure!(!gfx.Text(&ruler, b"x") && !gfx.WritePixel(&ruler, 0, 0) && !gfx.RectFill(&ruler, 0, 0, 1, 1) && !gfx.Draw(&ruler, 4, 4) && gfx.ReadPixel(&ruler, 0, 0).is_none());
+    gfx.SetRast(&ruler, 1);
+    let source = gfx.InitBitMap(2, 64, 16).ok_or("InitBitMap failed")?;
+    let rp = gfx.InitRastPort(&source).ok_or("InitRastPort failed")?;
+    ensure!(!gfx.ClipBlit(&ruler, 0, 0, &rp, 0, 0, 4, 4, 0xC0) && !gfx.ClipBlit(&rp, 0, 0, &ruler, 0, 0, 4, 4, 0xC0) && !gfx.BltBitMapRastPort(&source, 0, 0, &ruler, 0, 0, 4, 4, 0xC0));
+
+    // Pens as an array: each row takes the width rounded up to 16 bytes.
+    for (x, y, pen) in [(5, 2, 3), (0, 0, 1), (9, 3, 2), (20, 1, 3)] {
+        gfx.SetAPen(&rp, pen);
+        ensure!(gfx.WritePixel(&rp, x, y));
+    }
+    let scratch = gfx.InitBitMap(2, 32, 1).ok_or("InitBitMap failed")?;
+    let temprp = gfx.InitRastPort(&scratch).ok_or("InitRastPort failed")?;
+    let mut pens = [0xEEu8; 16 * 4 + 16];
+    let read = gfx.ReadPixelArray8(&rp, 0, 0, 9, 3, &mut pens[..64], &temprp).ok_or("ReadPixelArray8 refused")?;
+    ensure!(pens[2 * 16 + 5] == 3 && pens[0] == 1 && pens[3 * 16 + 9] == 2 && pens[1] == 0 && pens[64..] == [0xEE; 16]);
+    // A rectangle that does not start at the origin, 17 wide: rows of 32 bytes.
+    let mut wide = [0xEEu8; 32 * 2 + 16];
+    ensure!(gfx.ReadPixelArray8(&rp, 4, 1, 20, 2, &mut wide[..64], &temprp).is_some() && wide[16] == 3 && wide[32 + 1] == 3 && wide[0] == 0 && wide[64..] == [0xEE; 16]);
+    // Refused with nothing read: a short array, a rectangle that is reversed or outside, a scratch RastPort
+    // that is the source, too narrow, of another depth, or without a bitmap.
+    let mut untouched = [0xEEu8; 64];
+    let (narrow, shallow) = (gfx.InitBitMap(2, 16, 1).ok_or("InitBitMap failed")?, gfx.InitBitMap(1, 32, 1).ok_or("InitBitMap failed")?);
+    let (narrow_rp, shallow_rp) = (gfx.InitRastPort(&narrow).ok_or("InitRastPort failed")?, gfx.InitRastPort(&shallow).ok_or("InitRastPort failed")?);
+    ensure!(gfx.ReadPixelArray8(&rp, 0, 0, 9, 3, &mut untouched[..63], &temprp).is_none() && gfx.ReadPixelArray8(&rp, 9, 0, 0, 3, &mut untouched, &temprp).is_none());
+    ensure!(gfx.ReadPixelArray8(&rp, 0, 0, 64, 0, &mut untouched, &temprp).is_none() && gfx.ReadPixelArray8(&rp, 0, 0, 9, 16, &mut untouched, &temprp).is_none());
+    ensure!(gfx.ReadPixelArray8(&rp, 0, 0, 9, 0, &mut untouched, &rp).is_none() && gfx.ReadPixelArray8(&rp, 0, 0, 16, 0, &mut untouched, &narrow_rp).is_none());
+    ensure!(gfx.ReadPixelArray8(&rp, 0, 0, 9, 0, &mut untouched, &shallow_rp).is_none() && gfx.ReadPixelArray8(&rp, 0, 0, 9, 0, &mut untouched, &ruler).is_none());
+    ensure!(gfx.ReadPixelArray8(&ruler, 0, 0, 9, 0, &mut untouched, &temprp).is_none() && untouched == [0xEE; 64]);
+
+    // The system's default font, by name and size: it opens, and is the font GfxBase names.
+    let default = amiga_sys::graphics::FontAttr::default_font(gfx).ok_or("no default font")?;
+    ensure!(!default.ta_Name().is_empty() && default.ta_Name().to_bytes().len() < amiga_sys::graphics::MAXFONTNAME && default.ta_YSize > 0);
+    let opened = gfx.OpenFont(default.ta_Name(), default.ta_YSize, default.ta_Style, default.ta_Flags).ok_or("the default font does not open")?;
+    // SAFETY: GfxBase is open; one pointer is read, and compared only.
+    ensure!(opened.as_raw().as_ptr() == unsafe { (*gfx.as_raw()).DefaultFont });
+
+    // A bitmap from a V39 handle that is gone: it borrows the library.
+    fn through_level(gfx: &Graphics) -> Option<BitMap<'_>> {
+        gfx.v39()?.AllocBitMap(32, 8, 2, t::BMF_CLEAR, None)
+    }
+    if gfx.version() >= 39 {
+        let bitmap = through_level(gfx).ok_or("AllocBitMap failed")?;
+        let rp = gfx.InitRastPort(&bitmap).ok_or("InitRastPort failed")?;
+        gfx.SetAPen(&rp, 2);
+        ensure!(gfx.WritePixel(&rp, 31, 7) && gfx.ReadPixel(&rp, 31, 7) == Some(2) && bitmap.depth() == 2 && bitmap.height() == 8 && !bitmap.is_read_only());
+    } else {
+        ensure!(through_level(gfx).is_none());
+    }
+    Ok((read, inside, inside_roomier))
+}
+
 fn starved_region(gfx: &Graphics) -> Check {
     let exec = amiga_sys::exec_base();
     let edges = |region: &amiga_sys::graphics::Region| (region.bounds().MinX, region.bounds().MinY, region.bounds().MaxX, region.bounds().MaxY);
@@ -795,6 +893,10 @@ pub fn check() -> Check {
     println!("ndk: graphics BltBitMap with mask 1 reports {} planes", MASKED_PLANES.load(core::sync::atomic::Ordering::Relaxed));
     keeps_no_memory(|| bitmaps(&gfx))?;
     tabled_font(&gfx)?;
+    let mut read = (0, None, None);
+    keeps_no_memory(|| measuring(&gfx).map(|seen| read = seen))?;
+    let default = amiga_sys::graphics::FontAttr::default_font(&gfx).ok_or("no default font")?;
+    println!("ndk: graphics measured without a bitmap; ReadPixelArray8 of 10 by 4 returned {}; TextFit of 8-pixel characters inside an extent 24 wide to x = 23: {:?}, 25 wide to x = 24: {:?}; default font {:?} {}", read.0, read.1, read.2, default.ta_Name(), default.ta_YSize);
     println!("ndk: graphics V39");
     newer(&gfx)?;
     println!("ndk: graphics layered");

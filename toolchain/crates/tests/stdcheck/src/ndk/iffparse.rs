@@ -2,7 +2,7 @@
 
 use crate::Check;
 use amiga_sys::dos::{OpenMode, SeekFrom};
-use amiga_sys::iffparse::{Chunk, Control, Error, Mode};
+use amiga_sys::iffparse::{Chunk, ClipboardHandle, Control, Error, Mode};
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Iffparse};
 
@@ -188,5 +188,168 @@ pub fn check() -> Check {
         iffparse.CollectionChunk(&mut iff, TEST, MARK).map_err(iff_error)?;
     }
     ensure!(free() + 16 * 1024 > before);
+    clipboard(&iffparse, &dos)
+}
+
+const FTXT: u32 = id(b"FTXT");
+const CHRS: u32 = id(b"CHRS");
+const ILBM: u32 = id(b"ILBM");
+const BMHD: u32 = id(b"BMHD");
+const CMAP: u32 = id(b"CMAP");
+const BODY: u32 = id(b"BODY");
+
+/// A clipboard unit no program is likely to use, so that the user's clip in
+/// `PRIMARY_CLIP` stays as it is, and one that is never written.
+const UNIT: u8 = 177;
+const EMPTY_UNIT: u8 = 178;
+
+/// A 16 by 2 picture of one bitplane: its header, two colours and two rows.
+const HEADER: [u8; 20] = [0, 16, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 10, 11, 1, 64, 0, 200];
+const COLOURS: [u8; 6] = [0, 0, 0, 255, 255, 255];
+const ROWS: [u8; 4] = [0xAA, 0x55, 0x0F, 0xF0];
+
+/// Writes `chunks` as one `FORM` of `type_` to the handle's stream.
+fn write_form(iffparse: &Iffparse, iff: &mut amiga_sys::iffparse::Handle<'_>, type_: u32, chunks: &[(u32, &[u8])]) -> Result<(), Error> {
+    iffparse.OpenIFF(iff, Mode::Write)?;
+    iffparse.PushChunk(iff, type_, FORM, None)?;
+    for (chunk, bytes) in chunks {
+        iffparse.PushChunk(iff, 0, *chunk, None)?;
+        if iffparse.WriteChunkBytes(iff, bytes)? != bytes.len() {
+            return Err(Error::WRITE);
+        }
+        iffparse.PopChunk(iff)?;
+    }
+    iffparse.PopChunk(iff)
+}
+
+/// Reads the text of the `FORM FTXT` on the handle's stream.
+fn read_text(iffparse: &Iffparse, iff: &mut amiga_sys::iffparse::Handle<'_>) -> Result<Vec<u8>, Error> {
+    iffparse.OpenIFF(iff, Mode::Read)?;
+    iffparse.StopChunk(iff, FTXT, CHRS)?;
+    iffparse.ParseIFF(iff, Control::Scan)?;
+    let mut text = vec![0u8; 64];
+    let read = iffparse.ReadChunkBytes(iff, &mut text)?;
+    text.truncate(read);
+    Ok(text)
+}
+
+/// The clipboard as an IFF stream: text and a picture written and read back
+/// through `OpenClipboard` and `InitIFFasClip`.
+fn clipboard(iffparse: &Iffparse, dos: &Dos) -> Check {
+    let iff_error = |error: Error| error.to_string();
+    let Some(clip) = iffparse.OpenClipboard(UNIT) else {
+        // Refused before V39, whose OpenClipboard is not safe to call.
+        println!("ndk: iffparse clipboard skipped (iffparse.library {}, {})", iffparse.version(), if iffparse.version() < 39 { "refused before V39" } else { "no clipboard.device" });
+        return Ok(());
+    };
+    println!("ndk: iffparse clipboard runs (iffparse.library {})", iffparse.version());
+    // SAFETY: AvailMem only reads the free lists.
+    let free = || unsafe { amiga_sys::exec::AvailMem(amiga_sys::exec_base(), t::MEMF_ANY) };
+    let text = &b"Novus copies this text to the clipboard."[..];
+
+    // A guard taken apart and put together is closed once.
+    let raw = clip.into_raw();
+    // SAFETY: into_raw gave up the handle, which this guard now owns.
+    let clip = unsafe { ClipboardHandle::from_raw(iffparse, raw) };
+    ensure!(clip.as_raw() == raw);
+    iffparse.CloseClipboard(clip);
+
+    let mut before = 0;
+    for round in 0..40 {
+        // The first rounds load the device and size the unit's clip.
+        if round == 4 {
+            before = free();
+        }
+        let clip = iffparse.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?;
+        let mut iff = iffparse.AllocIFF().ok_or("AllocIFF failed")?;
+        ensure!(iff.clipboard().is_none());
+        ensure!(iffparse.OpenIFF(&mut iff, Mode::Write) == Err(Error::NOHOOK));
+        iffparse.InitIFFasClip(&mut iff, clip).map_err(iff_error)?;
+        // SAFETY: the handle is allocated; one field of it is read.
+        let stream = unsafe { iff.as_raw().as_ref().iff_Stream };
+        ensure!(iff.clipboard().map(|clip| clip.as_raw().as_ptr() as u32) == Some(stream));
+
+        // Text: FORM FTXT with a CHRS chunk, then read back by the same handle.
+        write_form(iffparse, &mut iff, FTXT, &[(CHRS, text)]).map_err(iff_error)?;
+        // An open handle takes no other stream; the clipboard offered is closed.
+        let other = iffparse.OpenClipboard(EMPTY_UNIT).ok_or("OpenClipboard failed")?;
+        ensure!(iffparse.InitIFFasClip(&mut iff, other) == Err(Error::STATE));
+        ensure!(iff.mode() == Some(Mode::Write));
+        iffparse.CloseIFF(&mut iff);
+        ensure!(read_text(iffparse, &mut iff).map_err(iff_error)? == text);
+        ensure!(iffparse.CurrentChunk(&iff) == Some(Chunk { id: CHRS, type_: FTXT, size: text.len() as i32, scan: text.len() as i32 }));
+        ensure!(iffparse.WriteChunkBytes(&iff, b"x") == Err(Error::STATE));
+        iffparse.CloseIFF(&mut iff);
+
+        // A second handle on the same unit reads what the first posted.
+        {
+            let clip = iffparse.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?;
+            let mut second = iffparse.AllocIFF().ok_or("AllocIFF failed")?;
+            iffparse.InitIFFasClip(&mut second, clip).map_err(iff_error)?;
+            ensure!(read_text(iffparse, &mut second).map_err(iff_error)? == text);
+            // Dropped while open for reading: CloseIFF, CloseClipboard, FreeIFF.
+        }
+
+        // A picture: FORM ILBM, left open for writing; the drop posts it.
+        write_form(iffparse, &mut iff, ILBM, &[(BMHD, &HEADER), (CMAP, &COLOURS), (BODY, &ROWS)]).map_err(iff_error)?;
+        drop(iff);
+
+        let clip = iffparse.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?;
+        let mut iff = iffparse.AllocIFF().ok_or("AllocIFF failed")?;
+        iffparse.PropChunks(&mut iff, &[[ILBM, BMHD], [ILBM, CMAP]]).map_err(iff_error)?;
+        iffparse.StopChunk(&mut iff, ILBM, BODY).map_err(iff_error)?;
+        iffparse.InitIFFasClip(&mut iff, clip).map_err(iff_error)?;
+        iffparse.OpenIFF(&mut iff, Mode::Read).map_err(iff_error)?;
+        ensure!(iffparse.ParseIFF(&mut iff, Control::Scan) == Ok(()));
+        ensure!(iffparse.FindProp(&iff, ILBM, BMHD) == Some(&HEADER[..]));
+        ensure!(iffparse.FindProp(&iff, ILBM, CMAP) == Some(&COLOURS[..]));
+        let mut rows = [0u8; 8];
+        ensure!(iffparse.ReadChunkBytes(&iff, &mut rows) == Ok(4) && rows[..4] == ROWS);
+        ensure!(iffparse.ParseIFF(&mut iff, Control::Scan) == Err(Error::EOF));
+        iffparse.CloseIFF(&mut iff);
+
+        // The handle takes another clipboard, closing the one it had: a unit
+        // nothing was written to holds no IFF.
+        let empty = iffparse.OpenClipboard(EMPTY_UNIT).ok_or("OpenClipboard failed")?;
+        iffparse.InitIFFasClip(&mut iff, empty).map_err(iff_error)?;
+        let unread = iffparse.OpenIFF(&mut iff, Mode::Read).and_then(|()| iffparse.ParseIFF(&mut iff, Control::Scan));
+        ensure!(unread.is_err() && unread != Err(Error::STATE) && unread != Err(Error::NOHOOK));
+        iffparse.CloseIFF(&mut iff);
+
+        // Then a file, which closes the clipboard; the text goes through it.
+        {
+            let path = c"RAM:novus-iffparse-clip";
+            let file = dos.Open(path, OpenMode::New).map_err(|error| error.to_string())?;
+            let mut iff = iffparse.AllocIFF().ok_or("AllocIFF failed")?;
+            let clip = iffparse.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?;
+            iffparse.InitIFFasClip(&mut iff, clip).map_err(iff_error)?;
+            iffparse.InitIFFasDOS(&mut iff, &file).map_err(iff_error)?;
+            ensure!(iff.clipboard().is_none());
+            write_form(iffparse, &mut iff, FTXT, &[(CHRS, text)]).map_err(iff_error)?;
+            iffparse.CloseIFF(&mut iff);
+            ensure!(dos.Seek(&file, 0, SeekFrom::Beginning).is_ok());
+            ensure!(read_text(iffparse, &mut iff).map_err(iff_error)? == text);
+            drop(iff);
+            ensure!(dos.Close(file) == Ok(()));
+            ensure!(dos.DeleteFile(path) == Ok(()));
+        }
+
+        // A handle given up with its clipboard is taken down by hand, in the
+        // order its drop uses.
+        let clip = iffparse.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?;
+        let mut iff = iffparse.AllocIFF().ok_or("AllocIFF failed")?;
+        iffparse.InitIFFasClip(&mut iff, clip).map_err(iff_error)?;
+        write_form(iffparse, &mut iff, FTXT, &[(CHRS, text)]).map_err(iff_error)?;
+        let clip = iff.clipboard().ok_or("no clipboard")?.as_raw();
+        let raw = iff.into_raw();
+        // SAFETY: into_raw gave up the open handle and the clipboard it uses.
+        unsafe {
+            amiga_sys::iffparse::CloseIFF(iffparse.as_raw(), raw.as_ptr());
+            amiga_sys::iffparse::CloseClipboard(iffparse.as_raw(), clip.as_ptr());
+            amiga_sys::iffparse::FreeIFF(iffparse.as_raw(), raw.as_ptr());
+        }
+    }
+    // Nothing is left behind but the clip itself, of the same size each round.
+    ensure!(before.abs_diff(free()) < 4 * 1024);
     Ok(())
 }

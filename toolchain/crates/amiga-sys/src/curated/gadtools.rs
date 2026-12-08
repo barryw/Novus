@@ -430,12 +430,27 @@ get_tags! {
     GTSL_Max;
     /// `GTSL_Level` (SLIDER_KIND), a `WORD`.
     GTSL_Level;
+    /// `GTLV_Total` (LISTVIEW_KIND, V47): the number of rows. Before GadTools V47 the call reads nothing; [`Gadget::label_count`] counts them in every version.
+    GTLV_Total;
+    /// `GTLV_Visible` (LISTVIEW_KIND, V47): the number of rows the listview has room for, which may be more than it has. Before GadTools V47 the call reads nothing.
+    GTLV_Visible;
+    /// `GTLV_Labels` (LISTVIEW_KIND): the address of the Exec `List` of the rows, which is the gadget list's own copy; it is freed when the rows are next set. A number to compare or to hand to raw code; [`Gadget::label`] reads a row.
+    GTLV_Labels;
+    /// `GTCY_Labels` (CYCLE_KIND): the address of the NULL-terminated array of the choices, the gadget list's own copy, freed when they are next set; [`Gadget::label`] reads a choice.
+    GTCY_Labels;
+    /// `GTPA_ColorTable` (PALETTE_KIND): the address of the table of pens the palette offers; 0, a one-to-one mapping, for every palette made here.
+    GTPA_ColorTable;
+    /// `GTST_String` (STRING_KIND): the address of the gadget's buffer, which the user's typing changes; [`Gadget::string`] copies it.
+    GTST_String;
+    /// `GTTX_Text` (TEXT_KIND): the address of the text shown, the gadget list's own copy, freed when it is next set; [`Gadget::label`] copies it.
+    GTTX_Text;
 }
 
-/// True for an attribute the Autodoc lists as readable for the kind.
-fn readable(kind: Kind, tag: t::Tag) -> bool {
+/// True for an attribute the Autodoc lists as readable for the kind in
+/// this version of GadTools.
+fn readable(version: u16, kind: Kind, tag: t::Tag) -> bool {
     use Kind::*;
-    matches!(
+    (version >= 47 || !matches!(tag, t::GTLV_Total | t::GTLV_Visible)) && matches!(
         (tag, kind),
         (t::GA_Disabled, Button | Checkbox | Cycle | Integer | ListView | Mx | Palette | Scroller | Slider | String)
             | (t::GTCB_Checked, Checkbox)
@@ -443,8 +458,11 @@ fn readable(kind: Kind, tag: t::Tag) -> bool {
             | (t::GTMX_Active, Mx)
             | (t::GTIN_Number, Integer)
             | (t::GTNM_Number, Number)
-            | (t::GTLV_Top | t::GTLV_Selected, ListView)
-            | (t::GTPA_Color | t::GTPA_ColorOffset, Palette)
+            | (t::GTLV_Top | t::GTLV_Selected | t::GTLV_Total | t::GTLV_Visible | t::GTLV_Labels, ListView)
+            | (t::GTCY_Labels, Cycle)
+            | (t::GTST_String, String)
+            | (t::GTTX_Text, Text)
+            | (t::GTPA_Color | t::GTPA_ColorOffset | t::GTPA_ColorTable, Palette)
             | (t::GTSC_Top | t::GTSC_Total | t::GTSC_Visible, Scroller)
             | (t::GTSL_Min | t::GTSL_Max | t::GTSL_Level, Slider)
     )
@@ -703,6 +721,15 @@ impl Gadget {
     /// `Height`: the size GadTools gave the gadget.
     pub fn height(&self) -> t::WORD { self.place[3] }
 
+    /// The Intuition string gadget of a STRING_KIND or INTEGER_KIND gadget
+    /// that is in the list in `window`.
+    fn string_gadget(&self, window: &Window<'_>) -> Option<&t::Gadget> {
+        window.gadgets()?.find(self)?;
+        // SAFETY: the list in the window knows the handle, so the gadget is alive.
+        let gadget = unsafe { self.gadget.as_ref() };
+        (matches!(self.kind, Kind::String | Kind::Integer) && gadget.GadgetType & t::GTYP_GTYPEMASK as u16 == t::GTYP_STRGADGET as u16).then_some(gadget)
+    }
+
     /// Copies what a STRING_KIND or INTEGER_KIND gadget in `window` holds
     /// (the `Buffer` of its `StringInfo`) into `buffer`, cut to fit, and
     /// returns it. Task switching is forbidden during the copy, since the
@@ -710,12 +737,16 @@ impl Gadget {
     /// for one that is not in the list in the window, and for an empty
     /// buffer.
     pub fn string<'b>(&self, window: &Window<'_>, buffer: &'b mut [u8]) -> Option<&'b CStr> {
-        let room = buffer.len().checked_sub(1)?;
-        window.gadgets()?.find(self)?;
-        // SAFETY: the list in the window knows the handle, so the gadget is alive.
-        let gadget = unsafe { self.gadget.as_ref() };
-        let info = gadget.SpecialInfo.cast::<t::StringInfo>();
-        if !matches!(self.kind, Kind::String | Kind::Integer) || gadget.GadgetType & t::GTYP_GTYPEMASK as u16 != t::GTYP_STRGADGET as u16 || info.is_null() {
+        let length = self.string_into(window, buffer)?;
+        CStr::from_bytes_with_nul(&buffer[..=length]).ok()
+    }
+
+    /// As [`Gadget::string`], but returns the length of the text: `buffer`
+    /// holds that many bytes and a NUL after them, and stays the caller's
+    /// to read, which suits a chain of `Option`s.
+    pub fn string_into(&self, window: &Window<'_>, buffer: &mut [u8]) -> Option<usize> {
+        let info = self.string_gadget(window)?.SpecialInfo.cast::<t::StringInfo>();
+        if info.is_null() {
             return None;
         }
         // SAFETY: the gadget is an Intuition string gadget, whose
@@ -723,17 +754,98 @@ impl Gadget {
         // `MaxChars` bytes; no other task runs while it is read.
         unsafe {
             crate::exec::Forbid(crate::exec_base());
-            let (text, most) = ((*info).Buffer, ((*info).MaxChars.max(1) - 1) as usize);
-            let mut length = 0;
-            while !text.is_null() && length < room.min(most) && *text.add(length) != 0 {
-                buffer[length] = *text.add(length);
-                length += 1;
-            }
+            let length = copy_out((*info).Buffer, ((*info).MaxChars.max(1) - 1) as usize, buffer);
             crate::exec::Permit(crate::exec_base());
-            buffer[length] = 0;
-            CStr::from_bytes_with_nul(&buffer[..=length]).ok()
+            length
         }
     }
+
+    /// Whether the user is typing in a STRING_KIND or INTEGER_KIND gadget
+    /// in `window`: `GACT_ACTIVEGADGET` in the gadget's `Activation`, as it
+    /// was when the word was read. Intuition sets and clears the flag from
+    /// its own task as the user clicks, presses Return or Tab, or works
+    /// another window, and sends no event for every such change, so the
+    /// answer can be out of date as soon as it is given (the header: "you
+    /// cannot count on its value persisting while you do something on your
+    /// program's task"): use it to tell the user why a key did nothing, not
+    /// to decide what is safe to do. While it is true the keyboard goes to
+    /// the gadget, and menu shortcuts (Right-Amiga keys) are not reported.
+    ///
+    /// `None` for another kind of gadget and for one that is not in the
+    /// list in the window.
+    pub fn is_active(&self, window: &Window<'_>) -> Option<bool> {
+        let gadget = self.string_gadget(window)?;
+        // SAFETY: the gadget is alive. Intuition may write the word; one read sees the old or the new.
+        Some(unsafe { (&raw const gadget.Activation).read_volatile() } & t::GACT_ACTIVEGADGET as u16 != 0)
+    }
+
+    /// The record of the gadget, if it is in the list in `window`, and the
+    /// number of labels it has.
+    fn labelled(&self, window: &Window<'_>) -> Option<(NonNull<Record>, usize)> {
+        let record = window.gadgets()?.find(self)?;
+        // SAFETY: the record is one of the list the window owns.
+        Some((record, unsafe { (*record.as_ptr()).limits.count }))
+    }
+
+    /// How many rows a LISTVIEW_KIND gadget in `window` has, or choices a
+    /// CYCLE_KIND or MX_KIND gadget: those it was last given. `None` for
+    /// another kind of gadget and for one that is not in the list in the
+    /// window.
+    pub fn label_count(&self, window: &Window<'_>) -> Option<usize> {
+        Some(self.labelled(window)?.1).filter(|_| matches!(self.kind, Kind::ListView | Kind::Cycle | Kind::Mx))
+    }
+
+    /// Copies one of the texts a gadget in `window` shows into `buffer`,
+    /// cut to fit and followed by a NUL, and returns its length: row
+    /// `index` of a LISTVIEW_KIND gadget (`GTLV_Labels`), choice `index` of
+    /// a CYCLE_KIND or MX_KIND gadget (`GTCY_Labels`, `GTMX_Labels`), and
+    /// with `index` 0 the text of a TEXT_KIND gadget (`GTTX_Text`). These
+    /// are the copies the gadget list made of what the gadget was last
+    /// given, which is what GadTools points to; no V39 is needed.
+    ///
+    /// `None` for an index the gadget has no text for, a TEXT_KIND gadget
+    /// that was given none, another kind of gadget, one that is not in the
+    /// list in the window, and an empty buffer.
+    pub fn label(&self, window: &Window<'_>, index: usize, buffer: &mut [u8]) -> Option<usize> {
+        let (record, count) = self.labelled(window)?;
+        // SAFETY: the record and its blocks are the list's own and change
+        // only through `GT_SetGadgetAttrsA`, which this task is not in. A
+        // listview's block is an Exec `List` and `count` nodes after it
+        // (`copy_label_list`), a cycle's or mx's an array of `count`
+        // pointers (`copy_label_array`); every text ends in a NUL.
+        unsafe {
+            let (labels, text) = ((*record.as_ptr()).labels, (*record.as_ptr()).text);
+            let text: *const u8 = match self.kind {
+                Kind::ListView if index < count && !labels.is_null() => (*labels.add(size_of::<t::List>()).cast::<t::Node>().add(index)).ln_Name.cast(),
+                Kind::Cycle | Kind::Mx if index < count && !labels.is_null() => labels.cast::<*const u8>().add(index).read(),
+                Kind::Text if index == 0 => text,
+                _ => return None,
+            };
+            copy_out(text, usize::MAX, buffer)
+        }
+    }
+}
+
+/// Copies the text at `text`, at most `most` bytes of it, into `buffer`,
+/// cut to fit, with a NUL after it, and returns its length. `None` for NULL
+/// and for an empty buffer.
+///
+/// # Safety
+/// `text` must be NULL or readable up to its NUL or for `most` bytes.
+unsafe fn copy_out(text: *const u8, most: usize, buffer: &mut [u8]) -> Option<usize> {
+    let room = buffer.len().checked_sub(1)?.min(most);
+    if text.is_null() {
+        return None;
+    }
+    let mut length = 0;
+    // SAFETY: the caller's.
+    while length < room && unsafe { *text.add(length) } != 0 {
+        // SAFETY: the caller's.
+        buffer[length] = unsafe { *text.add(length) };
+        length += 1;
+    }
+    buffer[length] = 0;
+    Some(length)
 }
 
 /// A message from [`Library::GT_GetIMsg`], given back when dropped
@@ -1062,7 +1174,7 @@ pub struct MenuItem<'m> {
     borrowed: PhantomData<&'m ()>,
 }
 
-impl MenuItem<'_> {
+impl<'m> MenuItem<'m> {
     /// The item, for raw vector calls. It belongs to its menus.
     pub fn as_raw(&self) -> NonNull<t::MenuItem> { self.item }
 
@@ -1091,6 +1203,31 @@ impl MenuItem<'_> {
     pub fn user_data(&self) -> t::ULONG {
         // SAFETY: `CreateMenusA` puts the user data after each `MenuItem`.
         unsafe { self.item.as_ptr().add(1).cast::<t::ULONG>().read() }
+    }
+
+    /// The `IntuiText` in `ItemFill`, for an item that is a text. The
+    /// `ITEMTEXT` flag says which it is: set, `ItemFill` is an `IntuiText`;
+    /// clear, an `Image`, which is what GadTools makes for a separator bar.
+    fn intui_text(&self) -> Option<&'m t::IntuiText> {
+        // SAFETY: the item lives as long as its menus, which are borrowed
+        // and came from `CreateMenusA`; with `ITEMTEXT`, a flag that never
+        // changes, its `ItemFill` is NULL or an `IntuiText` GadTools made,
+        // which only `LayoutMenusA` writes, with the menus borrowed exclusively.
+        unsafe { (self.flags() as u32 & t::ITEMTEXT != 0).then(|| (*self.item.as_ptr()).ItemFill.cast::<t::IntuiText>().as_ref()).flatten() }
+    }
+
+    /// The pen the item's text is written in (`FrontPen` of the `IntuiText`
+    /// in `ItemFill`): what `GTMN_FrontPen` set when the menus were made or
+    /// laid out. `None` for a separator bar, which is an image.
+    pub fn text_pen(&self) -> Option<t::UBYTE> { Some(self.intui_text()?.FrontPen) }
+
+    /// The item's label (`IText` of the `IntuiText` in `ItemFill`): the
+    /// copy the menus own. `None` for a separator bar.
+    pub fn text(&self) -> Option<&'m CStr> {
+        let text = self.intui_text()?.IText;
+        // SAFETY: the label is NULL or the NUL-terminated copy `CreateMenusA`
+        // was given, which the menus own and the borrow of them outlives.
+        (!text.is_null()).then(|| unsafe { CStr::from_ptr(text.cast()) })
     }
 }
 
@@ -1123,6 +1260,17 @@ impl MenuItemMut<'_> {
     /// Sets or clears `ITEMENABLED`, the other such change; what `OnMenu`
     /// and `OffMenu` do to an item of an attached strip.
     pub fn set_enabled(&mut self, enabled: bool) { self.set(t::ITEMENABLED as t::UWORD, enabled) }
+
+    /// Sets `NextSelect`, the menu number of the next item of a multiple
+    /// selection (`MENUNULL` for none), which otherwise only Intuition
+    /// writes when the user picks several items in one go: for a program
+    /// that tests how it follows the chain. Any number may be given;
+    /// [`Intuition::ItemAddress`](crate::Intuition::ItemAddress) finds no
+    /// item for one that selects nothing.
+    pub fn set_next_select(&mut self, next: t::UWORD) {
+        // SAFETY: the item belongs to menus borrowed exclusively and in no window, so Intuition neither reads nor writes it.
+        unsafe { (*self.item.as_ptr()).NextSelect = next };
+    }
 
     fn set(&mut self, flag: t::UWORD, on: bool) {
         // SAFETY: the item belongs to menus borrowed exclusively and in no window.
@@ -1791,12 +1939,16 @@ impl V39<'_> {
     /// number of tags when all went well. Zero, with nothing read, for a
     /// gadget that is not in the list in the window, before
     /// `GT_RefreshWindow`, for more than 16 tags, and when a tag is not one
-    /// the Autodoc lists as readable for the gadget's kind.
+    /// the Autodoc lists as readable for the gadget's kind, or is one this
+    /// version of GadTools does not have (`GTLV_Total` and `GTLV_Visible`
+    /// before V47).
     ///
-    /// The contents of a string gadget are read with [`Gadget::string`].
+    /// The attributes that are texts are read as addresses; copies of the
+    /// texts themselves come from [`Gadget::string`] and [`Gadget::label`],
+    /// which need no V39.
     pub fn GT_GetGadgetAttrsA(&self, gad: &Gadget, win: &Window<'_>, taglist: &mut [GetTag<'_>]) -> t::LONG {
         let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; 17];
-        let Some((window, _)) = self.ready(win, Some(gad)).filter(|_| taglist.len() <= 16 && taglist.iter().all(|tag| readable(gad.kind(), tag.0.ti_Tag))) else {
+        let Some((window, _)) = self.ready(win, Some(gad)).filter(|_| taglist.len() <= 16 && taglist.iter().all(|tag| readable(self.version(), gad.kind(), tag.0.ti_Tag))) else {
             return 0;
         };
         for (item, tag) in list.iter_mut().zip(taglist.iter()) {

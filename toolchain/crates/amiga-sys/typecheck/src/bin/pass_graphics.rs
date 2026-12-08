@@ -96,6 +96,32 @@ fn modes(gfx: &Graphics) {
     gfx.WaitBlit();
 }
 
+/// Text is measured on a RastPort that has no bitmap; it borrows its font.
+fn measuring<'a>(gfx: &'a Graphics, font: &'a TextFont<'a>, source: &RastPort<'_>) -> Option<RastPort<'a>> {
+    let ruler: RastPort<'a> = gfx.InitRastPort(None)?;
+    let _: bool = gfx.SetFont(&ruler, font) && ruler.is_read_only();
+    let _: (Option<i16>, Option<t::TextExtent>) = (gfx.TextLength(&ruler, b"text"), gfx.TextExtent(&ruler, b"text"));
+    let fitted: Option<(u32, t::TextExtent)> = gfx.TextFit(&ruler, b"text", None, 1, 60, 8);
+    let _: Option<(u32, t::TextExtent)> = gfx.TextFit(&ruler, b"text", Some(&gfx.FontExtent(font)), -1, 60, 8);
+    // Pens as an array, through a scratch RastPort of the program's own.
+    let scratch = gfx.InitBitMap(2, 16, 1)?;
+    let temprp = gfx.InitRastPort(&scratch)?;
+    let mut pens = [0u8; 16 * 4];
+    let _: Option<i32> = gfx.ReadPixelArray8(source, 0, 0, 9, 3, &mut pens, &temprp);
+    // The default font by name and size, with no buffer to size.
+    let attr: amiga_sys::graphics::FontAttr = amiga_sys::graphics::FontAttr::default_font(gfx)?;
+    let _: (&core::ffi::CStr, u16, u8, u8, usize) = (attr.ta_Name(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags, amiga_sys::graphics::MAXFONTNAME);
+    let _: Option<TextFont<'_>> = gfx.OpenFont(attr.ta_Name(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags);
+    Some(ruler)
+}
+
+/// A bitmap from a level handle that is gone borrows the library alone.
+fn through_level(gfx: &Graphics) -> Option<(BitMap<'_>, BitMap<'_>)> {
+    let bitmap = gfx.v39()?.AllocBitMap(320, 200, 4, t::BMF_CLEAR, None)?;
+    let _: (u32, u32, u8, bool) = (bitmap.width(), bitmap.height(), bitmap.depth(), bitmap.is_read_only());
+    Some((bitmap, gfx.v40()?.AllocBitMap(16, 16, 1, 0, None)?))
+}
+
 fn newer(gfx: &Graphics) -> Option<()> {
     let v39 = gfx.v39()?;
     let bitmap = v39.AllocBitMap(320, 200, 4, t::BMF_CLEAR, None)?;
@@ -122,5 +148,5 @@ fn newer(gfx: &Graphics) -> Option<()> {
 }
 
 fn main() {
-    let _ = (drawing as fn(_, _) -> _, regions as fn(_) -> _, memory_and_colours as fn(_) -> _, modes as fn(_), newer as fn(_) -> _);
+    let _ = (drawing as fn(_, _) -> _, regions as fn(_) -> _, memory_and_colours as fn(_) -> _, modes as fn(_), newer as fn(_) -> _, measuring as fn(_, _, _) -> _, through_level as fn(_) -> _);
 }

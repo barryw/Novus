@@ -33,7 +33,8 @@ impl Error {
     /// `IFFERR_NOTIFF`: not an IFF file.
     pub const NOTIFF: Self = Self { code: t::IFFERR_NOTIFF };
     /// `IFFERR_NOHOOK`: the handle has no stream. Also returned, without
-    /// calling the library, by `OpenIFF` on a handle no `InitIFFasDOS` set up.
+    /// calling the library, by `OpenIFF` on a handle that neither
+    /// `InitIFFasDOS` nor `InitIFFasClip` set up.
     pub const NOHOOK: Self = Self { code: t::IFFERR_NOHOOK };
     /// The call was not made, because the handle is not in the state it
     /// needs: not open, open in the other direction, or with no current chunk.
@@ -93,16 +94,64 @@ pub struct Chunk {
     pub scan: t::LONG,
 }
 
+/// A clipboard unit from [`Library::OpenClipboard`]: the `ClipboardHandle`
+/// an `IFFHandle` reads and writes the clipboard through. It is closed
+/// (`CloseClipboard`) when dropped. [`Library::InitIFFasClip`] moves it into
+/// the IFF handle, which then closes it at the right moment; until then it
+/// does nothing by itself. It stays in the task that opened it.
+pub struct ClipboardHandle<'a> {
+    library: &'a Library,
+    handle: core::ptr::NonNull<t::ClipboardHandle>,
+}
+
+impl<'a> ClipboardHandle<'a> {
+    /// Wraps a clipboard handle obtained elsewhere, which this value then owns.
+    ///
+    /// # Safety
+    /// `handle` must come from `OpenClipboard` of an iffparse.library of
+    /// version 39 or later, called by this task, which must be a process.
+    /// Nothing else may close it, no `IFFHandle` may have it as its stream,
+    /// and no I/O of the caller's may be under way on it.
+    pub unsafe fn from_raw(library: &'a Library, handle: core::ptr::NonNull<t::ClipboardHandle>) -> Self {
+        Self { library, handle }
+    }
+
+    /// The `ClipboardHandle`, for raw vector calls and clipboard.device I/O
+    /// on its `cbh_Req`.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::ClipboardHandle> { self.handle }
+
+    /// Gives up the clipboard handle without closing it.
+    pub fn into_raw(self) -> core::ptr::NonNull<t::ClipboardHandle> {
+        let handle = self.handle;
+        core::mem::forget(self);
+        handle
+    }
+}
+
+impl Drop for ClipboardHandle<'_> {
+    fn drop(&mut self) {
+        // SAFETY: OpenClipboard returned the handle to this task (the guard
+        // cannot be sent to another), nothing else closes it, and no open
+        // IFFHandle uses it: the one it was moved into closes first.
+        unsafe { CloseClipboard(self.library.as_raw(), self.handle.as_ptr()) };
+    }
+}
+
 /// An `IFFHandle` from [`Library::AllocIFF`], closed if open and freed when
 /// dropped. It remembers whether it has a stream and how it is open, and the
 /// methods that take it refuse, with [`Error::STATE`], what the Autodocs do
 /// not allow in that state.
+///
+/// A handle on the clipboard owns its [`ClipboardHandle`]. Dropping it runs
+/// `CloseIFF` if it is open, then `CloseClipboard`, then `FreeIFF`.
 pub struct Handle<'a> {
     library: &'a Library,
     handle: core::ptr::NonNull<t::IFFHandle>,
     stream: bool,
     open: Option<Mode>,
     ended: t::LONG,
+    /// The clipboard `iff_Stream` points to, if `InitIFFasClip` gave it one.
+    clip: Option<ClipboardHandle<'a>>,
 }
 
 impl<'a> Handle<'a> {
@@ -115,13 +164,19 @@ impl<'a> Handle<'a> {
     /// clipboard handle stays valid while this value lives; if the stream
     /// calls DOS, the caller must be a process.
     pub unsafe fn from_raw(library: &'a Library, handle: core::ptr::NonNull<t::IFFHandle>) -> Self {
-        Self { library, handle, stream: true, open: None, ended: 0 }
+        Self { library, handle, stream: true, open: None, ended: 0, clip: None }
     }
 
     /// The `IFFHandle`, for raw vector calls.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::IFFHandle> { self.handle }
 
-    /// Gives up the handle without closing or freeing it.
+    /// The clipboard this handle reads and writes, if
+    /// [`Library::InitIFFasClip`] gave it one.
+    pub fn clipboard(&self) -> Option<&ClipboardHandle<'a>> { self.clip.as_ref() }
+
+    /// Gives up the handle without closing or freeing it. A clipboard it
+    /// owns is given up with it, still open and still its `iff_Stream`:
+    /// close the handle, then that `ClipboardHandle`, then free the handle.
     pub fn into_raw(self) -> core::ptr::NonNull<t::IFFHandle> {
         let handle = self.handle;
         core::mem::forget(self);
@@ -134,15 +189,16 @@ impl<'a> Handle<'a> {
 
 impl Drop for Handle<'_> {
     fn drop(&mut self) {
-        // SAFETY: AllocIFF returned the handle and nothing else frees it; it
-        // is closed first when open, as FreeIFF requires, and its stream
-        // outlives it.
-        unsafe {
-            if self.open.is_some() {
-                CloseIFF(self.library.as_raw(), self.handle.as_ptr());
-            }
-            FreeIFF(self.library.as_raw(), self.handle.as_ptr());
+        if self.open.is_some() {
+            // SAFETY: OpenIFF opened the handle and its stream is still valid.
+            unsafe { CloseIFF(self.library.as_raw(), self.handle.as_ptr()) };
         }
+        // The clipboard closes after the IFF context that used it and before
+        // the handle that points to it is freed.
+        drop(self.clip.take());
+        // SAFETY: AllocIFF returned the handle, nothing else frees it, and it
+        // is closed, as FreeIFF requires.
+        unsafe { FreeIFF(self.library.as_raw(), self.handle.as_ptr()) };
     }
 }
 
@@ -223,7 +279,7 @@ impl Library {
     pub fn AllocIFF(&self) -> Option<Handle<'_>> {
         // SAFETY: AllocIFF takes no arguments.
         let handle = core::ptr::NonNull::new(unsafe { AllocIFF(self.as_raw()) })?;
-        Some(Handle { library: self, handle, stream: false, open: None, ended: 0 })
+        Some(Handle { library: self, handle, stream: false, open: None, ended: 0, clip: None })
     }
 
     /// Closes the handle if it is open and frees it (`FreeIFF`), as dropping
@@ -236,7 +292,7 @@ impl Library {
     /// `iff_Stream` set to the file). The file stays borrowed for as long as
     /// the handle lives, so it cannot be closed first. Fails with
     /// [`Error::STATE`] if the handle is open and [`Error::NOT_A_PROCESS`]
-    /// if the caller is not a process.
+    /// if the caller is not a process. A clipboard the handle owned is closed.
     pub fn InitIFFasDOS<'a>(&self, iff: &mut Handle<'a>, file: &'a crate::dos::File<'_>) -> Result<(), Error> {
         if iff.open.is_some() {
             return Err(Error::STATE);
@@ -251,6 +307,82 @@ impl Library {
             InitIFFasDOS(self.as_raw(), iff.handle.as_ptr());
         }
         iff.stream = true;
+        // The handle is closed and no longer points to the clipboard.
+        iff.clip = None;
+        Ok(())
+    }
+
+    /// Opens a unit of clipboard.device (`OpenClipboard`), normally
+    /// `PRIMARY_CLIP`, which is 0. The result is closed when dropped; give it
+    /// to an IFF handle with [`Library::InitIFFasClip`].
+    ///
+    /// `None` when the device cannot be opened (it is loaded from `DEVS:`),
+    /// when the caller is not a process, and before iffparse.library V39,
+    /// whose `OpenClipboard` damages the task when the device does not open
+    /// and leaves the handle's ports uninitialised. The NDK does not give the
+    /// range of unit numbers: this method takes 0 to 255, and the raw vector
+    /// any `LONG`.
+    ///
+    /// Text is copied to the clipboard as a `FORM FTXT` with a `CHRS` chunk:
+    ///
+    /// ```no_run
+    /// use amiga_sys::iffparse::Mode;
+    /// use amiga_sys::types::PRIMARY_CLIP;
+    /// let (form, ftxt, chrs) = (u32::from_be_bytes(*b"FORM"), u32::from_be_bytes(*b"FTXT"), u32::from_be_bytes(*b"CHRS"));
+    /// let iffparse = amiga_sys::Iffparse::open(39)?;
+    /// let clipboard = iffparse.OpenClipboard(PRIMARY_CLIP as u8).ok_or("no clipboard")?;
+    /// let mut iff = iffparse.AllocIFF().ok_or("no memory")?;
+    /// iffparse.InitIFFasClip(&mut iff, clipboard)?;
+    /// iffparse.OpenIFF(&mut iff, Mode::Write)?;
+    /// iffparse.PushChunk(&mut iff, ftxt, form, None)?;
+    /// iffparse.PushChunk(&mut iff, 0, chrs, None)?;
+    /// iffparse.WriteChunkBytes(&iff, b"Hello")?;
+    /// iffparse.PopChunk(&mut iff)?;
+    /// iffparse.PopChunk(&mut iff)?;
+    /// // The clip is posted here; dropping the handle would do the same.
+    /// iffparse.CloseIFF(&mut iff);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn OpenClipboard(&self, unitNumber: u8) -> Option<ClipboardHandle<'_>> {
+        if self.version() < 39 || !crate::in_process() {
+            return None;
+        }
+        // SAFETY: from V39 the vector fails cleanly when the device does not
+        // open, and the caller is a process, which loading a device needs.
+        let handle = core::ptr::NonNull::new(unsafe { OpenClipboard(self.as_raw(), t::LONG::from(unitNumber)) })?;
+        Some(ClipboardHandle { library: self, handle })
+    }
+
+    /// Closes a clipboard unit (`CloseClipboard`), as dropping it does.
+    pub fn CloseClipboard(&self, clipHandle: ClipboardHandle<'_>) {
+        drop(clipHandle);
+    }
+
+    /// Makes a clipboard unit the handle's stream (`InitIFFasClip`, with
+    /// `iff_Stream` set to the `ClipboardHandle`). The handle owns the
+    /// clipboard from here on, so nothing else can do I/O on it between
+    /// `OpenIFF` and `CloseIFF`, and closes it when it is dropped or given
+    /// another stream. `OpenIFF`, `PushChunk`, `WriteChunkBytes`, `PopChunk`,
+    /// `ParseIFF`, `ReadChunkBytes` and `CloseIFF` then work as on a file;
+    /// what was written reaches the clipboard at `CloseIFF`. The handle can
+    /// be opened again, for instance to read after writing.
+    ///
+    /// Fails with [`Error::STATE`] if the handle is open; the clipboard
+    /// handle is then closed.
+    pub fn InitIFFasClip<'a>(&self, iff: &mut Handle<'a>, clipHandle: ClipboardHandle<'a>) -> Result<(), Error> {
+        if iff.open.is_some() {
+            return Err(Error::STATE);
+        }
+        // SAFETY: the handle is allocated and closed; the clipboard handle is
+        // open, belongs to this task, and is owned by the handle from here
+        // until the handle is closed for the last time.
+        unsafe {
+            (*iff.handle.as_ptr()).iff_Stream = clipHandle.handle.as_ptr() as t::ULONG;
+            InitIFFasClip(self.as_raw(), iff.handle.as_ptr());
+        }
+        iff.stream = true;
+        // A clipboard the handle owned before is closed here.
+        iff.clip = Some(clipHandle);
         Ok(())
     }
 

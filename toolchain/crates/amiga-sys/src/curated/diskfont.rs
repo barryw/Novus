@@ -3,9 +3,10 @@
 // Reviewed against the NDK 3.2 diskfont.doc Autodocs.
 
 /// A font from [`Library::OpenDiskFont`], closed with graphics.library
-/// `CloseFont` when dropped. It is used with the raw graphics vectors
-/// (`SetFont`) through [`Font::as_raw`]; a `RastPort` it was set in must be
-/// given another font before this value is dropped.
+/// `CloseFont` when dropped. [`Font::into_text_font`] makes it the font
+/// guard the graphics handle's methods take. With the raw graphics vectors
+/// (`SetFont`) it is used through [`Font::as_raw`]; a `RastPort` it was set
+/// in must be given another font before this value is dropped.
 pub struct Font<'a> {
     diskfont: core::marker::PhantomData<&'a Library>,
     font: core::ptr::NonNull<t::TextFont>,
@@ -23,6 +24,15 @@ impl<'a> Font<'a> {
 
     /// The font, for raw vector calls.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::TextFont> { self.font }
+
+    /// Makes the font a graphics.library `TextFont`, which the graphics
+    /// handle's `SetFont` and `FontExtent` and `intuition::Window::set_font`
+    /// take, and which closes it when dropped. The result borrows both
+    /// libraries.
+    pub fn into_text_font(self, gfx: &'a crate::graphics::Library) -> crate::graphics::TextFont<'a> {
+        // SAFETY: OpenDiskFont returned the font open for this value, which gives it up here.
+        unsafe { crate::graphics::TextFont::from_raw(gfx, self.into_raw()) }
+    }
 
     /// Gives up the font without closing it; close it with graphics.library
     /// `CloseFont`.

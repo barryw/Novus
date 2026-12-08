@@ -24,6 +24,8 @@ pub struct BitMap<'a> {
     gfx: &'a Library,
     bitmap: NonNull<t::BitMap>,
     owner: Owner,
+    /// True for the bitmap of a screen that is someone else's: nothing draws into it.
+    read_only: bool,
 }
 
 impl<'a> BitMap<'a> {
@@ -40,11 +42,45 @@ impl<'a> BitMap<'a> {
     /// `Depth` must not exceed 32768. With `owned`, `AllocBitMap` must have
     /// returned it and nothing else may free it.
     pub unsafe fn from_raw(gfx: &'a Library, bitmap: NonNull<t::BitMap>, owned: bool) -> Self {
-        Self { gfx, bitmap, owner: if owned { Owner::AllocBitMap } else { Owner::Other } }
+        Self { gfx, bitmap, owner: if owned { Owner::AllocBitMap } else { Owner::Other }, read_only: false }
+    }
+
+    /// The bitmap a screen displays, for `intuition::Screen::bitmap`: `None`
+    /// unless it is a standard bitmap all of which the blitter of this
+    /// system handles. It is not freed when dropped.
+    ///
+    /// # Safety
+    /// `bitmap` must be the bitmap of a screen that stays open for `'a`.
+    pub(crate) unsafe fn of_screen(gfx: &'a Library, bitmap: NonNull<t::BitMap>, read_only: bool) -> Option<Self> {
+        // SAFETY: the caller's.
+        (unsafe { gfx.blitter_takes(bitmap.as_ptr()) } == Some(true)).then_some(Self { gfx, bitmap, owner: Owner::Other, read_only })
     }
 
     /// The bitmap, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::BitMap> { self.bitmap }
+
+    /// The width in pixels: `GetBitMapAttr` with `BMA_WIDTH` from V39,
+    /// `BytesPerRow` times 8 before. It may be more than was asked for.
+    pub fn width(&self) -> t::ULONG {
+        // SAFETY: the guard keeps a valid standard bitmap.
+        unsafe { self.gfx.extent(self.bitmap.as_ptr()).0 as t::ULONG }
+    }
+
+    /// The height in pixels: `GetBitMapAttr` with `BMA_HEIGHT` from V39, `Rows` before.
+    pub fn height(&self) -> t::ULONG {
+        // SAFETY: the guard keeps a valid standard bitmap.
+        unsafe { self.gfx.extent(self.bitmap.as_ptr()).1 as t::ULONG }
+    }
+
+    /// The number of bitplanes (`Depth`).
+    pub fn depth(&self) -> t::UBYTE {
+        // SAFETY: the guard keeps a valid standard bitmap, whose fields may be read.
+        unsafe { (*self.bitmap.as_ptr()).Depth }
+    }
+
+    /// True for the bitmap of a public screen from `intuition::Screen::bitmap`:
+    /// it is a source for blits only, and `BltBitMap` refuses it as a destination.
+    pub fn is_read_only(&self) -> bool { self.read_only }
 
     /// Gives up the bitmap without freeing it. One from `AllocBitMap` is
     /// freed with the raw `FreeBitMap`; one from [`Library::InitBitMap`] by
@@ -113,6 +149,9 @@ pub struct RastPort<'a> {
     /// For a window's RastPort from `intuition::Window::rport`: the font the
     /// window had when it opened, set back when the guard goes. NULL otherwise.
     restore: *mut t::TextFont,
+    /// True for a RastPort on the bitmap of a screen that is someone else's:
+    /// pixels are read through it, never written.
+    read_only: bool,
     /// Makes `'a` invariant, so a font set into the RastPort is borrowed for all of `'a`.
     borrows: PhantomData<core::cell::Cell<&'a ()>>,
 }
@@ -136,7 +175,7 @@ impl<'a> RastPort<'a> {
     /// initialised and valid. A RastPort with no layer must not be drawn into
     /// by another task meanwhile.
     pub unsafe fn from_raw(gfx: &'a Library, rp: NonNull<t::RastPort>) -> Self {
-        Self { gfx, rp, owned: false, restore: core::ptr::null_mut(), borrows: PhantomData }
+        Self { gfx, rp, owned: false, restore: core::ptr::null_mut(), read_only: false, borrows: PhantomData }
     }
 
     /// The guard of a window's RastPort, whose font is `font` whenever no
@@ -147,7 +186,7 @@ impl<'a> RastPort<'a> {
     /// lives, used by this task only, and `font` the open font that RastPort
     /// had when the window opened, or NULL.
     pub(crate) unsafe fn of_window(gfx: &'a Library, rp: NonNull<t::RastPort>, font: *mut t::TextFont) -> Self {
-        let guard = Self { gfx, rp, owned: false, restore: font, borrows: PhantomData };
+        let guard = Self { gfx, rp, owned: false, restore: font, read_only: false, borrows: PhantomData };
         // A guard that was forgotten may have left its font behind.
         guard.restore_font();
         guard
@@ -163,10 +202,33 @@ impl<'a> RastPort<'a> {
         }
     }
 
+    /// A RastPort of this guard's own on the bitmap a screen displays, for
+    /// `intuition::Screen::rport`: no layer, so nothing is clipped to the
+    /// screen's windows, and no font. `None` without memory, and for a
+    /// standard bitmap larger than the blitter of this system handles.
+    ///
+    /// # Safety
+    /// `bitmap` must be the bitmap of a screen that stays open for `'a`.
+    pub(crate) unsafe fn of_screen(gfx: &'a Library, bitmap: NonNull<t::BitMap>, read_only: bool) -> Option<Self> {
+        // SAFETY: the caller's.
+        unsafe { gfx.blitter_takes(bitmap.as_ptr()) }?;
+        let mut guard = gfx.new_rast_port(bitmap.as_ptr())?;
+        guard.read_only = read_only;
+        Some(guard)
+    }
+
     /// True when drawing may touch every pixel from (`left`, `top`) to
     /// (`right`, `bottom`), by the rule the drawing methods use.
     pub(crate) fn takes(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
-        self.gfx.inside(self, left, top, right, bottom)
+        self.gfx.draws(self, left, top, right, bottom)
+    }
+
+    /// True when nothing can be drawn through this RastPort: it has no
+    /// bitmap (see [`Library::InitRastPort`]), or its bitmap is that of a
+    /// public screen. Text is still measured, and pixels of a bitmap read.
+    pub fn is_read_only(&self) -> bool {
+        // SAFETY: the guard keeps the RastPort valid.
+        self.read_only || unsafe { (*self.rp.as_ptr()).BitMap.is_null() && (*self.rp.as_ptr()).Layer.is_null() }
     }
 
     /// The RastPort, for raw vector calls.
@@ -221,6 +283,9 @@ impl<'a> TextFont<'a> {
     /// The font, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::TextFont> { self.font }
 
+    /// The base of the library that closes the font, for `intuition::Window::set_font`.
+    pub(crate) fn base(&self) -> Base { self.gfx.as_raw() }
+
     /// Gives up the font without closing it; close it with the raw `CloseFont`.
     pub fn into_raw(self) -> NonNull<t::TextFont> {
         let font = self.font;
@@ -233,6 +298,90 @@ impl Drop for TextFont<'_> {
     fn drop(&mut self) {
         // SAFETY: this value owns one opening of the font.
         unsafe { CloseFont(self.gfx.as_raw(), self.font.as_ptr()) };
+    }
+}
+
+/// The longest font name with its NUL (`MAXFONTNAME` in `diskfont/diskfont.h`).
+pub const MAXFONTNAME: usize = t::MAXFONTNAME as usize;
+
+/// A font by name, size, style and flags, with the name held in the value:
+/// what `TextAttr` says, copied from a font that may be closed or replaced
+/// at any time. From [`FontAttr::default_font`] and
+/// `intuition::Screen::rast_port_font`; an `intuition::TextAttr` is made
+/// from a reference to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FontAttr {
+    /// The name and its NUL, zero after it.
+    name: [u8; MAXFONTNAME],
+    /// `tf_YSize`: the font's height.
+    pub ta_YSize: t::UWORD,
+    /// `tf_Style`: `FSF_` style flags.
+    pub ta_Style: t::UBYTE,
+    /// `tf_Flags`: `FPF_` flags.
+    pub ta_Flags: t::UBYTE,
+}
+
+impl FontAttr {
+    /// The font's name, such as `topaz.font`.
+    pub fn ta_Name(&self) -> &core::ffi::CStr {
+        // The array always ends in a NUL; an empty name if it somehow did not.
+        core::ffi::CStr::from_bytes_until_nul(&self.name).unwrap_or(c"")
+    }
+
+    /// The system default font by name, size, style and flags
+    /// (`GfxBase->DefaultFont`): the fixed-width font a RastPort gets from
+    /// `InitRastPort`, and the one GadTools shows a listview's rows in when
+    /// it is given no other. Open it with [`Library::OpenFont`].
+    ///
+    /// The user can replace the default font at any time, and nothing keeps
+    /// the font that was the default in memory, so the description is
+    /// copied while task switching is forbidden and no pointer to the font
+    /// is kept. `OpenFont` then finds the font of that name closest to that
+    /// size: the same font unless it has been replaced and unloaded
+    /// meanwhile. `None` when the font's name with its NUL is longer than
+    /// the 32 bytes of `MAXFONTNAME`.
+    ///
+    /// ```no_run
+    /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let fixed = amiga_sys::graphics::FontAttr::default_font(&gfx).ok_or("no default font")?;
+    /// let font = gfx.OpenFont(fixed.ta_Name(), fixed.ta_YSize, fixed.ta_Style, fixed.ta_Flags).ok_or("font gone")?;
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn default_font(gfx: &Library) -> Option<Self> {
+        // SAFETY: the handle holds the open base, whose `DefaultFont` is an
+        // open font whenever it is read with task switching forbidden.
+        unsafe { Self::of(&raw const (*gfx.as_raw()).DefaultFont) }
+    }
+
+
+    /// Copies the description of the font `slot` points to, with task
+    /// switching forbidden. `None` for NULL, for a font without a name, and
+    /// for a name that with its NUL does not fit [`MAXFONTNAME`] bytes.
+    ///
+    /// # Safety
+    /// `slot` must be readable, and what it holds whenever no other task
+    /// runs must be NULL or an open font.
+    pub(crate) unsafe fn of(slot: *const *mut t::TextFont) -> Option<Self> {
+        let mut attr = Self { name: [0; MAXFONTNAME], ta_YSize: 0, ta_Style: 0, ta_Flags: 0 };
+        // SAFETY: the caller's; an open font's node name is NULL or
+        // NUL-terminated, and nothing can close the font while no other task runs.
+        let whole = unsafe {
+            crate::exec::Forbid(crate::exec_base());
+            let font = slot.read();
+            let text = if font.is_null() { core::ptr::null() } else { (*font).tf_Message.mn_Node.ln_Name.cast::<u8>() };
+            let mut length = 0;
+            while !text.is_null() && length < MAXFONTNAME - 1 && *text.add(length) != 0 {
+                attr.name[length] = *text.add(length);
+                length += 1;
+            }
+            let whole = !text.is_null() && *text.add(length) == 0;
+            if whole {
+                (attr.ta_YSize, attr.ta_Style, attr.ta_Flags) = ((*font).tf_YSize, (*font).tf_Style, (*font).tf_Flags);
+            }
+            crate::exec::Permit(crate::exec_base());
+            whole
+        };
+        whole.then_some(attr)
     }
 }
 
@@ -522,6 +671,53 @@ impl Library {
         }
     }
 
+    /// True when drawing may change every pixel from (`left`, `top`) to
+    /// (`right`, `bottom`): [`Library::inside`], and the RastPort is not one
+    /// that only reads.
+    fn draws(&self, rp: &RastPort<'_>, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+        !rp.read_only && self.inside(rp, left, top, right, bottom)
+    }
+
+    /// Whether the blitter vectors can be given all of a bitmap:
+    /// `Some(true)` for a standard bitmap of 1 to 8 planes within the limits
+    /// [`BitMap::from_raw`] lists, `Some(false)` for one that is not a
+    /// standard bitmap (a graphics card's), `None` for a standard one beyond
+    /// the limits.
+    ///
+    /// # Safety
+    /// `bitmap` must be valid; before V39 it must be a standard bitmap.
+    unsafe fn blitter_takes(&self, bitmap: *const t::BitMap) -> Option<bool> {
+        // SAFETY: the caller's; a standard bitmap's fields may be read.
+        unsafe {
+            let flags = if self.version() >= 39 { GetBitMapAttr(self.as_raw(), bitmap, t::BMA_FLAGS) } else { t::BMF_STANDARD };
+            if flags & t::BMF_STANDARD == 0 {
+                return Some(false);
+            }
+            let (row, rows, planes) = ((*bitmap).BytesPerRow as u32, (*bitmap).Rows as u32, (*bitmap).Depth as u32);
+            let (wide, tall) = self.extent(bitmap);
+            let fits = if self.big_blits() { row <= 4095 && (flags & t::BMF_INTERLEAVED == 0 || rows * planes <= 32768) } else { wide <= 992 && tall <= 1024 };
+            (fits && (1..=8).contains(&planes)).then_some(true)
+        }
+    }
+
+    /// A RastPort of the guard's own, set up by `InitRastPort`, on `bitmap`
+    /// or on none for NULL. `None` without memory.
+    fn new_rast_port<'a>(&'a self, bitmap: *mut t::BitMap) -> Option<RastPort<'a>> {
+        let size = core::mem::size_of::<t::RastPort>() as t::ULONG;
+        // SAFETY: AllocVec accepts any size and requirements.
+        let memory = unsafe { crate::exec::AllocVec(crate::exec_base(), size, t::MEMF_PUBLIC | t::MEMF_CLEAR) };
+        let rp = NonNull::new(memory.cast::<t::RastPort>())?;
+        // SAFETY: the structure is allocated; the caller keeps the bitmap
+        // valid for the guard's lifetime. The default font is not held open
+        // for this RastPort, so its pointer is not kept.
+        unsafe {
+            InitRastPort(self.as_raw(), rp.as_ptr());
+            (*rp.as_ptr()).BitMap = bitmap;
+            (*rp.as_ptr()).Font = core::ptr::null_mut();
+        }
+        Some(RastPort { gfx: self, rp, owned: true, restore: core::ptr::null_mut(), read_only: false, borrows: PhantomData })
+    }
+
     /// True when the RastPort has a font and the pixel length of `text` in
     /// it cannot overflow the 16-bit arithmetic of the text vectors.
     fn measurable(&self, rp: &RastPort<'_>, text: &[u8]) -> bool {
@@ -546,7 +742,7 @@ impl Library {
     /// bitmap of a RastPort without a layer or cut down to the layer of one
     /// with, and wider and taller than the distances.
     fn scroll(&self, rp: &RastPort<'_>, dx: t::WORD, dy: t::WORD, xMin: t::WORD, yMin: t::WORD, xMax: t::WORD, yMax: t::WORD) -> Option<[t::WORD; 4]> {
-        if xMin > xMax || yMin > yMax || !self.inside(rp, xMin as i32, yMin as i32, xMax as i32, yMax as i32) {
+        if xMin > xMax || yMin > yMax || !self.draws(rp, xMin as i32, yMin as i32, xMax as i32, yMax as i32) {
             return None;
         }
         // SAFETY: the guard keeps the RastPort and its layer valid.
@@ -568,10 +764,15 @@ impl Library {
         ((dx as i32).abs() < wide && (dy as i32).abs() < tall).then_some([xMin, yMin, xMax, yMax])
     }
 
-    /// True when a blit of this size to this place may be done.
-    fn blit_target_ok(&self, rp: &RastPort<'_>, x: t::WORD, y: t::WORD, width: t::WORD, height: t::WORD) -> bool {
+    /// True when a blit of this size from this place may be done.
+    fn blit_source_ok(&self, rp: &RastPort<'_>, x: t::WORD, y: t::WORD, width: t::WORD, height: t::WORD) -> bool {
         let (right, bottom) = (x as i32 + width as i32 - 1, y as i32 + height as i32 - 1);
         self.blit_size_ok(width, height) && right <= i16::MAX as i32 && bottom <= i16::MAX as i32 && self.inside(rp, x as i32, y as i32, right, bottom)
+    }
+
+    /// True when a blit of this size to this place may be done.
+    fn blit_target_ok(&self, rp: &RastPort<'_>, x: t::WORD, y: t::WORD, width: t::WORD, height: t::WORD) -> bool {
+        !rp.read_only && self.blit_source_ok(rp, x, y, width, height)
     }
 
     /// Makes a bitmap for V37 systems, where [`V39::AllocBitMap`] does not
@@ -606,7 +807,7 @@ impl Library {
         // SAFETY: the structure is allocated and cleared; depth, width and height are in range.
         unsafe { InitBitMap(self.as_raw(), bitmap.as_ptr(), depth, width as t::WORD, height as t::WORD) };
         // From here the guard frees the planes allocated so far if one fails.
-        let guard = BitMap { gfx: self, bitmap, owner: Owner::InitBitMap { width, height } };
+        let guard = BitMap { gfx: self, bitmap, owner: Owner::InitBitMap { width, height }, read_only: false };
         let bytes = (height as usize * (((width as usize + 15) >> 3) & 0xFFFE)) as t::ULONG;
         for plane in 0..depth as usize {
             // SAFETY: the size is not zero.
@@ -633,7 +834,7 @@ impl Library {
     /// its bitmap or the size is less than 1 or more than the blitter
     /// handles (992 by 1024 on the original chip set).
     pub fn BltBitMap(&self, srcBitMap: &BitMap<'_>, xSrc: t::WORD, ySrc: t::WORD, destBitMap: &BitMap<'_>, xDest: t::WORD, yDest: t::WORD, xSize: t::WORD, ySize: t::WORD, minterm: t::UBYTE, mask: t::UBYTE) -> Option<t::LONG> {
-        if !self.blit_size_ok(xSize, ySize) || !self.inside_bitmap(srcBitMap, xSrc, ySrc, xSize, ySize) || !self.inside_bitmap(destBitMap, xDest, yDest, xSize, ySize) {
+        if destBitMap.read_only || !self.blit_size_ok(xSize, ySize) || !self.inside_bitmap(srcBitMap, xSrc, ySrc, xSize, ySize) || !self.inside_bitmap(destBitMap, xDest, yDest, xSize, ySize) {
             return None;
         }
         // SAFETY: both rectangles lie inside valid planar bitmaps; a NULL
@@ -649,6 +850,22 @@ impl Library {
     /// when memory is short. The bitmap is borrowed until the RastPort is
     /// dropped.
     ///
+    /// With `None` the RastPort has no bitmap, as `InitRastPort` leaves it
+    /// in C: a RastPort to measure text with. `SetFont` gives it a font,
+    /// which it borrows for as long as it exists, and `TextLength`,
+    /// `TextExtent` and `TextFit` measure in that font; every method that
+    /// would draw or read pixels refuses it.
+    ///
+    /// ```no_run
+    /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let font = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz")?;
+    /// let ruler = gfx.InitRastPort(None).ok_or("no memory")?;
+    /// gfx.SetFont(&ruler, &font);
+    /// assert_eq!(gfx.TextLength(&ruler, b"8 pixels a letter"), Some(17 * 8));
+    /// assert!(!gfx.Text(&ruler, b"nowhere to draw"));
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    ///
     /// ```no_run
     /// let gfx = amiga_sys::Graphics::open(37)?;
     /// let font = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz")?;
@@ -660,19 +877,11 @@ impl Library {
     /// assert!(!gfx.Text(&rp, b"no room for more"));
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn InitRastPort<'a>(&'a self, bitmap: &'a BitMap<'_>) -> Option<RastPort<'a>> {
-        let size = core::mem::size_of::<t::RastPort>() as t::ULONG;
-        // SAFETY: AllocVec accepts any size and requirements.
-        let memory = unsafe { crate::exec::AllocVec(crate::exec_base(), size, t::MEMF_PUBLIC | t::MEMF_CLEAR) };
-        let rp = NonNull::new(memory.cast::<t::RastPort>())?;
-        // SAFETY: the structure is allocated; the bitmap outlives the guard. The
-        // default font is not held open for this RastPort, so its pointer is not kept.
-        unsafe {
-            InitRastPort(self.as_raw(), rp.as_ptr());
-            (*rp.as_ptr()).BitMap = bitmap.bitmap.as_ptr();
-            (*rp.as_ptr()).Font = core::ptr::null_mut();
-        }
-        Some(RastPort { gfx: self, rp, owned: true, restore: core::ptr::null_mut(), borrows: PhantomData })
+    pub fn InitRastPort<'a, 'b: 'a>(&'a self, bitmap: impl Into<Option<&'a BitMap<'b>>>) -> Option<RastPort<'a>> {
+        let bitmap = bitmap.into();
+        let mut guard = self.new_rast_port(bitmap.map_or(core::ptr::null_mut(), |bitmap| bitmap.bitmap.as_ptr()))?;
+        guard.read_only = bitmap.is_some_and(|bitmap| bitmap.read_only);
+        Some(guard)
     }
 
     /// Sets the primary pen (`SetAPen`).
@@ -704,7 +913,7 @@ impl Library {
     /// outside its bitmap.
     pub fn Draw(&self, rp: &RastPort<'_>, x: t::WORD, y: t::WORD) -> bool {
         let (from_x, from_y) = rp.position();
-        let ok = self.inside(rp, from_x.min(x) as i32, from_y.min(y) as i32, from_x.max(x) as i32, from_y.max(y) as i32);
+        let ok = self.draws(rp, from_x.min(x) as i32, from_y.min(y) as i32, from_x.max(x) as i32, from_y.max(y) as i32);
         if ok {
             // SAFETY: the guard keeps the RastPort valid and the line is clipped or inside the bitmap.
             unsafe { Draw(self.as_raw(), rp.rp.as_ptr(), x, y) };
@@ -717,7 +926,7 @@ impl Library {
     /// its minimum, or the RastPort has no layer and the rectangle is not
     /// wholly inside its bitmap.
     pub fn RectFill(&self, rp: &RastPort<'_>, xMin: t::WORD, yMin: t::WORD, xMax: t::WORD, yMax: t::WORD) -> bool {
-        let ok = xMin <= xMax && yMin <= yMax && self.inside(rp, xMin as i32, yMin as i32, xMax as i32, yMax as i32);
+        let ok = xMin <= xMax && yMin <= yMax && self.draws(rp, xMin as i32, yMin as i32, xMax as i32, yMax as i32);
         if ok {
             // SAFETY: the guard keeps the RastPort valid; the rectangle is ordered, and clipped or inside the bitmap.
             unsafe { RectFill(self.as_raw(), rp.rp.as_ptr(), xMin, yMin, xMax, yMax) };
@@ -729,7 +938,7 @@ impl Library {
     /// for a RastPort without a bitmap, or with a layer placed or scrolled
     /// beyond the coordinates the drawing methods accept.
     pub fn SetRast(&self, rp: &RastPort<'_>, pen: t::UBYTE) {
-        if self.inside(rp, 0, 0, 0, 0) {
+        if self.draws(rp, 0, 0, 0, 0) {
             // SAFETY: the guard keeps the RastPort valid and it has a bitmap.
             unsafe { SetRast(self.as_raw(), rp.rp.as_ptr(), pen) };
         }
@@ -739,7 +948,7 @@ impl Library {
     /// point is outside the RastPort.
     pub fn WritePixel(&self, rp: &RastPort<'_>, x: t::WORD, y: t::WORD) -> bool {
         // SAFETY: the guard keeps the RastPort valid and the point is clipped or inside the bitmap.
-        self.inside(rp, x as i32, y as i32, x as i32, y as i32) && unsafe { WritePixel(self.as_raw(), rp.rp.as_ptr(), x, y) } == 0
+        self.draws(rp, x as i32, y as i32, x as i32, y as i32) && unsafe { WritePixel(self.as_raw(), rp.rp.as_ptr(), x, y) } == 0
     }
 
     /// The pen number of one pixel (`ReadPixel`). `None` when the point is
@@ -757,9 +966,10 @@ impl Library {
     /// advances it (`Text`). The bytes are characters of the font, not UTF-8.
     ///
     /// False, with nothing drawn, when the RastPort has no font, when the
-    /// text is so long that its pixel length could exceed 32767, or when the
+    /// text is so long that its pixel length could exceed 32767, when the
     /// RastPort has no layer and the text would not lie wholly inside its
-    /// bitmap.
+    /// bitmap, or when it only reads ([`RastPort::is_read_only`]), as every
+    /// drawing method refuses such a RastPort.
     pub fn Text(&self, rp: &RastPort<'_>, text: &[u8]) -> bool {
         let Some(extent) = self.TextExtent(rp, text) else { return false };
         if text.is_empty() {
@@ -776,7 +986,7 @@ impl Library {
         // flags say. The Autodoc does not say which way, so a pixel is allowed on each side.
         let margin = (varies && self.version() < 47) as i32;
         let area = extent.te_Extent;
-        if !self.inside(rp, x as i32 + area.MinX as i32 - margin, y as i32 + area.MinY as i32, x as i32 + area.MaxX as i32 + margin, y as i32 + area.MaxY as i32) {
+        if !self.draws(rp, x as i32 + area.MinX as i32 - margin, y as i32 + area.MinY as i32, x as i32 + area.MaxX as i32 + margin, y as i32 + area.MaxY as i32) {
             return false;
         }
         // SAFETY: the guard keeps the RastPort and its font valid, the bytes are readable
@@ -811,13 +1021,120 @@ impl Library {
         }
     }
 
+    /// How many of these characters fit a space, and the extent of those
+    /// that do (`TextFit`). The space is `constrainingBitWidth` by
+    /// `constrainingBitHeight` pixels, each 0 to 32767, and inside
+    /// `constrainingExtent` if one is given. `strDirection` is 1 to count
+    /// from the first character, or -1 to count from the last towards the
+    /// first (the vector is then given the address of the last character).
+    ///
+    /// `None` for another direction, a width or height above 32767, a
+    /// RastPort without a font, and a text so long that its pixel length
+    /// could exceed 32767. The count is zero and the extent empty when
+    /// nothing fits, and also, as the Autodoc notes, when the constraining
+    /// extent does not include x = 0 or the RastPort's `TxSpacing` reverses
+    /// the text. Graphics V37 returns one character too few for a
+    /// proportional font; the Autodoc's remedy is a width one pixel larger.
+    /// What counts as inside a constraining extent the Autodoc does not
+    /// say, and the versions differ: for 8-pixel characters and an extent
+    /// of one text line reaching x = 23, Kickstart 3.2 counted two, and
+    /// 2.04 and 3.0 none. The width and height alone behave alike everywhere.
+    ///
+    /// ```no_run
+    /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let font = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz")?;
+    /// let ruler = gfx.InitRastPort(None).ok_or("no memory")?;
+    /// gfx.SetFont(&ruler, &font);
+    /// let (fits, extent) = gfx.TextFit(&ruler, b"cut to a column", None, 1, 60, 8).ok_or("not measured")?;
+    /// assert_eq!((fits, extent.te_Width), (7, 56));
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn TextFit(&self, rp: &RastPort<'_>, string: &[u8], constrainingExtent: Option<&t::TextExtent>, strDirection: t::WORD, constrainingBitWidth: t::UWORD, constrainingBitHeight: t::UWORD) -> Option<(t::ULONG, t::TextExtent)> {
+        if !matches!(strDirection, 1 | -1) || constrainingBitWidth > i16::MAX as u16 || constrainingBitHeight > i16::MAX as u16 || !self.measurable(rp, string) {
+            return None;
+        }
+        let mut extent = MaybeUninit::<t::TextExtent>::zeroed();
+        let Some(last) = string.len().checked_sub(1) else {
+            // SAFETY: zero is valid for the structure.
+            return Some((0, unsafe { extent.assume_init() }));
+        };
+        let from = if strDirection == 1 { string.as_ptr() } else { string[last..].as_ptr() };
+        let within = constrainingExtent.map_or(core::ptr::null(), core::ptr::from_ref);
+        // SAFETY: the guard keeps the RastPort and its font valid; the bytes
+        // are readable for their length, forwards from the first or
+        // backwards from the last; the vector fills the first structure, for
+        // which zero is valid, and only reads the second, which may be NULL.
+        unsafe {
+            let fits = TextFit(self.as_raw(), rp.rp.as_ptr(), from.cast(), string.len() as t::UWORD, extent.as_mut_ptr(), within, strDirection, constrainingBitWidth, constrainingBitHeight);
+            Some((fits, extent.assume_init()))
+        }
+    }
+
+    /// Reads a rectangle of pixels into an array of pen numbers, one byte a
+    /// pixel (`ReadPixelArray8`), and returns the number of pixels asked for.
+    ///
+    /// Each row of the array takes the rectangle's width rounded up to a
+    /// multiple of 16 bytes, "READPIXELARRAY8 MAY STORE MORE DATA THAN YOU
+    /// ASKED FOR": the pen of the pixel at (`xstart + column`, `ystart +
+    /// row`) is `array[row * rounded + column]`, and the bytes of a row past
+    /// the width are not meaningful.
+    ///
+    /// `temprp` is the scratch RastPort the vector copies each row into: one
+    /// from [`Library::InitRastPort`] on a bitmap of the program's own, at
+    /// least the rounded width wide and as deep as the bitmap read from.
+    /// Its contents are destroyed.
+    ///
+    /// `None`, with nothing read, when a stop is less than its start; when
+    /// the array is shorter than the rows times the rounded width; when
+    /// `temprp` is `rp`, was not made by `InitRastPort`, only reads, or has
+    /// a bitmap that is too narrow, not planar or of another depth; and when
+    /// `rp` has no bitmap, or has no layer and the rectangle is not wholly
+    /// inside its bitmap.
+    ///
+    /// ```no_run
+    /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let bitmap = gfx.InitBitMap(2, 64, 16).ok_or("no chip memory")?;
+    /// let rp = gfx.InitRastPort(&bitmap).ok_or("no memory")?;
+    /// gfx.SetAPen(&rp, 3);
+    /// gfx.WritePixel(&rp, 5, 2);
+    /// let scratch = gfx.InitBitMap(2, 16, 1).ok_or("no chip memory")?;
+    /// let temprp = gfx.InitRastPort(&scratch).ok_or("no memory")?;
+    /// let mut pens = [0u8; 16 * 4];
+    /// gfx.ReadPixelArray8(&rp, 0, 0, 9, 3, &mut pens, &temprp).ok_or("not read")?;
+    /// assert_eq!(pens[2 * 16 + 5], 3);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn ReadPixelArray8(&self, rp: &RastPort<'_>, xstart: t::UWORD, ystart: t::UWORD, xstop: t::UWORD, ystop: t::UWORD, array: &mut [u8], temprp: &RastPort<'_>) -> Option<t::LONG> {
+        if xstart > xstop || ystart > ystop || xstop > i16::MAX as u16 || ystop > i16::MAX as u16 || !self.inside(rp, xstart as i32, ystart as i32, xstop as i32, ystop as i32) {
+            return None;
+        }
+        let (rounded, tall) = (((xstop - xstart) as usize + 16) & !15, (ystop - ystart) as usize + 1);
+        // SAFETY: the guards keep both RastPorts and their bitmaps valid;
+        // `inside` found a bitmap in `rp`, and one that is a standard bitmap
+        // has fields that may be read.
+        let scratch_fits = unsafe {
+            let (source, scratch) = ((*rp.rp.as_ptr()).BitMap, (*temprp.rp.as_ptr()).BitMap);
+            let depth = |bitmap: *const t::BitMap| if self.version() >= 39 { GetBitMapAttr(self.as_raw(), bitmap, t::BMA_DEPTH) } else { (*bitmap).Depth as t::ULONG };
+            temprp.owned && !temprp.read_only && temprp.rp != rp.rp && !scratch.is_null() && scratch != source && self.blitter_takes(scratch) == Some(true) && self.extent(scratch).0 as usize >= rounded && depth(scratch) == depth(source)
+        };
+        if !scratch_fits || array.len() / rounded < tall {
+            return None;
+        }
+        // SAFETY: the rectangle is ordered and clipped or inside the bitmap
+        // of a valid RastPort; the array is writable for a rounded width for
+        // each row; the scratch RastPort was set up by InitRastPort, has no
+        // layer, and has a planar bitmap of its own that is wide and deep enough.
+        Some(unsafe { ReadPixelArray8(self.as_raw(), rp.rp.as_ptr(), xstart, ystart, xstop, ystop, array.as_mut_ptr(), temprp.rp.as_ptr()) })
+    }
+
     /// Sets the font `Text` uses and clears the soft styles (`SetFont`). The
     /// RastPort keeps a pointer to the font, so the font is borrowed for as
     /// long as the RastPort exists: open the font before making the RastPort.
     ///
     /// A window's RastPort from `intuition::Window::rport` has the font
     /// only until that guard is dropped: the window's own font is then set
-    /// back, so set the font again in each guard.
+    /// back, so set the font again in each guard, or give the window the
+    /// font to keep with `intuition::Window::set_font`.
     ///
     /// False, with nothing done, for a RastPort borrowed with
     /// [`RastPort::from_raw`]: it outlives its guard, and would keep the
@@ -864,7 +1181,7 @@ impl Library {
     pub fn DrawEllipse(&self, rp: &RastPort<'_>, xCenter: t::WORD, yCenter: t::WORD, a: t::WORD, b: t::WORD) -> bool {
         let (left, top, right, bottom) = (xCenter as i32 - a as i32, yCenter as i32 - b as i32, xCenter as i32 + a as i32, yCenter as i32 + b as i32);
         let (wide, tall) = (a as i64, b as i64);
-        let ok = a > 0 && b > 0 && wide * wide * tall <= 1 << 27 && wide * tall * tall <= 1 << 27 && left >= i16::MIN as i32 && top >= i16::MIN as i32 && right <= i16::MAX as i32 && bottom <= i16::MAX as i32 && self.inside(rp, left, top, right, bottom);
+        let ok = a > 0 && b > 0 && wide * wide * tall <= 1 << 27 && wide * tall * tall <= 1 << 27 && left >= i16::MIN as i32 && top >= i16::MIN as i32 && right <= i16::MAX as i32 && bottom <= i16::MAX as i32 && self.draws(rp, left, top, right, bottom);
         if ok {
             // SAFETY: the guard keeps the RastPort valid; the radii are positive and small
             // enough for 32-bit error terms, and the ellipse is clipped or inside the bitmap.
@@ -883,7 +1200,7 @@ impl Library {
         }
         let (x, y) = rp.position();
         let bounds = polyTable.iter().fold((x, y, x, y), |(left, top, right, bottom), point| (left.min(point[0]), top.min(point[1]), right.max(point[0]), bottom.max(point[1])));
-        let ok = polyTable.len() <= i16::MAX as usize && self.inside(rp, bounds.0 as i32, bounds.1 as i32, bounds.2 as i32, bounds.3 as i32);
+        let ok = polyTable.len() <= i16::MAX as usize && self.draws(rp, bounds.0 as i32, bounds.1 as i32, bounds.2 as i32, bounds.3 as i32);
         if ok {
             // SAFETY: the guard keeps the RastPort valid, the table holds that many pairs
             // of words, and every line is clipped or inside the bitmap.
@@ -913,7 +1230,7 @@ impl Library {
     /// when a maximum is less than its minimum, or the RastPort has no layer
     /// and the rectangle is not wholly inside its bitmap.
     pub fn EraseRect(&self, rp: &RastPort<'_>, xMin: t::WORD, yMin: t::WORD, xMax: t::WORD, yMax: t::WORD) -> bool {
-        let ok = xMin <= xMax && yMin <= yMax && self.inside(rp, xMin as i32, yMin as i32, xMax as i32, yMax as i32);
+        let ok = xMin <= xMax && yMin <= yMax && self.draws(rp, xMin as i32, yMin as i32, xMax as i32, yMax as i32);
         if ok {
             // SAFETY: the guard keeps the RastPort and its layer valid; the rectangle is ordered, and clipped or inside the bitmap.
             unsafe { EraseRect(self.as_raw(), rp.rp.as_ptr(), xMin, yMin, xMax, yMax) };
@@ -942,7 +1259,7 @@ impl Library {
     /// the blitter handles, or when a RastPort has no layer and its
     /// rectangle is not wholly inside its bitmap.
     pub fn ClipBlit(&self, srcRP: &RastPort<'_>, xSrc: t::WORD, ySrc: t::WORD, destRP: &RastPort<'_>, xDest: t::WORD, yDest: t::WORD, xSize: t::WORD, ySize: t::WORD, minterm: t::UBYTE) -> bool {
-        let ok = self.blit_target_ok(srcRP, xSrc, ySrc, xSize, ySize) && self.blit_target_ok(destRP, xDest, yDest, xSize, ySize);
+        let ok = self.blit_source_ok(srcRP, xSrc, ySrc, xSize, ySize) && self.blit_target_ok(destRP, xDest, yDest, xSize, ySize);
         if ok {
             // SAFETY: the guards keep both RastPorts valid and each rectangle is clipped or inside its bitmap.
             unsafe { ClipBlit(self.as_raw(), srcRP.rp.as_ptr(), xSrc, ySrc, destRP.rp.as_ptr(), xDest, yDest, xSize, ySize, minterm) };
@@ -1191,6 +1508,24 @@ impl Library {
     }
 }
 
+/// A level handle of this library ([`V39`], [`V40`]): it names the borrow
+/// of the [`Library`] it was made from, so that a guard a level's method
+/// returns borrows the library and not the short-lived handle, and
+/// `gfx.v39()?.AllocBitMap(..)` can be returned from a function.
+pub trait Level<'a>: sealed::Sealed {
+    /// The library the handle was made from.
+    fn library(&self) -> &'a Library;
+}
+
+impl sealed::Sealed for V39<'_> {}
+impl<'a> Level<'a> for V39<'a> {
+    fn library(&self) -> &'a Library { self.0 }
+}
+impl sealed::Sealed for V40<'_> {}
+impl<'a> Level<'a> for V40<'a> {
+    fn library(&self) -> &'a Library { self.0.0 }
+}
+
 impl V39<'_> {
     /// Allocates a bitmap and its planes (`AllocBitMap`), freed when the
     /// result is dropped. `flags` may hold `BMF_CLEAR`, `BMF_DISPLAYABLE` and
@@ -1203,19 +1538,22 @@ impl V39<'_> {
     /// with ECS or AGA, and for an interleaved bitmap 4095 bytes a row of
     /// all planes and 32768 rows of all planes); or when the system made a
     /// bitmap that is not a standard planar one, as a graphics card's
-    /// software may: allocate that with the raw vector.
+    /// software may: allocate that with the raw vector. The result borrows
+    /// the library, not this level handle.
     ///
     /// ```no_run
     /// use amiga_sys::types::BMF_CLEAR;
     /// let gfx = amiga_sys::Graphics::open(39)?;
-    /// let v39 = gfx.v39().ok_or("needs Kickstart 3.0")?;
-    /// let bitmap = v39.AllocBitMap(320, 200, 4, BMF_CLEAR, None).ok_or("no chip memory")?;
+    /// let bitmap = gfx.v39().ok_or("needs Kickstart 3.0")?.AllocBitMap(320, 200, 4, BMF_CLEAR, None).ok_or("no chip memory")?;
     /// let rp = gfx.InitRastPort(&bitmap).ok_or("no memory")?;
     /// gfx.SetAPen(&rp, 5);
     /// gfx.WritePixel(&rp, 10, 10);
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn AllocBitMap(&self, sizex: t::ULONG, sizey: t::ULONG, depth: t::ULONG, flags: t::ULONG, friend_bitmap: Option<&BitMap<'_>>) -> Option<BitMap<'_>> {
+    pub fn AllocBitMap<'a>(&self, sizex: t::ULONG, sizey: t::ULONG, depth: t::ULONG, flags: t::ULONG, friend_bitmap: Option<&BitMap<'_>>) -> Option<BitMap<'a>>
+    where
+        Self: Level<'a>,
+    {
         if flags & !(t::BMF_CLEAR | t::BMF_DISPLAYABLE | t::BMF_INTERLEAVED) != 0 || !self.bitmap_size_ok(sizex, sizey, depth) {
             return None;
         }
@@ -1223,19 +1561,10 @@ impl V39<'_> {
         // SAFETY: the size, depth and flags are in range and the friend is a valid bitmap or NULL.
         let bitmap = NonNull::new(unsafe { AllocBitMap(self.as_raw(), sizex, sizey, depth, flags, friend) })?;
         // From here the guard frees the bitmap if it cannot be used.
-        let guard = BitMap { gfx: self.0, bitmap, owner: Owner::AllocBitMap };
-        // SAFETY: the bitmap was just allocated; a standard bitmap's fields may be read.
-        unsafe {
-            let made = GetBitMapAttr(self.as_raw(), bitmap.as_ptr(), t::BMA_FLAGS);
-            if made & t::BMF_STANDARD == 0 {
-                return None;
-            }
-            let (row, rows, planes) = ((*bitmap.as_ptr()).BytesPerRow as u32, (*bitmap.as_ptr()).Rows as u32, (*bitmap.as_ptr()).Depth as u32);
-            let (wide, tall) = self.extent(bitmap.as_ptr());
-            let fits = if self.big_blits() { row <= 4095 && (made & t::BMF_INTERLEAVED == 0 || rows * planes <= 32768) } else { wide <= 992 && tall <= 1024 };
-            if !fits {
-                return None;
-            }
+        let guard = BitMap { gfx: self.library(), bitmap, owner: Owner::AllocBitMap, read_only: false };
+        // SAFETY: the bitmap was just allocated and is valid.
+        if unsafe { self.blitter_takes(bitmap.as_ptr()) } != Some(true) {
+            return None;
         }
         Some(guard)
     }
@@ -1285,17 +1614,22 @@ impl V39<'_> {
     }
 
     /// Sets which bits of a pixel drawing may change (`SetWriteMask`).
-    /// False when the display device cannot mask bits.
+    /// False when the display device cannot mask bits, and for a RastPort without a bitmap.
     pub fn SetWriteMask(&self, rp: &RastPort<'_>, msk: t::ULONG) -> bool {
-        // SAFETY: the guard keeps the RastPort valid; any mask is accepted.
-        unsafe { SetWriteMask(self.as_raw(), rp.rp.as_ptr(), msk) != 0 }
+        // SAFETY: the guard keeps the RastPort valid and it has a bitmap for the vector to ask about; any mask is accepted.
+        unsafe { !(*rp.rp.as_ptr()).BitMap.is_null() && SetWriteMask(self.as_raw(), rp.rp.as_ptr(), msk) != 0 }
     }
 
     /// Promises that no pen above `maxpen` will be drawn with or over, so
-    /// drawing may skip the planes above it (`SetMaxPen`).
+    /// drawing may skip the planes above it (`SetMaxPen`). Nothing is done
+    /// for a RastPort without a bitmap.
     pub fn SetMaxPen(&self, rp: &RastPort<'_>, maxpen: t::ULONG) {
-        // SAFETY: the guard keeps the RastPort valid; the pen only sets its write mask.
-        unsafe { SetMaxPen(self.as_raw(), rp.rp.as_ptr(), maxpen) };
+        // SAFETY: the guard keeps the RastPort valid and it has a bitmap for the vector to ask about; the pen only sets its write mask.
+        unsafe {
+            if !(*rp.rp.as_ptr()).BitMap.is_null() {
+                SetMaxPen(self.as_raw(), rp.rp.as_ptr(), maxpen);
+            }
+        }
     }
 
     /// Sets both pens and the drawing mode at once (`SetABPenDrMd`).
@@ -1453,7 +1787,7 @@ impl V40<'_> {
             return false;
         }
         let (wide, tall) = ((xstop - xstart) as usize + 1, (ystop - ystart) as usize + 1);
-        let ok = bytesperrow >= wide && bytesperrow <= i32::MAX as usize / tall && array.len() >= (tall - 1) * bytesperrow + wide && self.inside(rp, xstart as i32, ystart as i32, xstop as i32, ystop as i32);
+        let ok = bytesperrow >= wide && bytesperrow <= i32::MAX as usize / tall && array.len() >= (tall - 1) * bytesperrow + wide && self.draws(rp, xstart as i32, ystart as i32, xstop as i32, ystop as i32);
         if ok {
             // SAFETY: the guard keeps the RastPort valid, the rectangle is ordered and clipped
             // or inside the bitmap, and the array, which is only read, holds every pixel.

@@ -100,8 +100,8 @@ pub enum Overscan {
 /// One attribute of a screen to open, for [`Library::OpenScreenTagList`].
 /// Each constructor is the `SA_` tag of the same name with a value that
 /// cannot be wrong for it; the tags that take pointers to other structures
-/// (bitmaps, fonts, colour tables, hooks, other screens) and `SA_PubName`
-/// are left to the raw vector. A tag given twice has no use, and a list of
+/// (bitmaps, fonts, hooks, other screens) and `SA_PubName` are left to the
+/// raw vector. A tag given twice has no use, and a list of
 /// more than 64 tags is refused.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -139,12 +139,63 @@ impl<'a> ScreenTag<'a> {
     /// a pen is not below two to the power of its [`ScreenTag::Depth`], or
     /// if this tag is given twice.
     pub fn Pens(pens: &'a [t::UWORD]) -> Self { Self::new(PENS | pens.len().min(0xFFFF) as u32, pens.as_ptr() as u32) }
+
+    /// `SA_Colors`: colours the screen's palette starts with, so that it
+    /// never shows others; choose them together with [`ScreenTag::Pens`].
+    /// Each `ColorSpec` is a colour register and red, green and blue of 0
+    /// to 15 (Intuition recognises the bottom four bits; the rest are
+    /// cleared here). As in C, an entry with a negative `ColorIndex` ends
+    /// the array early; the terminator is added for it, and the array is
+    /// only read during the opening call.
+    ///
+    /// The screen does not open (error zero) if a `ColorIndex` is not below
+    /// the number of registers of its colour map, or if this tag is given
+    /// twice. From V39 on the Autodoc gives that number as two to the power
+    /// of the screen's [`ScreenTag::Depth`] but not less than 32 (256 at
+    /// most here); V37 does not say, and Kickstart 2.04 was seen to give
+    /// every screen 32, which is the bound used there.
+    pub fn Colors(colors: &'a [t::ColorSpec]) -> Self { Self::new(COLORS | colors.len().min(0xFFFF) as u32, colors.as_ptr() as u32) }
+
+    /// `SA_Colors32` (V39): the colours of registers 0, 1, 2, ... as red,
+    /// green and blue 32-bit left-justified fractions, as `LoadRGB32` takes
+    /// them; they have precedence over [`ScreenTag::Colors`]. The table
+    /// Intuition wants is built for it, and the array is only read during
+    /// the opening call. Before V39, which does not know the tag, it is
+    /// left out: give [`ScreenTag::Colors`] there.
+    ///
+    /// The screen does not open (error zero) for more colours than its
+    /// colour map has registers (see [`ScreenTag::Colors`]), or if this tag
+    /// is given twice.
+    pub fn Colors32(colors: &'a [[t::ULONG; 3]]) -> Self { Self::new(COLORS32 | colors.len().min(0xFFFF) as u32, colors.as_ptr() as u32) }
 }
 
 /// What [`ScreenTag::Pens`] puts in `ti_Tag`, with the number of pens in
 /// the low word; `OpenScreenTagList` makes `SA_Pens` of it. No tag of
 /// Intuition's has this value: those have `TAG_USER` set.
 const PENS: t::Tag = 0x4000_0000;
+/// [`ScreenTag::Colors`], with the number of entries in the low word.
+const COLORS: t::Tag = 0x4001_0000;
+/// [`ScreenTag::Colors32`], with the number of colours in the low word.
+const COLORS32: t::Tag = 0x4002_0000;
+
+/// Exec memory for a table an opening call reads, freed when dropped.
+struct Scratch(*mut u8);
+
+impl Scratch {
+    /// Room for `count` values of `T`, cleared; `None` without memory.
+    fn new<T>(count: usize) -> Option<Self> {
+        // SAFETY: AllocVec takes any size and these requirements.
+        let memory = unsafe { crate::exec::AllocVec(crate::exec_base(), (count * size_of::<T>()) as t::ULONG, t::MEMF_PUBLIC | t::MEMF_CLEAR) };
+        (!memory.is_null()).then_some(Self(memory.cast()))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // SAFETY: AllocVec returned this block, or it is NULL, which FreeVec accepts; the call that read it has returned.
+        unsafe { crate::exec::FreeVec(crate::exec_base(), self.0.cast()) };
+    }
+}
 
 value_tags! { ScreenTag<'_>:
     /// `SA_Left`: the left edge, in the screen's own pixels.
@@ -197,6 +248,10 @@ value_tags! { ScreenTag<'_>:
 pub struct WindowTag<'s, 'c>(t::TagItem, PhantomData<(&'s (), &'c ())>);
 
 impl<'s, 'c> WindowTag<'s, 'c> {
+    /// For [`WindowTag::MaxWidth`] and [`WindowTag::MaxHeight`], and the
+    /// maxima of [`Library::WindowLimits`]: as large as possible (C's `~0`).
+    pub const NO_LIMIT: u16 = !0;
+
     fn new(tag: t::Tag, data: u32) -> Self { Self(t::TagItem { ti_Tag: tag, ti_Data: data }, PhantomData) }
 
     /// `WA_Title`: the text of the window's title bar. The window gets a
@@ -256,9 +311,14 @@ value_tags! { WindowTag<'_, '_>:
     MinWidth(u16) = WA_MinWidth;
     /// `WA_MinHeight`: the least height; 0 for the opening height.
     MinHeight(u16) = WA_MinHeight;
-    /// `WA_MaxWidth`: the greatest width; 0 for the opening width, `!0` for no limit.
+    /// `WA_MaxWidth`: the greatest width the user can give the window.
+    /// [`WindowTag::NO_LIMIT`] is C's `~0`, as large as possible: the limit
+    /// is a `UWORD` in the `Window`, and Kickstart 2.04, 3.0 and 3.2 keep
+    /// 65535 for the word and for the longword alike. 0, and a width below
+    /// the one the window opens with, leave the opening width as the limit.
+    /// A limit above the screen's width is kept as given.
     MaxWidth(u16) = WA_MaxWidth;
-    /// `WA_MaxHeight`: the greatest height; 0 for the opening height, `!0` for no limit.
+    /// `WA_MaxHeight`: the greatest height; as [`WindowTag::MaxWidth`].
     MaxHeight(u16) = WA_MaxHeight;
     /// `WA_PubScreenFallBack`: use the default public screen when the named one is not available.
     PubScreenFallBack(bool) = WA_PubScreenFallBack;
@@ -370,8 +430,10 @@ impl<'a> Screen<'a> {
         screen
     }
 
-    /// The screen's `RastPort`, for graphics.library. It is not layered: what
-    /// is drawn through it is not clipped to the screen's windows.
+    /// The screen's `RastPort`, for the raw graphics.library vectors. It is
+    /// not layered: what is drawn through it is not clipped to the screen's
+    /// windows. Intuition draws through it too; [`Screen::rport`] gives a
+    /// RastPort of the program's own on the same bitmap.
     pub fn rast_port(&self) -> NonNull<t::RastPort> {
         // SAFETY: the screen is open; the address of a field is taken, nothing is read.
         unsafe { NonNull::new_unchecked(&raw mut (*self.screen.as_ptr()).RastPort) }
@@ -428,29 +490,59 @@ impl<'a> Screen<'a> {
     }
 
     /// The font of the screen's `RastPort` (`Screen.RastPort.Font`), which
-    /// need not be the font of [`Screen::font`]: its size, style and flags,
-    /// and its name copied into `name` (cut to fit). The copy is taken with task switching forbidden. `None`
-    /// for a RastPort without a font and for an empty buffer.
-    pub fn rast_port_font<'n>(&self, name: &'n mut [u8]) -> Option<TextAttr<'n>> {
-        let room = name.len().checked_sub(1)?;
-        // SAFETY: the screen is open; its RastPort's font is NULL or an open
-        // font, whose node name is NULL or NUL-terminated. Nothing can close
-        // the font while no other task runs.
-        let (size, style, flags) = unsafe {
-            crate::exec::Forbid(crate::exec_base());
-            let font = (*self.screen.as_ptr()).RastPort.Font;
-            let text = if font.is_null() { core::ptr::null() } else { (*font).tf_Message.mn_Node.ln_Name.cast::<u8>() };
-            let mut length = 0;
-            while !text.is_null() && length < room && *text.add(length) != 0 {
-                name[length] = *text.add(length);
-                length += 1;
-            }
-            name[length] = 0;
-            let found = if text.is_null() { None } else { Some(((*font).tf_YSize, (*font).tf_Style, (*font).tf_Flags)) };
-            crate::exec::Permit(crate::exec_base());
-            found?
-        };
-        Some(TextAttr { ta_Name: CStr::from_bytes_until_nul(name).ok()?, ta_YSize: size, ta_Style: style, ta_Flags: flags })
+    /// need not be the font of [`Screen::font`]: its name, size, style and
+    /// flags, copied with task switching forbidden; a window opened on the
+    /// screen starts with this font. `None` for a RastPort without a font,
+    /// and for a font whose name with its NUL is longer than the 32 bytes
+    /// of `MAXFONTNAME`.
+    pub fn rast_port_font(&self) -> Option<crate::graphics::FontAttr> {
+        // SAFETY: the screen is open; its RastPort's font is NULL or a font
+        // that is open whenever no other task runs.
+        unsafe { crate::graphics::FontAttr::of(&raw const (*self.screen.as_ptr()).RastPort.Font) }
+    }
+
+    /// A RastPort on the bitmap the screen displays, as a guard the
+    /// graphics handle's methods take: `ReadPixel`, `ReadPixelArray8` and
+    /// `ClipBlit` out of it read what is on the screen, its title bar
+    /// included. It is a RastPort of the guard's own (`InitRastPort`, with
+    /// the screen's `RastPort.BitMap`), not the screen's, which Intuition
+    /// draws through at any time. It has no layer, so nothing is clipped to
+    /// the screen's windows, and no font until `SetFont` gives it one.
+    ///
+    /// On a public screen from [`Library::LockPubScreen`] it only reads:
+    /// every drawing method refuses it, since what is on that screen
+    /// belongs to other programs. On a screen this program opened it can
+    /// be drawn into, over the screen's windows, which are all the
+    /// program's own; a window drawn over does not learn of it.
+    ///
+    /// What is read is what the bitmap holds at that moment. For a picture
+    /// that no window moves across meanwhile C locks the screen's layers
+    /// (`LockLayerInfo` and `LockLayers`); that stops all window handling
+    /// on the screen until the unlock and deadlocks a task that then waits
+    /// for Intuition, so it is left to the raw layers.library vectors with
+    /// [`Screen::layer_info`].
+    ///
+    /// `None` without memory, and for a standard bitmap larger than this
+    /// system's blitter handles.
+    pub fn rport<'r>(&'r self, gfx: &'r crate::graphics::Library) -> Option<crate::graphics::RastPort<'r>> {
+        // SAFETY: the screen is open while its guard is borrowed, and its
+        // RastPort names the bitmap it displays.
+        unsafe { crate::graphics::RastPort::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned) }
+    }
+
+    /// The bitmap the screen displays (`Screen.RastPort.BitMap`, which the
+    /// header asks for in place of `&Screen.BitMap`), borrowed: a source
+    /// for `BltBitMap` and `BltBitMapRastPort`. That of a public screen is
+    /// read-only ([`BitMap::is_read_only`](crate::graphics::BitMap::is_read_only));
+    /// that of a screen this program opened may also be blitted into. See
+    /// [`Screen::rport`] for what is read and for locking.
+    ///
+    /// `None` for a bitmap that is not a standard planar one, as a graphics
+    /// card's (read that through [`Screen::rport`]), and for one larger
+    /// than this system's blitter handles.
+    pub fn bitmap<'r>(&'r self, gfx: &'r crate::graphics::Library) -> Option<crate::graphics::BitMap<'r>> {
+        // SAFETY: as for `rport`.
+        unsafe { crate::graphics::BitMap::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned) }
     }
 
     /// `BarHeight`: the height of the screen's title bar, less one.
@@ -556,8 +648,9 @@ impl Drop for DrawInfo<'_> {
 ///
 /// The guard owns the copies of the titles Intuition shows, and frees them
 /// after the window has closed. It also owns what is attached to the window:
-/// the GadTools gadget list [`Library::AddGList`] moved in and the menus
-/// [`Library::SetMenuStrip`] moved in. [`Library::RemoveGList`] and
+/// the GadTools gadget list [`Library::AddGList`] moved in, the menus
+/// [`Library::SetMenuStrip`] moved in and the font [`Window::set_font`]
+/// moved in. [`Library::RemoveGList`] and
 /// [`Library::ClearMenuStrip`] give them back; a window that is dropped
 /// detaches them, closes, and then frees them. Likewise the AppWindow the
 /// workbench handle's `AddAppWindowA` made of it, which is removed before
@@ -576,6 +669,8 @@ pub struct Window<'a> {
     screen_title: Cell<*mut u8>,
     /// The font the window's RastPort had when the guard was made.
     font: *mut t::TextFont,
+    /// The font [`Window::set_font`] gave the window's RastPort in its place.
+    kept: Option<crate::graphics::TextFont<'a>>,
     /// `IN_REFRESH` and `REFRESHED`.
     pub(crate) state: Cell<u8>,
     /// The GadTools gadget list in the window, and how many Intuition gadgets it had when added.
@@ -596,7 +691,7 @@ impl<'a> Window<'a> {
     fn new(intuition: &'a Library, window: NonNull<t::Window>, owned: bool, title: *mut u8, screen_title: *mut u8) -> Self {
         // SAFETY: the window is open and has a RastPort, whose font pointer is read.
         let font = unsafe { (*(*window.as_ptr()).RPort).Font };
-        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None, app_window: None }
+        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, kept: None, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None, app_window: None }
     }
 
     /// Wraps a window obtained elsewhere, which this value then owns.
@@ -638,7 +733,8 @@ impl<'a> Window<'a> {
     pub fn as_raw(&self) -> NonNull<t::Window> { self.window }
 
     /// Gives up the window without closing it. The copies of its titles are
-    /// never freed, so the window stays valid for as long as it is open.
+    /// never freed and a font it keeps is never closed, so the window stays
+    /// valid for as long as it is open.
     pub fn into_raw(self) -> NonNull<t::Window> {
         let window = self.window;
         core::mem::forget(self);
@@ -649,14 +745,61 @@ impl<'a> Window<'a> {
     /// methods take (`Move`, `Text`, `RectFill`, `EraseRect`, `SetFont`, ...)
     /// and the gadtools handle's `DrawBevelBoxA`. Drawing is clipped to the
     /// window. A font given with `SetFont` lasts until the guard is dropped,
-    /// when the window gets back the font it opened with; making another
-    /// guard does the same.
+    /// when the window gets back its own font; making another guard does
+    /// the same. The window's own font is the one it opened with, or the
+    /// one [`Window::set_font`] gave it to keep.
     pub fn rport<'r>(&'r self, gfx: &'r crate::graphics::Library) -> crate::graphics::RastPort<'r> {
+        let font = self.kept.as_ref().map_or(self.font, |font| font.as_raw().as_ptr());
         // SAFETY: the window is open and this task's while it is borrowed;
-        // `font` is what its RastPort had when the guard was made, which
-        // stays open with the window.
-        unsafe { crate::graphics::RastPort::of_window(gfx, self.rast_port(), self.font) }
+        // `font` is the font the window keeps open, or what its RastPort
+        // had when the guard was made, which stays open with the window.
+        unsafe { crate::graphics::RastPort::of_window(gfx, self.rast_port(), font) }
     }
+
+    /// Gives the window's RastPort a font that stays (graphics.library
+    /// `SetFont` on the window's `RPort`, as in C): every guard from
+    /// [`Window::rport`] then draws text in it without setting it again.
+    /// The window owns the font from here on and closes it after it has
+    /// closed itself; the font the window kept before is returned.
+    ///
+    /// ```no_run
+    /// let (intuition, gfx) = (amiga_sys::Intuition::open(37)?, amiga_sys::Graphics::open(37)?);
+    /// let mut window = intuition.OpenWindowTagList(&[]).ok_or("no window")?;
+    /// window.set_font(gfx.OpenFont(c"topaz.font", 9, 0, 0).ok_or("no topaz 9")?);
+    /// let rp = window.rport(&gfx);
+    /// gfx.Move(&rp, 20, 30);
+    /// gfx.Text(&rp, b"in the window's font");
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn set_font(&mut self, font: crate::graphics::TextFont<'a>) -> Option<crate::graphics::TextFont<'a>> {
+        // SAFETY: the window is open and this task's; no guard of its
+        // RastPort lives while the window is borrowed exclusively; the font
+        // is open and the window keeps it so until the RastPort has another.
+        unsafe { crate::graphics::SetFont(font.base(), self.rast_port().as_ptr(), font.as_raw().as_ptr()) };
+        self.kept.replace(font)
+    }
+
+    /// Takes back the font [`Window::set_font`] gave the window, whose
+    /// RastPort gets the font it opened with again. `None` if the window
+    /// keeps no font.
+    pub fn take_font(&mut self) -> Option<crate::graphics::TextFont<'a>> {
+        let font = self.kept.take()?;
+        // SAFETY: as for `set_font`; the font the window opened with stays
+        // open with the window, and the RastPort is given it before the
+        // other can be closed. A RastPort that had no font has none again.
+        unsafe {
+            if self.font.is_null() {
+                (*self.rast_port().as_ptr()).Font = self.font;
+            } else {
+                crate::graphics::SetFont(font.base(), self.rast_port().as_ptr(), self.font);
+            }
+        }
+        Some(font)
+    }
+
+    /// The font [`Window::set_font`] gave the window to keep, to measure
+    /// with or to read its size.
+    pub fn font(&self) -> Option<&crate::graphics::TextFont<'a>> { self.kept.as_ref() }
 
     /// The GadTools gadget list in the window, if [`Library::AddGList`] put
     /// one there: `window.gadgets()?.gadget(id)` finds a gadget in it.
@@ -892,6 +1035,9 @@ impl Drop for Window<'_> {
     fn drop(&mut self) {
         // Detached now, freed when this returns: after the window has closed.
         let (_menus, _gadgets) = (self.take_menus(), self.take_gadgets());
+        // A window that stays open gets its font back; the font the guard
+        // kept is closed when this returns.
+        let _font = if self.owned { self.kept.take() } else { self.take_font() };
         // Workbench must let go of the window before it closes. A window
         // Workbench will not take off its list of AppWindows stays open.
         let listed = self.remove_app_window() == Some(false);
@@ -973,6 +1119,12 @@ pub struct TextAttr<'a> {
     pub ta_Style: t::UBYTE,
     /// `ta_Flags`: `FPF_` flags.
     pub ta_Flags: t::UBYTE,
+}
+
+impl<'a> From<&'a crate::graphics::FontAttr> for TextAttr<'a> {
+    fn from(font: &'a crate::graphics::FontAttr) -> Self {
+        Self { ta_Name: font.ta_Name(), ta_YSize: font.ta_YSize, ta_Style: font.ta_Style, ta_Flags: font.ta_Flags }
+    }
 }
 
 /// `MENUNUM`: the menu's ordinal in a menu number; `NOMENU` for none.
@@ -1090,8 +1242,10 @@ impl Library {
     /// Refused before Intuition sees them: more than 64 tags or a title given
     /// twice (zero), no memory for the copy of the title (`OSERR_NOMEM`), a
     /// dual-playfield display mode (`OSERR_UNKNOWNMODE`), before V39 a
-    /// depth that is not 1 to 8 (`OSERR_TOODEEP`), and a pen the depth has
-    /// no colour for or [`ScreenTag::Pens`] given twice (zero).
+    /// depth that is not 1 to 8 (`OSERR_TOODEEP`), a pen the depth has no
+    /// colour for, a colour the colour map has no register for, or
+    /// [`ScreenTag::Pens`], [`ScreenTag::Colors`] or [`ScreenTag::Colors32`]
+    /// given twice (zero), and no memory for a colour table (`OSERR_NOMEM`).
     ///
     /// ```no_run
     /// use amiga_sys::intuition::{ScreenTag, WindowTag};
@@ -1118,8 +1272,48 @@ impl Library {
         let colours = 1u32 << tags.iter().filter(|tag| tag.ti_Tag == t::SA_Depth).map(|tag| tag.ti_Data).min().unwrap_or(1).min(16);
         let known = if self.version() >= 47 { 13 } else if self.version() >= 39 { 12 } else { 9 };
         let (mut pens, mut given) = ([!0 as t::UWORD; 14], false);
+        // The colour map's registers: "1<<depth, but not less than 32" from
+        // V39 on; V37 gives every screen 32 (observed on Kickstart 2.04).
+        let registers = if self.version() >= 39 { colours.clamp(32, 256) as usize } else { 32 };
+        let (mut table, mut table32) = (Scratch(core::ptr::null_mut()), Scratch(core::ptr::null_mut()));
+        let (mut coloured, mut coloured32) = (false, false);
         for item in &mut list {
-            if item.ti_Tag & !0xFFFF == PENS {
+            if item.ti_Tag & !0xFFFF == COLORS {
+                // SAFETY: only `ScreenTag::Colors` makes this tag, from a slice of this length borrowed past this call.
+                let wanted = unsafe { core::slice::from_raw_parts(item.ti_Data as *const t::ColorSpec, (item.ti_Tag & 0xFFFF) as usize) };
+                let wanted = &wanted[..wanted.iter().position(|colour| colour.ColorIndex < 0).unwrap_or(wanted.len())];
+                if coloured || wanted.iter().any(|colour| colour.ColorIndex as usize >= registers) {
+                    return Err(0);
+                }
+                table = Scratch::new::<t::ColorSpec>(wanted.len() + 1).ok_or(t::OSERR_NOMEM)?;
+                let copy = table.0.cast::<t::ColorSpec>();
+                // SAFETY: the block is aligned for a `ColorSpec` and has room for every entry and the terminator.
+                unsafe {
+                    for (index, colour) in wanted.iter().enumerate() {
+                        copy.add(index).write(t::ColorSpec { ColorIndex: colour.ColorIndex, Red: colour.Red & 15, Green: colour.Green & 15, Blue: colour.Blue & 15 });
+                    }
+                    copy.add(wanted.len()).write(t::ColorSpec { ColorIndex: -1, Red: 0, Green: 0, Blue: 0 });
+                }
+                (*item, coloured) = (t::TagItem { ti_Tag: t::SA_Colors, ti_Data: copy as u32 }, true);
+            } else if item.ti_Tag & !0xFFFF == COLORS32 {
+                // SAFETY: only `ScreenTag::Colors32` makes this tag, from a slice of this length borrowed past this call.
+                let wanted = unsafe { core::slice::from_raw_parts(item.ti_Data as *const [t::ULONG; 3], (item.ti_Tag & 0xFFFF) as usize) };
+                if coloured32 || wanted.len() > registers {
+                    return Err(0);
+                }
+                (*item, coloured32) = (t::TagItem { ti_Tag: t::TAG_IGNORE, ti_Data: 0 }, true);
+                if self.version() >= 39 && !wanted.is_empty() {
+                    // One record: the count and the first register, the colours, and a count of zero.
+                    table32 = Scratch::new::<t::ULONG>(wanted.len() * 3 + 2).ok_or(t::OSERR_NOMEM)?;
+                    let copy = table32.0.cast::<t::ULONG>();
+                    // SAFETY: the block is aligned for longwords, has room for all of the record and its end, and is cleared.
+                    unsafe {
+                        copy.write((wanted.len() as t::ULONG) << 16);
+                        copy.add(1).copy_from_nonoverlapping(wanted.as_ptr().cast(), wanted.len() * 3);
+                    }
+                    *item = t::TagItem { ti_Tag: t::SA_Colors32, ti_Data: copy as u32 };
+                }
+            } else if item.ti_Tag & !0xFFFF == PENS {
                 // SAFETY: only `ScreenTag::Pens` makes this tag, from a slice of this length borrowed past this call.
                 let wanted = unsafe { core::slice::from_raw_parts(item.ti_Data as *const t::UWORD, (item.ti_Tag & 0xFFFF) as usize) };
                 let wanted = &wanted[..wanted.len().min(known)];
@@ -1138,9 +1332,14 @@ impl Library {
         let own = [t::TagItem { ti_Tag: t::SA_ErrorCode, ti_Data: &raw mut error as u32 }, t::TagItem { ti_Tag: t::TAG_MORE, ti_Data: list.as_ptr() as u32 }];
         // SAFETY: the list is terminated and lives through the call; its
         // only pointers are a writable ULONG, a pen array ending in ~0 that
-        // Intuition copies into the screen's DrawInfo, and a title the guard
-        // keeps until the screen has closed.
-        match NonNull::new(unsafe { OpenScreenTagList(self.as_raw(), core::ptr::null(), own.as_ptr()) }) {
+        // Intuition copies into the screen's DrawInfo, colour tables with
+        // their terminators that name only registers the colour map has and
+        // are read to set the palette, and a title the guard keeps until
+        // the screen has closed.
+        let screen = NonNull::new(unsafe { OpenScreenTagList(self.as_raw(), core::ptr::null(), own.as_ptr()) });
+        // The palette is set; the tables have no user.
+        drop((table, table32));
+        match screen {
             Some(screen) => Ok(Screen { intuition: self, screen, owned: true, title }),
             None => {
                 // SAFETY: no screen was made to use the copy.

@@ -25,6 +25,17 @@ pub fn check() -> Check {
     ensure!(again.as_raw() == topaz.as_raw() && accessors() == before + 1);
     drop(again);
     ensure!(accessors() == before);
+    // As a graphics.library font it is measured with, and closed once.
+    if let Ok(gfx) = amiga_sys::Graphics::open(37) {
+        let font = diskfont.OpenDiskFont(c"topaz.font", 8, 0, 0).ok_or("no third topaz 8")?.into_text_font(&gfx);
+        ensure!(font.as_raw() == topaz.as_raw() && accessors() == before + 1);
+        {
+            let ruler = gfx.InitRastPort(None).ok_or("InitRastPort failed")?;
+            ensure!(gfx.SetFont(&ruler, &font) && gfx.TextLength(&ruler, b"disk") == Some(32) && gfx.FontExtent(&font).te_Height == 8);
+        }
+        drop(font);
+        ensure!(accessors() == before);
+    }
     // FSF_TAGGED is cleared: the attributes carry no tag list.
     ensure!(diskfont.OpenDiskFont(c"topaz.font", 8, t::FSF_TAGGED as u8, 0).is_some());
     ensure!(accessors() == before);

@@ -108,8 +108,8 @@ fn main_like(exec: &Exec, intuition: &Intuition, gadtools: &Gadtools, gfx: &Grap
 fn gadgets<'v>(intuition: &'v Intuition, gadtools: &'v Gadtools, gfx: &Graphics, screen: &'v Screen<'_>, vi: &'v VisualInfo<'v>, window: &mut Window<'v>) -> Option<()> {
     let _: NonNull<core::ffi::c_void> = vi.as_raw();
     let font: TextAttr<'_> = screen.font()?;
-    let mut name = [0u8; 32];
-    let fixed: TextAttr<'_> = screen.rast_port_font(&mut name)?;
+    let attr: amiga_sys::graphics::FontAttr = screen.rast_port_font()?;
+    let fixed: TextAttr<'_> = (&attr).into();
     let _: (i16, i8, i8, i8, i8) = (screen.bar_height().into(), screen.wbor_top(), screen.wbor_left(), screen.wbor_right(), screen.wbor_bottom());
     let _: (i8, i8, i8, i8, i16, i16, i16, i16) = (window.border_left(), window.border_top(), window.border_right(), window.border_bottom(), window.inner_width(), window.inner_height(), window.mouse_x(), window.mouse_y());
     let mut list: GadgetList<'v> = gadtools.CreateContext()?;
@@ -142,6 +142,10 @@ fn gadgets<'v>(intuition: &'v Intuition, gadtools: &'v Gadtools, gfx: &Graphics,
     let string: Gadget = window.gadgets()?.gadget(2)?;
     let mut buffer = [0u8; 41];
     let _: Option<&core::ffi::CStr> = string.string(window, &mut buffer);
+    // The length, with the buffer left to the caller; whether the user is typing in it; the texts of the other kinds.
+    let _: Option<&[u8]> = string.string_into(window, &mut buffer).map(|length| &buffer[..length]);
+    let _: Option<bool> = string.is_active(window);
+    let _: (Option<usize>, Option<usize>, Option<usize>) = (listview.label_count(window), listview.label(window, 0, &mut buffer), text.label(window, 0, &mut buffer));
     intuition.ActivateWindow(window);
     let _: bool = intuition.ActivateGadget(&string, window);
     let _: bool = gadtools.GT_SetGadgetAttrsA(&listview, window, &[GadgetTag::GTLV_Labels(&[c"New", c"Rows"]), GadgetTag::GTLV_Selected(None)]);
@@ -151,6 +155,10 @@ fn gadgets<'v>(intuition: &'v Intuition, gadtools: &'v Gadtools, gfx: &Graphics,
         let (mut checked, mut level) = (0, 0);
         let _: i32 = v39.GT_GetGadgetAttrsA(&checkbox, window, &mut [GetTag::GTCB_Checked(&mut checked)]);
         let _: i32 = v39.GT_GetGadgetAttrsA(&slider, window, &mut [GetTag::GTSL_Level(&mut level), GetTag::GA_Disabled(&mut checked)]);
+        let (mut rows, mut total, mut visible, mut address) = (0, 0, 0, 0);
+        let _: i32 = v39.GT_GetGadgetAttrsA(&listview, window, &mut [GetTag::GTLV_Labels(&mut rows), GetTag::GTLV_Total(&mut total), GetTag::GTLV_Visible(&mut visible)]);
+        let _: i32 = v39.GT_GetGadgetAttrsA(&cycle, window, &mut [GetTag::GTCY_Labels(&mut address)]) + v39.GT_GetGadgetAttrsA(&string, window, &mut [GetTag::GTST_String(&mut address)]);
+        let _: i32 = v39.GT_GetGadgetAttrsA(&text, window, &mut [GetTag::GTTX_Text(&mut address)]) + v39.GT_GetGadgetAttrsA(&palette, window, &mut [GetTag::GTPA_ColorTable(&mut address)]);
     }
     // Drawing: the window's RastPort is a guard of the graphics handle's; a font lasts as long as the guard.
     {
@@ -221,12 +229,15 @@ fn menus<'a>(intuition: &Intuition, gadtools: &'a Gadtools, vi: &'a VisualInfo<'
     // Read an item: CHECKED as the user left it, and the next selection.
     let item: MenuItem<'_> = intuition.ItemAddress(window.menu_strip()?, large)?;
     let _: (u16, u16, i32, u32, NonNull<t::MenuItem>) = (item.flags(), item.next_select(), item.mutual_exclude(), item.user_data(), item.as_raw());
+    // Its label and the pen it is written in; neither for a separator bar.
+    let _: (Option<&core::ffi::CStr>, Option<u8>) = (item.text(), item.text_pen());
     // Check "Large" and uncheck "Small": clear the strip, change the flags, reset it.
     let mut menus: Menus<'a> = intuition.ClearMenuStrip(window)?;
     let mut item = menus.item_mut(large)?;
     let (_flags, _excluded): (u16, i32) = (item.flags(), item.mutual_exclude());
     item.set_checked(true);
     item.set_enabled(true);
+    item.set_next_select(t::MENUNULL as u16);
     menus.item_mut(FULLMENUNUM(1, 1, t::NOSUB as u16))?.set_checked(false);
     intuition.ResetMenuStrip(window, menus).ok()?;
     // Replace the strip: clear it and free the old menus, attach others.
