@@ -76,6 +76,22 @@ pub fn screen<R>(
     mouse: bool,
     body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {
+    // The work is in `open`, compiled once rather than for each body.
+    let (mut body, mut result) = (Some(body), None);
+    open(columns, colours, mouse, &mut |device| {
+        if let Some(body) = body.take() {
+            result = Some(body(device));
+        }
+    })?;
+    result.ok_or_else(|| "the screen ran nothing".into())
+}
+
+fn open(
+    columns: usize,
+    colours: bool,
+    mouse: bool,
+    body: &mut dyn FnMut(Box<dyn Device + '_>),
+) -> Result<(), String> {
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
     let gfx = Graphics::open(37).map_err(|error| error.to_string())?;
     let intuition = Intuition::open(37).map_err(|error| error.to_string())?;
@@ -182,7 +198,7 @@ pub fn screen<R>(
     };
     // DOS requesters, such as one for a disk to save to, open on this
     // screen, not behind it on Workbench's.
-    Ok(amiga_sys::dos::requesters_on(&window, || {
+    amiga_sys::dos::requesters_on(&window, || {
         body(Box::new(Display {
             exec: &exec,
             gfx: &gfx,
@@ -202,7 +218,8 @@ pub fn screen<R>(
             click: (0, 0),
             button: false,
         }))
-    }))
+    });
+    Ok(())
 }
 
 impl Display<'_> {

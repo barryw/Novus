@@ -4,8 +4,6 @@
 //! sounds and which of them loop. PNG and AIFF decoding, inflate included,
 //! is done here.
 
-use std::collections::BTreeMap;
-
 /// One picture. `pixels` holds a palette index a pixel, row by row; it is
 /// empty for a `Rect`, which has a size and nothing to draw.
 pub struct Picture {
@@ -27,13 +25,22 @@ pub struct Sound {
 pub struct Blorb {
     data: Vec<u8>,
     /// Picture number to the offset of its chunk.
-    pictures: BTreeMap<u16, usize>,
+    pictures: Vec<(u16, usize)>,
     /// Sound number to the offset of its chunk.
-    sounds: BTreeMap<u16, usize>,
+    sounds: Vec<(u16, usize)>,
     /// Version 3: the sounds that repeat until stopped.
     looping: Vec<u16>,
     adaptive: Vec<u16>,
     release: u16,
+}
+
+/// The offset of resource `number`'s chunk, from an index of numbers and
+/// offsets. ponytail: a linear search, over a few hundred entries at most.
+fn find(index: &[(u16, usize)], number: u16) -> Option<usize> {
+    index
+        .iter()
+        .find(|entry| entry.0 == number)
+        .map(|entry| entry.1)
 }
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
@@ -47,8 +54,8 @@ impl Blorb {
         }
         let mut blorb = Blorb {
             data: Vec::new(),
-            pictures: BTreeMap::new(),
-            sounds: BTreeMap::new(),
+            pictures: Vec::new(),
+            sounds: Vec::new(),
             looping: Vec::new(),
             adaptive: Vec::new(),
             release: 0,
@@ -66,8 +73,8 @@ impl Blorb {
                             word(entry, 8).unwrap_or(0),
                         );
                         match &entry[..4] {
-                            b"Pict" => _ = blorb.pictures.insert(number, start as usize),
-                            b"Snd " => _ = blorb.sounds.insert(number, start as usize),
+                            b"Pict" => blorb.pictures.push((number, start as usize)),
+                            b"Snd " => blorb.sounds.push((number, start as usize)),
                             _ => {}
                         }
                     }
@@ -113,7 +120,7 @@ impl Blorb {
 
     /// The chunk's type and body.
     fn chunk(&self, number: u16) -> Option<(&[u8], &[u8])> {
-        self.chunk_at(*self.pictures.get(&number)?)
+        self.chunk_at(find(&self.pictures, number)?)
     }
 
     fn chunk_at(&self, at: usize) -> Option<(&[u8], &[u8])> {
@@ -165,7 +172,7 @@ impl Blorb {
     /// The sound, decoded. `None` for a sound that is not in the file, or
     /// that is not an AIFF of a kind decoded here.
     pub fn sound(&self, number: u16) -> Option<Sound> {
-        match self.chunk_at(*self.sounds.get(&number)?)? {
+        match self.chunk_at(find(&self.sounds, number)?)? {
             (b"FORM", body) if body.get(..4)? == b"AIFF" => aiff(&body[4..]),
             _ => None,
         }
@@ -633,8 +640,8 @@ mod tests {
                 checked,
                 blorb
                     .pictures
-                    .values()
-                    .filter(|&&at| &blorb.data[at..at + 4] == b"PNG ")
+                    .iter()
+                    .filter(|&&(_, at)| &blorb.data[at..at + 4] == b"PNG ")
                     .count()
             );
         }

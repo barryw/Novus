@@ -10,7 +10,7 @@ use std::io::Write;
 
 thread_local! {
     /// `dos.library`, which every AmigaOS since 2.04 provides.
-    static DOS: Dos = Dos::open(37).expect("dos.library is always present");
+    static DOS: Dos = Dos::open(37).unwrap_or_else(|error| panic!("{error}"));
 }
 
 pub struct RawConsole {

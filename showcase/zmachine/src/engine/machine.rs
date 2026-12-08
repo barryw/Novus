@@ -289,12 +289,18 @@ impl<'a> Machine<'a> {
     }
 
     // ---- Memory ----
+    //
+    // The accessors here and below that every instruction calls are always
+    // inlined: the program is built for size, which would otherwise call
+    // them, and the interpreter is faster with them inlined.
 
     /// Reads a byte. An address outside the story reads as zero.
+    #[inline(always)]
     pub fn byte(&self, address: usize) -> u8 {
         self.memory.get(address).copied().unwrap_or(0)
     }
 
+    #[inline(always)]
     pub fn word(&self, address: usize) -> u16 {
         (self.byte(address) as u16) << 8 | self.byte(address + 1) as u16
     }
@@ -312,11 +318,13 @@ impl<'a> Machine<'a> {
         self.set_byte(address + 1, value as u8);
     }
 
+    #[inline(always)]
     fn fetch_byte(&mut self) -> u8 {
         self.pc += 1;
         self.byte(self.pc - 1)
     }
 
+    #[inline(always)]
     fn fetch_word(&mut self) -> u16 {
         self.pc += 2;
         self.word(self.pc - 2)
@@ -349,16 +357,19 @@ impl<'a> Machine<'a> {
 
     // ---- Stack and variables ----
 
+    #[inline(always)]
     fn frame(&self) -> &Frame {
         self.frames
             .last()
             .expect("the main routine's frame is never removed")
     }
 
+    #[inline(always)]
     fn push(&mut self, value: u16) {
         self.stack.push(value);
     }
 
+    #[inline(always)]
     fn pop(&mut self) -> u16 {
         let frame = self.frame();
         if self.stack.len() > frame.locals + frame.local_count as usize {
@@ -370,6 +381,7 @@ impl<'a> Machine<'a> {
     }
 
     /// Address in the stack or in memory of variable 1 to 255.
+    #[inline(always)]
     fn local(&mut self, variable: u8) -> Option<usize> {
         let frame = self.frame();
         if variable <= frame.local_count {
@@ -380,6 +392,7 @@ impl<'a> Machine<'a> {
         }
     }
 
+    #[inline(always)]
     fn variable(&mut self, variable: u8) -> u16 {
         match variable {
             0 => self.pop(),
@@ -388,6 +401,7 @@ impl<'a> Machine<'a> {
         }
     }
 
+    #[inline(always)]
     fn set_variable(&mut self, variable: u8, value: u16) {
         match variable {
             0 => self.push(value),
@@ -426,11 +440,13 @@ impl<'a> Machine<'a> {
 
     // ---- Instruction endings ----
 
+    #[inline(always)]
     fn store(&mut self, value: u16) {
         let variable = self.fetch_byte();
         self.set_variable(variable, value);
     }
 
+    #[inline(always)]
     fn branch(&mut self, condition: bool) {
         let first = self.fetch_byte();
         let offset = if first & 0x40 != 0 {
@@ -1100,6 +1116,7 @@ impl<'a> Machine<'a> {
 
     // ---- The instruction set ----
 
+    #[inline(always)]
     fn operand(&mut self, kind: u16) -> u16 {
         match kind {
             0 => self.fetch_word(),

@@ -31,11 +31,23 @@ ending .blb.
 by 200 pixels for version 6, whose pictures come from the Blorb file of
 the story's name ending .blb.";
 
+/// `name` with its extension, if its file name has one, replaced by
+/// `extension`. A dot that starts a file name does not begin an extension.
+fn with_extension(name: &str, extension: &str) -> String {
+    let file = name.rfind(['/', ':']).map_or(0, |separator| separator + 1);
+    let dot = name.rfind('.').filter(|&dot| dot > file);
+    // `get` rather than indexing: no panic, and none of its formatting code.
+    let stem = dot.and_then(|dot| name.get(..dot)).unwrap_or(name);
+    format!("{stem}.{extension}")
+}
+
 fn main() -> ExitCode {
     let mut story = None;
     let mut seed = None;
     let mut columns = None;
-    let mut arguments = std::env::args().skip(1);
+    let mut arguments = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned());
     while let Some(argument) = arguments.next() {
         if argument == "--seed" {
             seed = arguments.next().and_then(|number| number.parse().ok());
@@ -77,10 +89,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     // Saved games default to the story's name with a different extension.
-    let save_name = std::path::Path::new(&story)
-        .with_extension("sav")
-        .to_string_lossy()
-        .into_owned();
+    let save_name = with_extension(&story, "sav");
     let version = bytes[0];
     if version == 6 && columns.is_none() {
         eprintln!("zmachine: {story}: a version 6 story needs --screen 40 or 80");
@@ -88,12 +97,12 @@ fn main() -> ExitCode {
     }
     // Pictures (version 6) and sounds from the Blorb file of the story's
     // name, if it is there.
-    let blorb_name = std::path::Path::new(&story).with_extension("blb");
-    let blorb = match files.read(&blorb_name.to_string_lossy()) {
+    let blorb_name = with_extension(&story, "blb");
+    let blorb = match files.read(&blorb_name) {
         Ok(data) => match Blorb::parse(data) {
             Ok(blorb) => Some(Rc::new(blorb)),
             Err(error) => {
-                eprintln!("zmachine: {}: {error}", blorb_name.display());
+                eprintln!("zmachine: {blorb_name}: {error}");
                 return ExitCode::FAILURE;
             }
         },
@@ -186,5 +195,19 @@ fn main() -> ExitCode {
             eprintln!("zmachine: {error}");
             ExitCode::FAILURE
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn replaces_the_extension_of_the_file_name() {
+        use super::with_extension as w;
+        assert_eq!(w("zork1.z3", "sav"), "zork1.sav");
+        assert_eq!(w("DH0:Games/zork0.z6", "blb"), "DH0:Games/zork0.blb");
+        assert_eq!(w("CD0:infocom/arthur", "blb"), "CD0:infocom/arthur.blb");
+        assert_eq!(w("a.b/story", "sav"), "a.b/story.sav");
+        assert_eq!(w("RAM:.z5", "sav"), "RAM:.z5.sav");
+        assert_eq!(w("x.tar.z5", "sav"), "x.tar.sav");
     }
 }
