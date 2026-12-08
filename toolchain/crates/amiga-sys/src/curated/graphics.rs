@@ -82,6 +82,51 @@ impl<'a> BitMap<'a> {
     /// it is a source for blits only, and `BltBitMap` refuses it as a destination.
     pub fn is_read_only(&self) -> bool { self.read_only }
 
+    /// The planes of a bitmap from [`Library::InitBitMap`], for the
+    /// processor to read and write: plane 0 first, each `BytesPerRow` bytes
+    /// a row ([`BitMap::bytes_per_row`]) for `Rows` rows, the leftmost
+    /// pixel of a byte in its top bit; the planes past the depth are empty.
+    /// Waits for the blitter first (`WaitBlit`), so that no blit still reads
+    /// or writes them, and none can start while they are borrowed.
+    ///
+    /// `None` for any other bitmap: the planes of one from `AllocBitMap`
+    /// may be interleaved, overlapping in memory, and a borrowed one
+    /// belongs to someone else.
+    ///
+    /// ```no_run
+    /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let mut bitmap = gfx.InitBitMap(2, 32, 4).ok_or("no chip memory")?;
+    /// let stride = bitmap.bytes_per_row();
+    /// let [plane0, plane1, ..] = bitmap.planes_mut().ok_or("not an InitBitMap bitmap")?;
+    /// // Pen 3 at (9, 2): bit 6 of the second byte of row 2 in both planes.
+    /// plane0[2 * stride + 1] |= 0x40;
+    /// plane1[2 * stride + 1] |= 0x40;
+    /// let rp = gfx.InitRastPort(&bitmap).ok_or("no memory")?;
+    /// assert_eq!(gfx.ReadPixel(&rp, 9, 2), Some(3));
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn planes_mut(&mut self) -> Option<[&mut [u8]; 8]> {
+        let Owner::InitBitMap { .. } = self.owner else { return None };
+        // SAFETY: WaitBlit has no conditions.
+        unsafe { WaitBlit(self.gfx.as_raw()) };
+        // SAFETY: InitBitMap set up the structure, which the guard owns, with
+        // `Depth` planes of `BytesPerRow` times `Rows` bytes, each allocated
+        // on its own by AllocRaster, so the slices do not overlap. The
+        // blitter is idle, and a blit needs the bitmap or a RastPort that
+        // borrows it, which the exclusive borrow rules out until the slices go.
+        unsafe {
+            let bitmap = self.bitmap.as_ptr();
+            let (depth, size) = ((*bitmap).Depth as usize, (*bitmap).BytesPerRow as usize * (*bitmap).Rows as usize);
+            Some(core::array::from_fn(|index| if index < depth { core::slice::from_raw_parts_mut((*bitmap).Planes[index], size) } else { Default::default() }))
+        }
+    }
+
+    /// `BytesPerRow`: how many bytes a row of each plane takes.
+    pub fn bytes_per_row(&self) -> usize {
+        // SAFETY: the guard keeps a valid standard bitmap, whose fields may be read.
+        unsafe { (*self.bitmap.as_ptr()).BytesPerRow as usize }
+    }
+
     /// Gives up the bitmap without freeing it. One from `AllocBitMap` is
     /// freed with the raw `FreeBitMap`; one from [`Library::InitBitMap`] by
     /// `FreeRaster` on each plane, with the width and height it was made
@@ -1478,6 +1523,34 @@ impl Library {
             unsafe { SetRGB4CM(self.as_raw(), colorMap.cm.as_ptr(), index, red, green, blue) };
         }
         ok
+    }
+
+    /// Sets the first colours of a screen's ViewPort, one 0x0RGB word each
+    /// with four bits a component, from colour 0 on, and shows them at once
+    /// (`LoadRGB4`). On a public screen that changes the colours of every
+    /// program on it. False, with nothing changed, when the screen's colour
+    /// map has fewer entries than `colors` or the screen has none. No colours
+    /// call nothing: Kickstart 3.0's `LoadRGB4` damages the colours given a
+    /// count of 0.
+    ///
+    /// ```no_run
+    /// use amiga_sys::intuition::ScreenTag;
+    /// let gfx = amiga_sys::Graphics::open(37)?;
+    /// let intuition = amiga_sys::Intuition::open(37)?;
+    /// let screen = intuition.OpenScreenTagList(&[ScreenTag::Depth(2), ScreenTag::Quiet(true)]).map_err(|_| "no screen")?;
+    /// // Black, white, red and blue.
+    /// assert!(gfx.LoadRGB4(&screen, &[0x000, 0xFFF, 0xF00, 0x00F]));
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn LoadRGB4(&self, screen: &crate::intuition::Screen<'_>, colors: &[t::UWORD]) -> bool {
+        let fits = colors.len() <= i16::MAX as usize && screen.color_map(self).is_some_and(|map| colors.len() <= map.len());
+        if fits && !colors.is_empty() {
+            // SAFETY: the screen is open while its guard is borrowed, so its
+            // ViewPort is valid; its colour map has an entry for each word,
+            // and the words are readable for their count, which fits a WORD.
+            unsafe { LoadRGB4(self.as_raw(), screen.view_port().as_ptr(), colors.as_ptr().cast_mut(), colors.len() as t::WORD) };
+        }
+        fits
     }
 
     /// What the display database holds about a display mode

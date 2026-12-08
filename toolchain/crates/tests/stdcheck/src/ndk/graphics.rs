@@ -441,6 +441,28 @@ fn bitmaps(gfx: &Graphics) -> Check {
     let single = gfx.InitBitMap(1, 1, 1).ok_or("InitBitMap failed")?;
     let rp = gfx.InitRastPort(&single).ok_or("InitRastPort failed")?;
     ensure!(gfx.WritePixel(&rp, 0, 0) && gfx.ReadPixel(&rp, 0, 0) == Some(1) && gfx.ReadPixel(&rp, 15, 0) == Some(0) && !gfx.WritePixel(&rp, 16, 0));
+    drop(rp);
+    // The planes, written by the processor and read by the blitter, and back.
+    let mut planar = gfx.InitBitMap(3, 40, 5).ok_or("InitBitMap failed")?;
+    let stride = planar.bytes_per_row();
+    ensure!(stride == 6);
+    {
+        let planes = planar.planes_mut().ok_or("planes_mut refused an InitBitMap bitmap")?;
+        ensure!(planes[..3].iter().all(|plane| plane.len() == 30 && plane.iter().all(|&byte| byte == 0)) && planes[3..].iter().all(|plane| plane.is_empty()));
+        let [first, _, third, ..] = planes;
+        // Pen 5 at (9, 2) and pen 1 at (39, 4).
+        first[2 * stride + 1] = 0x40;
+        third[2 * stride + 1] = 0x40;
+        first[4 * stride + 4] = 0x01;
+    }
+    {
+        let rp = gfx.InitRastPort(&planar).ok_or("InitRastPort failed")?;
+        ensure!(gfx.ReadPixel(&rp, 9, 2) == Some(5) && gfx.ReadPixel(&rp, 39, 4) == Some(1) && gfx.ReadPixel(&rp, 8, 2) == Some(0));
+        gfx.SetAPen(&rp, 6);
+        ensure!(gfx.RectFill(&rp, 16, 0, 31, 0));
+    }
+    let [first, second, third, ..] = planar.planes_mut().ok_or("planes_mut refused")?;
+    ensure!(first[2..4] == [0, 0] && second[2..4] == [0xFF, 0xFF] && third[2..4] == [0xFF, 0xFF] && second[stride + 2] == 0);
     Ok(())
 }
 
@@ -778,6 +800,11 @@ fn rasters_and_colours(gfx: &Graphics) -> Check {
         ensure!(v39.ObtainPen(&cm, None, 0, 0, 0, 0).is_none() && v39.ObtainPen(&cm, Some(3), 0, 0, 0, t::PEN_EXCLUSIVE).is_none());
         ensure!(v39.ObtainBestPenA(&cm, 0, 0, 0, Precision::Exact, true).is_none() && v39.ObtainBestPenA(&cm, 0, 0, 0, Precision::Gui, false).is_none());
     }
+    if let Some(v39) = gfx.v39() {
+        // AllocBitMap's planes may be interleaved: the processor does not get them.
+        let mut allocated = v39.AllocBitMap(32, 4, 2, t::BMF_INTERLEAVED, None).ok_or("AllocBitMap failed")?;
+        ensure!(allocated.planes_mut().is_none());
+    }
     // A colour map given up and taken back is freed once.
     let raw = cm.into_raw();
     // SAFETY: GetColorMap returned it and nothing else frees it.
@@ -845,6 +872,27 @@ fn pens(gfx: &Graphics) -> Check {
     Ok(())
 }
 
+/// `LoadRGB4` on a screen of this program's own, opened behind the others.
+fn screen_colours(gfx: &Graphics) -> Check {
+    let Ok(intuition) = amiga_sys::Intuition::open(37) else { return Ok(()) };
+    let screen = intuition
+        .OpenScreenTagList(&[amiga_sys::intuition::ScreenTag::Depth(2), amiga_sys::intuition::ScreenTag::Behind(true), amiga_sys::intuition::ScreenTag::Quiet(true)])
+        .map_err(|code| format!("OpenScreenTagList failed: {code}"))?;
+    let map = screen.color_map(gfx).ok_or("the screen has no colour map")?;
+    let entries = map.len();
+    ensure!(entries >= 4);
+    ensure!(gfx.LoadRGB4(&screen, &[0x000, 0xFFF, 0xF00, 0x00F]));
+    ensure!((0..4).map(|entry| gfx.GetRGB4(&map, entry)).eq([0x000, 0xFFF, 0xF00, 0x00F].map(Some)));
+    ensure!(gfx.LoadRGB4(&screen, &[0x123]) && gfx.GetRGB4(&map, 0) == Some(0x123) && gfx.GetRGB4(&map, 1) == Some(0xFFF));
+    ensure!(gfx.LoadRGB4(&screen, &[]) && gfx.GetRGB4(&map, 0) == Some(0x123) && gfx.GetRGB4(&map, 1) == Some(0xFFF));
+    // More words than the colour map has entries: nothing changes.
+    ensure!(!gfx.LoadRGB4(&screen, &vec![0x456; entries + 1]) && gfx.GetRGB4(&map, 0) == Some(0x123));
+    println!("ndk: graphics LoadRGB4 on a screen with {entries} colour map entries");
+    drop(map);
+    intuition.CloseScreen(screen).map_err(|_| "CloseScreen failed")?;
+    Ok(())
+}
+
 fn database(gfx: &Graphics) -> Check {
     ensure!(gfx.NextDisplayInfo(INVALID) != INVALID);
     let (mut mode, mut modes, mut named) = (gfx.NextDisplayInfo(INVALID), 0, 0);
@@ -909,6 +957,8 @@ pub fn check() -> Check {
     keeps_no_memory(|| rasters_and_colours(&gfx))?;
     println!("ndk: graphics pens");
     keeps_no_memory(|| pens(&gfx))?;
+    println!("ndk: graphics screen colours");
+    screen_colours(&gfx)?;
     println!("ndk: graphics database");
     database(&gfx)
 }

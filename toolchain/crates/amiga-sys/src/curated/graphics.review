@@ -79,7 +79,6 @@ FreeDBufInfo: `dbi` must be NULL or come from `AllocDBufInfo`, with all its `dbi
 VideoControl: `colorMap` must be a colour map from `GetColorMap`. `tagarray` must be a writable tag list ended by `VTAG_END_CM`: `_GET` tags are overwritten with the answer. Pointers passed with `VTAG_ATTACH_CM_SET`, `VTAG_VIEWPORTEXTRA_SET`, `VTAG_NORMAL_DISP_SET`, `VTAG_COERCE_DISP_SET` and `VTAG_BATCH_ITEMS_SET` are kept by the colour map and must stay valid as long as it is used; `VTAG_IMMEDIATE` and the `VC_..._Query` tags point to a writable `ULONG`. `VTAG_VPMODEID` tags are private to Intuition.
 
 # Colours of a ViewPort.
-LoadRGB4: `vp` must be a valid `ViewPort` with a colour map of at least `count` entries. `colors` must be readable for `count` words. Not from interrupts.
 SetRGB4: `vp` must be a valid `ViewPort`; `index` must be an entry of its colour map; `red`, `green` and `blue` must be 0 to 15. Not from interrupts.
 SetRGB32: `vp` must be a valid `ViewPort`; `n` must be an entry of its colour map.
 LoadRGB32: `vp` must be a valid `ViewPort`. `table` may be NULL; otherwise it must hold records of one word count, one word first colour and three longwords for each colour, ended by a record whose count is 0, and every colour named must be an entry of the ViewPort's colour map.
