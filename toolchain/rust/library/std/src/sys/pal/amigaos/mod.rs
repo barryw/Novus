@@ -153,6 +153,11 @@ pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
     crash::install();
     // SAFETY: the runtime calls this once, before any other thread exists.
     unsafe { crate::sys::thread::init_main() };
+    // `rt::init` recorded the main thread's ID before the task had
+    // thread-local storage, which drops a value set without it: that ID is
+    // no thread's. Record the one the main thread keeps from now on.
+    // SAFETY: called once more, still before any other thread exists.
+    unsafe { crate::thread::main_thread::set(crate::thread::current_id()) };
     crate::sys::args::init_args();
     crate::sys::paths::init_current_exe();
     register_exit_handler();
