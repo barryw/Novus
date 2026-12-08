@@ -134,7 +134,11 @@ impl<'a> Engine<'a> {
             return Err(sys::error(t::ERROR_OBJECT_WRONG_TYPE));
         }
         if exall {
-            return sys::exall(dos, lock);
+            match sys::exall(dos, lock) {
+                // Refused on dos.library V40 to V46: read below instead.
+                Err(error) if error.code == t::ERROR_ACTION_NOT_KNOWN as i32 => {}
+                read => return read,
+            }
         }
         let mut entries = Vec::new();
         while dos.ExNext(lock, &mut info)? {
@@ -144,7 +148,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The entries of a directory sorted by `key`: read with `ExAll` from
-    /// dos.library V39, with `Examine` and `ExNext` before.
+    /// dos.library V39 (but V40 to V46), with `Examine` and `ExNext` else.
     pub fn read_dir(&self, path: &str, key: SortKey) -> Result<Vec<Entry>, OpError> {
         let lock = self.lock("read", path)?;
         let entries = self.scan(&lock, self.libs.dos.version() >= 39).map_err(failed("read", path))?;

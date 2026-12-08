@@ -8,12 +8,11 @@ use crate::layout::{self, Measure};
 use crate::text::{fit, latin1, request_text, to_cstring};
 use amiga_layout::{Node, Rect, Size};
 use amiga_sys::gadtools::{Gadget as Made, GadgetTag, GetTag, Kind as GtKind, NewGadget, VisualInfo};
-use amiga_sys::graphics::{BitMap, RastPort, TextFont};
+use amiga_sys::graphics::{RastPort, TextFont};
 use amiga_sys::intuition::{EasyStruct, Screen, TextAttr, Window, WindowTag};
 use amiga_sys::types as t;
 use amiga_sys::{Gadtools, Graphics, Intuition};
 use std::ffi::{CStr, CString};
-use std::ptr::NonNull;
 
 /// An open font, and what names it to GadTools.
 struct Face<'a> {
@@ -50,11 +49,10 @@ impl<'a> Faces<'a> {
         type Described = Option<(CString, u16, u8, u8)>;
         let text: Described = screen.font().map(|attr| (attr.ta_Name.to_owned(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags));
         // The font of the screen's RastPort, which its windows start with.
-        let mut name = [0u8; 64];
         let list: Described = screen
-            .rast_port_font(&mut name)
+            .rast_port_font()
             .filter(|attr| u32::from(attr.ta_Flags) & t::FPF_PROPORTIONAL == 0)
-            .map(|attr| (attr.ta_Name.to_owned(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags & !(t::FPF_REMOVED as u8)));
+            .map(|attr| (attr.ta_Name().to_owned(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags & !(t::FPF_REMOVED as u8)));
         // The ROM font is always there, and has a fixed width.
         let open = |described: Described| described.and_then(|(name, size, style, flags)| Face::open(gfx, name, size, style, flags)).or_else(|| Face::open(gfx, c"topaz.font".to_owned(), 8, 0, t::FPF_ROMFONT as u8));
         Some(Faces { gfx, text: open(text)?, list: open(list)? })
@@ -64,17 +62,16 @@ impl<'a> Faces<'a> {
 /// Measures text in the fonts of [`Faces`], for the layout.
 pub struct Fonts<'a> {
     gfx: &'a Graphics,
-    /// A RastPort that is never drawn into: it holds the text font for `TextLength`.
+    /// A RastPort without a bitmap: it holds the text font for `TextLength`.
     text: RastPort<'a>,
     height: i16,
     cell: Size,
 }
 
 impl<'a> Fonts<'a> {
-    /// `bitmap` is any bitmap: the RastPort needs one.
-    pub fn new(faces: &'a Faces<'a>, bitmap: &'a BitMap<'a>) -> Option<Fonts<'a>> {
+    pub fn new(faces: &'a Faces<'a>) -> Option<Fonts<'a>> {
         let gfx = faces.gfx;
-        let port = |face: &'a Face<'a>| gfx.InitRastPort(bitmap).filter(|port| gfx.SetFont(port, &face.font));
+        let port = |face: &'a Face<'a>| gfx.InitRastPort(None).filter(|port| gfx.SetFont(port, &face.font));
         let (text, list) = (port(&faces.text)?, port(&faces.list)?);
         let cell = Size { w: gfx.TextLength(&list, b"0")?, h: gfx.FontExtent(&faces.list.font).te_Height as i16 };
         Some(Fonts { gfx, text, height: gfx.FontExtent(&faces.text.font).te_Height as i16, cell })
@@ -220,8 +217,8 @@ impl<'a> View<'a> {
                 WindowTag::Height(size.h.max(1) as u16),
                 WindowTag::SizeGadget(true),
                 WindowTag::SizeBBottom(true),
-                WindowTag::MaxWidth(!0),
-                WindowTag::MaxHeight(!0),
+                WindowTag::MaxWidth(WindowTag::NO_LIMIT),
+                WindowTag::MaxHeight(WindowTag::NO_LIMIT),
             ]),
             None => tags.extend([WindowTag::InnerWidth(min.w.max(1) as u16), WindowTag::InnerHeight(min.h.max(1) as u16)]),
         }
@@ -387,7 +384,7 @@ impl<'a> View<'a> {
     pub fn string(&self, id: u16) -> String {
         let mut buffer = [0u8; 256];
         let Some(gadget) = self.gadget(id) else { return String::new() };
-        gadget.string(&self.window, &mut buffer).map_or_else(String::new, |text| latin1(text.to_bytes()))
+        gadget.string_into(&self.window, &mut buffer).map_or_else(String::new, |length| latin1(&buffer[..length]))
     }
 
     /// Replaces the rows of a listview. With `keep_place` the list stays
@@ -450,27 +447,13 @@ impl<'a> View<'a> {
 /// the unattended test's stand-in for the user.
 pub fn request(intuition: &Intuition, parent: Option<&Window<'_>>, title: &CStr, message: &str, gadgets: &CStr, scripted: Option<i32>) -> i32 {
     let text = to_cstring(&request_text(message));
+    let easy = EasyStruct { title: Some(title), text: &text, gadgets };
     let Some(answer) = scripted else {
-        return intuition.EasyRequestArgs(parent, &EasyStruct { title: Some(title), text: &text, gadgets }, None).unwrap_or(0);
+        return intuition.EasyRequestArgs(parent, &easy, None).unwrap_or(0);
     };
-    let easy = t::EasyStruct {
-        es_StructSize: size_of::<t::EasyStruct>() as u32,
-        es_Flags: 0,
-        es_Title: title.as_ptr().cast(),
-        es_TextFormat: text.as_ptr().cast(),
-        es_GadgetFormat: gadgets.as_ptr().cast(),
-    };
-    // SAFETY: the parent is NULL or an open window that outlives the
-    // requester; the EasyStruct and its strings live until FreeSysRequest;
-    // the formats take no arguments (`request_text` doubles every `%`, the
-    // gadget texts are literals without one). SysReqHandler and
-    // FreeSysRequest take whatever BuildEasyRequestArgs returned, also the
-    // values 0 and 1 that mean no window opened.
-    unsafe {
-        let parent = parent.map(|window| window.as_raw());
-        let requester = intuition.BuildEasyRequestArgs(parent, &easy, 0, core::ptr::null());
-        intuition.SysReqHandler(requester, None::<NonNull<u32>>, false);
-        intuition.FreeSysRequest(requester);
+    // One look for an answer; the requester goes when `shown` is dropped.
+    if let Ok(shown) = intuition.BuildEasyRequestArgs(parent, &easy, 0) {
+        intuition.SysReqHandler(&shown, None, false);
     }
     answer
 }

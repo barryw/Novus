@@ -10,13 +10,14 @@ use crate::engine::{Engine, OpError};
 use crate::entry::{Entry, SortKey};
 use crate::gt::{self, Env, Event, Faces, Fonts, Gadget, Kind, NO_MEMORY, Spec, View};
 use crate::layout::{self, BUTTONS, Command, ID_BUTTON, ID_CANCEL, ID_DETAIL, ID_FIELD, ID_LINE, ID_LIST, ID_OK, ID_PATH, ID_STATUS, ID_VOLUME, MAX_VOLUMES, Measure};
-use crate::sys::{self, AppWindow, Libs, Notify};
+use crate::sys::{self, Libs};
 use crate::text::{self, fit, join, parse_protection, protection_text, size_text, status_text, to_cstring};
 use amiga_layout::Size;
-use amiga_sys::exec::MsgPort;
+use amiga_sys::dos::{Notify, NotifyBy};
 use amiga_sys::gadtools::{MenuTag, Menus, NewMenu};
 use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::types as t;
+use amiga_sys::wb::AppPort;
 use std::collections::VecDeque;
 use std::ffi::CStr;
 
@@ -106,13 +107,6 @@ pub struct Script {
     pub ghosted: Vec<bool>,
 }
 
-/// The ports the window listens at besides its own: created before the
-/// window and deleted after it.
-pub struct Ports<'a> {
-    pub notify: MsgPort<'a>,
-    pub app: MsgPort<'a>,
-}
-
 #[derive(Default)]
 pub struct Pane<'a> {
     pub dir: String,
@@ -120,6 +114,7 @@ pub struct Pane<'a> {
     /// The entry clicked last, shown in full below the lists.
     cursor: Option<usize>,
     clicked: Option<(usize, (u32, u32))>,
+    /// Tells of changes to the directory, with a port of its own.
     notify: Option<Notify<'a>>,
     /// How often the directory was read again.
     pub reloads: u32,
@@ -157,13 +152,13 @@ impl Progress<'_> {
 
 /// The program's window with its gadgets and menus, and what it shows.
 pub struct Gui<'a> {
-    /// Workbench's AppWindow, if it took the window. It is declared before
-    /// the window, so it is removed before the window closes.
-    app: Option<AppWindow<'a>>,
+    /// The window owns its gadgets, its menus and its AppWindow, if
+    /// Workbench took it.
     pub view: View<'a>,
     engine: Engine<'a>,
     env: Env<'a>,
-    ports: &'a Ports<'a>,
+    /// Where Workbench sends the icons dropped on the window. It outlives the window.
+    app_port: &'a AppPort<'a>,
     /// The menu number of each command's item.
     numbers: Vec<(Command, u16)>,
     /// The directories to show when the first gadgets are there.
@@ -239,7 +234,7 @@ impl<'a> Gui<'a> {
 
     /// True if Workbench took the window as an AppWindow.
     pub fn app_window(&self) -> bool {
-        self.app.is_some()
+        self.view.window.app_window().is_some()
     }
 
     /// Ends the event loop with an error.
@@ -364,26 +359,31 @@ impl<'a> Gui<'a> {
     /// Waits for something to happen and handles it; false once it is time
     /// to quit or Ctrl-C was pressed.
     pub fn step(&mut self) -> bool {
-        let signals = self.view.window.signal_mask() | self.ports.notify.signal_mask() | self.ports.app.signal_mask() | t::SIGBREAKF_CTRL_C;
+        let notified = self.panes.iter().filter_map(|pane| pane.notify.as_ref()).fold(0, |mask, notify| mask | notify.signal_mask());
+        let signals = self.view.window.signal_mask() | notified | self.app_port.signal_mask() | t::SIGBREAKF_CTRL_C;
         self.libs().exec.Wait(signals) & t::SIGBREAKF_CTRL_C == 0 && self.pump()
     }
 
     /// Handles everything that is waiting: window events, notifications
     /// from the filing systems, icons dropped. False once it is time to quit.
     pub fn pump(&mut self) -> bool {
-        let (libs, ports) = (self.libs(), self.ports);
         while let Some(event) = self.view.poll() {
             if !self.handle(event) {
                 return false;
             }
         }
-        let mut changed = sys::notifications(&libs.exec, &ports.notify);
-        changed.sort_unstable();
-        changed.dedup();
-        for pane in changed.into_iter().filter(|&pane| pane < 2) {
-            self.reload(pane as usize);
+        for pane in 0..2 {
+            // Every message is taken and replied; one reading answers them all.
+            let Some(notify) = &self.panes[pane].notify else { continue };
+            let mut changed = false;
+            while notify.take_message() {
+                changed = true;
+            }
+            if changed {
+                self.reload(pane);
+            }
         }
-        for dropped in sys::drops(&libs.exec, &libs.dos, &ports.app) {
+        for dropped in sys::drops(&self.libs().dos, self.app_port) {
             let pane = usize::from(self.view.rect(ID_PATH + 1).is_some_and(|right| dropped.x >= right.x));
             // A file's icon shows the directory the file is in.
             let is_dir = self.engine.stat(&dropped.path).is_ok_and(|entry| entry.dir);
@@ -524,7 +524,8 @@ impl<'a> Gui<'a> {
             Command::Copy | Command::Move => result = self.transfer(&dir, chosen, command == Command::Move),
             Command::Delete => {
                 let names = engine.with_icons(&dir, &chosen);
-                if names.is_empty() || self.confirm(&format!("Delete {} objects from\n{dir}\nand everything in them?", names.len()), c"Delete|Cancel") != 1 {
+                let (count, them) = if names.len() == 1 { ("1 object".to_string(), "it") } else { (format!("{} objects", names.len()), "them") };
+                if names.is_empty() || self.confirm(&format!("Delete {count} from\n{dir}\nand everything in {them}?"), c"Delete|Cancel") != 1 {
                     return true;
                 }
                 result = self.with_progress(c"Deleting", |_, progress| names.iter().try_for_each(|name| engine.delete(&join(&dir, name), true, false, &mut |path| progress.step(path)).map(drop)));
@@ -657,12 +658,13 @@ impl<'a> Gui<'a> {
     /// Makes `path` the directory of a pane, if it can be read; otherwise
     /// says why and leaves the pane as it was.
     pub fn set_dir(&mut self, pane: usize, path: &str) -> bool {
-        let (engine, ports) = (self.engine, self.ports);
+        let engine = self.engine;
         match engine.full_path(path).and_then(|full| self.read(&full).map(|entries| (full, entries))) {
             Ok((full, entries)) => {
-                // The old request is ended before the new one starts.
+                // The old request is ended before the new one starts. `None`
+                // where the filing system does not do notification.
                 self.panes[pane].notify = None;
-                let notify = Notify::start(&engine.libs.dos, &ports.notify, &full, pane as u32);
+                let notify = engine.libs.dos.StartNotify(&to_cstring(&full), NotifyBy::Message, 0, 0).ok();
                 self.panes[pane] = Pane { dir: full, entries, notify, reloads: self.panes[pane].reloads, ..Pane::default() };
                 self.show(pane, false);
                 true
@@ -761,8 +763,8 @@ impl<'a> Gui<'a> {
     }
 
     /// The port AppMessages arrive at.
-    pub fn app_port(&self) -> &'a MsgPort<'a> {
-        &self.ports.app
+    pub fn app_port(&self) -> &'a AppPort<'a> {
+        self.app_port
     }
 
     /// A small window of the same screen, placed over the main one, as
@@ -900,11 +902,9 @@ fn numbers(libs: &Libs, menus: &Menus<'_>) -> Vec<(Command, u16)> {
 pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, body: impl FnOnce(&mut Gui<'_>) -> R) -> Result<R, String> {
     let screen = libs.intuition.LockPubScreen(None).ok_or("there is no public screen to open on")?;
     let visual = libs.gadtools.GetVisualInfoA(&screen).ok_or(NO_MEMORY)?;
-    let port = || libs.exec.CreateMsgPort().ok_or("no free signal for a message port");
-    let ports = Ports { notify: port()?, app: port()? };
+    let app_port = AppPort::new(libs.exec.CreateMsgPort().ok_or("no free signal for a message port")?);
     let faces = Faces::open(&libs.graphics, &screen).ok_or("the screen's fonts cannot be opened")?;
-    let bitmap = libs.graphics.InitBitMap(1, 16, 1).ok_or("no memory to measure text")?;
-    let fonts = Fonts::new(&faces, &bitmap).ok_or("no memory to measure text")?;
+    let fonts = Fonts::new(&faces).ok_or("no memory to measure text")?;
     let env = Env { intuition: &libs.intuition, gadtools: &libs.gadtools, screen: &screen, visual: &visual, faces: &faces, fonts: &fonts };
 
     let mut volumes = sys::volumes(&libs.dos);
@@ -920,10 +920,10 @@ pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, bod
     // window's corner; the user sizes it from there.
     let size = Size { w: screen.width() - settings.left, h: screen.height() - settings.top };
     let mut view = View::open(env, &Spec { title: c"Filer", left: settings.left, top: settings.top, size: Some(size), menus: true }, gadgets, layout::main(&fonts, volumes.len()))?;
-    // SAFETY: the AppWindow becomes the field of `Gui` declared before the
-    // window's, and until then is the local declared after it: either way
-    // it is dropped first, with the window still open.
-    let app = libs.workbench.as_ref().and_then(|workbench| unsafe { AppWindow::add(workbench, &libs.exec, &libs.dos, &view.window, &ports.app) });
+    // Without Workbench the window takes no icons and goes on.
+    if let Some(workbench) = &libs.workbench {
+        workbench.AddAppWindowA(0, 0, &mut view.window, &app_port);
+    }
 
     // The menus, the C way: a NewMenu array, CreateMenusA, LayoutMenusA, SetMenuStrip.
     let mut menus = libs.gadtools.CreateMenusA(&MENU, &[]).map_err(|code| format!("the menus cannot be made (GadTools error {code})"))?;
@@ -936,11 +936,10 @@ pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, bod
     }
     libs.intuition.SetMenuStrip(&mut view.window, menus).map_err(|_| "the menus cannot be attached to the window")?;
     let mut gui = Gui {
-        app,
         view,
         engine: Engine { libs },
         env,
-        ports: &ports,
+        app_port: &app_port,
         numbers,
         start: Some(settings.dirs.clone()),
         name_width: 0,

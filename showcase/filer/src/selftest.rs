@@ -153,6 +153,16 @@ fn number(command: Command) -> u16 {
     PLACES.iter().find(|place| place.0 == command).map_or(t::MENUNULL as u16, |place| FULLMENUNUM(place.1, place.2, NOSUB))
 }
 
+/// Makes `next` the menu number that follows item `first` in a multiple
+/// selection, as Intuition does when the user picks several items in one
+/// go: the strip is taken off the window for the change and put back.
+fn chain(gui: &mut Gui<'_>, first: u16, next: u16) -> bool {
+    let intuition = &gui.libs().intuition;
+    let Some(mut menus) = intuition.ClearMenuStrip(&mut gui.view.window) else { return false };
+    let linked = menus.item_mut(first).map(|mut item| item.set_next_select(next)).is_some();
+    intuition.ResetMenuStrip(&mut gui.view.window, menus).is_ok() && linked
+}
+
 /// Picks a command's menu item: the event a real pick delivers.
 fn pick(gui: &mut Gui<'_>, command: Command) -> bool {
     gui.handle(Event::Menu(number(command)))
@@ -427,10 +437,9 @@ fn menu_steps(gui: &mut Gui<'_>, t: &mut Test, expected: usize) {
 
     // A pick of two items in one go: the first names the second.
     let (first, second) = (number(Command::All), number(Command::OtherPane));
-    let link = |gui: &Gui<'_>, next: u16| gui.view.window.menu_strip().and_then(|menus| libs.intuition.ItemAddress(menus, first)).map(|item| sys::chain(&item, next));
-    let chained = link(gui, second).map(|()| gui.handle(Event::Menu(first)));
-    link(gui, t::MENUNULL as u16);
-    t.check("a pick of two items (NextSelect) runs both, in order: Select All, then Other Pane", chained == Some(true) && names(gui, 0, true).len() == expected && gui.active == 1);
+    let chained = chain(gui, first, second) && gui.handle(Event::Menu(first));
+    let unchained = chain(gui, first, t::MENUNULL as u16);
+    t.check("a pick of two items (NextSelect) runs both, in order: Select All, then Other Pane", chained && unchained && names(gui, 0, true).len() == expected && gui.active == 1);
     let back = pick(gui, Command::OtherPane) && pick(gui, Command::Clear);
     t.check("one pick runs one: Other Pane, then Select None", back && gui.active == 0 && names(gui, 0, true).is_empty());
 
@@ -680,7 +689,7 @@ fn pass(libs: &Libs, t: &mut Test) -> Outcome {
     let noted = engine.read_dir(&path("src"), SortKey::Name).ok().and_then(|entries| entries.into_iter().find(|entry| entry.name == "noted.txt"));
     t.check("test tree built in RAM: with comment, protection bits and date", noted.is_some_and(|entry| entry.comment == "hello filer" && entry.protection == BITS && entry.stamp == STAMP && entry.size == 6));
     let scanned = engine.read_dir_exnext(&path("src")).map(|entries| engine.sort(entries, SortKey::Name));
-    t.check("Examine/ExNext and the pane's reader (ExAll from V39) agree", scanned.is_ok() && scanned == engine.read_dir(&path("src"), SortKey::Name));
+    t.check("Examine/ExNext and the pane's reader (ExAll on dos V39 and V47+) agree", scanned.is_ok() && scanned == engine.read_dir(&path("src"), SortKey::Name));
     let settings = Settings { left: 4, top: 12, dirs: [path("src"), path("dst")], icons: true, icon: Some(path("filer")) };
     gui::with_gui(libs, &settings, Some(Script::default()), |gui| window_steps(gui, t))??;
     t.check("window, gadgets, menus and notification requests released", true);
