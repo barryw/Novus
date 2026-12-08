@@ -4,6 +4,16 @@
 use core::ffi::CStr;
 use core::{ffi::c_void, panic::PanicInfo};
 
+mod opener;
+mod units;
+#[doc(hidden)]
+pub use opener::{LibraryHandle, close_opener, open_opener, with_opener};
+#[doc(hidden)]
+pub use units::{
+    DeviceDefinition, DeviceHandle, Outcome, Request, RequestHandle, device_abort_io, device_begin_io,
+    device_close, device_open,
+};
+
 /// Exec library base passed to resident lifecycle hooks.
 pub type LibraryBase = amiga_sys::types::Library;
 /// Exec device base passed to resident lifecycle hooks.
@@ -102,7 +112,9 @@ pub trait LibraryHooks {
 /// Exports shared-library callbacks with default lifecycle behavior.
 ///
 /// Call once in a resident library crate after implementing [`LibraryHooks`].
-/// The generated symbols match `crates/resident/library.s`.
+/// The generated symbols match `crates/resident/library-llvm.s`: open returns
+/// the base handed to the opener (null rejects), and close returns the base
+/// whose open count drops.
 #[macro_export]
 macro_rules! export_library {
     ($type:ty) => {
@@ -111,12 +123,17 @@ macro_rules! export_library {
             i32::from(<$type as $crate::resident::LibraryHooks>::initialize(base))
         }
         #[unsafe(no_mangle)]
-        extern "C" fn rust_library_open(base: *mut $crate::resident::LibraryContext) -> i32 {
-            i32::from(<$type as $crate::resident::LibraryHooks>::open(base))
+        extern "C" fn rust_library_open(
+            base: *mut $crate::resident::LibraryContext,
+        ) -> *mut $crate::resident::LibraryContext {
+            if <$type as $crate::resident::LibraryHooks>::open(base) { base } else { core::ptr::null_mut() }
         }
         #[unsafe(no_mangle)]
-        extern "C" fn rust_library_close(base: *mut $crate::resident::LibraryContext) {
-            <$type as $crate::resident::LibraryHooks>::close(base)
+        extern "C" fn rust_library_close(
+            base: *mut $crate::resident::LibraryContext,
+        ) -> *mut $crate::resident::LibraryContext {
+            <$type as $crate::resident::LibraryHooks>::close(base);
+            base
         }
         #[unsafe(no_mangle)]
         extern "C" fn rust_library_expunge(base: *mut $crate::resident::LibraryContext) {
@@ -476,6 +493,30 @@ macro_rules! export_device {
         }
     };
 }
+
+/// Heap for resident code that uses `alloc`: Exec public memory, freed by size.
+/// Do not allocate from an interrupt or a quick device command.
+#[cfg(feature = "alloc")]
+struct ExecHeap;
+
+// SAFETY: AllocMem returns 8-byte aligned blocks; FreeMem gets the same size.
+#[cfg(feature = "alloc")]
+unsafe impl core::alloc::GlobalAlloc for ExecHeap {
+    unsafe fn alloc(&self, layout: core::alloc::Layout) -> *mut u8 {
+        if layout.align() > 8 {
+            return core::ptr::null_mut();
+        }
+        unsafe { amiga_sys::exec::AllocMem(amiga_sys::exec_base(), layout.size() as u32, amiga_sys::types::MEMF_PUBLIC).cast() }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: core::alloc::Layout) {
+        unsafe { amiga_sys::exec::FreeMem(amiga_sys::exec_base(), block.cast(), layout.size() as u32) }
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[global_allocator]
+static HEAP: ExecHeap = ExecHeap;
 
 #[panic_handler]
 fn panic(_: &PanicInfo<'_>) -> ! {

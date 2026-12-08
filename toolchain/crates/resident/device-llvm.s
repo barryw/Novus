@@ -143,6 +143,8 @@ module_begin_io:
     move.l %a1,-(%sp)           ; first Rust/C argument: IORequest pointer
     jsr rust_device_begin_io
     move.l (%sp)+,%a1
+    cmpi.l #0x10000,%d0         ; the hook set io_Error and replied itself
+    beq .done
     move.b %d0,(31,%a1)         ; IORequest.io_Error
     btst #0,(30,%a1)           ; IOF_QUICK
     bne .done

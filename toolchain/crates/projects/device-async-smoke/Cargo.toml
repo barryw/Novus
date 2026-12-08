@@ -1,0 +1,10 @@
+[package]
+name = "device-async-smoke"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+amiga = { path = "../../amiga", default-features = false, features = ["resident"] }

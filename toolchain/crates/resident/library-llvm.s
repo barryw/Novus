@@ -55,33 +55,47 @@ module_init:
     move.l %a1,%d0
     rts
 
+; rust_library_open returns, in A0 as C returns pointers, the base for this
+; opener (A6, or a per-opener copy), or 0 to reject. The count rises first so
+; memory it allocates cannot expunge the library meanwhile.
 module_open:
-    move.l %a6,-(%sp)
-    jsr rust_library_open
-    move.l (%sp)+,%a6
-    cmpi.l #0,%d0
-    beq .rejected
     move.w (32,%a6),%d0
     add.w #1,%d0
     move.w %d0,(32,%a6)
+    move.l %a6,-(%sp)
+    move.l %a6,-(%sp)
+    jsr rust_library_open
+    addq.l #4,%sp
+    move.l (%sp)+,%a6
+    move.l %a0,%d0
+    beq .rejected
     bclr #3,(14,%a6)
-    move.l %a6,%d0
     rts
 .rejected:
+    move.w (32,%a6),%d0
+    sub.w #1,%d0
+    move.w %d0,(32,%a6)
     moveq #0,%d0
     rts
 
+; rust_library_close returns, in A0, the shared base whose count drops.
 module_close:
     move.l %a6,-(%sp)
+    move.l %a6,-(%sp)
     jsr rust_library_close
-    move.l (%sp)+,%a6
+    addq.l #4,%sp
+    move.l %a0,%a6
     move.w (32,%a6),%d0
     sub.w #1,%d0
     move.w %d0,(32,%a6)
     bne .still_open
     btst #3,(14,%a6)
-    bne module_expunge
+    beq .still_open
+    jsr module_expunge
+    move.l (%sp)+,%a6
+    rts
 .still_open:
+    move.l (%sp)+,%a6
     moveq #0,%d0
     rts
 

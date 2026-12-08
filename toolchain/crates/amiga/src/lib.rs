@@ -12,8 +12,8 @@
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
-#[cfg(all(not(feature = "std"), not(feature = "compact")))]
-compile_error!("amiga without std requires the compact feature");
+#[cfg(all(not(feature = "std"), not(feature = "compact"), not(feature = "resident")))]
+compile_error!("amiga without std requires the compact or resident feature");
 
 pub mod layout;
 
@@ -22,23 +22,78 @@ pub use amiga_sys as sys;
 #[cfg(all(feature = "std", target_arch = "m68k"))]
 #[doc(inline)]
 pub use amiga_core::mem;
-#[cfg(target_arch = "m68k")]
+#[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
 pub use amiga_core::hardware;
 
-/// Declarative Exec shared libraries.
+/// Declarative Exec shared libraries: see [`amiga_library`](prelude::amiga_library).
+///
+/// Build with `default-features = false, features = ["resident"]`. The build
+/// drops `NAME.library` for `LIBS:` and a `NAME-dev` directory with the `.fd`,
+/// `.sfd`, C headers, and LVO lock for C programmers.
+///
+/// # Changing a published library
+///
+/// Clients compile each function's offset (LVO) into their code. Function N
+/// sits at LVO -30 - 6N, after Open, Close, Expunge, and a reserved vector at
+/// -6 to -24. Once anyone may use a version:
+///
+/// - Add functions only at the end, and raise `version` so clients can ask
+///   `OpenLibrary` for the version that has them.
+/// - Never reorder, remove, or insert functions, and never change a published
+///   function's arguments, registers, or result. A changed function is a new
+///   function at the end. To retire one, keep its slot as a stub that returns
+///   an error, marked `#[export(private)]`.
+/// - A public base structure only grows at the end.
+///
+/// The LVO lock enforces this. Copy `NAME-dev/NAME.lvo` from a build into the
+/// project directory when you publish; from then on the macro refuses any
+/// change to a locked function with a compile error. After adding functions,
+/// copy the new lock over the old one. A deliberate break needs a new library
+/// name, never an edited lock.
 pub mod library {
     /// Imports for defining a resident shared library.
     pub mod prelude {
         pub use amiga_macros::amiga_library;
     }
+    #[cfg(all(target_arch = "m68k", feature = "resident"))]
+    #[doc(hidden)]
+    pub use amiga_core::resident::{LibraryHandle, close_opener, open_opener, with_opener};
 }
-/// Declarative Exec devices.
+/// Declarative Exec devices: see [`amiga_device`](prelude::amiga_device).
+///
+/// Build with `default-features = false, features = ["resident"]`; the build
+/// drops `NAME.device` for `DEVS:`. Command numbers never change meaning
+/// once a device is published.
 pub mod device {
-    /// Imports for defining a resident device.
+    /// Imports for defining a resident device, and `IOERR_*` results.
     pub mod prelude {
         pub use amiga_macros::amiga_device;
+        pub use super::{
+            IOERR_ABORTED, IOERR_BADADDRESS, IOERR_BADLENGTH, IOERR_NOCMD, IOERR_OPENFAIL, IOERR_SELFTEST,
+            IOERR_UNITBUSY,
+        };
     }
+    /// Device or unit could not be opened.
+    pub const IOERR_OPENFAIL: i8 = -1;
+    /// Request was aborted.
+    pub const IOERR_ABORTED: i8 = -2;
+    /// Command is not supported.
+    pub const IOERR_NOCMD: i8 = -3;
+    /// Length or request size is not valid.
+    pub const IOERR_BADLENGTH: i8 = -4;
+    /// Address is not valid.
+    pub const IOERR_BADADDRESS: i8 = -5;
+    /// Unit is open by another client.
+    pub const IOERR_UNITBUSY: i8 = -6;
+    /// Hardware failed its self-test.
+    pub const IOERR_SELFTEST: i8 = -7;
+    #[cfg(all(target_arch = "m68k", feature = "resident"))]
+    #[doc(hidden)]
+    pub use amiga_core::resident::{
+        DeviceDefinition, DeviceHandle, Outcome, Request, RequestHandle, device_abort_io, device_begin_io,
+        device_close, device_open,
+    };
 }
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench};
@@ -48,7 +103,7 @@ pub use amiga_core::fileops::FileOps;
 pub use amiga_core::fileops::DosFiles;
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
-#[cfg(target_arch = "m68k")]
+#[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
 pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder};
 
@@ -91,10 +146,10 @@ pub mod prelude {
     #[cfg(target_arch = "m68k")]
     pub use crate::{Dos, DosWriter, Reaction};
     // Rustdoc shows these as links, as before they moved to amiga-core.
-    #[cfg(target_arch = "m68k")]
+    #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
     pub use crate::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder};
-    #[cfg(target_arch = "m68k")]
+    #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
     pub use crate::hardware::{Chipset, CpuClass, FpuClass};
     #[cfg(target_arch = "m68k")]
