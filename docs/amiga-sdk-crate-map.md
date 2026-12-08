@@ -23,6 +23,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `args` | `ReadArgs` and icon tool types behind `#[derive(ReadArgs, ToolTypes)]` (feature `alloc`) | templates, tool type parsing |
 | `display` | `Exec`, `Graphics`, `Intuition`, windows, screens, `Canvas`, exit cleanup of leaked windows | no |
 | `hardware` | CPU, FPU, and chipset classes | no |
+| `audio` | Paula's channels through `audio.device`: allocation by precedence, 8-bit samples in chip RAM, volume, rate, repeats, finished and stolen voices, exit cleanup (feature `std` or `runtime`; copying samples into chip RAM needs `std`) | no |
 | `mem` | Chip/Fast memory allocator (feature `std`) | no |
 | `reaction` | ReAction class libraries, owned BOOPSI objects, section `Flow` | no |
 | `commodities` | Commodities broker and event loop | no |

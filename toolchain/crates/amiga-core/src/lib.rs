@@ -4,12 +4,12 @@
 //! the safe `amiga` crate builds on. Subsystems are modules: [`args`],
 //! [`reaction`], [`commodities`], [`handler`], [`arexx`], [`bsdsocket`],
 //! [`nfs`], [`blockdev`], [`mount`], [`rdb`], [`hunk`], [`fileops`], [`qoi`],
-//! and [`game`], with [`Chip`] for data in chip RAM.
+//! [`game`], and [`audio`], with [`Chip`] for data in chip RAM.
 //!
 //! Features: `alloc` (default) adds the modules that allocate and needs a
 //! global allocator, from `std` or `runtime`. `std` adds `mem`; `runtime` adds
-//! `runtime`, the compact `no_std` program runtime; either adds `hardware` and
-//! the window layer in `display`. `resident` adds `resident`, support for
+//! `runtime`, the compact `no_std` program runtime; either adds `hardware`,
+//! `audio`, and the window layer in `display`. `resident` adds `resident`, support for
 //! libraries, devices, classes, and ROM residents, which have no allocator:
 //! build them with `default-features = false`, or with `alloc`, which then
 //! uses an Exec heap, as `amiga`'s `resident` feature does for classes and
@@ -99,6 +99,8 @@ pub mod reaction;
 pub mod display;
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "runtime")))]
 pub mod hardware;
+#[cfg(all(target_arch = "m68k", any(feature = "std", feature = "runtime")))]
+pub mod audio;
 #[cfg(all(target_arch = "m68k", feature = "std"))]
 pub mod mem;
 #[cfg(all(target_arch = "m68k", feature = "runtime"))]

@@ -51,6 +51,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "audioprobe"
+version = "0.1.0"
+dependencies = [
+ "amiga-core",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

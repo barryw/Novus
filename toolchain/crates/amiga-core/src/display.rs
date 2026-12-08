@@ -21,6 +21,8 @@ pub(crate) enum Resource {
     Screen { base: intuition::Base, raw: *mut t::Screen },
     Window { base: intuition::Base, raw: *mut t::Window },
     Sprite { base: graphics::Base, raw: *mut t::SimpleSprite },
+    /// Sound channels; closing them stops their sounds first.
+    Audio(*mut crate::audio::Inner),
 }
 
 // Protected by Forbid. A lock could be left held by a thread that crashed.
@@ -75,6 +77,9 @@ fn close_leaked_resources() {
                 }
                 Resource::Sprite { base, raw } => {
                     crate::game::release_sprite(base, raw);
+                }
+                Resource::Audio(inner) => {
+                    crate::audio::release_leaked(inner);
                 }
                 Resource::Library(library) => {
                     exec::CloseLibrary(sys::exec_base(), library);
