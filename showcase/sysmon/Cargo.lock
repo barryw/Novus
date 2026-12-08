@@ -12,8 +12,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "amiga-layout"
+name = "amiga"
 version = "0.1.0"
+dependencies = [
+ "amiga-core",
+ "amiga-macros",
+ "amiga-sys",
+]
+
+[[package]]
+name = "amiga-core"
+version = "0.1.0"
+dependencies = [
+ "amiga-sys",
+]
+
+[[package]]
+name = "amiga-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
 
 [[package]]
 name = "amiga-sys"
@@ -230,7 +251,7 @@ dependencies = [
 name = "sysmon"
 version = "0.1.0"
 dependencies = [
- "amiga-layout",
+ "amiga",
  "amiga-sys",
 ]
 

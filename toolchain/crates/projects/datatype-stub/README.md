@@ -1,7 +1,7 @@
 # {{PROJECT_NAME}} datatype class
 
 This project builds a resident subclass of `datatypesclass` plus an IFF DTYP
-descriptor. `amiga-resident` opens `datatypes.library` and `intuition.library`,
+descriptor. `amiga_core::resident` opens `datatypes.library` and `intuition.library`,
 creates the private class, installs the Rust dispatcher, and returns its
 pointer from LVO -30. The starter answers custom method `0x80004d47` with
 `42` and forwards inherited methods.

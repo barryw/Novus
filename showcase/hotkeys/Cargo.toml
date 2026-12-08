@@ -5,7 +5,7 @@ edition = "2024"
 description = "Commodities hotkey launcher and text expander for AmigaOS, with an ARexx port"
 
 [dependencies]
-amiga-layout = { path = "../../toolchain/crates/amiga-layout" }
+amiga = { path = "../../toolchain/crates/amiga" }
 
 [target.'cfg(target_os = "amigaos")'.dependencies]
 amiga-sys = { path = "../../toolchain/crates/amiga-sys" }

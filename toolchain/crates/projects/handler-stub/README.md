@@ -1,7 +1,7 @@
 # {{PROJECT_NAME}} DOS handler
 
 This project builds an AmigaDOS packet handler process for 68020 or newer
-machines. `amiga-handler::serve` waits for `ACTION_STARTUP`, connects the
+machines. `amiga_core::handler::serve` waits for `ACTION_STARTUP`, connects the
 DOS node to its process port, replies, dispatches later packets to your
 closure, and handles `ACTION_DIE`. The starter rejects every ordinary action
 with `ERROR_ACTION_NOT_KNOWN`. It is a protocol stub, not a filesystem.
@@ -41,4 +41,4 @@ objects alive through the reply. Handle locks, files, volume state, and
 outstanding requests before treating this as a filesystem. `serve` accepts
 `ACTION_DIE` unconditionally; a real filesystem that must reject it while
 handles remain open needs an extended packet loop. See the
-[`amiga-handler` guide](../../amiga-handler/src/guide.md).
+[`amiga_core::handler` guide](../../amiga-core/src/handler/guide.md).

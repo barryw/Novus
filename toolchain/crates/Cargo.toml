@@ -2,8 +2,7 @@
 resolver = "3"
 members = [
     # Public libraries
-    "amiga", "amiga-library-macros", "amiga-sys", "amiga-core", "amiga-bsdsocket", "amiga-reaction", "amiga-commodities", "amiga-handler", "amiga-runtime", "amiga-resident",
-    "amiga-blockdev", "amiga-rdb", "amiga-hunk", "amiga-mount", "amiga-fileops", "amiga-qoi", "amiga-nfs", "amiga-layout",
+    "amiga", "amiga-macros", "amiga-sys", "amiga-core",
     # Shipped starter projects and generated applications
     "projects/*",
     # Target integration probes

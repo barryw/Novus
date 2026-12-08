@@ -1,7 +1,7 @@
 //! Private datatypesclass subclass; add format decoding in its dispatcher.
 #![no_std]
 
-use amiga_resident::ClassHooks;
+use amiga_core::resident::ClassHooks;
 use amiga_sys::types as t;
 
 struct Example;
@@ -19,7 +19,7 @@ impl ClassHooks for Example {
         if unsafe { (*message).MethodID } == 0x8000_4d47 {
             return 42;
         }
-        unsafe { amiga_resident::super_method(class, object, message) }
+        unsafe { amiga_core::resident::super_method(class, object, message) }
     }
 
     // Optional: called before each successful OpenLibrary and each CloseLibrary.
@@ -50,4 +50,4 @@ impl ClassHooks for Example {
     */
 }
 
-amiga_resident::export_class!(Example);
+amiga_core::export_class!(Example);

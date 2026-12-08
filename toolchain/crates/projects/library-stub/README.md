@@ -21,13 +21,14 @@ Library is a resident module, not a Shell executable.
 
 Default lifecycle accepts loading and opening, maintains open count and
 delayed expunge, and frees the base after last close. For custom base state,
-per-open resources, or raw vectors, use `amiga_resident::LibraryHooks` and
-`amiga_resident::export_library!` with a project-local `resident-llvm.s`.
+per-open resources, or raw vectors, use `amiga_core::resident::LibraryHooks` and
+`amiga_core::export_library!` with a project-local `resident-llvm.s`.
 This lower layer permits unsafe calls and explicit lifecycle control. Builder
 rejects legacy `resident.s`; port it to LLVM assembly first.
 The commented trait in `src/lib.rs` lists every lifecycle hook. To use it,
 replace the macro module, remove `#![forbid(unsafe_code)]`, and add
-`amiga-resident` and `amiga-sys` path dependencies to `Cargo.toml`.
+`amiga-core` (with `default-features = false, features = ["resident"]`) and
+`amiga-sys` path dependencies to `Cargo.toml`.
 
 `toolchain/smoke/test-resident-llvm.py --vamos` checks native `OpenLibrary`,
 vector calls, and `CloseLibrary`. Full SDK header/FD generation and real 68k

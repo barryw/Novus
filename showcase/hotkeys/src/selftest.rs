@@ -12,7 +12,7 @@ use crate::options::Options;
 use crate::os::{self, Broker, CxEvent, RexxOutcome};
 use crate::strings::{Msg, Strings};
 use amiga_sys::dos::Access;
-use amiga_layout::{Rect, Size};
+use amiga::layout::{Rect, Size};
 use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::icon::IconType;
 use amiga_sys::rexxsyslib::{Arrived, Port};

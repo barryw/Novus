@@ -90,7 +90,7 @@ tasks, memory, libraries, and devices one canonical L2 owner. Existing
 - Verify target ABI sizes, alignment, offsets, BPTR/BSTR conventions, callback ABI and register preservation against C/assembly fixtures.
 - Keep a documented raw access path even as safe coverage grows.
 
-### L2 — Resource and subsystem abstractions (`amiga-exec`, `amiga-reaction`, `amiga-commodities`, etc.)
+### L2 — Resource and subsystem abstractions (`amiga-core`: `reaction`, `commodities`, etc.)
 
 - Canonical library, Exec, task-affinity, message port, signal, I/O request, device, memory and handle ownership abstractions.
 - Safe operations enforce lifetimes, ownership, state transitions, parent/child relationships and OS version requirements. Raw escape hatches remain explicitly unsafe where needed.
@@ -424,7 +424,7 @@ Track clean-host setup success, time to first native build/run, safe template co
 - Keep Novus branding across repository, installed command, packages, and documentation; retain descriptive `amiga-*` crate names.
 - Confirm minimum supported OS per subsystem, host architecture rollout and whether 68000 support becomes a future project.
 - Establish redistribution basis for NDK-derived bindings, documentation and headers; confirm original Novus license and third-party policy.
-- Select and validate final M68k linker implementation and Hunk conversion boundary; audit current LLVM/Clang/LLD capabilities and existing `amiga-hunk` code.
+- Select and validate final M68k linker implementation and Hunk conversion boundary; audit current LLVM/Clang/LLD capabilities and existing `amiga_core::hunk` code.
 - Define native extension runtime/allocator/panic constraints, export manifest format, calling conventions, safe task-affinity and crash cleanup model.
 - Decide whether the unified event loop uses owned registrations, scoped borrows or another sound pattern; avoid committing to illustrative APIs before testing.
 - Define first public preview scope and benchmark baselines; choose emulator/real hardware deploy integrations and visual tool framework after core workflows are established.

@@ -4,5 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-amiga-handler = { path = "../../amiga-handler" }
+amiga-core = { path = "../../amiga-core" }
 amiga-sys = { path = "../../amiga-sys" }

@@ -26,7 +26,7 @@ and dependencies. ROM starter comments its optional initializer. Shell,
 Workbench, commodity, and handler starters annotate optional behavior.
 
 `#[amiga_library]` creates ordered Exec exports. `#[amiga_device]` creates
-synchronous no-payload command dispatch. `amiga-resident::{LibraryHooks,
+synchronous no-payload command dispatch. `amiga_core::resident::{LibraryHooks,
 DeviceHooks}` remain full-control paths for custom state, buffers, units,
 and asynchronous I/O. Do not claim datatype, commodity, or Workbench lifecycle
 support until native checks pass. Miggy1200 hardware runs and CPU-specific

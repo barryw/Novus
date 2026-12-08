@@ -16,35 +16,7 @@ name = "amiga"
 version = "0.1.0"
 dependencies = [
  "amiga-core",
- "amiga-fileops",
- "amiga-library-macros",
- "amiga-reaction",
- "amiga-runtime",
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-blockdev"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
- "amiga-rdb",
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-bsdsocket"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-commodities"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
+ "amiga-macros",
  "amiga-sys",
 ]
 
@@ -56,85 +28,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "amiga-fileops"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
-]
-
-[[package]]
-name = "amiga-handler"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-hunk"
-version = "0.1.0"
-
-[[package]]
-name = "amiga-layout"
-version = "0.1.0"
-
-[[package]]
-name = "amiga-library-macros"
+name = "amiga-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn",
-]
-
-[[package]]
-name = "amiga-mount"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
- "amiga-rdb",
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-nfs"
-version = "0.1.0"
-dependencies = [
- "amiga-bsdsocket",
- "amiga-core",
-]
-
-[[package]]
-name = "amiga-qoi"
-version = "0.1.0"
-
-[[package]]
-name = "amiga-rdb"
-version = "0.1.0"
-dependencies = [
- "amiga-hunk",
-]
-
-[[package]]
-name = "amiga-reaction"
-version = "0.1.0"
-dependencies = [
- "amiga-core",
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-resident"
-version = "0.1.0"
-dependencies = [
- "amiga-sys",
-]
-
-[[package]]
-name = "amiga-runtime"
-version = "0.1.0"
-dependencies = [
- "amiga-sys",
 ]
 
 [[package]]
@@ -174,7 +73,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 name = "boopsi-stub"
 version = "0.1.0"
 dependencies = [
- "amiga-resident",
+ "amiga-core",
  "amiga-sys",
 ]
 
@@ -220,14 +119,13 @@ version = "0.1.0"
 name = "commodity-stub"
 version = "0.1.0"
 dependencies = [
- "amiga-commodities",
+ "amiga-core",
 ]
 
 [[package]]
 name = "commodityprobe"
 version = "0.1.0"
 dependencies = [
- "amiga-commodities",
  "amiga-core",
  "amiga-sys",
 ]
@@ -243,7 +141,7 @@ dependencies = [
 name = "datatype-stub"
 version = "0.1.0"
 dependencies = [
- "amiga-resident",
+ "amiga-core",
  "amiga-sys",
 ]
 
@@ -299,7 +197,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 name = "handler-stub"
 version = "0.1.0"
 dependencies = [
- "amiga-handler",
+ "amiga-core",
  "amiga-sys",
 ]
 
@@ -426,8 +324,7 @@ dependencies = [
 name = "qoi"
 version = "0.1.0"
 dependencies = [
- "amiga-qoi",
- "amiga-resident",
+ "amiga-core",
  "amiga-sys",
 ]
 
@@ -453,8 +350,6 @@ name = "reactioncheck"
 version = "0.1.0"
 dependencies = [
  "amiga-core",
- "amiga-reaction",
- "amiga-runtime",
  "amiga-sys",
 ]
 
@@ -499,7 +394,7 @@ dependencies = [
 name = "rom-stub"
 version = "0.1.0"
 dependencies = [
- "amiga-resident",
+ "amiga-core",
  "amiga-sys",
 ]
 
@@ -516,7 +411,6 @@ name = "runtimecheck"
 version = "0.1.0"
 dependencies = [
  "amiga-core",
- "amiga-runtime",
  "amiga-sys",
 ]
 
@@ -576,6 +470,5 @@ name = "workerprobe"
 version = "0.1.0"
 dependencies = [
  "amiga-core",
- "amiga-runtime",
  "amiga-sys",
 ]

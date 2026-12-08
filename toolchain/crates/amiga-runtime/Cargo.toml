@@ -1,8 +1,0 @@
-[package]
-name = "amiga-runtime"
-version = "0.1.0"
-edition = "2024"
-description = "Small no_std AmigaOS process runtime"
-
-[dependencies]
-amiga-sys = { path = "../amiga-sys" }

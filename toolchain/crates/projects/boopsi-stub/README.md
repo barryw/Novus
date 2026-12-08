@@ -1,7 +1,7 @@
 # {{PROJECT_NAME}} BOOPSI class
 
 This project builds a private `imageclass` subclass in a resident class
-library. Shared `amiga-resident` code creates the class, installs its dispatcher,
+library. Shared `amiga_core::resident` code creates the class, installs its dispatcher,
 returns the class pointer from LVO -30, and frees it during expunge. The Rust
 starter answers custom method `0x80004d47` with `42` and forwards every other
 method to `imageclass`. The default object can be created and disposed.
@@ -28,7 +28,7 @@ library as a Shell program.
 Edit `src/lib.rs`. `ClassHooks::SUPERCLASS` selects a public superclass;
 `imageclass` is the starter. `dispatch` receives live `IClass`, object, and
 method pointers. Match `MethodID` for your methods and call
-`amiga_resident::super_method` for methods you do not handle. Validate each
+`amiga_core::resident::super_method` for methods you do not handle. Validate each
 method packet and attribute pointer before dereferencing. For gadgets or
 images, implement the superclass methods needed by your object; default
 forwarding only supplies inherited behavior.

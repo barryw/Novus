@@ -6,7 +6,7 @@
 
 use crate::layout::{self, Measure};
 use crate::text::{fit, latin1, request_text, to_cstring};
-use amiga_layout::{Node, Rect, Size};
+use amiga::layout::{Node, Rect, Size};
 use amiga_sys::gadtools::{Gadget as Made, GadgetTag, GetTag, Kind as GtKind, NewGadget, VisualInfo};
 use amiga_sys::graphics::{RastPort, TextFont};
 use amiga_sys::intuition::{EasyStruct, Screen, TextAttr, Window, WindowTag};

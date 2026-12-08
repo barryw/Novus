@@ -1,5 +1,5 @@
-use crate::{RETURN_WARN, exec_base};
-use amiga_sys::{exec, types as t};
+use crate::RETURN_WARN;
+use amiga_sys::{exec, exec_base, types as t};
 use core::{ffi::CStr, mem::size_of, ptr};
 
 #[repr(C)]

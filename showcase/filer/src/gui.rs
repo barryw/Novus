@@ -12,7 +12,7 @@ use crate::gt::{self, Env, Event, Faces, Fonts, Gadget, Kind, NO_MEMORY, Spec, V
 use crate::layout::{self, BUTTONS, Command, ID_BUTTON, ID_CANCEL, ID_DETAIL, ID_FIELD, ID_LINE, ID_LIST, ID_OK, ID_PATH, ID_STATUS, ID_VOLUME, MAX_VOLUMES, Measure};
 use crate::sys::{self, Libs};
 use crate::text::{self, fit, join, parse_protection, protection_text, size_text, status_text, to_cstring};
-use amiga_layout::Size;
+use amiga::layout::Size;
 use amiga_sys::dos::{Notify, NotifyBy};
 use amiga_sys::gadtools::{MenuTag, Menus, NewMenu};
 use amiga_sys::intuition::FULLMENUNUM;

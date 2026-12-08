@@ -2,7 +2,7 @@
 
 This project builds an AmigaOS Commodities broker. `src/main.rs` registers a
 unique name based on its Cargo package, activates the broker, then waits for
-Exchange Kill or Ctrl-C. `amiga-commodities::Broker` owns the message port,
+Exchange Kill or Ctrl-C. `amiga_core::commodities::Broker` owns the message port,
 registration, replies, and cleanup. Exchange enable/disable commands are
 applied by the wrapper. The stub has no hotkey or filter and does not consume
 input events.
@@ -30,4 +30,4 @@ it removes the broker and its port. The wrapper currently has no safe
 object-graph builder for filters and hotkeys. Implement those through raw
 `amiga_sys::commodities` calls with their lifetime rules, or extend the
 shared wrapper. See the
-[`amiga-commodities` guide](../../amiga-commodities/src/guide.md).
+[`amiga_core::commodities` guide](../../amiga-core/src/commodities/guide.md).

@@ -13,7 +13,7 @@ use crate::fmt::to_latin1;
 use crate::layout::{self, Command, Entry, Layout, MenuState, Metrics, Part};
 use crate::model::{self, MemTotals, Page};
 use crate::sys::System;
-use amiga_layout::{Rect, Size};
+use amiga::layout::{Rect, Size};
 use amiga_sys::asl::{FileTag, RequestType};
 use amiga_sys::exec::DeviceRequest;
 use amiga_sys::gadtools::{BevelTag, Gadget, GadgetTag, GetTag, Kind, MenuItem, MenuTag, Menus, NewGadget, NewMenu, VisualInfo};

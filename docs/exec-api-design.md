@@ -27,9 +27,9 @@ is also usable directly by L2 developers.
 | `timer` | Common timer.device requests and completion, built on `device` | `amiga::exec::Timer` if needed outside `std::time`. |
 | `interrupt` and `cache` | Interrupt servers, critical sections, cache/DMA coherence, privileged operations | Advanced L2, with explicit unsafe contracts where Rust cannot prove them. |
 
-Resident library/device/class authoring stays in `amiga-resident` and its
-macros, using `amiga-exec` primitives. DOS process, file, assign, and handler
-semantics belong in `amiga-dos`/`amiga-handler`, not `amiga-exec`. CPU capability
+Resident library/device/class authoring stays in `amiga_core::resident` and
+`amiga-macros`, using `amiga-exec` primitives. DOS process, file, assign, and handler
+semantics belong in `amiga-dos`/`amiga_core::handler`, not `amiga-exec`. CPU capability
 probes rooted in Exec can live here; chipset and mode queries stay with display.
 
 ## Message-port contract

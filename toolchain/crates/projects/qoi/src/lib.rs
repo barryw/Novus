@@ -1,8 +1,8 @@
 //! QOI picture.datatype subclass; streams RGBA pixels into picture.datatype.
 #![no_std]
 
-use amiga_qoi::{Decoder, Error as QoiError, Source};
-use amiga_resident::ClassHooks;
+use amiga_core::qoi::{Decoder, Error as QoiError, Source};
+use amiga_core::resident::ClassHooks;
 use amiga_sys::{alib, datatypes, dos, exec, types as t};
 
 struct Qoi;
@@ -305,9 +305,9 @@ impl ClassHooks for Qoi {
             return 0;
         }
         if unsafe { (*message).MethodID } != t::OM_NEW {
-            return unsafe { amiga_resident::super_method(class, object, message) };
+            return unsafe { amiga_core::resident::super_method(class, object, message) };
         }
-        let created = unsafe { amiga_resident::super_method(class, object, message) };
+        let created = unsafe { amiga_core::resident::super_method(class, object, message) };
         if created == 0 {
             return 0;
         }
@@ -356,4 +356,4 @@ impl ClassHooks for Qoi {
     }
 }
 
-amiga_resident::export_class!(Qoi);
+amiga_core::export_class!(Qoi);

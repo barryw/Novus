@@ -68,13 +68,13 @@ Commands, artifact formats, and native test status are in
 | Layer | Crates | Role |
 | --- | --- | --- |
 | L1: NDK | `amiga-sys` | Every NDK 3.2 type, constant, and vector. Each vector is a reviewed safe method or an `unsafe` one with its stated contract. |
-| L2: common behavior | `amiga-core`, `amiga-resident`, and subsystem crates | Resource handling and reusable OS operations; contains FFI and unsafe code. |
+| L2: common behavior | `amiga-core`, with one module per subsystem | Resource handling and reusable OS operations; contains FFI and unsafe code. |
 | L3: applications | `amiga` | Intended safe, intuitive access to Amiga features. |
 
-L3 still contains unsafe code and does not yet cover all Amiga features.
-Moving its unsafe internals into lower layers and enforcing
-`#![forbid(unsafe_code)]` in L3 remain required work. Developers can use L1
-when direct NDK control is needed.
+L3 enforces `#![forbid(unsafe_code)]` but does not yet cover all Amiga
+features. Developers can use L2 or L1 when direct native or NDK control is
+needed. The module map is in
+[`docs/amiga-sdk-crate-map.md`](docs/amiga-sdk-crate-map.md).
 
 ## Current limits
 

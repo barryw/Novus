@@ -16,27 +16,29 @@ mod device {
 }
 
 // Full control: replace the module above with `DeviceHooks` and
-// `amiga_resident::export_device!(Hooks);`. Remove forbid(unsafe_code), add
-// amiga-resident and amiga-sys dependencies, and keep only one definition.
+// `amiga_core::export_device!(Hooks);`. Remove forbid(unsafe_code), add
+// amiga-core (`default-features = false, features = ["resident"]`) and amiga-sys
+// dependencies in place of amiga,
+// and keep only one definition.
 // Raw hooks support request data, multiple units, and custom lifecycle.
 // Validate pointers and request lengths before accessing payloads.
 /*
 struct Hooks;
-impl amiga_resident::DeviceHooks for Hooks {
-    fn initialize(_base: *mut amiga_resident::DeviceContext) -> bool { true }
-    fn open(_base: *mut amiga_resident::DeviceContext,
-            _request: *mut amiga_resident::IORequest, unit: u32, _flags: u32) -> i8 {
+impl amiga_core::resident::DeviceHooks for Hooks {
+    fn initialize(_base: *mut amiga_core::resident::DeviceContext) -> bool { true }
+    fn open(_base: *mut amiga_core::resident::DeviceContext,
+            _request: *mut amiga_core::resident::IORequest, unit: u32, _flags: u32) -> i8 {
         if unit == 0 { 0 } else { amiga_sys::types::IOERR_OPENFAIL as i8 }
     }
-    fn close(_base: *mut amiga_resident::DeviceContext,
-             _request: *mut amiga_resident::IORequest) {}
-    fn expunge(_base: *mut amiga_resident::DeviceContext) {}
-    fn begin_io(_request: *mut amiga_resident::IORequest) -> i8 {
+    fn close(_base: *mut amiga_core::resident::DeviceContext,
+             _request: *mut amiga_core::resident::IORequest) {}
+    fn expunge(_base: *mut amiga_core::resident::DeviceContext) {}
+    fn begin_io(_request: *mut amiga_core::resident::IORequest) -> i8 {
         amiga_sys::types::IOERR_NOCMD as i8
     }
-    fn abort_io(_request: *mut amiga_resident::IORequest) -> i8 {
+    fn abort_io(_request: *mut amiga_core::resident::IORequest) -> i8 {
         amiga_sys::types::IOERR_NOCMD as i8
     }
 }
-amiga_resident::export_device!(Hooks);
+amiga_core::export_device!(Hooks);
 */

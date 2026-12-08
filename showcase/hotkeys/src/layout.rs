@@ -1,8 +1,8 @@
-//! Where the settings window's gadgets go: one `amiga-layout` tree, built
+//! Where the settings window's gadgets go: one `amiga::layout` tree, built
 //! from text sizes measured in the gadgets' font. Nothing here calls the
 //! system, so the tests run on the development machine.
 
-use amiga_layout::{Node, Rect, Size, column, grid, leaf, row, space};
+use amiga::layout::{Node, Rect, Size, column, grid, leaf, row, space};
 
 /// The gadgets, by the number GadTools reports them with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +88,7 @@ fn min_of(slot: Slot, m: &Measured) -> Size {
 pub fn tree(m: &Measured) -> Node<Slot> {
     let part = |slot| leaf(slot, min_of(slot, m));
     let gadget = |control| part(Slot::Gadget(control));
-    // amiga-layout: a grid has one gap for both directions, and GadTools
+    // amiga::layout: a grid has one gap for both directions, and GadTools
     // ends a label INTERWIDTH before its gadget, so each label carries the
     // difference as space after it.
     let label = |control| row([part(Slot::Label(control)).grow(1), space(Size { w: ACROSS - DOWN, h: 0 })]);

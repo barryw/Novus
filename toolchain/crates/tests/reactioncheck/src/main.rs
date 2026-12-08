@@ -1,13 +1,12 @@
 #![no_std]
 #![no_main]
 
-use amiga_reaction::{tag, Reaction};
-use amiga_runtime as _;
+use amiga_core::reaction::{tag, Reaction};
 use amiga_sys::{exec, exec_base, types as t};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
-    amiga_runtime::init();
+    amiga_core::runtime::init();
     let Some(dos) = amiga_core::Dos::startup() else { return 20; };
     dos.print(b"start\n");
     let reaction = match Reaction::open() {

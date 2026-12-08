@@ -1,6 +1,6 @@
-use crate::{Dos, exec_base};
+use crate::Dos;
 use alloc::boxed::Box;
-use amiga_sys::{dos, exec, types as t};
+use amiga_sys::{dos, exec, exec_base, types as t};
 use core::{ffi::{CStr, c_void}, mem::size_of, ptr};
 
 const STOP: u32 = u32::MAX;

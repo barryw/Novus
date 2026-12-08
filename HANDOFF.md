@@ -77,8 +77,8 @@ the commodity fix passed FS-UAE only. See [board evidence](hardware-evidence/202
   from a relocated copy, which has no segment header. Hunk lookup in
   `sys/pal/amigaos/crash.rs` now reads the copy's bounds from the startup
   metadata, and the stack scan checks every even address.
-- `amiga-commodities`: `Broker::next_event` delivers queued commands before
-  Ctrl-C.
+- `amiga_core::commodities` (then its own crate): `Broker::next_event`
+  delivers queued commands before Ctrl-C.
 - Ctrl-C: `std` ends the program with `***Break` and code 5 when the main
   thread sleeps, blocks, or does DOS I/O with Ctrl-C pending.
   `std::os::amigaos::process::set_break_exit(false)` turns that off.
@@ -90,7 +90,8 @@ the commodity fix passed FS-UAE only. See [board evidence](hardware-evidence/202
   `web_screenshot`). Build the ISO there with `genisoimage -R -J`, files mode
   0755. The board's web interface needs its access code.
 - `git stash` entry 0 holds an unbuilt SDK refactor (L3 unsafe moved into
-  `amiga-core`, new `amiga-display`). It is parked until SDK design resumes.
+  `amiga-core`, new `amiga-display`). The SDK consolidation below supersedes
+  it.
 
 ## Heap allocator and typed memory
 
@@ -150,8 +151,22 @@ per library (Kickstart 2.04, 3.0, 3.1 and 3.2 from ROM, and 3.2 with the
 AmigaOS 3.2 disk libraries, on FS-UAE), and `--novus-check ndk-only NAME...`
 for single libraries. On 2026-12-08 the whole ndk check, the self-tests of the five
 window showcases and zmachine's conformance stories passed on Miggy1200
-([evidence](hardware-evidence/2026-12-08/README.md)). The L2 crates predate
-this and are expected to be rewritten on top of it.
+([evidence](hardware-evidence/2026-12-08/README.md)). `amiga-core` (L2)
+predates this and is expected to be rewritten on top of it.
+
+## SDK consolidation, 2026-12-08
+
+The SDK is three crates: `amiga-sys` (L1), `amiga-core` (L2) and `amiga`
+(L3), plus `amiga-macros` for the resident proc macros. The former subsystem
+crates are modules of `amiga-core` (`reaction`, `commodities`, `handler`,
+`bsdsocket`, `nfs`, `blockdev`, `mount`, `rdb`, `hunk`, `fileops`, `qoi`,
+`runtime`, `resident`), and the window, memory and hardware code that was in
+`amiga` is `amiga_core::{display, mem, hardware}`. `amiga` forbids unsafe code
+and re-exports what it exposed before; `amiga::layout` replaces the layout
+crate. Features: `amiga-core/runtime` (compact runtime, `amiga`'s `compact`)
+and `amiga-core/resident` each define the panic handler; build one package at
+a time. Paths changed, behaviour and APIs did not; the L2/L3 API redesign is
+next. Map: [`docs/amiga-sdk-crate-map.md`](docs/amiga-sdk-crate-map.md).
 
 `toolchain/bench/cratebench` and `toolchain/bench/sdkbench` time candidate
 third-party crates against hand-written code on the target. No list of
@@ -220,8 +235,8 @@ SDK rules agreed with the owner, for the `amiga*` crates (not started):
    Run M68040/60 binaries on physical CPUs before claiming native
    optimization. Preserve baseline-safe selection. See
    [`CPU_PROFILES.md`](toolchain/CPU_PROFILES.md).
-3. Finish SDK ownership and safe L3 APIs, then enforce
-   `#![forbid(unsafe_code)]` in `amiga`. Qualify remaining Workbench,
+3. Finish SDK ownership and safe L3 APIs (`amiga` already forbids unsafe
+   code; its API redesign is next). Qualify remaining Workbench,
    commodity, and datatype lifecycle paths. See
    [`PRD_COVERAGE.md`](toolchain/PRD_COVERAGE.md) and
    [`PROJECT_TYPES.md`](toolchain/PROJECT_TYPES.md).

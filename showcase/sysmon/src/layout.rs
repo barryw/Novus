@@ -1,4 +1,4 @@
-//! Where things go in the window: one `amiga-layout` tree of rows and
+//! Where things go in the window: one `amiga::layout` tree of rows and
 //! columns whose leaves are as large as the measured fonts and texts need,
 //! placed in the window's inner area when it opens and after each resize.
 //! Also the menus: the commands they stand for, where Intuition counts each
@@ -7,7 +7,7 @@
 
 use crate::graph;
 use crate::model::Page;
-use amiga_layout::{Node, Rect, Size, column, leaf, row, space, spacer};
+use amiga::layout::{Node, Rect, Size, column, leaf, row, space, spacer};
 use std::ffi::CStr;
 
 /// What has a place in the window.

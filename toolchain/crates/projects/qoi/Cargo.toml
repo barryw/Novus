@@ -7,6 +7,5 @@ edition = "2024"
 crate-type = ["staticlib"]
 
 [dependencies]
-amiga-qoi = { path = "../../amiga-qoi" }
-amiga-resident = { path = "../../amiga-resident" }
+amiga-core = { path = "../../amiga-core", default-features = false, features = ["resident"] }
 amiga-sys = { path = "../../amiga-sys" }

@@ -155,7 +155,7 @@ It shows commodities (broker, filters, senders, translators, the tap,
 GadTools gadgets and new-look menus on a `Window` that owns them, the ASL
 file requester, icon tool types, `ReadArgs`, keymap, locale and AmigaGuide.
 All of it goes through `amiga-sys`; the window is laid out by
-`amiga-layout` (`src/layout.rs`).
+`amiga::layout` (`src/layout.rs`).
 
 `unsafe` blocks before and after this round:
 

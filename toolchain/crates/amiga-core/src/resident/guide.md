@@ -1,0 +1,53 @@
+
+# Resident callback runtime
+
+Resident libraries and devices enter through Exec vectors, without AmigaDOS
+process startup. Use a `no_std` static library, implement [`LibraryHooks`] or
+[`DeviceHooks`], then invoke [`export_library!`](crate::export_library!) or [`export_device!`](crate::export_device!) once.
+The macros export every callback expected by shared resident assembly. Each
+lifecycle method has a default, so application source overrides only behavior
+it needs. The project templates include complete commented hook examples:
+[library](../../../projects/library-stub/src/lib.rs) and
+[device](../../../projects/device-stub/src/lib.rs).
+
+BOOPSI and datatype class libraries implement [`ClassHooks`] and invoke
+[`export_class!`](crate::export_class!). The class pointer occupies NDK `ClassLibrary.cl_Class` slot
+at offset 36 in [`ClassContext`]; shared code opens Intuition, optionally
+opens the superclass library, calls `MakeClass`, installs the dispatcher,
+and returns the class at LVO -30. `ClassHooks::CLASS_ID` optionally registers
+a public class, as picture datatypes require. The dispatcher defaults to
+[`super_method`]. Class expunge waits for `FreeClass` to succeed. Keep the
+class library open while objects use its code. Starters:
+[BOOPSI](../../../projects/boopsi-stub/src/lib.rs) and
+[datatype](../../../projects/datatype-stub/src/lib.rs).
+`IClass.cl_UserData` belongs to application hooks. An initializer can put a
+library or state pointer there; `expunge` receives its saved value after
+`FreeClass`, including when initialization rejects the class. Do not access
+the freed class from `expunge`. Shared code owns Intuition and the optional
+superclass dependency separately.
+
+ROM resource modules implement [`RomHooks`] and invoke
+[`export_rom_resource!`](crate::export_rom_resource!). Shared assembly passes a permanent resource name
+from its code segment. Initializer allocates a [`RomResource`] in public RAM,
+calls optional application initialization, then calls `AddResource`. The
+resource stays installed until reset; a disk-based test must remove and free
+it before unloading the hunk. Starter:
+[ROM resource](../../../projects/rom-stub/src/lib.rs).
+
+Library defaults accept load/open and do nothing on close/expunge. Device
+defaults accept unit zero, reject other units, and report `IOERR_NOCMD` for
+I/O and abort. The shared assembly handles ROMTag, base allocation, vector
+table, open counts, delayed expunge, and synchronous I/O replies.
+
+[`LibraryContext`] and [`DeviceContext`] begin with their Exec base headers,
+then a segment-list word and a cleared `user_data` pointer. Hook examples
+store dependency pointers there and release them during expunge. Hooks must
+release partial allocations before rejecting initialization; shared code
+frees the base after a `false` result. An open hook that rejects its caller
+must release any resources it acquired before returning.
+
+Callbacks must not unwind into Exec. This runtime has no Rust global
+allocator; use Exec allocation APIs explicitly if needed. Its panic handler
+spins the calling task if a callback panics. Keep hooks bounded, infallible,
+and synchronized across callers. The standard `amiga` executable runtime and
+its `std` APIs are for DOS processes, not resident vectors.

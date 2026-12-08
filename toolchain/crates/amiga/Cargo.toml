@@ -6,13 +6,13 @@ description = "Safe, Rust-native AmigaOS API"
 
 [features]
 default = ["std"]
-std = []
-compact = ["dep:amiga-runtime"]
+std = ["amiga-core/std"]
+compact = ["amiga-core/runtime"]
 
 [dependencies]
-amiga-library-macros = { path = "../amiga-library-macros" }
-amiga-sys = { path = "../amiga-sys" }
+amiga-macros = { path = "../amiga-macros" }
 amiga-core = { path = "../amiga-core" }
-amiga-fileops = { path = "../amiga-fileops" }
-amiga-reaction = { path = "../amiga-reaction" }
-amiga-runtime = { path = "../amiga-runtime", optional = true }
+
+# The host build is the portable part (layout, file operations) for unit tests.
+[target.'cfg(target_arch = "m68k")'.dependencies]
+amiga-sys = { path = "../amiga-sys" }

@@ -13,7 +13,7 @@ use crate::layout::{self, BUTTONS, Command, ID_BUTTON, ID_DETAIL, ID_LIST, ID_PA
 use crate::sys::{self, FakeDrop, Libs};
 use crate::text::{join, to_cstring};
 use crate::text::STATUS_WIDEST;
-use amiga_layout::{Rect, Size};
+use amiga::layout::{Rect, Size};
 use amiga_sys::asl::RequestType;
 use amiga_sys::dos::OpenMode;
 use amiga_sys::gadtools::NewMenu;
@@ -340,7 +340,7 @@ fn resize_steps(gui: &mut Gui<'_>, t: &mut Test) {
     let intuition = &libs.intuition;
     println!("     text font {} high, list font {}x{}; opened {}x{} at {left},{top} on a {}x{} screen; smallest window {}x{}", fonts.height(), fonts.cell().w, fonts.cell().h, opened.size.w, opened.size.h, screen.w, screen.h, min.w, min.h);
     let whole = Size { w: screen.w - left, h: screen.h - top };
-    t.check(&format!("opened as large as the screen allows, laid out by amiga-layout{}", said(&opened.wrong)), opened.wrong.is_none() && opened.size.w >= min.w && opened.size.h >= min.h);
+    t.check(&format!("opened as large as the screen allows, laid out by amiga::layout{}", said(&opened.wrong)), opened.wrong.is_none() && opened.size.w >= min.w && opened.size.h >= min.h);
 
     let at = |rects: &[(u16, Rect)], id: u16| rects.iter().find(|rect| rect.0 == id).map_or(Rect::default(), |rect| rect.1);
     let (at_min, small) = after(gui, |window| intuition.ChangeWindowBox(window, left, top, min.w, min.h), Some(min), |gui| {

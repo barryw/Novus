@@ -2,7 +2,21 @@
 name = "amiga-core"
 version = "0.1.0"
 edition = "2024"
-description = "no_std RAII wrappers over amiga-sys"
+description = "Native AmigaOS ownership, subsystems, and runtimes over amiga-sys"
 
-[dependencies]
+# Each of `runtime` and `resident` defines the program's panic handler; enable
+# at most one, and neither in a `std` program.
+[features]
+default = ["alloc"]
+# Modules that allocate; the program must have a global allocator.
+alloc = []
+# The std-only parts: `mem` and process-exit cleanup through std.
+std = ["alloc"]
+# Global allocator, panic handler, and exit cleanup for compact no_std programs.
+runtime = ["alloc"]
+# Resident library, device, class, and ROM support, with its panic handler.
+resident = []
+
+# Pure modules build and test on the host; OS modules are m68k only.
+[target.'cfg(target_arch = "m68k")'.dependencies]
 amiga-sys = { path = "../amiga-sys" }

@@ -1,10 +1,10 @@
 //! The commands of the program and the layout of its windows: one tree of
 //! rows and columns for each, with every leaf as large as its text measures
-//! in the font it is drawn with. `amiga-layout` turns a tree and a window's
+//! in the font it is drawn with. `amiga::layout` turns a tree and a window's
 //! inner area into the gadgets' rectangles.
 
 use crate::text::STATUS_WIDEST;
-use amiga_layout::{Node, Rect, Size, column, leaf, row, spacer};
+use amiga::layout::{Node, Rect, Size, column, leaf, row, spacer};
 
 /// What a button, menu item or key asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

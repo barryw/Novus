@@ -1,5 +1,5 @@
 #![feature(asm_experimental_arch)]
-use amiga_commodities::{Broker, BrokerError, Event};
+use amiga_core::commodities::{Broker, BrokerError, Event};
 use amiga_core::{Dos, Library};
 use amiga_sys::{dos, exec, exec_base, types as t};
 use std::ffi::{CStr, CString};

@@ -22,8 +22,8 @@ use `eprintln!` for diagnostics. A program can return `Result` from `main`.
 
 Start with `src/main.rs`. Add `amiga = { path = "../../amiga" }` under
 `[dependencies]` in `Cargo.toml` when you need windows, DOS handles, or the
-`amiga::sys` NDK escape hatch. Add focused crates such as `amiga-rdb` only
-when needed. The package name is set when this project is generated.
+`amiga::sys` NDK escape hatch. Add `amiga-core` for its native modules, such
+as `amiga_core::rdb`, only when needed. The package name is set when this project is generated.
 
 The same executable startup supports Workbench. If you want an icon, build
 with `python3 toolchain/build-executable-llvm.py workbench {{PROJECT_NAME}}` and copy its `.info` file

@@ -4,4 +4,4 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-amiga-commodities = { path = "../../amiga-commodities" }
+amiga-core = { path = "../../amiga-core" }

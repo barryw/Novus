@@ -4,11 +4,10 @@
 extern crate alloc;
 
 use alloc::vec;
-use amiga_runtime as _;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
-    amiga_runtime::init();
+    amiga_core::runtime::init();
     let Some(dos) = amiga_core::Dos::startup() else {
         return 20;
     };

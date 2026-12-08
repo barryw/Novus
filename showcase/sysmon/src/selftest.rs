@@ -13,7 +13,7 @@ use crate::layout::{self, Command, DEFAULT_RATE, Layout, Part};
 use crate::model::Page;
 use crate::sys::System;
 use crate::ui::{Event, Hand, Pen, Shown, UiLibs, menu_number};
-use amiga_layout::Rect;
+use amiga::layout::Rect;
 use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::types as t;
 

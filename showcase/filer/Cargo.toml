@@ -5,7 +5,7 @@ edition = "2024"
 description = "Two-pane directory utility for AmigaOS with a batch command-line mode"
 
 [dependencies]
-amiga-layout = { path = "../../toolchain/crates/amiga-layout" }
+amiga = { path = "../../toolchain/crates/amiga" }
 
 [target.'cfg(target_os = "amigaos")'.dependencies]
 amiga-sys = { path = "../../toolchain/crates/amiga-sys" }

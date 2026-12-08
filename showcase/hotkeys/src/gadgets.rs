@@ -12,7 +12,7 @@ pub use crate::layout::Control;
 use crate::layout::{self, CONTROLS, Measured, Slot};
 pub use crate::menus::{Command, MenuState};
 use crate::menus::{BAR, Entry, TITLES};
-use amiga_layout::{Rect, Size};
+use amiga::layout::{Rect, Size};
 use amiga_sys::gadtools::{Gadget, GadgetTag, GetTag, Kind, MenuTag, NewGadget, NewMenu, VisualInfo};
 use amiga_sys::intuition::{FULLMENUNUM, Screen, TextAttr, Window, WindowTag};
 use amiga_sys::types as t;

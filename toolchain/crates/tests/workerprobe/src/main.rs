@@ -2,7 +2,6 @@
 #![no_main]
 
 use amiga_core::{DeviceRegistration, Dos, NamedSemaphore, SemaphoreError, Work, Worker};
-use amiga_runtime as _;
 use amiga_sys::{exec, exec_base};
 
 struct Probe(u32);
@@ -27,7 +26,7 @@ impl Work for SemaphoreProbe {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> i32 {
-    amiga_runtime::init();
+    amiga_core::runtime::init();
     let Some(dos) = Dos::startup() else { return 20; };
     if dos.device_registration(c"RAM", c"L:nfs-handler") != Some(DeviceRegistration::Conflict)
         || dos.device_registration(c"NFS31", c"L:nfs-handler") != Some(DeviceRegistration::Absent)

@@ -15,17 +15,19 @@ mod library {
 }
 
 // Full control: replace the module above with `LibraryHooks` and
-// `amiga_resident::export_library!(Hooks);`. Remove forbid(unsafe_code), add
-// amiga-resident and amiga-sys dependencies, and keep only one definition.
+// `amiga_core::export_library!(Hooks);`. Remove forbid(unsafe_code), add
+// amiga-core (`default-features = false, features = ["resident"]`) and amiga-sys
+// dependencies in place of amiga,
+// and keep only one definition.
 // Implement any hooks needed; defaults handle omitted hooks.
 /*
 struct Hooks;
-impl amiga_resident::LibraryHooks for Hooks {
-    fn initialize(_base: *mut amiga_resident::LibraryContext) -> bool { true }
-    fn open(_base: *mut amiga_resident::LibraryContext) -> bool { true }
-    fn close(_base: *mut amiga_resident::LibraryContext) {}
-    fn expunge(_base: *mut amiga_resident::LibraryContext) {}
-    fn value(_base: *mut amiga_resident::LibraryContext) -> u32 { 42 }
+impl amiga_core::resident::LibraryHooks for Hooks {
+    fn initialize(_base: *mut amiga_core::resident::LibraryContext) -> bool { true }
+    fn open(_base: *mut amiga_core::resident::LibraryContext) -> bool { true }
+    fn close(_base: *mut amiga_core::resident::LibraryContext) {}
+    fn expunge(_base: *mut amiga_core::resident::LibraryContext) {}
+    fn value(_base: *mut amiga_core::resident::LibraryContext) -> u32 { 42 }
 }
-amiga_resident::export_library!(Hooks);
+amiga_core::export_library!(Hooks);
 */

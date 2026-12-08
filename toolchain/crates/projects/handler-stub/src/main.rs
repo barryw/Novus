@@ -1,7 +1,7 @@
-use amiga_handler::serve;
+use amiga_core::handler::serve;
 use amiga_sys::types as t;
 
-fn main() -> Result<(), amiga_handler::HandlerError> {
+fn main() -> Result<(), amiga_core::handler::HandlerError> {
     // serve handles startup, packet replies, and ACTION_DIE. Return DOS
     // (Res1, Res2) values for each supported action in the callback below.
     // Match request.action to support specific ACTION_* packets. Keep

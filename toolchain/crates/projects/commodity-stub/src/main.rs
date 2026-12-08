@@ -1,7 +1,7 @@
-use amiga_commodities::{Broker, Event};
+use amiga_core::commodities::{Broker, Event};
 use std::ffi::CString;
 
-fn main() -> Result<(), amiga_commodities::BrokerError> {
+fn main() -> Result<(), amiga_core::commodities::BrokerError> {
     let name = CString::new(env!("CARGO_PKG_NAME")).expect("Cargo package name has no NUL");
     let broker = Broker::open(&name, c"Rust commodity", c"Minimal commodity broker")?;
     while !matches!(broker.next_event(), Event::Kill | Event::CtrlC) {

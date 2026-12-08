@@ -20,21 +20,21 @@ libraries, devices, and DOS handlers need linker support that is still pending.
 
 ## Which crate?
 
-| Need | Crate |
+| Need | Where |
 | --- | --- |
-| Windows, drawing, DOS, ReAction, shared imports | `amiga` |
-| Raw NDK functions, types, and constants | [`amiga-sys`](../amiga_sys/index.html) |
+| Windows, drawing, DOS, ReAction, layout, shared imports | `amiga` |
+| Raw NDK functions, types, and constants | [`amiga-sys`](../amiga_sys/index.html), also [`sys`] |
 | DOS handles, arguments, output, device I/O | [`amiga-core`](../amiga_core/index.html) |
-| Portable settings I/O and AmigaDOS adapter | [`amiga-fileops`](../amiga_fileops/index.html) |
-| ReAction gadgets and ownership | [`amiga-reaction`](../amiga_reaction/index.html) |
-| Commodities broker lifecycle | [`amiga-commodities`](../amiga_commodities/index.html) |
-| Disk discovery, liveness, and block I/O | [`amiga-blockdev`](../amiga_blockdev/index.html) |
-| RDB parsing and edits | [`amiga-rdb`](../amiga_rdb/index.html) |
-| Hunk image inspection | [`amiga-hunk`](../amiga_hunk/index.html) |
-| Temporary DOS mounts | [`amiga-mount`](../amiga_mount/index.html) |
-| TCP sockets through any compatible `bsdsocket.library`, including Miggy1200 lwIP | `amiga-bsdsocket` |
-| Read-only NFSv3 export discovery | `amiga-nfs` |
-| Compact `no_std` startup | [`amiga-runtime`](../amiga_runtime/index.html) |
+| Portable settings I/O and AmigaDOS adapter | [`amiga_core::fileops`] |
+| ReAction gadgets and ownership | [`amiga_core::reaction`] |
+| Commodities broker lifecycle | [`amiga_core::commodities`] |
+| Disk discovery, liveness, and block I/O | [`amiga_core::blockdev`] |
+| RDB parsing and edits | [`amiga_core::rdb`] |
+| Hunk image inspection | [`amiga_core::hunk`] |
+| Temporary DOS mounts | [`amiga_core::mount`] |
+| TCP sockets through any compatible `bsdsocket.library`, including Miggy1200 lwIP | [`amiga_core::bsdsocket`] |
+| Read-only NFSv3 export discovery | [`amiga_core::nfs`] |
+| Compact `no_std` startup | the `compact` feature and [`init`] (`amiga_core::runtime`) |
 
 ## Window example
 

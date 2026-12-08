@@ -1,6 +1,6 @@
 # QOI picture datatype
 
-Rust `picture.datatype` subclass for Quite OK Image (`.qoi`) files. `amiga-qoi`
+Rust `picture.datatype` subclass for Quite OK Image (`.qoi`) files. `amiga_core::qoi`
 holds format decoding without AmigaOS dependencies; this project supplies the
 AmigaOS class, file I/O, palette, and picture pixel buffer. No Miggy1200
 hardware is required.

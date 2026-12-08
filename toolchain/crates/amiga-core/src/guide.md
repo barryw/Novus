@@ -60,7 +60,7 @@ returns `Ok(None)` only for a missing file, while read errors stay errors.
 `write_new_file` refuses an existing name; `write_file` truncates one. A
 `rename_file` call follows AmigaDOS rename rules and does not promise to
 replace an existing target or make a cross-volume update atomic. A settings
-store can use [`amiga-fileops`](../amiga_fileops/index.html) to share logic
+store can use [`fileops`] to share logic
 between host tests and AmigaDOS.
 
 ```rust,no_run

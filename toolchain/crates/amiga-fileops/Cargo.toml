@@ -1,8 +1,0 @@
-[package]
-name = "amiga-fileops"
-version = "0.1.0"
-edition = "2024"
-description = "Portable file operations for Amiga settings transactions"
-
-[target.'cfg(target_arch = "m68k")'.dependencies]
-amiga-core = { path = "../amiga-core" }
