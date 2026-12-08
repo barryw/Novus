@@ -6,7 +6,7 @@ use amiga_sys::{Battclock, Console, Exec, Input, Misc, Potgo, Timer};
 pub fn check() -> crate::Check {
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
     // SAFETY: AvailMem takes any requirements.
-    let free = || unsafe { exec.AvailMem(t::MEMF_PUBLIC) };
+    let free = || exec.AvailMem(t::MEMF_PUBLIC);
 
     // A device handle closes the unit it opened.
     let timer = Timer::open().map_err(|error| error.to_string())?;

@@ -115,11 +115,15 @@ impl Drop for NoRequesters {
     }
 }
 
-pub fn run() -> Check {
+/// Runs the checks of the libraries named in `only`, or all of them.
+pub fn run(only: &[String]) -> Check {
+    if only.iter().any(|name| !CHECKS.iter().any(|(library, _)| library == name)) {
+        return Err(format!("no ndk check named in {only:?}"));
+    }
     // Every library runs even after one fails: a run on hardware is slow,
     // and one failure must not hide the libraries after it.
     let mut failures = Vec::new();
-    for (library, check) in CHECKS {
+    for (library, check) in CHECKS.iter().filter(|(library, _)| only.is_empty() || only.iter().any(|name| name == library)) {
         println!("ndk: {library}");
         if let Err(error) = check() {
             println!("ndk: FAILED {library}: {error}");

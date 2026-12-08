@@ -11,7 +11,7 @@ pub fn check() -> Check {
     };
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
     // SAFETY: AvailMem takes any requirements.
-    let free = || unsafe { exec.AvailMem(t::MEMF_ANY) } as i64;
+    let free = || exec.AvailMem(t::MEMF_ANY) as i64;
 
     let info = layers.NewLayerInfo().ok_or("NewLayerInfo failed")?;
     // SAFETY: the Layer_Info is valid; it is locked once and unlocked once.

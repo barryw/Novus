@@ -101,7 +101,8 @@ fn requests(timer: &Timer) -> Check {
         ensure!(read.tr_time.tv_micro < 1_000_000 && timer.CmpTime(&read.tr_time, &early) != Some(Ordering::Less));
         ensure!(read.tr_node.io_Error == 0 && read.tr_node.io_Command == t::TR_GETSYSTIME as u16 && read.tr_node.io_Device == timer.as_raw());
         // A command of the other kind of unit is refused, and so are microseconds that are not normalized.
-        let (wrong, right) = if unit.eclock() { (micros(1), long(timer, Unit::EClock)) } else { (long(timer, Unit::EClock), long(timer, unit)) };
+        // `right` is the unit's own: an absolute count for WaitEClock, which a relative one would put in the past once the machine has run an hour.
+        let (wrong, right) = (if unit.eclock() { micros(1) } else { long(timer, Unit::EClock) }, long(timer, unit));
         ensure!(!exec.SendIO(&mut request, wrong) && exec.DoIO(&mut request, wrong).is_none() && !request.in_progress());
         ensure!(unit.eclock() || (!exec.SendIO(&mut request, micros(1_000_000)) && exec.DoIO(&mut request, micros(u32::MAX)).is_none()));
         // In progress: nothing else starts, and the request is not read.

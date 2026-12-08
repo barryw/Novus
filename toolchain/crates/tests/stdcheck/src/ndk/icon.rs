@@ -15,7 +15,6 @@ pub fn check() -> Check {
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
     let free = || exec.AvailMem(t::MEMF_ANY);
     let name = c"RAM:novus-ndk-icon";
-    let error = |error: amiga_sys::dos::Error| error.to_string();
     // An empty icon, and an icon that is not there.
     let empty = icon.GetDiskObject(None).ok_or("no empty DiskObject")?;
     ensure!(icon.FindToolType(&empty, c"ANY").is_none());
@@ -70,7 +69,7 @@ pub fn check() -> Check {
         ensure!((tool.do_StackSize(), tool.do_CurrentX(), tool.do_CurrentY()) == (12345, 77, t::NO_ICON_POSITION as i32));
         // A write that fails leaves the icon and its tool types as they are.
         ensure!(icon.PutDiskObject(c"RAM:novus-ndk-no-such-drawer/icon", &tool).is_err() && tool.do_ToolTypes().count() == 4);
-        icon.PutDiskObject(name, &tool).map_err(error)?;
+        icon.PutDiskObject(name, &tool).map_err(|refused| format!("line {}: {refused}", line!()))?;
         // Given up, the icon has its own pointers again; taken back, it is freed as it came.
         let raw = tool.into_raw();
         // SAFETY: the icon is live: it was given up, not freed.
@@ -100,13 +99,13 @@ pub fn check() -> Check {
                 let kept: Vec<&std::ffi::CStr> = kept.iter().map(|entry| entry.as_c_str()).collect();
                 ensure!(again.set_do_ToolTypes(&kept) && again.set_do_ToolTypes(&kept[..2]) && again.set_do_ToolTypes(&kept));
                 ensure!(again.set_do_DefaultTool(c"C:novus-ndk-tool") && again.set_do_DefaultTool(c"C:novus-ndk-tool"));
-                icon.PutDiskObject(name, &again).map_err(error)?;
+                icon.PutDiskObject(name, &again).map_err(|refused| format!("line {}: {refused}", line!()))?;
             }
             *after = free();
         }
         println!("ndk: icon: free after each round of tool types: {free_after:?}");
         ensure!(free_after[6..].iter().all(|after| after.abs_diff(free_after[5]) < 2048));
-        icon.DeleteDiskObject(name).map_err(error)?;
+        icon.DeleteDiskObject(name).map_err(|refused| format!("line {}: {refused}", line!()))?;
         ensure!(icon.GetDiskObject(name).is_none());
     } else {
         println!("ndk: icon has no default tool icon");

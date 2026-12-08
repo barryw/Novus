@@ -516,6 +516,15 @@ fn dos_list(dos: &Dos) -> crate::Check {
         ensure!(dos.NextDosEntry(&list, None, t::LDF_ASSIGNS).is_none() && dos.NextDosEntry(&list, None, t::LDF_VOLUMES | t::LDF_ENTRY).is_none());
         ensure!(dos.FindDosEntry(&list, None, c"RAM", t::LDF_DEVICES).is_none());
         let first = dos.NextDosEntry(&list, None, t::LDF_VOLUMES).ok_or("no volume")?;
+        // The vector from an entry of the name it looks for (OS_DEFECTS.md):
+        // the LockDosList Autodoc's loop ends only if it goes past that entry.
+        let mut name = first.name(&mut [0u8; 256]).to_vec();
+        name.push(0);
+        let name = CStr::from_bytes_with_nul(&name).map_err(|_| "volume name with a NUL")?;
+        // SAFETY: the list is locked for volumes, `first` came from it, and the name is NUL-terminated.
+        let raw = unsafe { amiga_sys::dos::FindDosEntry(dos.as_raw(), first.as_raw().as_ptr(), name.as_ptr().cast(), t::LDF_VOLUMES) };
+        println!("     raw FindDosEntry from volume {} with its own name: {}", show(name.to_bytes()), if raw == first.as_raw().as_ptr() { "returns that volume" } else { "goes past it" });
+        ensure!(dos.FindDosEntry(&list, Some(first), name, t::LDF_VOLUMES).is_none_or(|next| next.as_raw() != first.as_raw()));
         // A name is cut to the buffer.
         let mut two = [0u8; 2];
         ensure!(first.name(&mut two).len() == 2 && first.name(&mut []).is_empty());

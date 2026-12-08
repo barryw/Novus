@@ -3348,7 +3348,7 @@ fn ndk_handles() -> Check {
         intuition.UnlockPubScreen(screen);
         ensure!(sound && moved);
     }
-    ndk::run()?;
+    ndk::run(&[])?;
     println!("ndk versions: dos {} exec {} graphics {} intuition {}",
         dos.version(), exec.version(), graphics.version(), intuition.version());
     Ok(())
@@ -4017,6 +4017,8 @@ fn main() {
             Some("fs") => ("fs", filesystem),
             Some("memory") => ("memory", memory),
             Some("ndk") => ("ndk", ndk_handles),
+            // `ndk-only timer icon`: those libraries' checks alone, for a quick run on hardware.
+            Some("ndk-only") => ("ndk-only", || ndk::run(&std::env::args().skip(3).collect::<Vec<_>>())),
             Some("env") => ("env", environment),
             Some("process") => ("process", process_identity),
             Some("time") => ("time", time),
