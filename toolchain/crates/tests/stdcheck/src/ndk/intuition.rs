@@ -220,6 +220,39 @@ pub fn check() -> Check {
         intuition.FreeScreenDrawInfo(info);
         ensure!(intuition.GetScreenDrawInfo(&screen).is_some());
     }
+    // Pens: a screen opened with given pens reports them back; a pen its depth has no colour for is refused.
+    {
+        let wanted: [u16; 13] = [1, 2, 1, 2, 1, 3, 1, 0, 2, 3, 1, 2, 3];
+        let penned = intuition.OpenScreenTagList(&[ScreenTag::Depth(2), ScreenTag::Pens(&wanted), ScreenTag::DetailPen(1), ScreenTag::BlockPen(2), ScreenTag::Behind(true), ScreenTag::DisplayID(t::HIRES_KEY)])
+            .map_err(|code| format!("OpenScreenTagList with pens failed: {code}"))?;
+        // SAFETY: the screen is open; two fields are read.
+        ensure!(unsafe { ((*penned.as_raw().as_ptr()).DetailPen, (*penned.as_raw().as_ptr()).BlockPen) } == (1, 2));
+        {
+            let info = intuition.GetScreenDrawInfo(&penned).ok_or("GetScreenDrawInfo failed")?;
+            // SAFETY: the structure is valid while the guard lives.
+            let count = usize::from(unsafe { (*info.as_raw().as_ptr()).dri_NumPens });
+            let known = if intuition.version() >= 47 { 13 } else if intuition.version() >= 39 { 12 } else { 9 };
+            println!("ndk: intuition: DrawInfo version {} with {count} pens", info.version());
+            ensure!(count >= known && (0..known).all(|index| info.pen(index) == Some(wanted[index])) && info.pen(count).is_none());
+        }
+        let on_it = |detail: u8, block: u8| intuition.OpenWindowTagList(&[WindowTag::Screen(&penned), WindowTag::Width(100), WindowTag::Height(40), WindowTag::DetailPen(detail), WindowTag::BlockPen(block)]);
+        let window = on_it(3, 2).ok_or("no window with pens")?;
+        // SAFETY: the window is open; two fields are read.
+        ensure!(unsafe { ((*window.as_raw().as_ptr()).DetailPen, (*window.as_raw().as_ptr()).BlockPen) } == (3, 2));
+        ensure!(on_it(4, 2).is_none() && on_it(1, 255).is_none());
+        // Without the screen named its depth is not known.
+        ensure!(intuition.OpenWindowTagList(&[WindowTag::Width(100), WindowTag::Height(40), WindowTag::DetailPen(0)]).is_none());
+    }
+    let refused = |tags: &[ScreenTag<'_>]| intuition.OpenScreenTagList(tags).err() == Some(0);
+    ensure!(refused(&[ScreenTag::Depth(2), ScreenTag::Pens(&[1, 4])]) && refused(&[ScreenTag::Pens(&[2])]) && refused(&[ScreenTag::Depth(2), ScreenTag::Pens(&[!0])]));
+    ensure!(refused(&[ScreenTag::Depth(2), ScreenTag::Pens(&[1]), ScreenTag::Pens(&[1])]) && refused(&[ScreenTag::Depth(2), ScreenTag::DetailPen(4)]) && refused(&[ScreenTag::BlockPen(2)]));
+    {
+        // No pens given: the new look with the default pens, as `DefaultPens`.
+        let plain = intuition.OpenScreenTagList(&[ScreenTag::Depth(2), ScreenTag::Pens(&[]), ScreenTag::Behind(true)]).map_err(|code| format!("OpenScreenTagList with no pens failed: {code}"))?;
+        let default = intuition.GetScreenDrawInfo(&screen).ok_or("GetScreenDrawInfo failed")?;
+        let info = intuition.GetScreenDrawInfo(&plain).ok_or("GetScreenDrawInfo failed")?;
+        ensure!((0..9).all(|index| info.pen(index).is_some() && info.pen(index) == default.pen(index)));
+    }
     intuition.ShowTitle(&screen, false);
     intuition.ShowTitle(&screen, true);
     intuition.MoveScreen(&screen, 0, 20);

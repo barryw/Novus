@@ -110,6 +110,9 @@ pub struct RastPort<'a> {
     gfx: &'a Library,
     rp: NonNull<t::RastPort>,
     owned: bool,
+    /// For a window's RastPort from `intuition::Window::rport`: the font the
+    /// window had when it opened, set back when the guard goes. NULL otherwise.
+    restore: *mut t::TextFont,
     /// Makes `'a` invariant, so a font set into the RastPort is borrowed for all of `'a`.
     borrows: PhantomData<core::cell::Cell<&'a ()>>,
 }
@@ -133,7 +136,37 @@ impl<'a> RastPort<'a> {
     /// initialised and valid. A RastPort with no layer must not be drawn into
     /// by another task meanwhile.
     pub unsafe fn from_raw(gfx: &'a Library, rp: NonNull<t::RastPort>) -> Self {
-        Self { gfx, rp, owned: false, borrows: PhantomData }
+        Self { gfx, rp, owned: false, restore: core::ptr::null_mut(), borrows: PhantomData }
+    }
+
+    /// The guard of a window's RastPort, whose font is `font` whenever no
+    /// guard has set another.
+    ///
+    /// # Safety
+    /// `rp` must be the `RPort` of a window that stays open while the guard
+    /// lives, used by this task only, and `font` the open font that RastPort
+    /// had when the window opened, or NULL.
+    pub(crate) unsafe fn of_window(gfx: &'a Library, rp: NonNull<t::RastPort>, font: *mut t::TextFont) -> Self {
+        let guard = Self { gfx, rp, owned: false, restore: font, borrows: PhantomData };
+        // A guard that was forgotten may have left its font behind.
+        guard.restore_font();
+        guard
+    }
+
+    /// Gives a window's RastPort the window's own font back.
+    fn restore_font(&self) {
+        // SAFETY: the guard keeps the RastPort valid, and the window keeps its own font open.
+        unsafe {
+            if !self.restore.is_null() && (*self.rp.as_ptr()).Font != self.restore {
+                SetFont(self.gfx.as_raw(), self.rp.as_ptr(), self.restore);
+            }
+        }
+    }
+
+    /// True when drawing may touch every pixel from (`left`, `top`) to
+    /// (`right`, `bottom`), by the rule the drawing methods use.
+    pub(crate) fn takes(&self, left: i32, top: i32, right: i32, bottom: i32) -> bool {
+        self.gfx.inside(self, left, top, right, bottom)
     }
 
     /// The RastPort, for raw vector calls.
@@ -143,6 +176,7 @@ impl<'a> RastPort<'a> {
     /// then freed with exec's `FreeVec`, and the font set into it must stay
     /// open for as long as it is used.
     pub fn into_raw(self) -> NonNull<t::RastPort> {
+        self.restore_font();
         let rp = self.rp;
         core::mem::forget(self);
         rp
@@ -157,6 +191,7 @@ impl<'a> RastPort<'a> {
 
 impl Drop for RastPort<'_> {
     fn drop(&mut self) {
+        self.restore_font();
         let rp = self.rp.as_ptr();
         if self.owned {
             // SAFETY: InitRastPort below allocated the structure with AllocVec; the
@@ -637,7 +672,7 @@ impl Library {
             (*rp.as_ptr()).BitMap = bitmap.bitmap.as_ptr();
             (*rp.as_ptr()).Font = core::ptr::null_mut();
         }
-        Some(RastPort { gfx: self, rp, owned: true, borrows: PhantomData })
+        Some(RastPort { gfx: self, rp, owned: true, restore: core::ptr::null_mut(), borrows: PhantomData })
     }
 
     /// Sets the primary pen (`SetAPen`).
@@ -780,18 +815,24 @@ impl Library {
     /// RastPort keeps a pointer to the font, so the font is borrowed for as
     /// long as the RastPort exists: open the font before making the RastPort.
     ///
+    /// A window's RastPort from `intuition::Window::rport` has the font
+    /// only until that guard is dropped: the window's own font is then set
+    /// back, so set the font again in each guard.
+    ///
     /// False, with nothing done, for a RastPort borrowed with
     /// [`RastPort::from_raw`]: it outlives its guard, and would keep the
     /// pointer after the font is closed. Use the raw `SetFont` there and
     /// keep the font open for as long as that RastPort has it.
     pub fn SetFont<'a>(&self, rp: &RastPort<'a>, textFont: &'a TextFont<'_>) -> bool {
-        if rp.owned {
+        let settable = rp.owned || !rp.restore.is_null();
+        if settable {
             // SAFETY: the guard keeps the RastPort valid and the font stays open for the
-            // RastPort's lifetime; the structure is this guard's own and is freed, or
-            // given up to unsafe code, when the guard goes.
+            // guard's lifetime. The structure is this guard's own and is freed, or
+            // given up to unsafe code, when the guard goes; or it is a window's, and
+            // gets the window's font back when the guard goes.
             unsafe { SetFont(self.as_raw(), rp.rp.as_ptr(), textFont.font.as_ptr()) };
         }
-        rp.owned
+        settable
     }
 
     /// The style bits `SetSoftStyle` can change for the RastPort's font

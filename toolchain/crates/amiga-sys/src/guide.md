@@ -121,8 +121,10 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | a window must be closed before its screen, and its title kept | [`intuition::Window`] borrows its [`intuition::Screen`] and owns copies of its titles | closes the screen first |
 | a message must be replied before the port goes | [`intuition::IntuiMessage`] replies when dropped and borrows the window | closes the window or changes its IDCMP flags while holding one |
 | a tag's value has the type the tag wants | [`intuition::WindowTag`], [`intuition::ScreenTag`] | gives a tag a value of another type, or a screen tag to a window |
-| GadTools gadgets must leave their window before they are freed, and their `VisualInfo` freed after them | [`intuition::WindowGadgets`] borrows the window and the [`gadtools::GadgetList`], which borrows its [`gadtools::VisualInfo`] | frees a list that is in a window, or closes the window first |
-| menus are changed only while detached, and freed after the strip is cleared | [`intuition::MenuStrip`] borrows the window and the [`gadtools::Menus`] | changes or frees attached menus, or uses a cleared strip |
+| GadTools gadgets must leave their window before they are freed, and their `VisualInfo` freed after them | `AddGList` moves the [`gadtools::GadgetList`] into the [`intuition::Window`], which owns it until `RemoveGList` gives it back; the list borrows its [`gadtools::VisualInfo`] | frees a list that is in a window, uses it after it was added, or frees the `VisualInfo` first |
+| menus are changed only while detached, and freed after the strip is cleared | `SetMenuStrip` moves the [`gadtools::Menus`] into the [`intuition::Window`]; `ClearMenuStrip` gives them back, [`intuition::Window::menu_strip`] reads them meanwhile | changes or frees attached menus |
+| a window's messages pass through GadTools while it has GadTools gadgets, and a refresh is bracketed | `GT_GetIMsg` takes the window and serves it with or without a list; `GT_BeginRefresh` borrows the window exclusively | holds a message across `RemoveGList`, `ClearMenuStrip` or `CloseWindow`, or calls anything but drawing during a refresh |
+| a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped | closes a font a window's RastPort guard still has |
 
 They also check, when the program runs, what no type can: DOS vectors return
 [`dos::Error::NOT_A_PROCESS`] or `None` when called from a plain Exec task,
@@ -132,6 +134,13 @@ They also check, when the program runs, what no type can: DOS vectors return
 The module functions that take the base as first argument and raw pointers
 throughout, such as [`intuition::OpenWindowTagList`], remain for whatever
 the methods rule out. The examples below use them.
+
+The `AddGList`, `RemoveGList` and `RefreshGList` methods take GadTools lists
+only. Gadgets of another making (BOOPSI objects, a program's own `Gadget`
+structures) go through the module functions of the same names, with
+`intuition.as_raw()` and `window.as_raw()`. A window that someone else closes,
+such as a window.class object's, gets a guard from the unsafe
+[`intuition::Window::borrow_raw`]; every window method then works on it.
 
 Checks: `tools/ndkgen` tests the generator's rules; `smoke/test-ndk-typecheck.py`
 compiles the programs in `typecheck/`, each of which must or must not

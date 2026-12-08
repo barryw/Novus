@@ -47,7 +47,6 @@ ScreenPosition: `screen` must be an open screen. `flags` is one of `SPOS_RELATIV
 
 # Windows.
 OpenWindow: `newWindow` must point to an initialised `NewWindow`, or to an `ExtNewWindow` with a valid, terminated tag list in `Extension` if `WFLG_NW_EXTENDED` is set in `Flags`; it may be discarded after the call. `Screen` must be an open screen if `Type` is `CUSTOMSCREEN` or `PUBLICSCREEN`; `FirstGadget`, `CheckMark`, `Title` and `BitMap` must each be NULL or stay valid while the window is open. The result must be closed with `CloseWindow` by the task that opened it.
-ActivateWindow: `window` must be an open window. Do not call it in a tight loop: the Autodoc says that can blow out Intuition's queue of deferred actions.
 MoveWindowInFrontOf: `window` and `behindWindow` must be open windows; the Autodoc does not say what happens if they are on different screens, so they must be on the same one.
 ReportMouse1: The same vector as `ReportMouse` with the C arguments in the other order. `window` must be an open window.
 SetPointer: `window` must be an open window. `pointer` must be the data definition of a sprite `height` lines tall, laid out and placed in memory as the ROM Kernel Manual requires of sprite data (the Autodoc gives no format; on the native chip set it must be chip memory), and must stay valid until `ClearPointer`, another `SetPointer` or `CloseWindow` for this window. `width` must be at most 16.
@@ -66,7 +65,6 @@ RemoveGadget: `window` must be an open window and `gadget` a valid `Gadget`. May
 RefreshGadgets: `gadgets` must be a gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` is ignored unless the gadget has `GTYP_REQGADGET`. Must not be called between `BeginRefresh` and `EndRefresh`.
 OnGadget: `gadget` must be in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
 OffGadget: `gadget` must be in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
-ActivateGadget: `gadgets` must be an enabled string or custom gadget in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
 ModifyProp: `gadget` must be a proportional gadget, with a valid `PropInfo`, in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`.
 NewModifyProp: `gadget` must be a proportional gadget, with a valid `PropInfo`, in the list of `window`, an open window, or of `requester`, a requester in that window; `requester` may be NULL unless the gadget has `GTYP_REQGADGET`. `numGad` gadgets from it on are redrawn, all for -1.
 ObtainGIRPort: Only inside a custom gadget's hook or method. `gInfo` must be the `GadgetInfo` that was passed to it. The result may be NULL; it must be given to `ReleaseGIRPort` before the hook returns and not used afterwards.

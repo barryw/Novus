@@ -24,9 +24,9 @@ fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Windo
         graphics.ClearEOL(port);
         let cleared: bool = intuition.ClearDMRequest(window);
         let _ = cleared;
-        intuition.ActivateWindow(raw);
-        intuition.ActivateWindow(Some(window));
-        intuition.ActivateWindow(window);
+        intuition.BeginRefresh(raw);
+        intuition.BeginRefresh(Some(window));
+        intuition.BeginRefresh(window);
     }
 }
 
@@ -54,7 +54,7 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
         unsafe {
             v39.LendMenus(window, None);
             // A level also has every older vector.
-            v39.ActivateWindow(window);
+            v39.BeginRefresh(window);
         }
     }
     if let Some(v47) = intuition.v47() {

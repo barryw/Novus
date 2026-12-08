@@ -11,7 +11,7 @@ use core::cell::Cell;
 use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::intuition::{IN_REFRESH, Screen, TextAttr, Window, WindowGadgets};
+use crate::intuition::{IN_REFRESH, REFRESHED, Screen, TextAttr, Window};
 
 /// `NM_BARLABEL`: the `nm_Label` of a separator bar. [`NewMenu::barlabel`]
 /// makes such an entry.
@@ -102,41 +102,49 @@ fn copy_label_list(rows: &[&CStr]) -> *mut u8 {
     block
 }
 
-/// Opens GadTools once more and never closes it: gadgets or menus a forgotten
-/// guard left in a window are not freed, and their code must stay.
-fn keep_library() {
-    // SAFETY: ExecBase is valid and NAME is NUL-terminated.
+/// Notes that gadgets or menus made with `visual` went into a window:
+/// GadTools is opened once more and the VisualInfo marked. A window whose
+/// guard is forgotten keeps them for ever, and then neither goes.
+fn hold(visual: Option<&VisualInfo<'_>>) {
+    // SAFETY: ExecBase is valid and NAME is NUL-terminated; the library is open already.
     unsafe { crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), 0) };
+    if let Some(visual) = visual {
+        visual.pins.set(visual.pins.get() + 1);
+    }
+}
+
+/// Undoes [`hold`] once the gadgets or menus have left their window.
+fn release(gadtools: &Library, visual: Option<&VisualInfo<'_>>) {
+    if let Some(visual) = visual {
+        visual.pins.set(visual.pins.get() - 1);
+    }
+    // SAFETY: gives back the one opening `hold` took.
+    unsafe { crate::exec::CloseLibrary(crate::exec_base(), gadtools.as_raw().cast()) };
 }
 
 /// GadTools' drawing information for a screen from
 /// [`Library::GetVisualInfoA`], freed when dropped (`FreeVisualInfo`). It
 /// keeps its screen guard borrowed, and every gadget list and menu made with
-/// it keeps it borrowed in turn.
+/// it keeps it borrowed in turn, as does the window they are attached to:
+/// get it before the window is opened.
 pub struct VisualInfo<'s> {
     gadtools: &'s Library,
     info: NonNull<core::ffi::c_void>,
     screen: NonNull<t::Screen>,
-    /// Set when gadgets or menus made with it were left in a window by a
-    /// forgotten guard: it is then never freed.
-    pinned: Cell<bool>,
-    borrowed: PhantomData<&'s ()>,
+    /// How many gadget lists and menus made with it are in windows. Above
+    /// zero when it is dropped only if a window's guard was forgotten: it is
+    /// then never freed.
+    pins: Cell<u32>,
 }
 
 impl VisualInfo<'_> {
     /// The private data, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<core::ffi::c_void> { self.info }
-
-    /// Keeps this information for ever: something made with it is still in
-    /// a window and will not be freed.
-    fn pin(&self) {
-        self.pinned.set(true);
-    }
 }
 
 impl Drop for VisualInfo<'_> {
     fn drop(&mut self) {
-        if !self.pinned.get() {
+        if self.pins.get() == 0 {
             // SAFETY: GetVisualInfoA returned it for a screen that is still
             // open or locked; every gadget list and menu made with it
             // borrowed it and is gone.
@@ -274,8 +282,9 @@ impl<'c> GadgetTag<'c> {
     pub fn GTLV_Labels(rows: &'c [&'c CStr]) -> Self { Self::labels(t::GTLV_Labels, rows) }
 
     /// `GTLV_Selected` (LISTVIEW_KIND, create and set): the selected row,
-    /// which must exist. `None` for no selection, which can only be set
-    /// from V39 on.
+    /// which must exist. `None` for no selection; GadTools can be told to
+    /// remove a selection from V39 on only, so before V39 a `None` that is
+    /// set is left out like the other V39 tags, and the selection stays.
     pub fn GTLV_Selected(row: Option<t::UWORD>) -> Self { Self::new(t::GTLV_Selected, row.map_or(!0, u32::from)) }
 
     /// `GTLV_ShowSelected` with NULL (LISTVIEW_KIND, create): show the
@@ -327,7 +336,7 @@ gadget_tags! {
     GTIN_Number(i32);
     /// `GTIN_MaxChars` (INTEGER_KIND, create): the most digits, 1 to 32; 10 when not given.
     GTIN_MaxChars(u16);
-    /// `GTLV_Top` (LISTVIEW_KIND, create and set): the first row shown; GadTools limits it.
+    /// `GTLV_Top` (LISTVIEW_KIND, create and set): the first row shown; GadTools limits it. A `UWORD` here; [`GetTag::GTLV_Top`] reads it into the longword every attribute is read into.
     GTLV_Top(u16);
     /// `GTLV_MakeVisible` (LISTVIEW_KIND, create and set, V39): scroll this row into view.
     GTLV_MakeVisible(u16);
@@ -485,11 +494,18 @@ struct Wanted<'c> {
     indicator: (u32, u32),
 }
 
+/// The next [`Record::serial`].
+// ponytail: wraps after 2^32 gadgets; a wider counter if a program ever makes that many
+static SERIAL: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// What the list owns for one gadget. GadTools points into these blocks.
 struct Record {
     next: *mut Record,
     /// The gadget, or NULL if GadTools did not make it.
     gadget: *mut t::Gadget,
+    /// A number no other record has, so that a handle is not taken for a
+    /// later gadget that came to lie at the same address.
+    serial: u32,
     kind: Kind,
     limits: Limits,
     /// The copy of the label.
@@ -502,30 +518,26 @@ struct Record {
     labels: *mut u8,
 }
 
-/// [`GadgetList::state`]: the gadgets are in a window.
-const ATTACHED: u8 = 1;
-/// [`GadgetList::state`]: a `CreateGadgetA` failed; the list can only be freed.
-const FAILED: u8 = 2;
-
 /// A list of GadTools gadgets from [`Library::CreateContext`], freed with all
 /// its gadgets when dropped (`FreeGadgets`). It owns the place
 /// `CreateContext` keeps the list's head in, which never moves, and copies
 /// of every text, label array and Exec list its gadgets were given.
 ///
-/// [`Intuition::AddGList`](crate::Intuition::AddGList) puts the gadgets in a
-/// window and borrows the list for as long as they are there. A new set of
+/// [`Intuition::AddGList`](crate::Intuition::AddGList) moves the list into a
+/// window, which owns it until `RemoveGList` gives it back. A new set of
 /// gadgets for the same window, as after a change of its size, is another
-/// list: remove this one, add the other, then free this one.
+/// list: remove this one, free it, create and add the other.
 pub struct GadgetList<'v> {
     gadtools: &'v Library,
     /// Where `CreateContext` stored the head: Exec memory of the list's own.
     slot: NonNull<*mut t::Gadget>,
     /// The gadget the next one is created after.
-    last: Cell<*mut t::Gadget>,
-    records: Cell<*mut Record>,
+    last: *mut t::Gadget,
+    records: *mut Record,
     /// The `VisualInfo` of the list's gadgets, once it has one.
-    visual: Cell<Option<&'v VisualInfo<'v>>>,
-    state: Cell<u8>,
+    visual: Option<&'v VisualInfo<'v>>,
+    /// A `CreateGadgetA` failed in GadTools; the list can only be freed.
+    failed: bool,
 }
 
 impl GadgetList<'_> {
@@ -536,15 +548,33 @@ impl GadgetList<'_> {
         unsafe { NonNull::new_unchecked(self.head()) }
     }
 
+    /// The gadget that was created with this `ng_GadgetID`; of several, the
+    /// one created first. A program that rebuilds its gadgets can find them
+    /// again this way instead of keeping the handles.
+    pub fn gadget(&self, id: t::UWORD) -> Option<Gadget> {
+        let (mut found, mut record) = (None, self.records);
+        // SAFETY: the records are the list's own, linked until it is
+        // dropped, and a gadget that is not NULL lives as long.
+        unsafe {
+            while let Some(this) = NonNull::new(record) {
+                if !(*record).gadget.is_null() && (*(*record).gadget).GadgetID == id {
+                    found = Some(Gadget::of(this));
+                }
+                record = (*record).next;
+            }
+        }
+        found
+    }
+
     pub(crate) fn head(&self) -> *mut t::Gadget {
         // SAFETY: the slot is the list's own memory, written by `CreateContext`.
         unsafe { self.slot.as_ptr().read() }
     }
 
     /// How many Intuition gadgets the list has, if it may be added to a
-    /// window: not when it is in one, nor after a `CreateGadgetA` failed.
+    /// window: not after a `CreateGadgetA` failed.
     pub(crate) fn count(&self) -> Option<t::WORD> {
-        if self.state.get() != 0 {
+        if self.failed {
             return None;
         }
         let (mut count, mut gadget) = (0, self.head());
@@ -558,43 +588,56 @@ impl GadgetList<'_> {
 
     /// True if the gadgets were made for this screen, or there are none.
     pub(crate) fn fits(&self, screen: NonNull<t::Screen>) -> bool {
-        self.visual.get().is_none_or(|visual| visual.screen == screen)
+        self.visual.is_none_or(|visual| visual.screen == screen)
     }
 
-    pub(crate) fn set_attached(&self, attached: bool) {
-        self.state.set(if attached { self.state.get() | ATTACHED } else { self.state.get() & !ATTACHED });
-    }
+    /// The list went into a window.
+    pub(crate) fn hold(&self) { hold(self.visual) }
 
-    /// The record of the gadget at this address, if it is one of the list's.
-    fn record_of(&self, gadget: *mut t::Gadget) -> Option<NonNull<Record>> {
-        let mut record = self.records.get();
-        // SAFETY: the records are the list's own, linked until it is dropped.
+    /// The list left its window.
+    pub(crate) fn release(&self) { release(self.gadtools, self.visual) }
+
+    /// The record of a handle, if it is one of this list's gadgets.
+    // ponytail: walks the list; a table if a window ever has thousands of gadgets
+    fn find(&self, gadget: &Gadget) -> Option<NonNull<Record>> {
+        let mut record = self.records;
+        // SAFETY: the records are the list's own, linked until it is dropped;
+        // the handle's pointers are only compared.
         unsafe {
-            while !record.is_null() && ((*record).gadget != gadget || gadget.is_null()) {
+            while !record.is_null() && (record != gadget.record.as_ptr() || (*record).gadget != gadget.gadget.as_ptr() || (*record).serial != gadget.serial) {
                 record = (*record).next;
             }
         }
         NonNull::new(record)
     }
+
+    /// The handle of the gadget at this address, if `CreateGadgetA` returned it for this list.
+    fn at(&self, address: *mut t::Gadget) -> Option<Gadget> {
+        let mut record = self.records;
+        // SAFETY: as for `find`; a record that matches has a live gadget.
+        unsafe {
+            while !record.is_null() && ((*record).gadget != address || address.is_null()) {
+                record = (*record).next;
+            }
+            Some(Gadget::of(NonNull::new(record)?))
+        }
+    }
+
+    /// True for an enabled string or integer gadget of this list.
+    pub(crate) fn activatable(&self, gadget: &Gadget) -> bool {
+        // SAFETY: a handle the list knows has a live gadget, whose flags are read.
+        self.find(gadget).is_some() && matches!(gadget.kind, Kind::String | Kind::Integer) && unsafe { (*gadget.gadget.as_ptr()).Flags } & t::GFLG_DISABLED as u16 == 0
+    }
 }
 
 impl Drop for GadgetList<'_> {
     fn drop(&mut self) {
-        if self.state.get() & ATTACHED != 0 {
-            // The guard that would have removed the gadgets was forgotten:
-            // they may still be in an open window, so nothing is freed.
-            keep_library();
-            if let Some(visual) = self.visual.get() {
-                visual.pin();
-            }
-            return;
-        }
         // SAFETY: the head is the one `CreateContext` stored, freed once; the
-        // gadgets are in no window, and every handle borrowed the list. Only
+        // gadgets are in no window, or the window would own the list. Only
         // then is what the gadgets pointed to freed.
         unsafe {
             FreeGadgets(self.gadtools.as_raw(), self.head());
-            let mut record = self.records.get();
+            let mut record = self.records;
             while !record.is_null() {
                 let next = (*record).next;
                 for block in [(*record).label, (*record).font, (*record).text, (*record).labels, record.cast()] {
@@ -607,63 +650,72 @@ impl Drop for GadgetList<'_> {
     }
 }
 
-/// A gadget of a [`GadgetList`], from [`Library::CreateGadgetA`]. It is a
-/// copyable handle that borrows its list: it cannot be used once the list is
-/// freed.
+/// A gadget of a [`GadgetList`], from [`Library::CreateGadgetA`],
+/// [`GadgetList::gadget`] or [`IMsg::gadget`]: a copyable handle with what
+/// the gadget was created as. It does not keep its list alive; the methods
+/// that take it with a window check that it is one of the gadgets in that
+/// window, and refuse it otherwise, as they do once its list is freed.
 #[derive(Clone, Copy)]
-pub struct Gadget<'l> {
+pub struct Gadget {
     gadget: NonNull<t::Gadget>,
     record: NonNull<Record>,
-    /// The list's slot, which tells lists apart.
-    list: NonNull<*mut t::Gadget>,
-    borrowed: PhantomData<&'l ()>,
+    serial: u32,
+    kind: Kind,
+    id: t::UWORD,
+    user_data: t::ULONG,
+    /// `LeftEdge`, `TopEdge`, `Width`, `Height` as GadTools set them.
+    place: [t::WORD; 4],
 }
 
-impl Gadget<'_> {
-    /// The gadget, for raw vector calls. It belongs to its list.
+impl Gadget {
+    /// # Safety
+    /// The record must be one of a live list, with a gadget that is not NULL.
+    unsafe fn of(record: NonNull<Record>) -> Self {
+        // SAFETY: the caller's; the fields read here do not change after creation.
+        unsafe {
+            let (kind, serial, gadget) = ((*record.as_ptr()).kind, (*record.as_ptr()).serial, &*(*record.as_ptr()).gadget);
+            Self { gadget: NonNull::from(gadget), record, serial, kind, id: gadget.GadgetID, user_data: gadget.UserData as t::ULONG, place: [gadget.LeftEdge, gadget.TopEdge, gadget.Width, gadget.Height] }
+        }
+    }
+
+    /// The gadget, for raw vector calls. It belongs to its list and is
+    /// freed with it.
     pub fn as_raw(&self) -> NonNull<t::Gadget> { self.gadget }
 
-    fn read(&self) -> &t::Gadget {
-        // SAFETY: the gadget lives as long as its list, which is borrowed;
-        // the fields read here are not changed after creation.
-        unsafe { self.gadget.as_ref() }
-    }
-
-    fn record(&self) -> &Record {
-        // SAFETY: the record lives as long as the list, which is borrowed.
-        unsafe { self.record.as_ref() }
-    }
-
     /// The kind the gadget was created as.
-    pub fn kind(&self) -> Kind { self.record().kind }
+    pub fn kind(&self) -> Kind { self.kind }
 
     /// `GadgetID`: the `ng_GadgetID` it was created with.
-    pub fn gadget_id(&self) -> t::UWORD { self.read().GadgetID }
+    pub fn gadget_id(&self) -> t::UWORD { self.id }
 
     /// `UserData`: the `ng_UserData` it was created with.
-    pub fn user_data(&self) -> t::ULONG { self.read().UserData as t::ULONG }
+    pub fn user_data(&self) -> t::ULONG { self.user_data }
 
     /// `LeftEdge`: where GadTools put the gadget.
-    pub fn left_edge(&self) -> t::WORD { self.read().LeftEdge }
+    pub fn left_edge(&self) -> t::WORD { self.place[0] }
 
     /// `TopEdge`: where GadTools put the gadget.
-    pub fn top_edge(&self) -> t::WORD { self.read().TopEdge }
+    pub fn top_edge(&self) -> t::WORD { self.place[1] }
 
     /// `Width`: the size GadTools gave the gadget.
-    pub fn width(&self) -> t::WORD { self.read().Width }
+    pub fn width(&self) -> t::WORD { self.place[2] }
 
     /// `Height`: the size GadTools gave the gadget.
-    pub fn height(&self) -> t::WORD { self.read().Height }
+    pub fn height(&self) -> t::WORD { self.place[3] }
 
-    /// Copies what a STRING_KIND or INTEGER_KIND gadget holds (the `Buffer`
-    /// of its `StringInfo`) into `buffer`, cut to fit, and returns it. Task
-    /// switching is forbidden during the copy, since the user's typing
-    /// changes the text. `None` for another kind of gadget and for an empty
+    /// Copies what a STRING_KIND or INTEGER_KIND gadget in `window` holds
+    /// (the `Buffer` of its `StringInfo`) into `buffer`, cut to fit, and
+    /// returns it. Task switching is forbidden during the copy, since the
+    /// user's typing changes the text. `None` for another kind of gadget,
+    /// for one that is not in the list in the window, and for an empty
     /// buffer.
-    pub fn string<'b>(&self, buffer: &'b mut [u8]) -> Option<&'b CStr> {
+    pub fn string<'b>(&self, window: &Window<'_>, buffer: &'b mut [u8]) -> Option<&'b CStr> {
         let room = buffer.len().checked_sub(1)?;
-        let info = self.read().SpecialInfo.cast::<t::StringInfo>();
-        if !matches!(self.kind(), Kind::String | Kind::Integer) || self.read().GadgetType & t::GTYP_GTYPEMASK as u16 != t::GTYP_STRGADGET as u16 || info.is_null() {
+        window.gadgets()?.find(self)?;
+        // SAFETY: the list in the window knows the handle, so the gadget is alive.
+        let gadget = unsafe { self.gadget.as_ref() };
+        let info = gadget.SpecialInfo.cast::<t::StringInfo>();
+        if !matches!(self.kind, Kind::String | Kind::Integer) || gadget.GadgetType & t::GTYP_GTYPEMASK as u16 != t::GTYP_STRGADGET as u16 || info.is_null() {
             return None;
         }
         // SAFETY: the gadget is an Intuition string gadget, whose
@@ -684,16 +736,18 @@ impl Gadget<'_> {
     }
 }
 
-/// A message from [`Library::GT_GetIMsg`], given back to GadTools when
-/// dropped (`GT_ReplyIMsg`). It keeps the gadgets borrowed: they cannot leave
-/// the window, nor the window close, before the message has gone back.
+/// A message from [`Library::GT_GetIMsg`], given back when dropped
+/// (`GT_ReplyIMsg`). It keeps the window borrowed: its gadgets cannot leave
+/// it, nor the window close, before the message has gone back.
 pub struct IMsg<'m> {
     gadtools: &'m Library,
     message: NonNull<t::IntuiMessage>,
-    gadgets: &'m WindowGadgets<'m>,
+    window: &'m Window<'m>,
+    /// False for a message of a window without a gadget list, which GadTools never saw.
+    filtered: bool,
 }
 
-impl<'m> IMsg<'m> {
+impl IMsg<'_> {
     /// The message, for raw vector calls. It is GadTools': read it only.
     pub fn as_raw(&self) -> NonNull<t::IntuiMessage> { self.message }
 
@@ -728,35 +782,50 @@ impl<'m> IMsg<'m> {
     /// other classes, and when the address is not that of a gadget
     /// `CreateGadgetA` returned for the list in the window; the address is
     /// only compared, never read through.
-    pub fn gadget(&self) -> Option<Gadget<'m>> {
+    pub fn gadget(&self) -> Option<Gadget> {
         if self.class() & (t::IDCMP_GADGETUP | t::IDCMP_GADGETDOWN | t::IDCMP_MOUSEMOVE) == 0 {
             return None;
         }
-        let list = self.gadgets.list();
-        let gadget = NonNull::new(self.read().IAddress.cast::<t::Gadget>())?;
-        Some(Gadget { gadget, record: list.record_of(gadget.as_ptr())?, list: list.slot, borrowed: PhantomData })
+        self.window.gadgets()?.at(self.read().IAddress.cast())
     }
 }
 
 impl Drop for IMsg<'_> {
     fn drop(&mut self) {
-        // SAFETY: GT_GetIMsg returned this message and it is replied once,
-        // while its window is still open.
-        unsafe { GT_ReplyIMsg(self.gadtools.as_raw(), self.message.as_ptr()) };
+        // SAFETY: GT_GetIMsg or GetMsg returned this message and it is
+        // replied once, the same way, while its window is still open.
+        unsafe {
+            if self.filtered {
+                GT_ReplyIMsg(self.gadtools.as_raw(), self.message.as_ptr());
+            } else {
+                crate::exec::ReplyMsg(crate::exec_base(), self.message.as_ptr().cast());
+            }
+        }
     }
 }
 
 /// A refresh begun by [`Library::GT_BeginRefresh`], ended when dropped
-/// (`GT_EndRefresh` with TRUE). It keeps the window's gadgets borrowed
-/// exclusively: no attribute can be set and no message taken meanwhile.
+/// (`GT_EndRefresh` with TRUE). It keeps the window borrowed exclusively:
+/// until it ends, the window can only be drawn into, through
+/// [`Refresh::rport`].
 pub struct Refresh<'r> {
     gadtools: &'r Library,
     window: &'r Window<'r>,
+    /// Begun with Intuition's `BeginRefresh`: the window has no gadget list.
+    plain: bool,
+}
+
+impl Refresh<'_> {
+    /// The window's RastPort, as [`Window::rport`] gives it: drawing is
+    /// clipped to what needs refreshing.
+    pub fn rport<'g>(&'g self, gfx: &'g crate::graphics::Library) -> crate::graphics::RastPort<'g> { self.window.rport(gfx) }
 }
 
 impl Drop for Refresh<'_> {
     fn drop(&mut self) {
-        if self.window.state.get() & IN_REFRESH != 0 {
+        if self.plain {
+            self.window.end_stale_refresh();
+        } else if self.window.state.get() & IN_REFRESH != 0 {
             // SAFETY: the window is open and GT_BeginRefresh was called for it by this guard.
             unsafe { GT_EndRefresh(self.gadtools.as_raw(), self.window.as_raw().as_ptr(), 1) };
             self.window.state.set(self.window.state.get() & !IN_REFRESH);
@@ -799,6 +868,13 @@ impl<'a> BevelTag<'a> {
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct NewMenu<'a>(t::NewMenu, PhantomData<&'a CStr>);
+
+// SAFETY: the pointers are to strings borrowed immutably for 'a (`&'a CStr`,
+// itself `Send` and `Sync`), NULL or the `NM_BARLABEL` marker; nothing is
+// written through them. This lets an array be a `static`.
+unsafe impl Send for NewMenu<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for NewMenu<'_> {}
 
 impl<'a> NewMenu<'a> {
     /// `NM_END`: the last entry of every array.
@@ -869,22 +945,24 @@ impl MenuTag {
 
 /// [`Menus::state`]: `LayoutMenusA` succeeded.
 const LAID_OUT: u8 = 1;
-/// [`Menus::state`]: the menus are a window's strip.
-const STRIP: u8 = 2;
 /// [`Menus::state`]: `SetMenuStrip` took the menus since they were laid out.
 const WAS_SET: u8 = 4;
 
 /// Menus from [`Library::CreateMenusA`], freed when dropped (`FreeMenus`).
-/// They borrow the `NewMenu` array and its strings, which GadTools does not
-/// copy, and once laid out the `VisualInfo`.
+/// They own copies of the strings of the `NewMenu` array they were made
+/// from, which GadTools does not copy, and once laid out they borrow the
+/// `VisualInfo`.
 ///
-/// [`Intuition::SetMenuStrip`](crate::Intuition::SetMenuStrip) attaches them
-/// to a window and borrows them for as long as they are its strip; they are
-/// changed ([`Menus::item_mut`]) only while detached, as Intuition demands.
+/// [`Intuition::SetMenuStrip`](crate::Intuition::SetMenuStrip) moves them
+/// into a window, which owns them until `ClearMenuStrip` gives them back;
+/// they are changed ([`Menus::item_mut`]) only while detached, as Intuition
+/// demands.
 pub struct Menus<'a> {
     gadtools: &'a Library,
     menu: NonNull<t::Menu>,
-    visual: Cell<Option<&'a VisualInfo<'a>>>,
+    /// The copy of the array and its strings.
+    strings: *mut u8,
+    visual: Option<&'a VisualInfo<'a>>,
     state: Cell<u8>,
 }
 
@@ -893,14 +971,21 @@ impl Menus<'_> {
     pub fn as_raw(&self) -> NonNull<t::Menu> { self.menu }
 
     /// True if the menus may become the strip of a window on this screen.
-    pub(crate) fn ready(&self, screen: NonNull<t::Screen>, again: bool) -> bool {
-        let state = self.state.get();
-        state & LAID_OUT != 0 && state & STRIP == 0 && (!again || state & WAS_SET != 0) && self.visual.get().is_some_and(|visual| visual.screen == screen)
+    pub(crate) fn ready(&self, screen: NonNull<t::Screen>) -> bool {
+        self.state.get() & LAID_OUT != 0 && self.visual.is_some_and(|visual| visual.screen == screen)
     }
 
-    pub(crate) fn set_attached(&self, attached: bool) {
-        self.state.set(if attached { self.state.get() | STRIP | WAS_SET } else { self.state.get() & !STRIP });
+    /// True if `SetMenuStrip` took the menus since they were laid out.
+    pub(crate) fn was_set(&self) -> bool { self.state.get() & WAS_SET != 0 }
+
+    /// The menus became a window's strip.
+    pub(crate) fn hold(&self) {
+        self.state.set(self.state.get() | WAS_SET);
+        hold(self.visual);
     }
+
+    /// The menus left their window.
+    pub(crate) fn release(&self) { release(self.gadtools, self.visual) }
 
     /// The menu a menu number selects and, unless the number has `NOITEM`,
     /// its item or sub-item. `None` for what the menus do not have.
@@ -950,31 +1035,22 @@ impl Menus<'_> {
     }
 
     /// The item or sub-item a menu number selects, to change its flags:
-    /// what C does between `ClearMenuStrip` and `ResetMenuStrip`. The
-    /// exclusive borrow says the menus are no window's strip. `None` for a
-    /// number that selects no item.
+    /// what C does between `ClearMenuStrip` and `ResetMenuStrip`. Menus a
+    /// program holds are no window's strip. `None` for a number that selects
+    /// no item.
     pub fn item_mut(&mut self, menuNumber: t::UWORD) -> Option<MenuItemMut<'_>> {
-        if self.state.get() & STRIP != 0 {
-            // A strip guard was forgotten: the menus are still attached.
-            return None;
-        }
         Some(MenuItemMut { item: self.locate(menuNumber)?.1?, borrowed: PhantomData })
     }
 }
 
 impl Drop for Menus<'_> {
     fn drop(&mut self) {
-        if self.state.get() & STRIP != 0 {
-            // The guard that would have cleared the strip was forgotten: the
-            // menus may still be a window's, so they are not freed.
-            keep_library();
-            if let Some(visual) = self.visual.get() {
-                visual.pin();
-            }
-            return;
+        // SAFETY: CreateMenusA returned these menus, freed once and no
+        // window's strip, or the window would own them; their strings go after them.
+        unsafe {
+            FreeMenus(self.gadtools.as_raw(), self.menu.as_ptr());
+            free(self.strings);
         }
-        // SAFETY: CreateMenusA returned these menus, freed once and no window's strip.
-        unsafe { FreeMenus(self.gadtools.as_raw(), self.menu.as_ptr()) };
     }
 }
 
@@ -1040,13 +1116,17 @@ impl MenuItemMut<'_> {
         unsafe { (*self.item.as_ptr()).MutualExclude }
     }
 
-    /// Sets the `CHECKED` and `ITEMENABLED` bits of `Flags` to those of
-    /// `flags`: the two changes after which `ResetMenuStrip` is allowed.
-    /// The other bits stay as they are.
-    pub fn set_flags(&mut self, flags: t::UWORD) {
-        let changeable = (t::CHECKED | t::ITEMENABLED) as t::UWORD;
+    /// Sets or clears `CHECKED`: one of the two changes after which
+    /// `ResetMenuStrip` is allowed.
+    pub fn set_checked(&mut self, checked: bool) { self.set(t::CHECKED as t::UWORD, checked) }
+
+    /// Sets or clears `ITEMENABLED`, the other such change; what `OnMenu`
+    /// and `OffMenu` do to an item of an attached strip.
+    pub fn set_enabled(&mut self, enabled: bool) { self.set(t::ITEMENABLED as t::UWORD, enabled) }
+
+    fn set(&mut self, flag: t::UWORD, on: bool) {
         // SAFETY: the item belongs to menus borrowed exclusively and in no window.
-        unsafe { (*self.item.as_ptr()).Flags = (*self.item.as_ptr()).Flags & !changeable | flags & changeable };
+        unsafe { (*self.item.as_ptr()).Flags = (*self.item.as_ptr()).Flags & !flag | if on { flag } else { 0 } };
     }
 }
 
@@ -1062,29 +1142,29 @@ impl Library {
     /// let (exec, intuition, gadtools) = (amiga_sys::Exec::open(37)?, amiga_sys::Intuition::open(37)?, amiga_sys::Gadtools::open(37)?);
     /// let screen = intuition.LockPubScreen(None).ok_or("no screen")?;
     /// let vi = gadtools.GetVisualInfoA(&screen).ok_or("no visual info")?;
-    /// let window = intuition.OpenWindowTagList(&[
+    /// let mut window = intuition.OpenWindowTagList(&[
     ///     WindowTag::Screen(&screen), WindowTag::InnerWidth(200), WindowTag::InnerHeight(40), WindowTag::CloseGadget(true),
     ///     WindowTag::DragBar(true), WindowTag::IDCMP(t::IDCMP_CLOSEWINDOW | t::IDCMP_REFRESHWINDOW | t::BUTTONIDCMP),
     /// ]).ok_or("no window")?;
-    /// let list = gadtools.CreateContext().ok_or("no memory")?;
+    /// let mut list = gadtools.CreateContext().ok_or("no memory")?;
     /// let ng = NewGadget {
     ///     ng_LeftEdge: window.border_left() as i16 + 10, ng_TopEdge: window.border_top() as i16 + 10, ng_Width: 100, ng_Height: 14,
     ///     ng_GadgetText: Some(c"_Beep"), ng_TextAttr: screen.font().ok_or("no font")?, ng_GadgetID: 1,
     ///     ng_Flags: t::PLACETEXT_IN, ng_VisualInfo: &vi, ng_UserData: 0,
     /// };
-    /// gadtools.CreateGadgetA(Kind::Button, &list, &ng, &[GadgetTag::GT_Underscore(b'_')]).ok_or("no gadget")?;
-    /// let mut gadgets = intuition.AddGList(&window, &list, !0).ok_or("gadgets not added")?;
-    /// intuition.RefreshGList(&gadgets);
-    /// gadtools.GT_RefreshWindow(&gadgets);
+    /// gadtools.CreateGadgetA(Kind::Button, &mut list, &ng, &[GadgetTag::GT_Underscore(b'_')]).ok_or("no gadget")?;
+    /// intuition.AddGList(&mut window, list, !0).map_err(|_| "gadgets not added")?;
+    /// intuition.RefreshGList(&window);
+    /// gadtools.GT_RefreshWindow(&window);
     /// loop {
     ///     exec.Wait(window.signal_mask());
     ///     loop {
-    ///         let Some(message) = gadtools.GT_GetIMsg(&gadgets) else { break };
+    ///         let Some(message) = gadtools.GT_GetIMsg(&window) else { break };
     ///         let (class, id) = (message.class(), message.gadget().map(|gadget| gadget.gadget_id()));
     ///         gadtools.GT_ReplyIMsg(message);
     ///         match (class, id) {
     ///             (t::IDCMP_CLOSEWINDOW, _) => return Ok(()),
-    ///             (t::IDCMP_REFRESHWINDOW, _) => drop(gadtools.GT_BeginRefresh(&mut gadgets)),
+    ///             (t::IDCMP_REFRESHWINDOW, _) => drop(gadtools.GT_BeginRefresh(&mut window)),
     ///             (t::IDCMP_GADGETUP, Some(1)) => intuition.DisplayBeep(&screen),
     ///             _ => {}
     ///         }
@@ -1095,7 +1175,7 @@ impl Library {
     pub fn GetVisualInfoA<'s>(&'s self, screen: &'s Screen<'_>) -> Option<VisualInfo<'s>> {
         // SAFETY: the screen is open or locked and stays so while the result borrows its guard; no tags.
         let info = NonNull::new(unsafe { GetVisualInfoA(self.as_raw(), screen.as_raw().as_ptr(), core::ptr::null()) })?;
-        Some(VisualInfo { gadtools: self, info, screen: screen.as_raw(), pinned: Cell::new(false), borrowed: PhantomData })
+        Some(VisualInfo { gadtools: self, info, screen: screen.as_raw(), pins: Cell::new(0) })
     }
 
     /// Frees a screen's drawing information (`FreeVisualInfo`), as dropping
@@ -1116,7 +1196,7 @@ impl Library {
             unsafe { free(slot.as_ptr().cast()) };
             return None;
         }
-        Some(GadgetList { gadtools: self, slot, last: Cell::new(context), records: Cell::new(core::ptr::null_mut()), visual: Cell::new(None), state: Cell::new(0) })
+        Some(GadgetList { gadtools: self, slot, last: context, records: core::ptr::null_mut(), visual: None, failed: false })
     }
 
     /// Frees a list and its gadgets (`FreeGadgets`), as dropping it does.
@@ -1236,9 +1316,8 @@ impl Library {
             out.push(if kind == Cycle { t::GTCY_Active } else { t::GTMX_Active }, active);
         }
         match wanted.selected {
-            // No selection is what a new listview has; it can be set from V39 on.
-            Some(u32::MAX) if create => {}
-            Some(u32::MAX) if self.version() < 39 => return None,
+            // No selection is what a new listview has; it can be set from V39 on, and is left out before.
+            Some(u32::MAX) if create || self.version() < 39 => {}
             Some(row) if row != u32::MAX && row as usize >= limits.count => return None,
             Some(row) => out.push(t::GTLV_Selected, row),
             None => {}
@@ -1302,18 +1381,18 @@ impl Library {
     /// `None`, with the list as it was, for more than 24 tags, a tag the
     /// kind does not take when created, a value out of the range its
     /// constructor names, a width or height below 1, a `VisualInfo` other
-    /// than that of the list's earlier gadgets, a list that is in a window,
-    /// and without memory for the copies. `None` also when GadTools does not
-    /// make the gadget (no memory, a font `OpenFont` does not find); the
-    /// list then takes no more gadgets and cannot be added to a window, as
-    /// GadTools may have left it incomplete: free it.
+    /// than that of the list's earlier gadgets, and without memory for the
+    /// copies. `None` also when GadTools does not make the gadget (no
+    /// memory, a font `OpenFont` does not find); the list then takes no more
+    /// gadgets and cannot be added to a window, as GadTools may have left it
+    /// incomplete: free it.
     ///
     /// The Autodoc does not say how small a gadget of each kind may be.
     /// GadTools itself refuses some that are too small. A palette is refused
     /// here unless, beside its indicator, it is at least 8 by 8 pixels and
     /// has 16 pixels for each colour: a smaller one was seen to crash.
-    pub fn CreateGadgetA<'l, 'v>(&self, kind: Kind, gad: &'l GadgetList<'v>, ng: &NewGadget<'v, '_>, taglist: &[GadgetTag<'_>]) -> Option<Gadget<'l>> {
-        if gad.state.get() != 0 || ng.ng_Width < 1 || ng.ng_Height < 1 || taglist.len() > MAX_TAGS || gad.visual.get().is_some_and(|visual| !core::ptr::eq(visual, ng.ng_VisualInfo)) {
+    pub fn CreateGadgetA<'v>(&self, kind: Kind, gad: &mut GadgetList<'v>, ng: &NewGadget<'v, '_>, taglist: &[GadgetTag<'_>]) -> Option<Gadget> {
+        if gad.failed || ng.ng_Width < 1 || ng.ng_Height < 1 || taglist.len() > MAX_TAGS || gad.visual.is_some_and(|visual| !core::ptr::eq(visual, ng.ng_VisualInfo)) {
             return None;
         }
         let mut limits = Limits { count: 0, min: 0, max: 15, max_chars: 64, low: 0, colors: 2 };
@@ -1359,54 +1438,66 @@ impl Library {
             ng_UserData: ng.ng_UserData as t::APTR,
         };
         // SAFETY: the previous gadget is the context or the one made last in
-        // this list, which is in no window. The NewGadget is valid for the
-        // call; its label and font, and every pointer in the tags, are
-        // blocks the list owns until after FreeGadgets; its VisualInfo is
-        // borrowed for as long as the list lives. The tags are those the
-        // Autodoc lists for the kind, with values in range, and end in TAG_DONE.
-        let gadget = unsafe { CreateGadgetA(self.as_raw(), kind as t::ULONG, gad.last.get(), &mut new, out.items.as_ptr()) };
+        // this list, which is in no window: the program has it. The
+        // NewGadget is valid for the call; its label and font, and every
+        // pointer in the tags, are blocks the list owns until after
+        // FreeGadgets; its VisualInfo is borrowed for as long as the list
+        // lives. The tags are those the Autodoc lists for the kind, with
+        // values in range, and end in TAG_DONE.
+        let gadget = unsafe { CreateGadgetA(self.as_raw(), kind as t::ULONG, gad.last, &mut new, out.items.as_ptr()) };
         // SAFETY: the record block is new and large enough. It is linked
         // even after a failure: what GadTools left of the gadget may point
         // to the blocks, which are then freed after FreeGadgets.
-        unsafe { record.write(Record { next: gad.records.get(), gadget, kind, limits, label, font, text, labels }) };
-        gad.records.set(record);
-        gad.visual.set(Some(ng.ng_VisualInfo));
-        let Some(gadget) = NonNull::new(gadget) else {
-            gad.state.set(FAILED);
+        unsafe { record.write(Record { next: gad.records, gadget, serial: SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed), kind, limits, label, font, text, labels }) };
+        gad.records = record;
+        gad.visual = Some(ng.ng_VisualInfo);
+        if gadget.is_null() {
+            gad.failed = true;
             return None;
-        };
-        gad.last.set(gadget.as_ptr());
-        // SAFETY: the record was just written.
-        Some(Gadget { gadget, record: unsafe { NonNull::new_unchecked(record) }, list: gad.slot, borrowed: PhantomData })
+        }
+        gad.last = gadget;
+        // SAFETY: the record was just written, with a gadget that is not NULL.
+        Some(unsafe { Gadget::of(NonNull::new_unchecked(record)) })
     }
 
-    /// The window of `win`, ready for a GadTools call: `GT_RefreshWindow`
-    /// was called, no refresh is under way, and `gad`, if given, is one of
-    /// the gadgets in it.
-    fn ready(&self, win: &WindowGadgets<'_>, gad: Option<&Gadget<'_>>) -> Option<*mut t::Window> {
-        // A live refresh borrows `win` exclusively, so one still marked is stale.
-        win.window().end_stale_refresh();
-        (win.refreshed.get() && gad.is_none_or(|gad| gad.list == win.list().slot)).then(|| win.window().as_raw().as_ptr())
+    /// The window of `win`, ready for a GadTools call on its gadgets: it
+    /// has a gadget list, `GT_RefreshWindow` was called for it, no refresh
+    /// is under way, and `gad`, if given, is one of the list's gadgets,
+    /// whose record is returned.
+    fn ready(&self, win: &Window<'_>, gad: Option<&Gadget>) -> Option<(*mut t::Window, Option<NonNull<Record>>)> {
+        // A live refresh borrows the window exclusively, so one still marked is stale.
+        win.end_stale_refresh();
+        let list = win.gadgets().filter(|_| win.state.get() & REFRESHED != 0)?;
+        let record = match gad {
+            Some(gad) => Some(list.find(gad)?),
+            None => None,
+        };
+        Some((win.as_raw().as_ptr(), record))
     }
 
     /// Changes attributes of a gadget in its window and redraws it
     /// (`GT_SetGadgetAttrsA`). True when GadTools was given the tags.
     ///
-    /// False, with nothing changed, for a gadget that is not in the window
-    /// of `win`, before `GT_RefreshWindow`, for more than 24 tags, a tag the
-    /// kind does not take when set, a value out of the range its constructor
-    /// names, and without memory for a copy. It cannot be called during a
-    /// refresh: [`Library::GT_BeginRefresh`] borrows `win` exclusively.
-    pub fn GT_SetGadgetAttrsA(&self, gad: &Gadget<'_>, win: &WindowGadgets<'_>, taglist: &[GadgetTag<'_>]) -> bool {
+    /// False, with nothing changed, for a gadget that is not in the list in
+    /// the window, before `GT_RefreshWindow`, for more than 24 tags, a tag
+    /// the kind does not take when set, a value out of the range its
+    /// constructor names, and without memory for a copy. It cannot be
+    /// called during a refresh: [`Library::GT_BeginRefresh`] borrows the
+    /// window exclusively.
+    pub fn GT_SetGadgetAttrsA(&self, gad: &Gadget, win: &Window<'_>, taglist: &[GadgetTag<'_>]) -> bool {
         self.set(gad, win, taglist).is_some()
     }
 
-    fn set(&self, gad: &Gadget<'_>, win: &WindowGadgets<'_>, taglist: &[GadgetTag<'_>]) -> Option<()> {
-        let window = self.ready(win, Some(gad))?;
+    fn set(&self, gad: &Gadget, win: &Window<'_>, taglist: &[GadgetTag<'_>]) -> Option<()> {
+        let (window, Some(record)) = self.ready(win, Some(gad))? else {
+            return None;
+        };
         if taglist.len() > MAX_TAGS {
             return None;
         }
-        let (kind, mut limits) = (gad.kind(), gad.record().limits);
+        let record = record.as_ptr();
+        // SAFETY: the record is one of the list the window owns.
+        let (kind, mut limits) = unsafe { ((*record).kind, (*record).limits) };
         let (mut wanted, mut out) = (Wanted::default(), Out::new());
         for tag in taglist {
             if self.admit(false, kind, tag, &mut limits, &mut wanted)? {
@@ -1429,7 +1520,8 @@ impl Library {
         // is not being refreshed; no requester. The tags are those the
         // Autodoc lists for setting on this kind, with values in range, end
         // in TAG_DONE, and point only to blocks the list owns from here on.
-        // A listview's rows are detached before the new ones are given.
+        // A listview's rows are detached before the new ones are given. The
+        // record is written through the list's own pointer; nothing borrows it.
         unsafe {
             if rows.is_some() {
                 let detach = [t::TagItem { ti_Tag: t::GTLV_Labels, ti_Data: !0 }, t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }];
@@ -1437,7 +1529,6 @@ impl Library {
             }
             GT_SetGadgetAttrsA(self.as_raw(), gad.gadget.as_ptr(), window, core::ptr::null_mut(), out.items.as_ptr());
             // The gadget has the new blocks; the ones before have no user.
-            let record = gad.record.as_ptr();
             (*record).limits = limits;
             if !text.is_null() {
                 free(core::mem::replace(&mut (*record).text, text));
@@ -1451,27 +1542,47 @@ impl Library {
 
     /// Draws the GadTools gadgets of a window for the first time
     /// (`GT_RefreshWindow`), after [`Intuition::AddGList`](crate::Intuition::AddGList)
-    /// and `RefreshGList`. The other GadTools calls on the window do nothing
-    /// before it.
-    pub fn GT_RefreshWindow(&self, win: &WindowGadgets<'_>) {
-        win.window().end_stale_refresh();
-        // SAFETY: the window is open and has the GadTools gadgets `AddGList` gave it; no requester.
-        unsafe { GT_RefreshWindow(self.as_raw(), win.window().as_raw().as_ptr(), core::ptr::null_mut()) };
-        win.refreshed.set(true);
+    /// and `RefreshGList`. The other GadTools calls on the window's gadgets
+    /// do nothing before it. Nothing is done for a window without a gadget
+    /// list.
+    pub fn GT_RefreshWindow(&self, win: &Window<'_>) {
+        win.end_stale_refresh();
+        if win.gadgets().is_some() {
+            // SAFETY: the window is open and has the GadTools gadgets `AddGList` gave it; no requester.
+            unsafe { GT_RefreshWindow(self.as_raw(), win.as_raw().as_ptr(), core::ptr::null_mut()) };
+            win.state.set(win.state.get() | REFRESHED);
+        }
     }
 
-    /// Takes the next message of a window with GadTools gadgets
-    /// (`GT_GetIMsg` on its `UserPort`), if one is waiting that is not
-    /// GadTools' own business. It is given back when the result is dropped.
-    /// Such a window's messages are taken this way only:
-    /// [`Window::get_msg`] gives none while gadgets are in the window.
-    /// `None` also before `GT_RefreshWindow` and for a window with no port.
-    pub fn GT_GetIMsg<'m>(&'m self, iport: &'m WindowGadgets<'_>) -> Option<IMsg<'m>> {
-        self.ready(iport, None)?;
-        let port = iport.window().user_port()?;
-        // SAFETY: the port is the UserPort of an open window that has GadTools gadgets.
-        let message = NonNull::new(unsafe { GT_GetIMsg(self.as_raw(), port.as_ptr()) })?;
-        Some(IMsg { gadtools: self, message, gadgets: iport })
+    /// Takes the next message of a window, if one is waiting (`GT_GetIMsg`
+    /// on its `UserPort`). It is given back when the result is dropped.
+    ///
+    /// Which call gives a window's messages depends on what is in it:
+    ///
+    /// | the window has | `GT_GetIMsg` | [`Window::get_msg`] |
+    /// |---|---|---|
+    /// | no gadget list | the next message, by exec's `GetMsg` | the next message |
+    /// | a list, before `GT_RefreshWindow` | `None` | `None` |
+    /// | a list, after `GT_RefreshWindow` | the next message that is not GadTools' own business | `None` |
+    ///
+    /// A message neither call gives stays queued, so a loop on `GT_GetIMsg`
+    /// alone sees every message in order, across `RemoveGList` and
+    /// `AddGList`; only messages about gadgets that were removed are gone
+    /// (see `RemoveGList`). `None` also for a window with no port.
+    pub fn GT_GetIMsg<'m>(&'m self, iport: &'m Window<'_>) -> Option<IMsg<'m>> {
+        iport.end_stale_refresh();
+        let port = iport.user_port()?;
+        let filtered = iport.gadgets().is_some();
+        let message = if !filtered {
+            // SAFETY: the port is the window's; only Intuition sends to it, and it sends IntuiMessages.
+            unsafe { crate::exec::GetMsg(crate::exec_base(), port.as_ptr()) }.cast()
+        } else if iport.state.get() & REFRESHED != 0 {
+            // SAFETY: the port is the UserPort of an open window that has GadTools gadgets.
+            unsafe { GT_GetIMsg(self.as_raw(), port.as_ptr()) }
+        } else {
+            core::ptr::null_mut()
+        };
+        Some(IMsg { gadtools: self, message: NonNull::new(message)?, window: iport, filtered })
     }
 
     /// Gives a message back (`GT_ReplyIMsg`), as dropping it does.
@@ -1480,26 +1591,32 @@ impl Library {
     }
 
     /// Begins the refresh an `IDCMP_REFRESHWINDOW` asks for
-    /// (`GT_BeginRefresh`); it ends when the result is dropped. Every such
+    /// (`GT_BeginRefresh`; Intuition's `BeginRefresh` for a window without
+    /// a gadget list); it ends when the result is dropped. Every such
     /// message must be answered at least with
-    /// `drop(gadtools.GT_BeginRefresh(&mut gadgets))`, once the message has
-    /// been given back: it borrows the gadgets too. A `while let` loop keeps
+    /// `drop(gadtools.GT_BeginRefresh(&mut window))`, once the message has
+    /// been given back: it borrows the window too. A `while let` loop keeps
     /// its message's borrow to the end of the body, so take messages with
-    /// `let Some(message) = gadtools.GT_GetIMsg(&gadgets) else { break };`.
+    /// `let Some(message) = gadtools.GT_GetIMsg(&window) else { break };`.
     ///
-    /// Until the result is dropped, only draw into the window (graphics
-    /// vectors, [`Library::DrawBevelBoxA`]). Intuition's Autodoc warns that
-    /// other Intuition calls, and DOS calls, can deadlock the system
-    /// meanwhile; the methods that take the window's gadgets or menus cannot
-    /// be called or refuse, but no type keeps a program from DOS.
-    pub fn GT_BeginRefresh<'r>(&'r self, win: &'r mut WindowGadgets<'_>) -> Refresh<'r> {
-        let window = win.window();
+    /// Until the result is dropped the window is borrowed exclusively and
+    /// can only be drawn into, through [`Refresh::rport`]. Intuition's
+    /// Autodoc warns that other Intuition calls, and DOS calls, can deadlock
+    /// the system meanwhile; the methods that take the window cannot be
+    /// called, but no type keeps a program from DOS.
+    pub fn GT_BeginRefresh<'r>(&'r self, win: &'r mut Window<'_>) -> Refresh<'r> {
+        let window: &'r Window<'r> = win;
         window.end_stale_refresh();
-        // SAFETY: the window is open; GT_EndRefresh follows when the guard
-        // is dropped, or from the window's guards if it is forgotten.
-        unsafe { GT_BeginRefresh(self.as_raw(), window.as_raw().as_ptr()) };
-        window.state.set(window.state.get() | IN_REFRESH);
-        Refresh { gadtools: self, window }
+        let plain = window.gadgets().is_none();
+        if plain {
+            window.begin_refresh();
+        } else {
+            // SAFETY: the window is open; GT_EndRefresh follows when the guard
+            // is dropped, or Intuition's EndRefresh from the window's guard if it is forgotten.
+            unsafe { GT_BeginRefresh(self.as_raw(), window.as_raw().as_ptr()) };
+            window.state.set(window.state.get() | IN_REFRESH);
+        }
+        Refresh { gadtools: self, window, plain }
     }
 
     /// Ends a refresh as complete (`GT_EndRefresh` with TRUE), as dropping
@@ -1509,26 +1626,23 @@ impl Library {
         drop(refresh);
     }
 
-    /// Draws a bevelled box into a window (`DrawBevelBoxA` on its
-    /// `RastPort`). It is not a gadget: draw it again when the window is
-    /// refreshed. False, with nothing drawn, without a
-    /// [`BevelTag::GT_VisualInfo`], when that is of another screen than the
-    /// window's, for a width or height below 1, and for more than 8 tags.
-    pub fn DrawBevelBoxA(&self, rport: &Window<'_>, left: t::WORD, top: t::WORD, width: t::WORD, height: t::WORD, taglist: &[BevelTag<'_>]) -> bool {
+    /// Draws a bevelled box into a RastPort (`DrawBevelBoxA`), such as a
+    /// window's from [`Window::rport`]. It is not a gadget: draw it again
+    /// when the window is refreshed. False, with nothing drawn, without a
+    /// [`BevelTag::GT_VisualInfo`], for a width or height below 1, for more
+    /// than 8 tags, and for a box the RastPort's drawing methods would
+    /// refuse (see [`RastPort`](crate::graphics::RastPort)).
+    pub fn DrawBevelBoxA(&self, rport: &crate::graphics::RastPort<'_>, left: t::WORD, top: t::WORD, width: t::WORD, height: t::WORD, taglist: &[BevelTag<'_>]) -> bool {
         let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; 9];
         let (mut len, mut visual) = (0, false);
-        if taglist.len() > 8 || width < 1 || height < 1 {
+        if taglist.len() > 8 || width < 1 || height < 1 || !rport.takes(left as i32, top as i32, left as i32 + width as i32 - 1, top as i32 + height as i32 - 1) {
             return false;
         }
         for tag in taglist {
             let mut item = tag.0;
             if item.ti_Tag == t::GT_VisualInfo {
                 // SAFETY: only `BevelTag::GT_VisualInfo` makes this tag, from a guard borrowed past this call.
-                let vi = unsafe { &*(item.ti_Data as *const VisualInfo<'_>) };
-                if vi.screen != rport.screen() {
-                    return false;
-                }
-                (item.ti_Data, visual) = (vi.info.as_ptr() as u32, true);
+                (item.ti_Data, visual) = (unsafe { &*(item.ti_Data as *const VisualInfo<'_>) }.info.as_ptr() as u32, true);
             } else if item.ti_Tag == t::GTBB_FrameType && self.version() < 39 {
                 continue;
             }
@@ -1536,18 +1650,19 @@ impl Library {
             len += 1;
         }
         if visual {
-            // SAFETY: the window is open and its RastPort may be drawn into;
-            // the list ends in TAG_DONE and has a VisualInfo that is not freed.
-            unsafe { DrawBevelBoxA(self.as_raw(), rport.rast_port().as_ptr(), left, top, width, height, list.as_ptr()) };
+            // SAFETY: the guard keeps the RastPort valid, and the box is
+            // clipped by its layer or inside its bitmap; the list ends in
+            // TAG_DONE and has a VisualInfo that is not freed.
+            unsafe { DrawBevelBoxA(self.as_raw(), rport.as_raw().as_ptr(), left, top, width, height, list.as_ptr()) };
         }
         visual
     }
 
     /// Makes menus from an array of [`NewMenu`] (`CreateMenusA`, with
-    /// `GTMN_FullMenu`), freed when the result is dropped. The array and its
-    /// strings stay borrowed. Lay the menus out with
-    /// [`Library::LayoutMenusA`] before they go to
-    /// [`Intuition::SetMenuStrip`](crate::Intuition::SetMenuStrip).
+    /// `GTMN_FullMenu`), freed when the result is dropped. The menus get
+    /// copies of the array's strings, so the array is borrowed for the call
+    /// only. Lay the menus out with [`Library::LayoutMenusA`] before they go
+    /// to [`Intuition::SetMenuStrip`](crate::Intuition::SetMenuStrip).
     ///
     /// The error is GadTools' `GTMENU_` code. `GTMENU_INVALID` is given
     /// here, before GadTools sees the array, unless it starts with a title,
@@ -1559,7 +1674,7 @@ impl Library {
     /// use amiga_sys::gadtools::{MenuTag, NewMenu};
     /// use amiga_sys::intuition::{FULLMENUNUM, WindowTag};
     /// use amiga_sys::types as t;
-    /// const MENU: [NewMenu<'static>; 6] = [
+    /// static MENU: [NewMenu<'static>; 6] = [
     ///     NewMenu::new(t::NM_TITLE as u8, c"Project", None, 0, 0, 0),
     ///     NewMenu::new(t::NM_ITEM as u8, c"Open...", Some(c"O"), 0, 0, 1),
     ///     NewMenu::new(t::NM_ITEM as u8, c"Save", Some(c"S"), t::NM_ITEMDISABLED as u16, 0, 2),
@@ -1574,13 +1689,18 @@ impl Library {
     /// if !gadtools.LayoutMenusA(&mut menus, &vi, &[MenuTag::GTMN_NewLookMenus(true)]) {
     ///     return Err("LayoutMenusA".into());
     /// }
-    /// let window = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::NewLookMenus(true), WindowTag::IDCMP(t::IDCMP_MENUPICK)]).ok_or("no window")?;
-    /// let strip = intuition.SetMenuStrip(&window, &menus).ok_or("no strip")?;
+    /// let mut window = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::NewLookMenus(true), WindowTag::IDCMP(t::IDCMP_MENUPICK)]).ok_or("no window")?;
+    /// intuition.SetMenuStrip(&mut window, menus).map_err(|_| "no strip")?;
     /// // "Save" becomes available.
-    /// intuition.OnMenu(&strip, FULLMENUNUM(0, 1, t::NOSUB as u16));
+    /// intuition.OnMenu(&window, FULLMENUNUM(0, 1, t::NOSUB as u16));
+    /// // "Save" gets a checkmark's worth of change: clear, change, reset.
+    /// if let Some(mut menus) = intuition.ClearMenuStrip(&mut window) {
+    ///     menus.item_mut(FULLMENUNUM(0, 1, t::NOSUB as u16)).ok_or("no item")?.set_enabled(false);
+    ///     intuition.ResetMenuStrip(&mut window, menus).map_err(|_| "no strip")?;
+    /// }
     /// while let Some(message) = window.get_msg() {
     ///     let mut code = message.code();
-    ///     while let Some(item) = intuition.ItemAddress(&menus, code) {
+    ///     while let Some(item) = intuition.ItemAddress(window.menu_strip().ok_or("no strip")?, code) {
     ///         if item.user_data() == 3 {
     ///             return Ok(());
     ///         }
@@ -1589,9 +1709,33 @@ impl Library {
     /// }
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn CreateMenusA<'a>(&'a self, newmenu: &'a [NewMenu<'a>], taglist: &[MenuTag]) -> Result<Menus<'a>, t::ULONG> {
+    pub fn CreateMenusA(&self, newmenu: &[NewMenu<'_>], taglist: &[MenuTag]) -> Result<Menus<'_>, t::ULONG> {
         if !well_formed(newmenu) || taglist.len() > 8 {
             return Err(t::GTMENU_INVALID);
+        }
+        // SAFETY: a label or key that is neither NULL nor the bar marker came from a `CStr`.
+        let length = |text: *const u8| if text.is_null() || text == NM_BARLABEL { 0 } else { unsafe { CStr::from_ptr(text.cast()) }.to_bytes_with_nul().len() };
+        // A well formed array has its `NM_END`.
+        let entries = &newmenu[..=newmenu.iter().position(|entry| entry.0.nm_Type as u32 == t::NM_END).unwrap_or(0)];
+        let array = entries.len() * size_of::<t::NewMenu>();
+        let strings = alloc(array + entries.iter().map(|entry| length(entry.0.nm_Label.cast()) + length(entry.0.nm_CommKey.cast())).sum::<usize>());
+        if strings.is_null() {
+            return Err(t::GTMENU_NOMEM);
+        }
+        let mut text = strings.wrapping_add(array);
+        for (index, entry) in entries.iter().enumerate() {
+            let mut copy = entry.0;
+            let mut keep = |from: *const u8| {
+                let (to, bytes) = (text, length(from));
+                // SAFETY: the block has room for every string after the array; `from` is readable for its length.
+                unsafe { to.copy_from_nonoverlapping(from, bytes) };
+                text = text.wrapping_add(bytes);
+                if bytes == 0 { from } else { to.cast_const() }
+            };
+            copy.nm_Label = keep(entry.0.nm_Label.cast()).cast();
+            copy.nm_CommKey = keep(entry.0.nm_CommKey.cast()).cast();
+            // SAFETY: the block starts with room for every entry and is aligned for them.
+            unsafe { strings.cast::<t::NewMenu>().add(index).write(copy) };
         }
         let mut error: t::ULONG = 0;
         let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; 11];
@@ -1600,12 +1744,16 @@ impl Library {
         for (item, tag) in list[2..].iter_mut().zip(taglist.iter().filter(|tag| tag.0.ti_Tag == t::GTMN_FrontPen)) {
             *item = tag.0;
         }
-        // SAFETY: the array ends with NM_END and holds only text entries and
-        // bars; it and its strings are borrowed for as long as the menus
-        // live. The tags end in TAG_DONE and the error is a zeroed, writable ULONG.
-        match NonNull::new(unsafe { CreateMenusA(self.as_raw(), newmenu.as_ptr().cast(), list.as_mut_ptr()) }) {
-            Some(menu) => Ok(Menus { gadtools: self, menu, visual: Cell::new(None), state: Cell::new(0) }),
-            None => Err(if error == 0 { t::GTMENU_NOMEM } else { error }),
+        // SAFETY: the copied array ends with NM_END and holds only text
+        // entries and bars; its strings are copies the menus own until after
+        // FreeMenus. The tags end in TAG_DONE and the error is a zeroed, writable ULONG.
+        match NonNull::new(unsafe { CreateMenusA(self.as_raw(), strings.cast(), list.as_mut_ptr()) }) {
+            Some(menu) => Ok(Menus { gadtools: self, menu, strings, visual: None, state: Cell::new(0) }),
+            None => {
+                // SAFETY: no menus were made to point to the copies.
+                unsafe { free(strings) };
+                Err(if error == 0 { t::GTMENU_NOMEM } else { error })
+            }
         }
     }
 
@@ -1615,12 +1763,12 @@ impl Library {
     }
 
     /// Positions menus and their items for a screen (`LayoutMenusA`), in the
-    /// screen's font. The exclusive borrow says the menus are no window's
-    /// strip; the `VisualInfo` stays borrowed for as long as they live.
-    /// False if GadTools fails, for more than 8 tags, and for menus a
-    /// forgotten guard left attached; the menus cannot be attached then.
+    /// screen's font. Menus a program holds are no window's strip. The
+    /// `VisualInfo` stays borrowed for as long as the menus live, also in a
+    /// window: get it before the menus and the window. False if GadTools
+    /// fails and for more than 8 tags; the menus cannot be attached then.
     pub fn LayoutMenusA<'a>(&self, firstmenu: &mut Menus<'a>, vi: &'a VisualInfo<'_>, taglist: &[MenuTag]) -> bool {
-        if firstmenu.state.get() & STRIP != 0 || taglist.len() > 8 {
+        if taglist.len() > 8 {
             return false;
         }
         let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; 9];
@@ -1631,7 +1779,7 @@ impl Library {
         // SAFETY: the menus are from CreateMenusA, not freed and no window's
         // strip; the VisualInfo is not freed; the tags are two numbers and end in TAG_DONE.
         let done = unsafe { LayoutMenusA(self.as_raw(), firstmenu.menu.as_ptr(), vi.info.as_ptr(), list.as_ptr()) } != 0;
-        firstmenu.visual.set(Some(vi));
+        firstmenu.visual = Some(vi);
         firstmenu.state.set(if done { LAID_OUT } else { 0 });
         done
     }
@@ -1641,14 +1789,14 @@ impl V39<'_> {
     /// Reads attributes of a gadget in its window (`GT_GetGadgetAttrsA`)
     /// into the longwords of the tags, and returns how many were read: the
     /// number of tags when all went well. Zero, with nothing read, for a
-    /// gadget that is not in the window of `win`, before `GT_RefreshWindow`,
-    /// for more than 16 tags, and when a tag is not one the Autodoc lists as
-    /// readable for the gadget's kind.
+    /// gadget that is not in the list in the window, before
+    /// `GT_RefreshWindow`, for more than 16 tags, and when a tag is not one
+    /// the Autodoc lists as readable for the gadget's kind.
     ///
     /// The contents of a string gadget are read with [`Gadget::string`].
-    pub fn GT_GetGadgetAttrsA(&self, gad: &Gadget<'_>, win: &WindowGadgets<'_>, taglist: &mut [GetTag<'_>]) -> t::LONG {
+    pub fn GT_GetGadgetAttrsA(&self, gad: &Gadget, win: &Window<'_>, taglist: &mut [GetTag<'_>]) -> t::LONG {
         let mut list = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; 17];
-        let Some(window) = self.ready(win, Some(gad)).filter(|_| taglist.len() <= 16 && taglist.iter().all(|tag| readable(gad.kind(), tag.0.ti_Tag))) else {
+        let Some((window, _)) = self.ready(win, Some(gad)).filter(|_| taglist.len() <= 16 && taglist.iter().all(|tag| readable(gad.kind(), tag.0.ti_Tag))) else {
             return 0;
         };
         for (item, tag) in list.iter_mut().zip(taglist.iter()) {

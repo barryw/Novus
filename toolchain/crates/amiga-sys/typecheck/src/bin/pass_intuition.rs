@@ -9,7 +9,7 @@ fn screens<'a>(intuition: &'a Intuition, title: &'a core::ffi::CStr) -> Result<(
     let screen: Screen<'_> = intuition.OpenScreenTagList(&[
         ScreenTag::Title(title), ScreenTag::Left(0), ScreenTag::Top(0), ScreenTag::Width(t::STDSCREENWIDTH as i16),
         ScreenTag::Height(t::STDSCREENHEIGHT as i16), ScreenTag::Depth(2), ScreenTag::DisplayID(t::HIRES_KEY),
-        ScreenTag::Overscan(Overscan::Text), ScreenTag::DefaultPens(), ScreenTag::ShowTitle(true), ScreenTag::Behind(true),
+        ScreenTag::Overscan(Overscan::Text), ScreenTag::DefaultPens(), ScreenTag::Pens(&[0, 1, 1, 2]), ScreenTag::DetailPen(0), ScreenTag::BlockPen(1), ScreenTag::ShowTitle(true), ScreenTag::Behind(true),
         ScreenTag::Quiet(false), ScreenTag::AutoScroll(false), ScreenTag::FullPalette(false), ScreenTag::WorkbenchFont(true),
     ])?;
     let _: (NonNull<t::Screen>, NonNull<t::RastPort>, NonNull<t::ViewPort>, NonNull<t::Layer_Info>) =
@@ -48,7 +48,7 @@ fn windows<'a>(intuition: &'a Intuition, exec: &Exec, title: &'a core::ffi::CStr
     let mut window: Window<'_> = intuition.OpenWindowTagList(&[
         WindowTag::Title(title), WindowTag::ScreenTitle(c"static"), WindowTag::PubScreenName(c"Workbench"),
         WindowTag::PubScreenFallBack(true), WindowTag::IDCMP(t::IDCMP_CLOSEWINDOW | t::IDCMP_NEWSIZE), WindowTag::Zoom(zoom),
-        WindowTag::Left(-1), WindowTag::Top(0), WindowTag::Width(320), WindowTag::Height(100),
+        WindowTag::Left(-1), WindowTag::Top(0), WindowTag::Width(320), WindowTag::Height(100), WindowTag::DetailPen(0), WindowTag::BlockPen(1),
         WindowTag::InnerWidth(300), WindowTag::InnerHeight(80), WindowTag::MinWidth(0), WindowTag::MinHeight(0),
         WindowTag::MaxWidth(!0), WindowTag::MaxHeight(!0), WindowTag::AutoAdjust(true), WindowTag::MouseQueue(5),
         WindowTag::RptQueue(3), WindowTag::SizeGadget(true), WindowTag::SizeBRight(true), WindowTag::SizeBBottom(false),

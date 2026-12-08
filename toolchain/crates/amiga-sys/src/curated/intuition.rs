@@ -124,7 +124,27 @@ impl<'a> ScreenTag<'a> {
         static NO_PENS: [t::UWORD; 1] = [!0];
         Self::new(t::SA_Pens, NO_PENS.as_ptr() as u32)
     }
+
+    /// `SA_Pens`: the pens of the screen's `DrawInfo`, in the order of the
+    /// `DETAILPEN`...`BARCONTOURPEN` indices; the pens not given keep
+    /// Intuition's defaults, and an empty slice is [`ScreenTag::DefaultPens`].
+    /// Like it, the tag gives the screen the embossed look. The terminator
+    /// Intuition wants is added for it, and the array is only read during
+    /// the opening call. Read the result with [`DrawInfo::pen`].
+    ///
+    /// Entries past those this Intuition has are left out: 9 before V39
+    /// (through `HIGHLIGHTTEXTPEN`), 12 from V39 (through `BARTRIMPEN`), 13
+    /// from V47. The Autodoc does not say what Intuition does with a pen the
+    /// screen has no colour for, so the screen does not open (error zero) if
+    /// a pen is not below two to the power of its [`ScreenTag::Depth`], or
+    /// if this tag is given twice.
+    pub fn Pens(pens: &'a [t::UWORD]) -> Self { Self::new(PENS | pens.len().min(0xFFFF) as u32, pens.as_ptr() as u32) }
 }
+
+/// What [`ScreenTag::Pens`] puts in `ti_Tag`, with the number of pens in
+/// the low word; `OpenScreenTagList` makes `SA_Pens` of it. No tag of
+/// Intuition's has this value: those have `TAG_USER` set.
+const PENS: t::Tag = 0x4000_0000;
 
 value_tags! { ScreenTag<'_>:
     /// `SA_Left`: the left edge, in the screen's own pixels.
@@ -143,6 +163,12 @@ value_tags! { ScreenTag<'_>:
     /// such as `LORESDPF_KEY`), which Intuition does not support, is refused
     /// with `OSERR_UNKNOWNMODE`.
     DisplayID(u32) = SA_DisplayID;
+    /// `SA_DetailPen`: the pen for details such as the text of the title bar; 0 when not given.
+    /// Refused like a pen of [`ScreenTag::Pens`] when the screen has no colour for it.
+    DetailPen(u8) = SA_DetailPen;
+    /// `SA_BlockPen`: the pen for block fills such as the title bar; 1 when not given.
+    /// Refused like [`ScreenTag::DetailPen`].
+    BlockPen(u8) = SA_BlockPen;
     /// `SA_ShowTitle`: whether the title bar shows in front of backdrop windows; true when not given.
     ShowTitle(bool) = SA_ShowTitle;
     /// `SA_Behind`: open behind all other screens.
@@ -213,6 +239,15 @@ value_tags! { WindowTag<'_, '_>:
     Width(u16) = WA_Width;
     /// `WA_Height`: the height, borders included.
     Height(u16) = WA_Height;
+    /// `WA_DetailPen`: the pen for the window's details, such as the text of its
+    /// title bar; the screen's when not given. The Autodoc does not say what
+    /// Intuition does with a pen the screen has no colour for: the window does not
+    /// open unless the pen is below two to the power of the screen's depth, and
+    /// the screen is named with [`WindowTag::Screen`], so that its depth is known.
+    DetailPen(u8) = WA_DetailPen;
+    /// `WA_BlockPen`: the pen for the window's block fills, such as its title bar;
+    /// the screen's when not given. Refused like [`WindowTag::DetailPen`].
+    BlockPen(u8) = WA_BlockPen;
     /// `WA_InnerWidth`: the width inside the borders.
     InnerWidth(u16) = WA_InnerWidth;
     /// `WA_InnerHeight`: the height inside the borders.
@@ -392,6 +427,32 @@ impl<'a> Screen<'a> {
         }
     }
 
+    /// The font of the screen's `RastPort` (`Screen.RastPort.Font`), which
+    /// need not be the font of [`Screen::font`]: its size, style and flags,
+    /// and its name copied into `name` (cut to fit). The copy is taken with task switching forbidden. `None`
+    /// for a RastPort without a font and for an empty buffer.
+    pub fn rast_port_font<'n>(&self, name: &'n mut [u8]) -> Option<TextAttr<'n>> {
+        let room = name.len().checked_sub(1)?;
+        // SAFETY: the screen is open; its RastPort's font is NULL or an open
+        // font, whose node name is NULL or NUL-terminated. Nothing can close
+        // the font while no other task runs.
+        let (size, style, flags) = unsafe {
+            crate::exec::Forbid(crate::exec_base());
+            let font = (*self.screen.as_ptr()).RastPort.Font;
+            let text = if font.is_null() { core::ptr::null() } else { (*font).tf_Message.mn_Node.ln_Name.cast::<u8>() };
+            let mut length = 0;
+            while !text.is_null() && length < room && *text.add(length) != 0 {
+                name[length] = *text.add(length);
+                length += 1;
+            }
+            name[length] = 0;
+            let found = if text.is_null() { None } else { Some(((*font).tf_YSize, (*font).tf_Style, (*font).tf_Flags)) };
+            crate::exec::Permit(crate::exec_base());
+            found?
+        };
+        Some(TextAttr { ta_Name: CStr::from_bytes_until_nul(name).ok()?, ta_YSize: size, ta_Style: style, ta_Flags: flags })
+    }
+
     /// `BarHeight`: the height of the screen's title bar, less one.
     pub fn bar_height(&self) -> t::BYTE {
         // SAFETY: as for `left_edge`.
@@ -494,36 +555,74 @@ impl Drop for DrawInfo<'_> {
 /// only be used by the task that opened it.
 ///
 /// The guard owns the copies of the titles Intuition shows, and frees them
-/// after the window has closed.
+/// after the window has closed. It also owns what is attached to the window:
+/// the GadTools gadget list [`Library::AddGList`] moved in and the menus
+/// [`Library::SetMenuStrip`] moved in. [`Library::RemoveGList`] and
+/// [`Library::ClearMenuStrip`] give them back; a window that is dropped
+/// detaches them, closes, and then frees them.
+///
+/// What a gadget list and menus borrow must outlive the window: get the
+/// screen first, then its `VisualInfo`, then open the window.
 pub struct Window<'a> {
     intuition: &'a Library,
     window: NonNull<t::Window>,
+    /// False for a window of someone else's ([`Window::borrow_raw`]), which is not closed.
+    owned: bool,
     /// The copy the window's `Title` points to, or NULL.
     title: Cell<*mut u8>,
     /// The copy the window's `ScreenTitle` points to, or NULL.
     screen_title: Cell<*mut u8>,
-    /// What is attached to the window now: `HAS_GADGETS`, `HAS_MENUS`, `IN_REFRESH`.
+    /// The font the window's RastPort had when the guard was made.
+    font: *mut t::TextFont,
+    /// `IN_REFRESH` and `REFRESHED`.
     pub(crate) state: Cell<u8>,
+    /// The GadTools gadget list in the window, and how many Intuition gadgets it had when added.
+    gadgets: Option<crate::gadtools::GadgetList<'a>>,
+    gadget_count: t::WORD,
+    /// The window's menu strip.
+    menus: Option<crate::gadtools::Menus<'a>>,
 }
 
-/// [`Window::state`]: a GadTools gadget list is in the window.
-pub(crate) const HAS_GADGETS: u8 = 1;
-/// [`Window::state`]: the window has a menu strip.
-pub(crate) const HAS_MENUS: u8 = 2;
 /// [`Window::state`]: `GT_BeginRefresh` was called and `GT_EndRefresh` not yet.
 pub(crate) const IN_REFRESH: u8 = 4;
+/// [`Window::state`]: `GT_RefreshWindow` was called for the gadget list in the window.
+pub(crate) const REFRESHED: u8 = 8;
 
 impl<'a> Window<'a> {
+    fn new(intuition: &'a Library, window: NonNull<t::Window>, owned: bool, title: *mut u8, screen_title: *mut u8) -> Self {
+        // SAFETY: the window is open and has a RastPort, whose font pointer is read.
+        let font = unsafe { (*(*window.as_ptr()).RPort).Font };
+        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None }
+    }
+
     /// Wraps a window obtained elsewhere, which this value then owns.
     ///
     /// # Safety
     /// `window` must be a window this task opened and nothing else closes,
     /// with no menu strip, with a `UserPort` that is NULL or the one
     /// Intuition made for it, no message from that port still unreplied, and
-    /// title strings and a screen that live for `'a`. The guard does not
-    /// free the titles the window has now.
+    /// title strings and a screen that live for `'a`, and with the font its
+    /// RastPort has now staying open while the window is. The guard does
+    /// not free the titles the window has now.
     pub unsafe fn from_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Self {
-        Self { intuition, window, title: Cell::new(core::ptr::null_mut()), screen_title: Cell::new(core::ptr::null_mut()), state: Cell::new(0) }
+        Self::new(intuition, window, true, core::ptr::null_mut(), core::ptr::null_mut())
+    }
+
+    /// Wraps a window that someone else owns and closes, such as the one a
+    /// window.class object opened (`WINDOW_Window`). Dropping the guard
+    /// leaves the window open; it only takes out the gadget list and the
+    /// menus that were attached through it. Title copies made by
+    /// [`Library::SetWindowTitles`] through it are never freed.
+    ///
+    /// # Safety
+    /// Until the guard is dropped, `window` must stay open on its screen and
+    /// be used by this task only, and nothing but the guard's methods may
+    /// take messages from its `UserPort`, change its IDCMP flags, or attach
+    /// or clear a menu strip. No message from that port may be unreplied
+    /// when the guard is made, and the font its RastPort has then must stay
+    /// open while the guard lives.
+    pub unsafe fn borrow_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Self {
+        Self::new(intuition, window, false, core::ptr::null_mut(), core::ptr::null_mut())
     }
 
     /// The window, for raw vector calls.
@@ -536,6 +635,27 @@ impl<'a> Window<'a> {
         core::mem::forget(self);
         window
     }
+
+    /// The window's RastPort as a guard the graphics handle's drawing
+    /// methods take (`Move`, `Text`, `RectFill`, `EraseRect`, `SetFont`, ...)
+    /// and the gadtools handle's `DrawBevelBoxA`. Drawing is clipped to the
+    /// window. A font given with `SetFont` lasts until the guard is dropped,
+    /// when the window gets back the font it opened with; making another
+    /// guard does the same.
+    pub fn rport<'r>(&'r self, gfx: &'r crate::graphics::Library) -> crate::graphics::RastPort<'r> {
+        // SAFETY: the window is open and this task's while it is borrowed;
+        // `font` is what its RastPort had when the guard was made, which
+        // stays open with the window.
+        unsafe { crate::graphics::RastPort::of_window(gfx, self.rast_port(), self.font) }
+    }
+
+    /// The GadTools gadget list in the window, if [`Library::AddGList`] put
+    /// one there: `window.gadgets()?.gadget(id)` finds a gadget in it.
+    pub fn gadgets(&self) -> Option<&crate::gadtools::GadgetList<'a>> { self.gadgets.as_ref() }
+
+    /// The window's menu strip, if [`Library::SetMenuStrip`] attached one:
+    /// what [`Library::ItemAddress`] takes.
+    pub fn menu_strip(&self) -> Option<&crate::gadtools::Menus<'a>> { self.menus.as_ref() }
 
     /// The window's `RastPort` (`RPort`), for graphics.library. Drawing
     /// through it is clipped to the window.
@@ -576,9 +696,11 @@ impl<'a> Window<'a> {
     ///
     /// `None` while a GadTools gadget list is in the window
     /// ([`Library::AddGList`]): its messages must pass through GadTools, so
-    /// take them with the gadtools handle's `GT_GetIMsg`.
+    /// take them with the gadtools handle's `GT_GetIMsg`, which serves a
+    /// window without a list as well. Messages stay queued meanwhile; none
+    /// is lost.
     pub fn get_msg(&self) -> Option<IntuiMessage<'_>> {
-        if self.state.get() & HAS_GADGETS != 0 {
+        if self.gadgets.is_some() {
             return None;
         }
         let port = self.user_port()?;
@@ -670,7 +792,8 @@ impl<'a> Window<'a> {
     }
 
     /// Ends a refresh whose guard was forgotten, so that the window's layers
-    /// do not stay locked.
+    /// do not stay locked. A live refresh borrows the window exclusively, so
+    /// whoever has the window finds only a stale one.
     pub(crate) fn end_stale_refresh(&self) {
         if self.state.get() & IN_REFRESH != 0 {
             // SAFETY: the window is open and in the refresh state `GT_BeginRefresh` put it in.
@@ -678,23 +801,77 @@ impl<'a> Window<'a> {
             self.state.set(self.state.get() & !IN_REFRESH);
         }
     }
+
+    /// Begins a refresh with Intuition's `BeginRefresh`, for a window without GadTools gadgets.
+    pub(crate) fn begin_refresh(&self) {
+        // SAFETY: the window is open; `end_stale_refresh` ends the refresh.
+        unsafe { BeginRefresh(self.intuition.as_raw(), self.window.as_ptr()) };
+        self.state.set(self.state.get() | IN_REFRESH);
+    }
+
+    /// Takes the gadget list out of the window (`RemoveGList`) and replies
+    /// the queued messages that name one of its gadgets.
+    fn take_gadgets(&mut self) -> Option<crate::gadtools::GadgetList<'a>> {
+        self.end_stale_refresh();
+        let list = self.gadgets.take()?;
+        let window = self.window.as_ptr();
+        // SAFETY: the window is open and these gadgets were added to it by
+        // `AddGList` and not removed since; as many are removed as were
+        // added, and RemoveGList ends their chain with NULL. With task
+        // switching forbidden nothing else changes the port's list; the
+        // messages on it are IntuiMessages from Intuition, and one whose
+        // `IAddress` is a gadget of the chain is taken off and replied, as
+        // nothing must look at that gadget again.
+        unsafe {
+            RemoveGList(self.intuition.as_raw(), window, list.head(), self.gadget_count);
+            let exec = crate::exec_base();
+            crate::exec::Forbid(exec);
+            let port = (*window).UserPort;
+            let mut node = if port.is_null() { core::ptr::null_mut() } else { (*port).mp_MsgList.lh_Head };
+            while !node.is_null() && !(*node).ln_Succ.is_null() {
+                let next = (*node).ln_Succ;
+                let address = (*node.cast::<t::IntuiMessage>()).IAddress.cast::<t::Gadget>();
+                let mut gadget = list.head();
+                while !gadget.is_null() && gadget != address {
+                    gadget = (*gadget).NextGadget;
+                }
+                if !gadget.is_null() {
+                    crate::exec::Remove(exec, node);
+                    crate::exec::ReplyMsg(exec, node.cast());
+                }
+                node = next;
+            }
+            crate::exec::Permit(exec);
+        }
+        list.release();
+        self.state.set(self.state.get() & !REFRESHED);
+        Some(list)
+    }
+
+    /// Clears the window's menu strip (`ClearMenuStrip`).
+    fn take_menus(&mut self) -> Option<crate::gadtools::Menus<'a>> {
+        self.end_stale_refresh();
+        let menus = self.menus.take()?;
+        // SAFETY: the window is open and has this strip; clearing may wait for the user.
+        unsafe { ClearMenuStrip(self.intuition.as_raw(), self.window.as_ptr()) };
+        menus.release();
+        Some(menus)
+    }
 }
 
 impl Drop for Window<'_> {
     fn drop(&mut self) {
-        // Left behind only by a guard that was forgotten, not dropped.
-        self.end_stale_refresh();
-        if self.state.get() & HAS_MENUS != 0 {
-            // SAFETY: the window is open; its strip is cleared before it closes.
-            unsafe { ClearMenuStrip(self.intuition.as_raw(), self.window.as_ptr()) };
-        }
-        // SAFETY: the guard owns the open window; no message of its port is
-        // held, each borrows the guard. Intuition frees those still queued.
-        unsafe { CloseWindow(self.intuition.as_raw(), self.window.as_ptr()) };
-        // SAFETY: the window is closed, and its screen shows its own title again.
-        unsafe {
-            free_title(self.title.get());
-            free_title(self.screen_title.get());
+        // Detached now, freed when this returns: after the window has closed.
+        let (_menus, _gadgets) = (self.take_menus(), self.take_gadgets());
+        if self.owned {
+            // SAFETY: the guard owns the open window; no message of its port is
+            // held, each borrows the guard. Intuition frees those still queued.
+            unsafe { CloseWindow(self.intuition.as_raw(), self.window.as_ptr()) };
+            // SAFETY: the window is closed, and its screen shows its own title again.
+            unsafe {
+                free_title(self.title.get());
+                free_title(self.screen_title.get());
+            }
         }
     }
 }
@@ -781,71 +958,6 @@ pub const fn SHIFTSUB(n: t::UWORD) -> t::UWORD { (n & 0x1F) << 11 }
 /// `FULLMENUNUM`: the menu number of a menu, item and sub-item. `NOITEM`
 /// and `NOSUB` select the whole menu, `NOSUB` alone the item.
 pub const fn FULLMENUNUM(menu: t::UWORD, item: t::UWORD, sub: t::UWORD) -> t::UWORD { SHIFTSUB(sub) | SHIFTITEM(item) | SHIFTMENU(menu) }
-
-/// A GadTools gadget list in a window, from [`Library::AddGList`]; removed
-/// from the window when dropped (`RemoveGList`). It keeps the window and the
-/// list borrowed: neither can be closed or freed while the gadgets are in
-/// the window. The gadtools handle's `GT_RefreshWindow`, `GT_GetIMsg`,
-/// `GT_SetGadgetAttrsA` and `GT_BeginRefresh` take it as their window.
-pub struct WindowGadgets<'w> {
-    pub(crate) window: &'w Window<'w>,
-    /// The list, borrowed for `'w`.
-    pub(crate) list: NonNull<crate::gadtools::GadgetList<'static>>,
-    /// How many Intuition gadgets the list had when it was added.
-    count: t::WORD,
-    /// Set by `GT_RefreshWindow`, which GadTools wants before anything else.
-    pub(crate) refreshed: Cell<bool>,
-}
-
-impl<'w> WindowGadgets<'w> {
-    /// The window the gadgets are in.
-    pub fn window(&self) -> &'w Window<'w> { self.window }
-
-    /// The list, alive for as long as this value.
-    pub(crate) fn list(&self) -> &crate::gadtools::GadgetList<'_> {
-        // SAFETY: `AddGList` borrowed the list for 'w, which outlives this value.
-        unsafe { &*self.list.as_ptr().cast() }
-    }
-}
-
-impl Drop for WindowGadgets<'_> {
-    fn drop(&mut self) {
-        // A refresh whose guard was forgotten: no live one can borrow this value now.
-        self.window.end_stale_refresh();
-        // SAFETY: the window is open and these gadgets were added to it by
-        // `AddGList` and not removed since; as many are removed as were added.
-        unsafe { RemoveGList(self.window.intuition.as_raw(), self.window.window.as_ptr(), self.list().head(), self.count) };
-        self.list().set_attached(false);
-        self.window.state.set(self.window.state.get() & !HAS_GADGETS);
-    }
-}
-
-/// A menu strip in a window, from [`Library::SetMenuStrip`] or
-/// [`Library::ResetMenuStrip`]; cleared from the window when dropped
-/// (`ClearMenuStrip`). It keeps the window and the menus borrowed: the
-/// window cannot close and the menus cannot be freed or changed while the
-/// strip is attached.
-pub struct MenuStrip<'w> {
-    window: &'w Window<'w>,
-    /// The menus, borrowed for `'w`.
-    menus: NonNull<crate::gadtools::Menus<'static>>,
-}
-
-impl MenuStrip<'_> {
-    fn menus(&self) -> &crate::gadtools::Menus<'_> {
-        // SAFETY: `SetMenuStrip` borrowed the menus for 'w, which outlives this value.
-        unsafe { &*self.menus.as_ptr().cast() }
-    }
-}
-
-impl Drop for MenuStrip<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the window is open; clearing its strip may wait for the user.
-        unsafe { ClearMenuStrip(self.window.intuition.as_raw(), self.window.window.as_ptr()) };
-        self.menus().set_attached(false);
-        self.window.state.set(self.window.state.get() & !HAS_MENUS);
-    }
-}
 
 /// Intuition's own lock from [`Library::LockIBase`], surrendered when dropped.
 pub struct IBaseLock<'a> {
@@ -945,8 +1057,9 @@ impl Library {
     ///
     /// Refused before Intuition sees them: more than 64 tags or a title given
     /// twice (zero), no memory for the copy of the title (`OSERR_NOMEM`), a
-    /// dual-playfield display mode (`OSERR_UNKNOWNMODE`), and, before V39, a
-    /// depth that is not 1 to 8 (`OSERR_TOODEEP`).
+    /// dual-playfield display mode (`OSERR_UNKNOWNMODE`), before V39 a
+    /// depth that is not 1 to 8 (`OSERR_TOODEEP`), and a pen the depth has
+    /// no colour for or [`ScreenTag::Pens`] given twice (zero).
     ///
     /// ```no_run
     /// use amiga_sys::intuition::{ScreenTag, WindowTag};
@@ -969,13 +1082,32 @@ impl Library {
             return Err(t::OSERR_UNKNOWNMODE);
         }
         let mut list = tag_list(tags).ok_or(0u32)?;
+        // Pens: none beyond the colours of the depth asked for, which is 1 when not given.
+        let colours = 1u32 << tags.iter().filter(|tag| tag.ti_Tag == t::SA_Depth).map(|tag| tag.ti_Data).min().unwrap_or(1).min(16);
+        let known = if self.version() >= 47 { 13 } else if self.version() >= 39 { 12 } else { 9 };
+        let (mut pens, mut given) = ([!0 as t::UWORD; 14], false);
+        for item in &mut list {
+            if item.ti_Tag & !0xFFFF == PENS {
+                // SAFETY: only `ScreenTag::Pens` makes this tag, from a slice of this length borrowed past this call.
+                let wanted = unsafe { core::slice::from_raw_parts(item.ti_Data as *const t::UWORD, (item.ti_Tag & 0xFFFF) as usize) };
+                let wanted = &wanted[..wanted.len().min(known)];
+                if given || wanted.iter().any(|pen| u32::from(*pen) >= colours) {
+                    return Err(0);
+                }
+                pens[..wanted.len()].copy_from_slice(wanted);
+                (*item, given) = (t::TagItem { ti_Tag: t::SA_Pens, ti_Data: pens.as_ptr() as u32 }, true);
+            } else if matches!(item.ti_Tag, t::SA_DetailPen | t::SA_BlockPen) && item.ti_Data >= colours {
+                return Err(0);
+            }
+        }
         let twice = tags.iter().filter(|tag| tag.ti_Tag == t::SA_Title).count() > 1;
         // SAFETY: only `ScreenTag::Title` makes this tag, from a string borrowed past this call.
         let title = unsafe { own_title(&mut list, t::SA_Title) }.map_err(|()| if twice { 0 } else { t::OSERR_NOMEM })?;
         let own = [t::TagItem { ti_Tag: t::SA_ErrorCode, ti_Data: &raw mut error as u32 }, t::TagItem { ti_Tag: t::TAG_MORE, ti_Data: list.as_ptr() as u32 }];
         // SAFETY: the list is terminated and lives through the call; its
-        // only pointers are a writable ULONG, a static pen array and a
-        // title the guard keeps until the screen has closed.
+        // only pointers are a writable ULONG, a pen array ending in ~0 that
+        // Intuition copies into the screen's DrawInfo, and a title the guard
+        // keeps until the screen has closed.
         match NonNull::new(unsafe { OpenScreenTagList(self.as_raw(), core::ptr::null(), own.as_ptr()) }) {
             Some(screen) => Ok(Screen { intuition: self, screen, owned: true, title }),
             None => {
@@ -1094,6 +1226,20 @@ impl Library {
         if tags.iter().any(refused) {
             return None;
         }
+        if tags.iter().any(|tag| matches!(tag.ti_Tag, t::WA_DetailPen | t::WA_BlockPen)) {
+            let screen = tags.iter().find(|tag| matches!(tag.ti_Tag, t::WA_CustomScreen | t::WA_PubScreen))?.ti_Data as *mut t::Screen;
+            // SAFETY: only `WindowTag::Screen` makes these tags, from a guard
+            // of an open screen; its DrawInfo is valid until it is freed.
+            let depth = unsafe {
+                let info = NonNull::new(GetScreenDrawInfo(self.as_raw(), screen))?;
+                let depth = info.as_ref().dri_Depth;
+                FreeScreenDrawInfo(self.as_raw(), screen, info.as_ptr());
+                depth
+            };
+            if tags.iter().any(|tag| matches!(tag.ti_Tag, t::WA_DetailPen | t::WA_BlockPen) && tag.ti_Data >= 1 << depth.min(16)) {
+                return None;
+            }
+        }
         let mut list = tag_list(tags)?;
         // SAFETY: only `WindowTag::Title` and `WindowTag::ScreenTitle` make
         // these tags, from strings borrowed past this call.
@@ -1109,7 +1255,7 @@ impl Library {
         // zoom box and a name only read now, and screens whose guards stay
         // borrowed while the window is open.
         match NonNull::new(unsafe { OpenWindowTagList(self.as_raw(), core::ptr::null(), list.as_ptr()) }) {
-            Some(window) => Some(Window { intuition: self, window, title: Cell::new(title), screen_title: Cell::new(screen_title), state: Cell::new(0) }),
+            Some(window) => Some(Window::new(self, window, true, title, screen_title)),
             None => {
                 // SAFETY: no window was made to use the copies.
                 unsafe {
@@ -1123,114 +1269,140 @@ impl Library {
 
     /// Adds a GadTools gadget list to a window (`AddGList` with all of the
     /// list and no requester) at `position` in the window's gadget list, `!0`
-    /// for the end. The gadgets leave the window when the result is dropped.
+    /// for the end. The window owns the list from here on, until
+    /// [`Library::RemoveGList`] gives it back or the window is dropped.
     /// Follow it with [`Library::RefreshGList`] and the gadtools handle's
-    /// `GT_RefreshWindow`, as the GadTools Autodoc asks.
+    /// `GT_RefreshWindow`, as the GadTools Autodoc asks. The handles
+    /// `CreateGadgetA` returned stay good for the gadtools calls that take
+    /// the window.
     ///
-    /// `None`, with nothing added, when the window already has a gadget
-    /// list, is being refreshed or was opened with `WA_NoCareRefresh` (which
-    /// GadTools precludes), when the list is in a window already or a
-    /// `CreateGadgetA` on it failed, and when its gadgets were made with the
-    /// `VisualInfo` of another screen.
-    pub fn AddGList<'w>(&self, window: &'w Window<'_>, gadget: &'w crate::gadtools::GadgetList<'_>, position: t::UWORD) -> Option<WindowGadgets<'w>> {
-        let count = gadget.count()?;
-        if window.state.get() & (HAS_GADGETS | IN_REFRESH) != 0 || window.flags() & t::WFLG_NOCAREREFRESH != 0 || !gadget.fits(window.screen()) {
-            return None;
-        }
+    /// `Err` with the list, and nothing added, when the window already has
+    /// a gadget list or was opened with `WA_NoCareRefresh` (which GadTools
+    /// precludes), when a `CreateGadgetA` on the list failed, and when its
+    /// gadgets were made with the `VisualInfo` of another screen.
+    ///
+    /// Gadgets that are not GadTools' (BOOPSI objects, a program's own
+    /// `Gadget` structures) go through the raw vectors of the same names:
+    /// `amiga_sys::intuition::AddGList(intuition.as_raw(), ...)`,
+    /// `RemoveGList` and `RefreshGList`.
+    pub fn AddGList<'w>(&self, window: &mut Window<'w>, gadget: crate::gadtools::GadgetList<'w>, position: t::UWORD) -> Result<(), crate::gadtools::GadgetList<'w>> {
+        window.end_stale_refresh();
+        let Some(count) = gadget.count().filter(|_| window.gadgets.is_none() && window.flags() & t::WFLG_NOCAREREFRESH == 0 && gadget.fits(window.screen())) else {
+            return Err(gadget);
+        };
         // SAFETY: the window is open; the list is `count` complete GadTools
-        // gadgets ending in NULL, in no window, and stays valid and out of
-        // other lists while the result borrows it.
+        // gadgets ending in NULL, in no window, and the window keeps it,
+        // valid and out of other lists, until it is removed.
         unsafe { AddGList(self.as_raw(), window.window.as_ptr(), gadget.head(), position, count, core::ptr::null_mut()) };
-        gadget.set_attached(true);
-        window.state.set(window.state.get() | HAS_GADGETS);
-        Some(WindowGadgets { window, list: NonNull::from(gadget).cast(), count, refreshed: Cell::new(false) })
+        gadget.hold();
+        (window.gadgets, window.gadget_count) = (Some(gadget), count);
+        Ok(())
     }
 
-    /// Takes a gadget list out of its window (`RemoveGList`), as dropping it
-    /// does. It may wait for the user to release the mouse button.
-    pub fn RemoveGList(&self, gadgets: WindowGadgets<'_>) {
-        drop(gadgets);
-    }
-
-    /// Draws the gadgets of a list in its window (`RefreshGList` with all of
-    /// the list and no requester).
-    pub fn RefreshGList(&self, gadgets: &WindowGadgets<'_>) {
-        gadgets.window.end_stale_refresh();
-        // SAFETY: the gadgets are in the open window, `count` of them, and no
-        // refresh is under way: a live one borrows `gadgets` exclusively.
-        unsafe { RefreshGList(self.as_raw(), gadgets.list().head(), gadgets.window.window.as_ptr(), core::ptr::null_mut(), gadgets.count) };
-    }
-
-    /// Attaches menus to a window (`SetMenuStrip`); the strip is cleared when
-    /// the result is dropped. It may wait until the user has finished with
-    /// a menu.
+    /// Takes the GadTools gadget list out of its window (`RemoveGList`) and
+    /// gives it back, to be freed or added again. It may wait for the user
+    /// to release the mouse button. `None` for a window without one.
     ///
-    /// `None`, with nothing attached, when the window already has a strip or
-    /// is being refreshed, and when the menus are attached already, were not
-    /// laid out with `LayoutMenusA`, or were laid out for another screen.
-    pub fn SetMenuStrip<'w>(&self, window: &'w Window<'_>, menu: &'w crate::gadtools::Menus<'_>) -> Option<MenuStrip<'w>> {
+    /// Messages already queued that name one of the removed gadgets are
+    /// replied unseen: the gadgets may be freed before they would be read.
+    /// Every other message stays queued and is delivered afterwards, by
+    /// `GT_GetIMsg` or [`Window::get_msg`].
+    pub fn RemoveGList<'w>(&self, window: &mut Window<'w>) -> Option<crate::gadtools::GadgetList<'w>> {
+        window.take_gadgets()
+    }
+
+    /// Draws the GadTools gadgets of a window (`RefreshGList` with all of
+    /// the attached list and no requester). Nothing is done for a window
+    /// without a list. Other gadgets are drawn with the raw vector
+    /// `amiga_sys::intuition::RefreshGList`.
+    pub fn RefreshGList(&self, window: &Window<'_>) {
+        window.end_stale_refresh();
+        if let Some(list) = &window.gadgets {
+            // SAFETY: the gadgets are in the open window, `gadget_count` of
+            // them, and no refresh is under way: a live one borrows the window exclusively.
+            unsafe { RefreshGList(self.as_raw(), list.head(), window.window.as_ptr(), core::ptr::null_mut(), window.gadget_count) };
+        }
+    }
+
+    /// Attaches menus to a window (`SetMenuStrip`). The window owns them
+    /// from here on, until [`Library::ClearMenuStrip`] gives them back or
+    /// the window is dropped; [`Window::menu_strip`] reads them meanwhile.
+    /// It may wait until the user has finished with a menu.
+    ///
+    /// `Err` with the menus, and nothing attached, when the window already
+    /// has a strip, and when the menus were not laid out with
+    /// `LayoutMenusA` or were laid out for another screen.
+    pub fn SetMenuStrip<'w>(&self, window: &mut Window<'w>, menu: crate::gadtools::Menus<'w>) -> Result<(), crate::gadtools::Menus<'w>> {
         self.strip(window, menu, false)
     }
 
-    /// Detaches a menu strip from its window (`ClearMenuStrip`), as dropping
-    /// it does. It may wait until the user has finished with a menu. The
-    /// menus can then be changed, attached again or freed.
-    pub fn ClearMenuStrip(&self, strip: MenuStrip<'_>) {
-        drop(strip);
+    /// Detaches the menu strip from its window (`ClearMenuStrip`) and gives
+    /// the menus back, to be changed, attached again or freed. It may wait
+    /// until the user has finished with a menu. `None` for a window without
+    /// a strip.
+    pub fn ClearMenuStrip<'w>(&self, window: &mut Window<'w>) -> Option<crate::gadtools::Menus<'w>> {
+        window.take_menus()
     }
 
-    /// Attaches again menus that [`Library::SetMenuStrip`] attached before
-    /// and that were only changed in their `CHECKED` and `ITEMENABLED` flags
-    /// since (`ResetMenuStrip`): Intuition does not measure them again.
-    ///
-    /// `None` where `SetMenuStrip` gives it, and for menus that were never
-    /// given to `SetMenuStrip` since they were last laid out.
-    pub fn ResetMenuStrip<'w>(&self, window: &'w Window<'_>, menu: &'w crate::gadtools::Menus<'_>) -> Option<MenuStrip<'w>> {
+    /// Attaches menus again after [`Library::ClearMenuStrip`]
+    /// (`ResetMenuStrip`): Intuition does not measure them again, which the
+    /// Autodoc allows when only `CHECKED` and `ITEMENABLED` flags changed
+    /// since `SetMenuStrip`. That is all a program can change in them; for
+    /// menus that were never attached since they were last laid out this
+    /// calls `SetMenuStrip` instead, so it is always the right call after
+    /// `ClearMenuStrip`. `Err` where [`Library::SetMenuStrip`] gives it.
+    pub fn ResetMenuStrip<'w>(&self, window: &mut Window<'w>, menu: crate::gadtools::Menus<'w>) -> Result<(), crate::gadtools::Menus<'w>> {
         self.strip(window, menu, true)
     }
 
-    /// `SetMenuStrip`, or `ResetMenuStrip` with `again`.
-    fn strip<'w>(&self, window: &'w Window<'_>, menu: &'w crate::gadtools::Menus<'_>, again: bool) -> Option<MenuStrip<'w>> {
-        if window.state.get() & (HAS_MENUS | IN_REFRESH) != 0 || !menu.ready(window.screen(), again) {
-            return None;
+    /// `SetMenuStrip`, or `ResetMenuStrip` with `again` for menus that were set before.
+    fn strip<'w>(&self, window: &mut Window<'w>, menu: crate::gadtools::Menus<'w>, again: bool) -> Result<(), crate::gadtools::Menus<'w>> {
+        window.end_stale_refresh();
+        // SAFETY: the window is open; one field is read.
+        let free = window.menus.is_none() && unsafe { (*window.window.as_ptr()).MenuStrip.is_null() };
+        if !free || !menu.ready(window.screen()) {
+            return Err(menu);
         }
         // SAFETY: the window is open and has no strip; the menus are a
         // complete, laid out strip from `CreateMenusA`, every menu with an
-        // item, in no window, and stay valid and unchanged while the result
-        // borrows them. For `ResetMenuStrip` they were set before and only
-        // their `CHECKED` and `ITEMENABLED` flags can have changed.
+        // item, in no window, and the window keeps them, valid and
+        // unchanged, until the strip is cleared. `ResetMenuStrip` is used
+        // only for menus that were set before, in which only `CHECKED` and
+        // `ITEMENABLED` flags can have changed.
         unsafe {
-            if again {
+            if again && menu.was_set() {
                 ResetMenuStrip(self.as_raw(), window.window.as_ptr(), menu.as_raw().as_ptr());
             } else {
                 SetMenuStrip(self.as_raw(), window.window.as_ptr(), menu.as_raw().as_ptr());
             }
         }
-        menu.set_attached(true);
-        window.state.set(window.state.get() | HAS_MENUS);
-        Some(MenuStrip { window, menus: NonNull::from(menu).cast() })
+        menu.hold();
+        window.menus = Some(menu);
+        Ok(())
     }
 
-    /// Enables a menu, an item or a sub-item of an attached strip (`OnMenu`).
+    /// Enables a menu, an item or a sub-item of a window's strip (`OnMenu`).
     /// `menuNumber` is a menu number as [`FULLMENUNUM`] makes it, with
     /// `NOITEM` and `NOSUB` for a whole menu. False, with nothing done, when
-    /// the strip has no such menu, item or sub-item, and during a refresh.
-    pub fn OnMenu(&self, strip: &MenuStrip<'_>, menuNumber: t::UWORD) -> bool {
-        let found = strip.menus().exists(menuNumber) && strip.window.state.get() & IN_REFRESH == 0;
+    /// the window has no strip or the strip no such menu, item or sub-item.
+    pub fn OnMenu(&self, window: &Window<'_>, menuNumber: t::UWORD) -> bool {
+        window.end_stale_refresh();
+        let found = window.menus.as_ref().is_some_and(|menus| menus.exists(menuNumber));
         if found {
             // SAFETY: the window is open with this strip, which has what the number selects.
-            unsafe { OnMenu(self.as_raw(), strip.window.window.as_ptr(), menuNumber) };
+            unsafe { OnMenu(self.as_raw(), window.window.as_ptr(), menuNumber) };
         }
         found
     }
 
-    /// Disables a menu, an item or a sub-item of an attached strip
+    /// Disables a menu, an item or a sub-item of a window's strip
     /// (`OffMenu`); see [`Library::OnMenu`].
-    pub fn OffMenu(&self, strip: &MenuStrip<'_>, menuNumber: t::UWORD) -> bool {
-        let found = strip.menus().exists(menuNumber) && strip.window.state.get() & IN_REFRESH == 0;
+    pub fn OffMenu(&self, window: &Window<'_>, menuNumber: t::UWORD) -> bool {
+        window.end_stale_refresh();
+        let found = window.menus.as_ref().is_some_and(|menus| menus.exists(menuNumber));
         if found {
             // SAFETY: the window is open with this strip, which has what the number selects.
-            unsafe { OffMenu(self.as_raw(), strip.window.window.as_ptr(), menuNumber) };
+            unsafe { OffMenu(self.as_raw(), window.window.as_ptr(), menuNumber) };
         }
         found
     }
@@ -1239,19 +1411,46 @@ impl Library {
     /// (`ItemAddress`), to read its flags, its `NextSelect` and its user
     /// data. `None` for `MENUNULL` and for a number that selects nothing in
     /// them; the strip is searched here, since `ItemAddress` itself trusts
-    /// the number.
+    /// the number. A window's strip is [`Window::menu_strip`].
+    ///
+    /// Only Intuition writes `NextSelect`, when the user picks several items
+    /// in one go; in an item that was never picked it was seen to be 0 (V37,
+    /// V39, V47), which is a valid menu number, not `MENUNULL`. Follow the
+    /// chain only from the code of an `IDCMP_MENUPICK` message.
     ///
     /// ```no_run
-    /// # fn picked(intuition: &amiga_sys::Intuition, menus: &amiga_sys::gadtools::Menus<'_>, mut code: u16) {
+    /// # fn picked(intuition: &amiga_sys::Intuition, window: &amiga_sys::intuition::Window<'_>, mut code: u16) -> Option<()> {
     /// // An `IDCMP_MENUPICK` message's code names the first item chosen.
-    /// while let Some(item) = intuition.ItemAddress(menus, code) {
+    /// while let Some(item) = intuition.ItemAddress(window.menu_strip()?, code) {
     ///     let (id, checked) = (item.user_data(), item.flags() & amiga_sys::types::CHECKED as u16 != 0);
     ///     code = item.next_select();
     /// }
-    /// # }
+    /// # Some(()) }
     /// ```
     pub fn ItemAddress<'m>(&self, menuStrip: &'m crate::gadtools::Menus<'_>, menuNumber: t::UWORD) -> Option<crate::gadtools::MenuItem<'m>> {
         menuStrip.item(menuNumber)
+    }
+
+    /// Asks Intuition to make a window the active one (`ActivateWindow`).
+    /// It happens later; `IDCMP_ACTIVEWINDOW` reports it. The Autodoc warns
+    /// that calling this in a tight loop can overflow Intuition's queue of
+    /// deferred actions: call it in answer to something the user did.
+    pub fn ActivateWindow(&self, window: &Window<'_>) {
+        // SAFETY: the window is open.
+        unsafe { ActivateWindow(self.as_raw(), window.window.as_ptr()) };
+    }
+
+    /// Activates a GadTools STRING_KIND or INTEGER_KIND gadget of the
+    /// window's list, so that the user can type without clicking in it
+    /// (`ActivateGadget` with no requester). True if Intuition activated
+    /// it, which needs the window to be active and no other gadget or menu
+    /// in use. False, with Intuition not asked, for a gadget of another
+    /// kind, one that is disabled, and one that is not in the list in the
+    /// window.
+    pub fn ActivateGadget(&self, gadgets: &crate::gadtools::Gadget, window: &Window<'_>) -> bool {
+        window.end_stale_refresh();
+        // SAFETY: the gadget is an enabled string gadget of the list in this open window.
+        window.gadgets.as_ref().is_some_and(|list| list.activatable(gadgets)) && unsafe { ActivateGadget(self.as_raw(), gadgets.as_raw().as_ptr(), window.window.as_ptr(), core::ptr::null_mut()) } != 0
     }
 
     /// Closes a window (`CloseWindow`), as dropping it does. It may wait
@@ -1340,14 +1539,12 @@ impl Library {
     }
 
     /// Redraws a window's border, title and gadgets (`RefreshWindowFrame`).
-    /// Nothing is done between `GT_BeginRefresh` and `GT_EndRefresh`, where
-    /// the call could deadlock.
+    /// It cannot be called between `GT_BeginRefresh` and `GT_EndRefresh`,
+    /// where it could deadlock: the refresh borrows the window exclusively.
     pub fn RefreshWindowFrame(&self, window: &Window<'_>) {
-        if window.state.get() & IN_REFRESH != 0 {
-            return;
-        }
+        window.end_stale_refresh();
         // SAFETY: the window is open and this is not between BeginRefresh and
-        // EndRefresh: the one safe method that begins a refresh marks the window.
+        // EndRefresh: the one safe method that begins a refresh borrows the window.
         unsafe { RefreshWindowFrame(self.as_raw(), window.window.as_ptr()) };
     }
 
