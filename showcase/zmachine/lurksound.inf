@@ -1,0 +1,108 @@
+! Plays the 14 sounds of The Lurking Horror, one at a time, as the game
+! plays them: a version 3 story, so the Blorb file's Loop chunk says which
+! sounds repeat until stopped. Build it with Inform 6 and give it a copy of
+! the game's Blorb file under its own name:
+!
+!     inform -v3 lurksound.inf stories/lurksound.z3
+!     cp stories/lurking.blb stories/lurksound.blb
+
+! Version 3 shows these three on the status line; they must come first.
+Global location;
+Global sline1;
+Global sline2;
+
+Global volume = 8;
+Global next;
+
+Constant COUNT = 14;
+
+! Each sound of lurking.blb: its number, its length in tenths of a second,
+! its sample rate in Hz, and 1 if it repeats until stopped.
+Array sounds table
+     3 51  9676 0
+     4 16 12901 1
+     6 40 11610 0
+     7 52 11610 0
+     8  4 17395 0
+     9 33 17395 0
+    10 22 15360 1
+    11 22 18430 0
+    12 32 13668 0
+    13 37 15360 1
+    15 47 11100 1
+    16 14 18000 1
+    17 13 31250 1
+    18 27 18430 1;
+
+Array buffer -> 64;
+Array parse -> 64;
+
+Object Room "Lurking Horror sounds";
+
+[ Main;
+    location = Room;
+    Play();
+];
+
+[ Play n i;
+    print "The 14 sounds of The Lurking Horror, from lurksound.blb.^^",
+        "Return plays the next sound; a number plays that one (1 and 2 ",
+        "are the high and low bleeps). v and a digit from 1 to 8 sets the ",
+        "volume. s stops the sound, q quits.^";
+    for (::) {
+        print "^>";
+        buffer->0 = 60;
+        parse->0 = 15;
+        read buffer parse;
+        switch (buffer->1) {
+            0:
+                Start(sounds-->(next * 4 + 1));
+                next = (next + 1) % COUNT;
+            'q':
+                @sound_effect 0 3;
+                quit;
+            's':
+                @sound_effect 0 3;
+                print "Stopped.^";
+            'v':
+                n = buffer->2 - '0';
+                if (n >= 1 && n <= 8 && buffer->3 == 0) {
+                    volume = n;
+                    print "Volume ", n, ".^";
+                } else {
+                    print "The volume is 1 to 8.^";
+                }
+            default:
+                n = 0;
+                ! Four digits at most: no sound has a larger number.
+                for (i = 1 : i <= 4 && buffer->i >= '0' && buffer->i <= '9' : i++)
+                    n = n * 10 + buffer->i - '0';
+                if (i == 1 || buffer->i ~= 0)
+                    print "Return, a number, v1 to v8, s or q.^";
+                else
+                    Start(n);
+        }
+    }
+];
+
+! Starts sound n at the current volume and says what it should sound like.
+[ Start n i;
+    @sound_effect n 2 volume;
+    if (n == 1 or 2) {
+        print "Bleep ", n, ": a tenth of a second, ";
+        if (n == 1) print "high"; else print "low";
+        print ".^";
+        return;
+    }
+    for (i = 0 : i < COUNT : i++)
+        if (sounds-->(i * 4 + 1) == n) break;
+    if (i == COUNT) {
+        print "Sound ", n, " is not in the Blorb file: silence.^";
+        return;
+    }
+    i = i * 4;
+    print "Sound ", n, ": ", sounds-->(i + 2) / 10, ".", sounds-->(i + 2) % 10,
+        " seconds at ", sounds-->(i + 3), " Hz";
+    if (sounds-->(i + 4)) print ", repeating until stopped";
+    print ", volume ", volume, ".^";
+];

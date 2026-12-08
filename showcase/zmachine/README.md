@@ -150,6 +150,17 @@ picture of both Blorb files against the same pictures decoded by Python's
 PIL (`python3 pix.py stories/zork0.blb stories/zork0.pix`, and the same for
 Arthur), and both games played for a few commands on an imitation screen.
 
+`lurksound.inf` is a small version 3 story that plays The Lurking Horror's
+sounds one at a time, as the game plays them, and says how long each should
+last and whether it repeats: a way to hear every sound without playing the
+game. Build it with Inform 6 and give it a copy of the game's Blorb file:
+
+```
+inform -v3 lurksound.inf stories/lurksound.z3
+cp stories/lurking.blb stories/lurksound.blb
+zmachine --screen 80 stories/lurksound.z3
+```
+
 Results so far:
 
 - czech: 406 passed, 0 failed. praxix: all tests passed.
@@ -179,6 +190,8 @@ Results so far:
   `hardware-evidence/2026-12-06`. The current build passes czech, and
   praxix on its own 40-column screen, on the same machine
   (`hardware-evidence/2026-12-08`); it has not been played by hand there.
+  `lurksound` played The Lurking Horror's sounds through Paula on its own
+  80-column screen, and they sounded right by ear.
 
 ## Layout
 
