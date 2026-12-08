@@ -4,7 +4,6 @@
 use super::blorb::{Blorb, Sound};
 use crate::engine::Sounds;
 use crate::host::Speaker;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// The bleeps' rate: 8 kHz, which every speaker here plays.
@@ -14,7 +13,7 @@ pub struct Effects<'s> {
     speaker: Option<Box<dyn Speaker + 's>>,
     blorb: Option<Rc<Blorb>>,
     /// The sounds the speaker holds.
-    loaded: BTreeSet<u16>,
+    loaded: Vec<u16>,
 }
 
 impl<'s> Effects<'s> {
@@ -23,7 +22,7 @@ impl<'s> Effects<'s> {
         Effects {
             speaker,
             blorb,
-            loaded: BTreeSet::new(),
+            loaded: Vec::new(),
         }
     }
 
@@ -43,7 +42,7 @@ impl<'s> Effects<'s> {
         let loaded =
             sound.is_some_and(|sound| speaker.load(number, &sound.pcm, sound.rate).is_ok());
         if loaded {
-            self.loaded.insert(number);
+            self.loaded.push(number);
         }
         loaded
     }
@@ -94,7 +93,8 @@ impl Sounds for Effects<'_> {
     }
 
     fn finish_with(&mut self, number: u16) {
-        if let (Some(speaker), true) = (&mut self.speaker, self.loaded.remove(&number)) {
+        if let (Some(speaker), true) = (&mut self.speaker, self.loaded.contains(&number)) {
+            self.loaded.retain(|&loaded| loaded != number);
             speaker.unload(number);
         }
     }

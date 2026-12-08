@@ -4,11 +4,11 @@
 
 use crate::host::Speaker;
 use amiga_core::audio::{Channels, Paula, Play, Repeat, Sample};
-use std::collections::BTreeMap;
 
 pub struct Speakers {
     paula: Paula,
-    sounds: BTreeMap<u16, Sample>,
+    /// Each sound loaded, with its id.
+    sounds: Vec<(u16, Sample)>,
     /// The sound playing, until it ends or is stopped.
     playing: Option<u16>,
 }
@@ -20,7 +20,7 @@ pub fn speaker() -> Option<Box<dyn Speaker>> {
         .ok()?;
     Some(Box::new(Speakers {
         paula,
-        sounds: BTreeMap::new(),
+        sounds: Vec::new(),
         playing: None,
     }))
 }
@@ -39,7 +39,8 @@ impl Speaker for Speakers {
             rate /= 2;
         }
         let sample = Sample::copy(&pcm, rate).map_err(|e| e.to_string())?;
-        self.sounds.insert(id, sample);
+        self.sounds.retain(|(loaded, _)| *loaded != id);
+        self.sounds.push((id, sample));
         Ok(())
     }
 
@@ -47,12 +48,12 @@ impl Speaker for Speakers {
         if self.playing == Some(id) {
             self.stop();
         }
-        self.sounds.remove(&id);
+        self.sounds.retain(|(loaded, _)| *loaded != id);
     }
 
     fn play(&mut self, id: u16, volume: u8, plays: Option<u16>) -> bool {
         self.stop();
-        let Some(sample) = self.sounds.get(&id) else {
+        let Some((_, sample)) = self.sounds.iter().find(|(loaded, _)| *loaded == id) else {
             return false;
         };
         let play = Play {
