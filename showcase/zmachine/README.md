@@ -9,6 +9,11 @@ lines, that builds to a 212 KB AmigaOS executable for a 68020 or better and
 runs from the shell. It uses nothing newer than AmigaOS 2.04; so far it has
 been run on AmigaOS 3.2 under emulation and on a real 68020 (Miggy1200).
 
+![Zork I in an AmigaOS console window](screenshot.png)
+
+Zork I on AmigaOS 3.2 (emulated 68020). Screen captures of the program on
+a Miggy1200 are in `hardware-evidence/2026-12-06`.
+
 ## Run
 
 ```
