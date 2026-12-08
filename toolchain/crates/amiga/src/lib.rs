@@ -26,6 +26,39 @@ pub use amiga_core::mem;
 #[doc(inline)]
 pub use amiga_core::hardware;
 
+#[doc(inline)]
+pub use amiga_core::{Chip, chip};
+
+/// Pictures, sprites, and Copper lists checked at compile time, and a screen
+/// that shows them alongside Intuition.
+///
+/// [`include_ilbm!`](game::include_ilbm) decodes an IFF picture into a
+/// [`Picture`](game::Picture), [`sprite!`](game::sprite) turns ASCII art
+/// into a [`Sprite`](game::Sprite), and [`copper!`](game::copper) checks a
+/// [`CopperList`](game::CopperList). Their image data is in chip RAM, so
+/// [`Screen`](game::Screen) shows it as it is.
+///
+/// ```ignore
+/// use amiga::game::{CopperList, Event, Picture, Screen, Sprite, copper, include_ilbm, sprite};
+///
+/// static TITLE: Picture = include_ilbm!("title.iff");
+/// static POINTER: Sprite = sprite! { "1...", "21..", "221.", "2221" };
+/// static SKY: CopperList = copper! { WAIT 0, 0; MOVE COLOR00, 0x003; WAIT 100, 0; MOVE COLOR00, 0x36A };
+///
+/// let screen = Screen::open(&TITLE)?;
+/// screen.set_pointer(&POINTER, 0, 0);
+/// screen.set_copper(&SKY)?;
+/// while screen.wait_event() != Event::CloseRequested {}
+/// ```
+pub mod game {
+    pub use amiga_core::game::{CopperList, CopperOp, Picture, Sprite, copper_may_write};
+    #[cfg(target_arch = "m68k")]
+    pub use amiga_core::game::{HardwareSprite, Screen};
+    #[cfg(target_arch = "m68k")]
+    pub use amiga_core::display::{AmigaError, Event};
+    pub use amiga_macros::{copper, include_ilbm, sprite};
+}
+
 /// Declarative Exec shared libraries.
 pub mod library {
     /// Imports for defining a resident shared library.

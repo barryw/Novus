@@ -16,10 +16,11 @@ const MIN_OS_VERSION: u32 = 37;
 
 /// What must be closed if the program ends without running destructors.
 /// An open window left behind would send messages to a task that no longer exists.
-enum Resource {
+pub(crate) enum Resource {
     Library(*mut t::Library),
     Screen { base: intuition::Base, raw: *mut t::Screen },
     Window { base: intuition::Base, raw: *mut t::Window },
+    Sprite { base: graphics::Base, raw: *mut t::SimpleSprite },
 }
 
 // Protected by Forbid. A lock could be left held by a thread that crashed.
@@ -47,11 +48,11 @@ fn with_resources(update: impl FnOnce(&mut Vec<Resource>)) {
     }
 }
 
-fn track(resource: Resource) {
+pub(crate) fn track(resource: Resource) {
     with_resources(|resources| resources.push(resource));
 }
 
-fn untrack(is_match: impl Fn(&Resource) -> bool) {
+pub(crate) fn untrack(is_match: impl Fn(&Resource) -> bool) {
     with_resources(|resources| {
         if let Some(index) = resources.iter().rposition(|resource| is_match(resource)) {
             resources.remove(index);
@@ -71,6 +72,9 @@ fn close_leaked_resources() {
                 }
                 Resource::Screen { base, raw } => {
                     intuition::CloseScreen(base, raw);
+                }
+                Resource::Sprite { base, raw } => {
+                    crate::game::release_sprite(base, raw);
                 }
                 Resource::Library(library) => {
                     exec::CloseLibrary(sys::exec_base(), library);
@@ -96,6 +100,13 @@ pub enum AmigaError {
     WindowOpenFailed,
     /// Text contains an embedded NUL.
     InvalidText,
+    /// Intuition could not open the screen: the display mode is missing, or
+    /// there is not enough chip RAM.
+    ScreenOpenFailed,
+    /// Not enough memory.
+    NoMemory,
+    /// Every hardware sprite is in use.
+    NoFreeSprite,
 }
 
 impl fmt::Display for AmigaError {
@@ -104,6 +115,9 @@ impl fmt::Display for AmigaError {
             Self::LibraryUnavailable { name, version } => write!(f, "cannot open {name} version {version}"),
             Self::WindowOpenFailed => f.write_str("cannot open window"),
             Self::InvalidText => f.write_str("text contains a NUL character"),
+            Self::ScreenOpenFailed => f.write_str("cannot open screen"),
+            Self::NoMemory => f.write_str("not enough memory"),
+            Self::NoFreeSprite => f.write_str("no hardware sprite is free"),
         }
     }
 }
