@@ -16,6 +16,9 @@ include!(concat!(env!("OUT_DIR"), "/ndk_bindings.rs"));
 mod safe;
 pub use safe::{IntoMutPtr, IntoPtr, TagValue, Tags};
 
+mod ffp;
+mod support;
+
 /// Functions supplied by the NDK's `amiga.lib` support library.
 pub mod alib {
     use super::types::*;

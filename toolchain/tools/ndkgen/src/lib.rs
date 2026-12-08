@@ -905,10 +905,13 @@ fn annotate_support(source: &str, module: &str, autodocs: &Autodocs) -> Res<Stri
                 }
                 emit_autodoc(&mut output, doc)?;
             }
+            if let Some(note) = supplemental::support_note(module, name) {
+                writeln!(output, "    ///\n    /// amiga-sys: {note}")?;
+            }
             if variadic {
                 writeln!(output, "    /// C variadic arguments must match the format string and the Amiga target ABI.")?;
             }
-            writeln!(output, "    ///\n    /// # Safety\n    /// Follow the NDK contract for pointers, arguments, and global library bases.")?;
+            writeln!(output, "    ///\n    /// # Safety\n    /// Follow the NDK contract for pointers and arguments.")?;
         }
         writeln!(output, "{line}")?;
     }
@@ -1764,6 +1767,8 @@ mod tests {
         assert!(output.contains("pub fn fpa(value: u32, text: STRPTR)"));
         let docs = annotate_support(&output, "alib", &HashMap::new()).unwrap();
         assert!(docs.contains("Raw NDK link-library helper `FastRand`"));
+        let notes = annotate_support("unsafe extern \"C\" {\n    pub fn DGetChar() -> LONG;\n}\n", "ddebug", &HashMap::new()).unwrap();
+        assert!(notes.contains("/// amiga-sys: `ddebug.lib` reads nothing") && notes.find("amiga-sys:") < notes.find("pub fn DGetChar"));
     }
 
     #[test]
