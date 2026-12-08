@@ -6,7 +6,7 @@ use crate::boopsi::Event;
 use crate::gui::{self, App, Flow, Unavailable, command};
 use crate::ilbm::Picture;
 use crate::render::{self, Look, MARGIN, Tab, View};
-use crate::sys::{self, AppIcon, Libs};
+use crate::sys::{self, Libs};
 use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::types as t;
 use std::ffi::CString;
@@ -129,7 +129,10 @@ fn steps(libs: &Libs) -> Result<(), String> {
         cycle(libs, &families, &look)?;
         *free = libs.free_memory_flushed();
     }
-    check(free[3] >= free[1], || format!("memory leaks: {free:?} bytes free after each of four identical rounds"))?;
+    // Against the lowest of the two rounds before, not round two alone: once
+    // in five runs round two had 48 bytes more free than the other three,
+    // which a leak cannot do.
+    check(free[3] >= free[1].min(free[2]), || format!("memory leaks: {free:?} bytes free after each of four identical rounds"))?;
     step("memory", format!("{memory_before} bytes free at the start, {memory_after} at the end; {} after each repeated round of pages and window", free[3]));
     Ok(())
 }
@@ -199,7 +202,7 @@ fn pick(app: &mut App<'_>, command: u32) -> Result<Flow, String> {
 /// Handles everything the window has waiting; true if a new size was among it.
 fn drain(app: &mut App<'_>) -> Result<bool, String> {
     let mut resized = false;
-    while let Some(event) = app.window.next_event() {
+    while let Some(event) = app.next_event() {
         resized |= event == Event::Resized;
         check(app.handle(event) == Flow::Stay, || format!("the window reported {event:?}, which nobody caused"))?;
     }
@@ -224,12 +227,12 @@ fn window(libs: &Libs, app: &mut App<'_>, families: &[Family]) -> Result<(), Str
     app.unattended = true;
     libs.break_self();
     app.run()?;
-    check(!app.window.is_open(), || "the event loop left the window open".into())?;
+    check(app.window.window().is_none(), || "the event loop left the window open".into())?;
     step("input", "the event loop opened the window, attached the menus, ended on Ctrl-C and closed both");
 
     // Intuition links the items of a pick; nobody has picked anything yet.
     let numbers: Vec<u16> = (0..command::COUNT as u32 * 3).filter_map(|command| app.number(command)).collect();
-    check(app.with_menus(|menus| numbers.iter().all(|&number| sys::chain_picks(libs, menus, &[number])))?, || "an item cannot be found to end its pick".into())?;
+    check(app.with_menus(|menus| numbers.iter().all(|&number| sys::chain_picks(menus, &[number])))?, || "an item cannot be found to end its pick".into())?;
     app.open()?;
     app.refresh();
     check(app.ink_in_window() > 0, || "the window shows a blank page".into())?;
@@ -250,7 +253,7 @@ fn window(libs: &Libs, app: &mut App<'_>, families: &[Family]) -> Result<(), Str
     }
     check(app.in_step(), || "the new strip does not show the program's state".into())?;
     check(checked(app, command::TAB, 3)? == [0] && checked(app, command::SORT, 4)? == [0] && checked(app, command::STYLE, 3)?.is_empty(), || "the new strip has the wrong checkmarks".into())?;
-    let new_look = app.window.shown().ok_or(closed)?.flags() & t::WFLG_NEWLOOKMENUS != 0;
+    let new_look = app.window.window().ok_or(closed)?.flags() & t::WFLG_NEWLOOKMENUS != 0;
     step("menus", format!("SetMenuStrip attached Project, View and Settings; ItemAddress finds all {} commands at their menu numbers; {} menus", commands.len(), if new_look { "new-look" } else { "old-look" }));
 
     check(!drain(app)?, || "the new window reported a new size".into())?;
@@ -274,9 +277,9 @@ fn window(libs: &Libs, app: &mut App<'_>, families: &[Family]) -> Result<(), Str
 
     // A pick as window.class sees it: the message at the window's port, WM_HANDLEINPUT, the event loop's handler.
     let details = number(app, command::TAB + 2)?;
-    let taken = sys::with_menu_pick(libs, app, |app| app.window.shown(), details, drain);
+    let taken = sys::with_menu_pick(libs, app, |app| app.window.window(), details, drain);
     taken.ok_or("window.class did not reply the IDCMP_MENUPICK message")??;
-    check(app.window.shown().ok_or(closed)?.idcmp_flags() & t::IDCMP_MENUPICK != 0 && app.view.tab == Tab::Details, || "an IDCMP_MENUPICK at the window's port did not reach the menu handler".into())?;
+    check(app.window.window().ok_or(closed)?.idcmp_flags() & t::IDCMP_MENUPICK != 0 && app.view.tab == Tab::Details, || "an IDCMP_MENUPICK at the window's port did not reach the menu handler".into())?;
     app.settle()?;
     check(checked(app, command::TAB, 3)? == [2], || "the View menu does not check Details after the MENUPICK message".into())?;
     pick(app, command::TAB)?;
@@ -337,10 +340,10 @@ fn window(libs: &Libs, app: &mut App<'_>, families: &[Family]) -> Result<(), Str
 
     // What Intuition does when the user picks two items before letting go.
     let (bold, italic) = (number(app, command::STYLE)?, number(app, command::STYLE + 1)?);
-    check(app.with_menus(|menus| sys::chain_picks(libs, menus, &[bold, italic]))?, || "the two items cannot be chained".into())?;
+    check(app.with_menus(|menus| sys::chain_picks(menus, &[bold, italic]))?, || "the two items cannot be chained".into())?;
     check(app.handle(Event::Menu(bold)) == Flow::Stay, || "a chained pick ended the program".into())?;
     check(app.view.style == fonts::FSF_BOLD | fonts::FSF_ITALIC | fonts::FSF_UNDERLINED, || format!("a pick of Bold chained to Italic left style {:#04x}", app.view.style))?;
-    check(app.with_menus(|menus| sys::chain_picks(libs, menus, &[bold]))?, || "the chain cannot be ended".into())?;
+    check(app.with_menus(|menus| sys::chain_picks(menus, &[bold]))?, || "the chain cannot be ended".into())?;
     app.settle()?;
     check(checked(app, command::STYLE, 3)? == [0, 1, 2], || "the View menu does not check all three styles after the chained pick".into())?;
     for style in 0..3 {
@@ -388,7 +391,7 @@ fn window(libs: &Libs, app: &mut App<'_>, families: &[Family]) -> Result<(), Str
     check(has(app, command::ICONIFY, t::ITEMENABLED)? == app.enabled(command::ICONIFY) && (iconify == Flow::Iconify) == app.enabled(command::ICONIFY), || "Iconify is not ghosted exactly when it cannot be used".into())?;
     step("project", format!("About... gave name and version, Quit Fontbook... ended the loop, Iconify {}", if iconify == Flow::Iconify { "asked for the icon" } else { "is ghosted: no workbench.library or icon.library" }));
 
-    libs.intuition.SizeWindow(app.window.shown().ok_or(closed)?, -24, -12);
+    libs.intuition.SizeWindow(app.window.window().ok_or(closed)?, -24, -12);
     let mut resized = false;
     for _ in 0..50 {
         libs.dos.Delay(2);
@@ -405,9 +408,9 @@ fn window(libs: &Libs, app: &mut App<'_>, families: &[Family]) -> Result<(), Str
     step("resize", format!("window resized to {}; layout redone, page redrawn, strip still attached and working", smaller.format()));
 
     // What Iconify does: the strip cleared, the window closed and opened again, the strip set.
-    let icon = AppIcon::add(libs, "Fontbook");
+    let icon = app.app_icon();
     app.close();
-    check(!app.window.is_open(), || "the window stayed open".into())?;
+    check(app.window.window().is_none(), || "the window stayed open".into())?;
     let with_icon = icon.is_ok();
     drop(icon);
     app.open()?;

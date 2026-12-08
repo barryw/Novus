@@ -1,17 +1,18 @@
 //! The system libraries fontbook uses, and the few things `amiga-sys` only
 //! offers as `unsafe`: reading the tables of a `TextFont`, the system font
 //! list, the planes of a bitmap, `BitMapScale`, a scaled `OpenDiskFont`, the
-//! outline font engine and the AppIcon. Each is wrapped here in a function
-//! that checks what the vector's contract asks for, so the rest of the
-//! program has no `unsafe` (the ReAction objects are in `boopsi.rs`).
+//! outline font engine, a screen's colour map and the process's requesters.
+//! Each is wrapped here in a function that checks what the vector's
+//! contract asks for, so the rest of the program has no `unsafe`.
 
 use crate::fonts::{self, Entry, Metrics};
 use crate::ilbm::Picture;
 use amiga_sys::graphics::{BitMap, TextFont};
 use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
-use amiga_sys::{Bullet, Diskfont, Dos, Exec, Graphics, Icon, Iffparse, Intuition, OpenError, Tags, Utility, Workbench};
-use std::ffi::CString;
+use amiga_sys::wb::{AppIcon, AppPort};
+use amiga_sys::{Bullet, Diskfont, Dos, Exec, Graphics, Icon, Iffparse, Intuition, OpenError, Tags, Workbench};
+use std::ffi::{CStr, CString};
 use std::ptr::NonNull;
 
 /// The largest font height opened. The Autodoc of `OpenDiskFont` gives no
@@ -26,7 +27,6 @@ pub struct Libs {
     pub dos: Dos,
     pub gfx: Graphics,
     pub intuition: Intuition,
-    pub utility: Utility,
     pub diskfont: Option<Diskfont>,
     pub iffparse: Option<Iffparse>,
     pub icon: Option<Icon>,
@@ -40,7 +40,6 @@ impl Libs {
             dos: Dos::open(37)?,
             gfx: Graphics::open(37)?,
             intuition: Intuition::open(37)?,
-            utility: Utility::open(37)?,
             diskfont: Diskfont::open(37).ok(),
             iffparse: Iffparse::open(37).ok(),
             icon: Icon::open(37).ok(),
@@ -53,12 +52,9 @@ impl Libs {
         self.exec.SetSignal(0, t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0
     }
 
-    /// Sends this task the Ctrl-C signal, as the shell's `Break` does.
+    /// Gives this task the Ctrl-C signal, as the shell's `Break` does.
     pub fn break_self(&self) {
-        if let Some(task) = self.exec.FindTask(None) {
-            // SAFETY: the calling task exists for the whole call, and SIGBREAKF_CTRL_C is a signal any task may be sent.
-            unsafe { self.exec.Signal(task, t::SIGBREAKF_CTRL_C) };
-        }
+        self.exec.SetSignal(t::SIGBREAKF_CTRL_C, t::SIGBREAKF_CTRL_C);
     }
 
     /// Free memory after the system has thrown out what nothing uses: an
@@ -165,21 +161,23 @@ pub fn open_font<'l>(libs: &'l Libs, name: &str, size: u16, designed: bool) -> O
         return None;
     }
     let Some(diskfont) = &libs.diskfont else { return libs.gfx.OpenFont(&name, size, 0, 0) };
-    let font = if designed {
-        diskfont.OpenDiskFont(&name, size, 0, 0)?.into_raw()
-    } else {
-        if !amiga_sys::in_process() || name.to_bytes().split(|&byte| byte == b'/' || byte == b':').any(|part| part.len() > 30) {
-            return None;
-        }
-        let mut attr = t::TextAttr { ta_Name: name.as_ptr().cast_mut().cast(), ta_YSize: size, ta_Style: 0, ta_Flags: 0 };
-        // SAFETY: a plain TextAttr (no FSF_TAGGED) with a NUL-terminated name, valid
-        // during the call, from a process. The name has no part over 30 characters,
-        // the limit the reviewed method gives, and the height is 1 to MAX_SIZE,
-        // far below the sizes at which the scaler was seen to fail.
-        NonNull::new(unsafe { amiga_sys::diskfont::OpenDiskFont(diskfont.as_raw(), &mut attr) })?
-    };
-    // SAFETY: OpenDiskFont returned this font open for this caller, and nothing else closes it.
-    Some(unsafe { TextFont::from_raw(&libs.gfx, font) })
+    if designed {
+        return Some(diskfont.OpenDiskFont(&name, size, 0, 0)?.into_text_font(&libs.gfx));
+    }
+    if !amiga_sys::in_process() || name.to_bytes().split(|&byte| byte == b'/' || byte == b':').any(|part| part.len() > 30) {
+        return None;
+    }
+    let mut attr = t::TextAttr { ta_Name: name.as_ptr().cast_mut().cast(), ta_YSize: size, ta_Style: 0, ta_Flags: 0 };
+    // L1 opens only designed sizes: a scaled font goes through the raw vector.
+    // SAFETY: a plain TextAttr (no FSF_TAGGED) with a NUL-terminated name, valid
+    // during the call, from a process. The name has no part over 30 characters,
+    // the limit the reviewed method gives, and the height is 1 to MAX_SIZE,
+    // far below the sizes at which the scaler was seen to fail. The font it
+    // returns is open for this caller, and only the guard closes it.
+    unsafe {
+        let font = NonNull::new(amiga_sys::diskfont::OpenDiskFont(diskfont.as_raw(), &mut attr))?;
+        Some(TextFont::from_raw(&libs.gfx, font))
+    }
 }
 
 /// Copies the fields and tables of an open font.
@@ -236,11 +234,10 @@ pub fn font_contents(libs: &Libs, file_name: &str) -> Option<(u16, Vec<(String, 
     }
 }
 
-/// A bitmap of `depth` planes, not cleared.
-// ponytail: InitBitMap on every system. V39's AllocBitMap returns a guard that
-// borrows the temporary `V39` handle, so it cannot leave this function.
+/// A bitmap of `depth` planes, not cleared: `AllocBitMap` from Kickstart
+/// 3.0 on, `InitBitMap` with a plane at a time on 2.04.
 pub fn new_bitmap(libs: &Libs, width: u16, height: u16, depth: u8) -> Option<BitMap<'_>> {
-    libs.gfx.InitBitMap(depth as i8, width, height)
+    libs.gfx.v39().and_then(|v39| v39.AllocBitMap(width as u32, height as u32, depth as u32, 0, None)).or_else(|| libs.gfx.InitBitMap(depth as i8, width, height))
 }
 
 /// Copies the top left `width` by `height` pixels of a bitmap out of chip
@@ -279,10 +276,7 @@ pub fn picture(libs: &Libs, bitmap: &BitMap<'_>, width: u16, height: u16, palett
 /// nothing done, when a size is out of the vector's range or `target` is too
 /// small.
 pub fn scale(libs: &Libs, source: &BitMap<'_>, width: u16, height: u16, target: &BitMap<'_>, factor: u16) -> bool {
-    let size = |bitmap: &BitMap<'_>| {
-        // SAFETY: the guard keeps the bitmap valid; two fields are read.
-        unsafe { (bitmap.as_raw().as_ref().BytesPerRow as u32 * 8, bitmap.as_raw().as_ref().Rows as u32) }
-    };
+    let size = |bitmap: &BitMap<'_>| (bitmap.width(), bitmap.height());
     let (wide, tall) = (width as u32 * factor as u32, height as u32 * factor as u32);
     let fits = width >= 1 && height >= 1 && (1..=64).contains(&factor) && wide < 1008 && tall < 1008;
     if !fits || source.as_raw() == target.as_raw() || size(source).0 < width as u32 || size(source).1 < height as u32 || size(target).0 < wide || size(target).1 < tall {
@@ -310,9 +304,7 @@ pub fn scale(libs: &Libs, source: &BitMap<'_>, width: u16, height: u16, target: 
 
 /// The first `count` colours of a screen as red, green and blue bytes.
 pub fn palette(libs: &Libs, screen: &Screen<'_>, count: usize) -> Vec<[u8; 3]> {
-    // SAFETY: the guard keeps the screen, and so its ViewPort and the colour
-    // map Intuition allocated for it, in existence; the map is only borrowed.
-    let map = unsafe { NonNull::new(screen.view_port().as_ref().ColorMap).map(|map| amiga_sys::graphics::ColorMap::from_raw(&libs.gfx, map, false)) };
+    let map = screen.color_map(&libs.gfx);
     let colour = |index: usize| {
         let rgb = map.as_ref().and_then(|map| libs.gfx.GetRGB4(map, index as i32)).unwrap_or(if index % 2 == 0 { 0xAAA } else { 0 });
         [(rgb >> 8 & 15) as u8 * 17, (rgb >> 4 & 15) as u8 * 17, (rgb & 15) as u8 * 17]
@@ -324,16 +316,14 @@ pub fn palette(libs: &Libs, screen: &Screen<'_>, count: usize) -> Vec<[u8; 3]> {
 /// go: each one's `NextSelect` names the next, the last one's `MENUNULL`.
 /// False, with nothing changed, if a number selects no item. For the
 /// self-test, which has no user to pick two items.
-pub fn chain_picks(libs: &Libs, menus: &mut amiga_sys::gadtools::Menus<'_>, picks: &[u16]) -> bool {
-    let Some(items) = picks.iter().map(|&pick| libs.intuition.ItemAddress(menus, pick)).collect::<Option<Vec<_>>>() else { return false };
-    for (index, item) in items.iter().enumerate() {
-        // L1 has no method that writes `NextSelect`, by decision: only
-        // Intuition does, for a real pick.
-        // SAFETY: the item lives as long as its menus, which are borrowed
-        // exclusively: a window owns the menus that are its strip, so these
-        // are no window's and Intuition does not read or write them now. `NextSelect` is a
-        // word any menu number or MENUNULL may be in.
-        unsafe { (*item.as_raw().as_ptr()).NextSelect = picks.get(index + 1).copied().unwrap_or(t::MENUNULL as u16) };
+pub fn chain_picks(menus: &mut amiga_sys::gadtools::Menus<'_>, picks: &[u16]) -> bool {
+    if picks.iter().any(|&pick| menus.item_mut(pick).is_none()) {
+        return false;
+    }
+    for (index, &pick) in picks.iter().enumerate() {
+        if let Some(mut item) = menus.item_mut(pick) {
+            item.set_next_select(picks.get(index + 1).copied().unwrap_or(t::MENUNULL as u16));
+        }
     }
     true
 }
@@ -435,62 +425,13 @@ pub fn engine_glyph(family: &str, code: u8, points: u16) -> Result<EngineGlyph, 
     }
 }
 
-/// An icon on the Workbench backdrop that stands for the hidden window.
-pub struct AppIcon<'l> {
-    libs: &'l Libs,
-    icon: NonNull<t::AppIcon>,
-    port: amiga_sys::exec::MsgPort<'l>,
-    _image: amiga_sys::icon::DiskObject<'l>,
-    _title: CString,
-}
-
-impl<'l> AppIcon<'l> {
-    /// Puts the icon up. Fails when Workbench is not running.
-    pub fn add(libs: &'l Libs, title: &str) -> Result<Self, String> {
-        let (Some(workbench), Some(icon)) = (&libs.workbench, &libs.icon) else { return Err("workbench.library and icon.library are needed to iconify".into()) };
-        let image = icon.GetDiskObject(c"PROGDIR:fontbook").or_else(|| icon.GetDefDiskObject(amiga_sys::icon::IconType::Tool)).ok_or("no icon to show")?;
-        let port = libs.exec.CreateMsgPort().ok_or("no memory for a message port")?;
-        let title = CString::new(fonts::to_latin1(title)).map_err(|_| "title contains a NUL")?;
-        // SAFETY: the icon is this program's own copy from icon.library, with
-        // its images in chip memory; the fields the Autodoc wants cleared are
-        // cleared. Title, icon and port live in the result until `drop` has
-        // removed the AppIcon and replied every message. The lock is zero and
-        // there are no tags, as every version accepts.
-        let added = unsafe {
-            let object = image.as_raw().as_ptr();
-            (*object).do_Type = 0;
-            (*object).do_CurrentX = t::NO_ICON_POSITION as i32;
-            (*object).do_CurrentY = t::NO_ICON_POSITION as i32;
-            workbench.AddAppIconA(0, 0, title.as_c_str(), port.as_raw(), t::BPTR::NULL, object, None)
-        };
-        let icon = added.ok_or("Workbench is not running, so there is nowhere to put the icon")?;
-        Ok(Self { libs, icon, port, _image: image, _title: title })
-    }
-
-    pub fn signal_mask(&self) -> u32 {
-        self.port.signal_mask()
-    }
-
-    /// True if the icon was double-clicked, or something dropped on it,
-    /// since the last call.
-    pub fn activated(&self) -> bool {
-        let mut any = false;
-        while let Some(message) = self.libs.exec.GetMsg(&self.port) {
-            // SAFETY: the message came from this port and is replied once, untouched.
-            unsafe { self.libs.exec.ReplyMsg(message) };
-            any = true;
-        }
-        any
-    }
-}
-
-impl Drop for AppIcon<'_> {
-    fn drop(&mut self) {
-        if let Some(workbench) = &self.libs.workbench {
-            // SAFETY: AddAppIconA returned this AppIcon and it is removed once.
-            unsafe { workbench.RemoveAppIcon(self.icon) };
-        }
-        // Messages sent before the removal are replied before the port goes.
-        self.activated();
-    }
+/// Puts an icon on the Workbench backdrop that stands for the hidden window:
+/// the program's own icon, or the default one of a tool. Workbench tells
+/// `port` when it is double-clicked. Fails when Workbench is not running.
+pub fn app_icon<'l>(libs: &'l Libs, port: &'l AppPort<'l>, title: &CStr) -> Result<AppIcon<'l>, String> {
+    let (Some(workbench), Some(icon)) = (&libs.workbench, &libs.icon) else { return Err("workbench.library and icon.library are needed to iconify".into()) };
+    let mut image = icon.GetDiskObject(c"PROGDIR:fontbook").or_else(|| icon.GetDefDiskObject(amiga_sys::icon::IconType::Tool)).ok_or("no icon to show")?;
+    image.set_do_CurrentX(t::NO_ICON_POSITION as i32);
+    image.set_do_CurrentY(t::NO_ICON_POSITION as i32);
+    workbench.AddAppIconA(0, 0, title, port, image).map_err(|_| "Workbench is not running, so there is nowhere to put the icon".into())
 }

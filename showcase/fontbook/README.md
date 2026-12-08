@@ -1,235 +1,200 @@
 # fontbook
 
-A font browser and specimen printer for AmigaOS, written in Rust with the
-Novus toolchain. Its window is built entirely from the ReAction classes of
-AmigaOS 3.2; its shell commands work from AmigaOS 2.04.
+A font browser and specimen printer for AmigaOS: every font on the system in
+one list, its specimen, character map and details, and a picture or a text
+list of them on disk. For Amiga users choosing a font, and for programmers
+as a ReAction program written in Rust on `amiga-sys`.
 
-It is a Novus showcase: an ordinary `std` Rust program that talks to AmigaOS
-only through the SDK's `amiga-sys` crate. It is about 2,800 lines of code
-(3,600 with comments and tests).
+![fontbook's window on the Workbench screen, Specimen tab](screenshot.png)
+The Specimen tab of CGTimes at 30 points (the outline engine scales it), on
+AmigaOS 3.2 in FS-UAE, emulated A1200.
 
-**Minimum system.** The window needs AmigaOS 3.2 (`window.class`,
-`layout.gadget` and `listbrowser.gadget` version 47). `LIST` needs AmigaOS
-2.04; without `diskfont.library` it lists only the fonts in memory.
-`SPECIMEN` also needs `iffparse.library`. Anything missing is said in one
-line and the program ends with return code 10.
+## Features
 
-## Run
+- A list of every font family (`AvailFonts`: memory, disk, scaled and
+  outline) with its sizes, kind and style. A click on a column title sorts
+  by it; a second click reverses.
+- Three tabs:
+  - **Specimen**: the sample text at the chosen size in the styles ticked,
+    the alphabet, and the sample at up to three of the family's other sizes.
+  - **Character map**: all 256 characters; a click on one enlarges it
+    (`BitMapScale`) beside its `tf_CharLoc`, `tf_CharSpace`, `tf_CharKern`.
+  - **Details**: the `TextFont` fields, the `.font` file's entries, and for
+    an outline font its `.otag` tags and one `bullet.library` glyph.
+- Size by chooser (the sizes the font has), number (4 to 200) or slider
+  (4 to 100); diskfont scales a bitmap font to a size it lacks. Bold,
+  Italic and Underline checkboxes, and a sample text of up to 79 characters.
+- Export writes the specimen as an IFF ILBM, 640 by 256 in the screen's
+  depth and colours, to the File gadget's file (its button opens the ASL
+  requester). Print list writes the catalogue beside it as `name.txt`.
+- Iconify (title-bar gadget or menu) hides the window behind an AppIcon.
+- Save Settings keeps the window's place and size in `ENV:fontbook.prefs`
+  and `ENVARC:`; without it the icon's `LEFT`, `TOP`, `WIDTH` and `HEIGHT`
+  tool types are used.
+
+![The Character map tab](charmap.png)
+The Character map tab of topaz 11, with `#` picked by a click: its cell is
+marked and the glyph is enlarged beside what the font says about it.
+
+## Using it
+
+fontbook ships no icon; start it from the Shell:
 
 ```
-fontbook
-fontbook LIST
-fontbook SPECIMEN <font> <size> <file>
-fontbook --selftest
+fontbook                              ; opens the window (AmigaOS 3.2)
+fontbook LIST                         ; prints the font catalogue
+fontbook SPECIMEN <font> <size> <to>  ; writes a specimen as an ILBM picture
+fontbook --selftest                   ; tests the program on this system
 ```
 
-With no arguments the window opens on the default public screen:
-
-- a list of every font family (`AvailFonts`: memory, disk, scaled and
-  outline) with its sizes, kind and style; a click on a column title sorts;
-- three tabs. **Specimen** shows the sample text at the chosen size and up
-  to three more of the family's sizes, in the soft styles ticked, and the
-  alphabet. **Character map** shows all 256 characters; a click on one
-  enlarges it (`BitMapScale`) beside what `tf_CharLoc`, `tf_CharSpace` and
-  `tf_CharKern` say about it. **Details** shows the fields of the
-  `TextFont`, the entries of the `.font` file, and for an outline font the
-  tags of its `.otag` file and one glyph made by the `bullet.library`
-  engine at the chosen point size;
-- a size chooser, number and slider, Bold/Italic/Underline, the sample text,
-  a file name with a requester, **Export** and **Print list**.
-
-The iconify gadget or menu item hides the window behind an AppIcon on the
-Workbench; a double click on it brings the window back. Save Settings saves
-the window's place and size in `ENV:fontbook.prefs` (and `ENVARC:`); without
-that file the `LEFT`, `TOP`, `WIDTH` and `HEIGHT` tool types of the program's
-icon are used. Ctrl-C quits. The shell commands switch the "Please insert
-volume" requester off.
-
-### Menus
-
-The menus follow the Amiga User Interface Style Guide: Project, the
-program's own View menu, Settings. They are new-look menus, built the C way
-from one `NewMenu` array with `CreateMenusA`, and laid out with
-`LayoutMenusA` and attached with `SetMenuStrip` each time the window opens.
+The window needs the ReAction classes of AmigaOS 3.2 (`window.class`,
+`layout.gadget`, `listbrowser.gadget` 47). `LIST` works from 2.04 (fonts in
+memory only without `diskfont.library`); `SPECIMEN` needs `iffparse.library`.
+A missing class or library is named and the program returns 10. The close
+gadget, Quit or Ctrl-C end it. The shell commands switch the "Please insert
+volume" requester off. Shortcuts are Right-Amiga and the letter.
 
 | Menu | Item | Key | What it does | Ghosted when |
 | --- | --- | --- | --- | --- |
-| Project | Save As... | A | Asks for a file name (the File gadget's requester) and exports the specimen to it as an ILBM picture | no font is selected, or there is no `iffparse.library` |
-| | Print | P | Writes the font list beside the export file, as `name.txt` | no font is selected |
-| | About... | | Name and version in a requester | |
-| | Quit Fontbook... | Q | Quits; there is nothing unsaved to ask about | |
-| View | Specimen, Character Map, Details | 1 2 3 | Picks the tab; the one shown is checked | |
-| | Bold, Italic, Underline | | Toggles the style; checked while it is on | |
-| | Sort By > Family, Sizes, Kind, Style | | Sorts the list by that column; the column is checked | |
-| | Sort By > Reversed | | Toggles the direction of the sort | |
-| | Iconify | I | Hides the window behind an AppIcon | there is no `workbench.library` or `icon.library` |
-| Settings | Save Settings | | Saves the window's place and size | |
+| Project | Save As... | A | asks for a file name (the File gadget's requester) and exports the specimen to it | no font is selected, or there is no `iffparse.library` |
+| | Print | P | writes the font list beside the export file, as `name.txt` | no font is selected |
+| | About... | | name and version in a requester | |
+| | Quit Fontbook... | Q | quits; there is nothing unsaved to ask about | |
+| View | Specimen, Character Map, Details | 1 2 3 | picks the tab; the one shown is checked | |
+| | Bold, Italic, Underline | | toggles the style; checked while it is on | |
+| | Sort By > Family, Sizes, Kind, Style | | sorts the list by that column; the column is checked | |
+| | Sort By > Reversed | | toggles the direction of the sort | |
+| | Iconify | I | hides the window behind an AppIcon | no `workbench.library` or `icon.library` |
+| Settings | Save Settings | | saves the window's place and size | |
 
-The menus are kept in step with the program as it runs. After every event
-the item flags are compared with what the program's state asks for: an item
-that cannot be used is ghosted with `OffMenu` and brought back with `OnMenu`;
-if a checkmark is wrong (the tab was changed with the clicktab, a style with
-its checkbox, the sort by a click on a column title) the strip is cleared
-with `ClearMenuStrip`, the flags are set (`set_checked`) and it is attached
-again with `ResetMenuStrip`. The other way round, a menu item sets its gadget.
-When the user picks several items in one go, every one is run, following
-`NextSelect`.
+Menus and gadgets follow each other both ways (tab, styles, sort column).
+Several items picked in one go all run.
 
-Changed from the earlier menus: Export specimen (E) is Save As... (A), the
-guide's letter; Snapshot window (S) is Save Settings without a key, because
-S belongs to Save; Print, Iconify, Quit and 1 2 3 keep their keys.
+![Project > Save As... with the ASL file requester](filereq.png)
+The File gadget's button opens the ASL requester in save mode on
+`RAM:specimen.iff`; Project > Save As... opens the same one.
 
-`LIST` prints the catalogue to the shell. `SPECIMEN` draws the specimen page
-off screen, 640 by 256 in the Workbench screen's depth and colours, and
-writes it as an IFF ILBM picture. Export does the same from the window;
-Print list writes the catalogue beside the export file, as `name.txt`.
+## Menus on screen
 
-## Build
+![Each menu pulled down under FS-UAE on AmigaOS 3.2](menus.png)
 
-With the Novus toolchain as the compiler and `AMIGA_NDK` set to an NDK 3.2
-directory:
+Each menu pulled down under FS-UAE on AmigaOS 3.2 (an earlier build; the
+menus have not changed since).
+
+## Building
+
+For AmigaOS, with the Novus toolchain as the compiler and `AMIGA_NDK` set to
+an NDK 3.2 directory:
 
 ```
 cargo build --release
 ```
 
-The executable is `target/m68020-unknown-amigaos/release/fontbook`.
+The executable is `target/m68020-unknown-amigaos/release/fontbook`. Host
+tests cover the parts that need no Amiga (`AvailFonts` decoding, families,
+metric tables, `.otag`, snapshots, ByteRun1, `BMHD`, the command line):
+`cargo test --target aarch64-apple-darwin` with a stable toolchain (10 pass).
 
-## Test
+## Testing
 
-`cargo test --target aarch64-apple-darwin` runs the tests of the parts that
-need no Amiga: decoding `AvailFonts`, grouping families, checking metric
-tables, parsing `.otag` files and window snapshots, ByteRun1 and `BMHD`, the
-command line. 10 tests pass.
+`--selftest` lists the fonts (topaz 8 and 9, and disk fonts if there is a
+`diskfont.library`), checks every family's metric tables at one size, draws
+each page off screen (pixels inside, an untouched margin) and asks the
+outline engine for a glyph. Then it works the real window without a user:
+the event loop ending on Ctrl-C, every tab, list row, size gadget, checkbox
+and the sample text, a character-map cell, every menu command by its menu
+number with ghosting and checkmarks after each, an `IDCMP_MENUPICK` put at
+the window's port, two picks chained by `NextSelect`, sorting, Save
+Settings, a resize, closing and reopening as Iconify does, Export and Print.
+It ends with the fonts' accessor counts and four more rounds of pages and
+window, the last of which must leave no less memory free than the lower of
+the two before it. About... prints its text; Save As... takes the file name
+as it stands.
 
-`fontbook --selftest` tests the rest on the machine it runs on, a line a
-step, ending in `PASS selftest` or `FAIL selftest: why`. It lists the fonts
-(topaz 8 and 9 must be there, and disk fonts if there is a
-`diskfont.library`), opens every family at one size and checks its metric
-tables, draws each page off screen and checks that it has pixels and that
-the outer two are untouched, asks the outline engine for a glyph, opens the
-real window and works it as a user would (tabs, list, size, styles, text,
-sorting, a click in the character map, export, the event loop ending on
-Ctrl-C), reads the exported picture's `BMHD` back, and then checks that
-every font has the accessor count it started with and that repeating the
-whole round, menus included, does not use memory up.
+Results of this build under FS-UAE (A1200 68020; A3000 for 2.04):
 
-The menus are tested on the real window: every command's item is found by
-its menu number with `ItemAddress`; every command is run through the handler
-the event loop gives a `WMHI_MENUPICK` to; an `IDCMP_MENUPICK` message put at
-the window's port comes out of `WM_HANDLEINPUT` and runs its command; with
-the selection taken away `ITEMENABLED` is clear on Save As... and Print, and
-set again with a font selected; `CHECKED` follows the clicktab, the
-checkboxes and the sort, and the gadgets follow the menu; a pick whose
-`NextSelect` names a second item runs both; the strip still works after the
-window is resized, and after it is closed and opened again as Iconify does.
-In the test About... prints its text and Save As... takes the file name as
-it stands, since nobody is there to answer a requester.
-
-Results seen, all under emulation (FS-UAE, 68020); it has not run on real
-hardware:
-
-| System | Result |
+| System | `--selftest` |
 | --- | --- |
-| A1200, Kickstart 3.2, AmigaOS 3.2 disk: 97 fonts in 40 families | `PASS selftest`, 30 steps; no AppIcon, Workbench not being loaded |
-| A1200, Kickstart 3.0, ROM only | `PASS selftest`, 8 steps; disk fonts, outline engine, window (with its menus) and export skipped, each with its reason |
-| A3000, Kickstart 2.04, ROM only | `PASS selftest`, 8 steps; the same steps skipped |
+| Kickstart 3.2, AmigaOS 3.2 disk: 97 fonts in 40 families | PASS, rc 0, 30 steps; no AppIcon (Workbench not loaded) |
+| Kickstart 3.0, ROM only: topaz 8 and 9 | PASS, rc 0, 8 steps; skipped with their reasons: disk fonts (no `diskfont.library`), outline engine (no outline font), window (no `window.class` 47), export (no `iffparse.library`) |
+| Kickstart 2.04, ROM only | PASS, rc 0, 8 steps; the same four skips |
 
-On both ROM-only systems `LIST` prints topaz, `SPECIMEN` says it needs
-`iffparse.library`, and no arguments says the window needs AmigaOS 3.2.
-On the 3.2 system `LIST` prints the 40 families, `SPECIMEN CGTimes 36` and
-`SPECIMEN helvetica.font 30` (an outline and a scaled bitmap font) each
-write a picture, an unknown font is refused by name, and a file on a volume
-that is not there is an error, not a requester.
+Free memory was the same after each repeated round on all three. On 3.0
+and 2.04 `LIST` prints topaz, `SPECIMEN` stops with rc 10 because
+`iffparse.library` is missing, and the window stops with rc 10 because
+`window.class` 47 is missing. The probe below ran only on 3.2.
 
-The self-test found a defective font on the test disk: `broadway/16` says
-it has characters 32 to 127 but its `tf_CharLoc` table ends one entry
-short, inside the file's relocation table. The test reports such disk fonts
-and does not fail for them. Whether it shows depends on what lies
-after the font in memory: it was reported in the runs with Workbench loaded
-and not in the others.
+Real input on 3.2 (mouse clicks, menus picked with the mouse, keys typed
+at normal speed), each checked on a screenshot: list rows, the three tabs,
+character-map cells, the Bold checkbox (View > Bold followed), the size
+chooser, the slider's track, 30 typed into the size field, a new sample
+text, the Kind and Family titles twice each (sorted, then reversed), View >
+Character Map, View > Sort By > Reversed, the File gadget's requester
+(Escape), Project > Save As... (OK wrote `RAM:specimen.iff`), Export, Print
+list (`RAM:specimen.txt`), the iconify gadget (no Workbench: the Shell
+message) and Project > Quit Fontbook... (rc 0).
 
-## What it shows of the SDK
+It found one defect, now fixed: a click on the page did nothing, because
+`space.gadget` reports clicks only to its ICA_TARGET (no `WMHI_GADGETUP`).
+The space is now read-only and the window's `IDCMP_MOUSEBUTTONS` press is
+placed on the page. The self-test calls `click` directly, below that path.
 
-| Library | Safe methods | `unsafe` vectors |
+Miggy1200: pending for this build.
+
+## How it uses amiga-sys
+
+L1 areas used: BOOPSI objects and ReAction classes through
+`intuition::Object` (window, layout, listbrowser with columns and its own
+sort, clicktab, chooser, integer, slider, checkbox, string, getfile, space,
+button, label, bevel); GadTools menus on a window.class window; AppIcons
+through `wb::AppPort`; diskfont; `AllocBitMap` or `InitBitMap`; the
+`bullet.library` engine; iffparse; DOS variables; icon tool types.
+
+`unsafe` blocks, before and after the move to the new safe L1 APIs:
+
+| File | Before | After |
 | --- | --- | --- |
-| exec | `Wait`, `SetSignal`, `FindTask`, `Forbid`, `CreateMsgPort`, `GetMsg`, `AllocMem`, `AvailMem` | `AddTail`, `RemHead`, `ReplyMsg`, `Signal`, `PutMsg` (self-test) |
-| dos | `Open`, `Close`, `Write`, `Output`, `Lock`, `GetVar`, `SetVar`, `DeleteVar`, `Delay` (self-test) | |
-| graphics | `InitBitMap`, `InitRastPort`, `OpenFont`, `SetFont`, `SetAPen`, `SetBPen`, `SetDrMd`, `SetRast`, `Move`, `Text`, `TextExtent`, `FontExtent`, `AskSoftStyle`, `SetSoftStyle`, `RectFill`, `ReadPixel`, `BltBitMap`, `BltBitMapRastPort`, `ScalerDiv`, `GetBitMapAttr`, `GetRGB4`, `WaitBlit` | `BitMapScale` |
-| intuition | `LockPubScreen`, `GetScreenDrawInfo`, `DisplayBeep`, `SetMenuStrip`, `ClearMenuStrip`, `ResetMenuStrip`, `OnMenu`, `OffMenu`, `ItemAddress`, `EasyRequestArgs`, `SizeWindow` (self-test) | `NewObjectA`, `DisposeObject`, `SetAttrsA`, `GetAttr`, `SetGadgetAttrsA`, `RefreshGList` (raw vector, for one BOOPSI gadget), `DoGadgetMethodA` |
-| gadtools | `GetVisualInfoA`, `CreateMenusA`, `LayoutMenusA` | |
-| utility | | `CallHookPkt` (sends a method to an object) |
-| diskfont | `AvailFonts`, `OpenDiskFont`, `NewFontContents` | `OpenDiskFont` (for a scaled or outline size) |
-| bullet | `OpenEngine` | `SetInfoA`, `ObtainInfoA`, `ReleaseInfoA` |
-| iffparse | `AllocIFF`, `InitIFFasDOS`, `OpenIFF`, `PushChunk`, `WriteChunkBytes`, `PopChunk`, `CloseIFF`, `PropChunk`, `StopChunk`, `ParseIFF`, `FindProp` | |
-| icon | `GetDiskObject`, `GetDefDiskObject`, `FindToolType` | |
-| workbench | | `AddAppIconA`, `RemoveAppIcon` |
-| listbrowser | `LISTBROWSER_GetClass`, `AllocListBrowserNodeA` | `SetListBrowserNodeAttrsA`, `GetListBrowserNodeAttrsA`, `FreeListBrowserNode`, `AllocLBColumnInfoA`, `FreeLBColumnInfo` |
-| chooser, clicktab | `CHOOSER_GetClass`, `AllocChooserNodeA`, `CLICKTAB_GetClass`, `AllocClickTabNodeA` | `FreeChooserNode`, `FreeClickTabNode` |
-| window, layout, button, string, integer, slider, checkbox, label, bevel, space, getfile | each one's `_GetClass` | |
+| `src/boopsi.rs` | 18 | 0 |
+| `src/sys.rs` | 22 | 15 |
+| the other six files | none | none |
 
-87 vectors are called through safe methods and 27 through `unsafe` ones.
-Closing, unlocking and freeing is done by the SDK's guards, `FreeMenus` and
-`FreeVisualInfo` among them. All 40 `unsafe` blocks are in two modules, each
-behind a safe interface, and each says why it is sound: 22 in `sys.rs` and
-18 in `boopsi.rs`. The other six modules have none.
+Gone: the hand-made ReAction toolkit (raw `NewObjectA`, `SetGadgetAttrsA`,
+`GetAttr`, `CallHookPkt` methods, label lists freed by hand, a `borrow_raw`
+window guard), as the window object owns its gadgets, texts, lists, port
+and window; the raw AppIcon, designed-size `OpenDiskFont`, bitmap field
+reads, `NextSelect` write and `Signal` to its own task (now `SetSignal`).
 
-The menus need no `unsafe` of their own: every menu call above is a safe
-method. In `amiga-sys` the window guard owns the menus that are its strip:
-`SetMenuStrip` moves them in, `ClearMenuStrip` gives them back, and a guard
-that is dropped clears the strip first. So the program is one struct,
-`gui::App`, with the window object, the gadgets and the state, and plain
-`&mut self` methods open the window, flip a checkmark and handle an event.
-window.class opens the window, so `boopsi::WindowObject` makes the guard with
-`Window::borrow_raw` (one `unsafe` block), which never closes the window; it
-is dropped, clearing the strip, before `WM_CLOSE` is sent. window.class is
-given no `WINDOW_MenuStrip` or `WINDOW_NewMenu`: the strip is the program's,
-and `WM_HANDLEINPUT` reports its picks all the same. The same guard gives the
-window's borders, inner size and mouse position, and its RastPort for
-`BltBitMapRastPort` and `ReadPixel`, through safe accessors. The gadgets are
-BOOPSI objects, foreign to GadTools, so one of them is refreshed with the raw
-`RefreshGList` function. Four of the blocks in `sys.rs` are for the self-test
-only: one writes `NextSelect` to chain two picks and three send the window
-an `IDCMP_MENUPICK` message, since only a user can do either.
+What is left, and why `amiga-sys` has no safe form for it:
 
-## Layout
-
-| File | Contents |
-| --- | --- |
-| `src/fonts.rs` | Font lists, families, metric tables, `.otag` files, the catalogue, window snapshots: plain data, tested on the development machine |
-| `src/ilbm.rs` | `BMHD`, ByteRun1 and planar pictures; writing and reading the file with iffparse |
-| `src/sys.rs` | The libraries, and the operations `amiga-sys` leaves `unsafe`: font tables, bitmap planes, scaling, the outline engine, the AppIcon, the self-test's menu picks |
-| `src/boopsi.rs` | A safe toolkit over the ReAction classes: objects, label lists, attributes, methods, the window object and its open window |
-| `src/render.rs` | The three pages, drawn off screen; export and catalogue |
-| `src/gui.rs` | `App`: the window, the gadgets and the menus, what they do, the event loop, settings and iconify |
-| `src/selftest.rs` | `--selftest` |
+| Where | Blocks | What | Why |
+| --- | --- | --- | --- |
+| `without_requesters` | 2 | setting and restoring `pr_WindowPtr` to -1 | no accessor for the process's fields |
+| `memory_fonts` | 1 | walking `GfxBase->TextFonts` under `Forbid` | no safe walker for the system font list |
+| `open_font` | 1 | `OpenDiskFont` of a scaled size and its `TextFont` guard | the safe method opens designed sizes only (the scaler fails at sizes it does not refuse) |
+| `metrics` | 1 | `tf_CharLoc`, `tf_CharSpace`, `tf_CharKern` | no accessor for a font's glyph tables |
+| `font_contents` | 1 | the entries after a `FontContentsHeader` | the guard gives the count, not the entries |
+| `picture` | 1 | the rows of each bitplane | no safe access to plane memory |
+| `scale` | 1 | `BitMapScale` and `ScalerDiv` | contract vectors; the sizes are checked first |
+| `palette` | 1 | the screen's `ColorMap` for `GetRGB4` | no accessor for a screen's colour map |
+| `with_menu_pick` (self-test) | 3 | a zeroed `ExtIntuiMessage`, `PutMsg` to the window's port, taking it back | only a user makes an `IDCMP_MENUPICK`; no method sends a window an event |
+| `engine_glyph` | 3 | `SetInfoA`, `ObtainInfoA`, reading the `GlyphMap` and `ReleaseInfoA` | contract vectors of the outline engine |
 
 ## Limits
 
-- Neither the window nor the menus have been looked at by a person: the
-  self-test checks that the gadgets and menu items work and that pages are
-  drawn, not how they look. No menu was pulled down with the mouse and no
-  shortcut key pressed; the pick the test sends is a message it makes itself.
-- There is no Edit menu: Copy would need the clipboard, and `amiga-sys` has
-  `OpenClipboard` and `InitIFFasClip` only as `unsafe` vectors.
-- Quit Fontbook... has the guide's dots but asks nothing: there is never
-  anything unsaved. Print writes a text file; nothing goes to a printer.
+- A bitmap font is opened only at a size it has unless a size is typed or
+  the slider moved; then diskfont scales it.
+- A page is drawn off screen and copied into the window: the render hook of
+  `space.gadget` needs a callback with arguments in registers.
+- The character map draws each character with `Text`: missing ones show
+  the default glyph, tall ones overlap (CGTimes 30). A line taller than the
+  page is not drawn: CGTimes 200 shows only its caption and no glyphs.
 - A click on a column title sorts twice, by the gadget and then by the
-  program, which keeps the direction it shows in the menu.
-- A page is drawn off screen and copied into the window, because the
-  render hook of `space.gadget` needs a callback with arguments in
-  registers.
-- The character map draws each character with `Text`, so characters the
-  font lacks show its default glyph.
-- Sizes go from 4 to 200. A bitmap font is opened only at a size it has
-  unless a size is typed or the slider moved; then diskfont scales it.
+  program, which keeps the direction the menu shows. Sizes sort as text.
 - The outline engine is asked for one glyph at 72 dots an inch; kerning
   pairs and the width list are not shown.
-- Sorting is the gadget's own, by text: the Sizes column sorts as text.
-- The file requester and the About requester are not covered by the
-  self-test, nor is a double click on the AppIcon.
-- Without Workbench running, Iconify beeps and says why in the shell.
-
-## Menus on screen
-
-![Each menu pulled down under FS-UAE on AmigaOS 3.2](menus.png)
+- There is no Edit menu. Print writes a text file; nothing goes to a
+  printer. Quit Fontbook... has the guide's dots but asks nothing.
+- Without Workbench, Iconify beeps and says why in the Shell.
+- Not tested: keyboard shortcuts, screens other than 640 by 256, starting
+  from Workbench, Iconify with Workbench running (the AppIcon and its
+  double click), real hardware.
