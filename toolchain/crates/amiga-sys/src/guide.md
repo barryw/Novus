@@ -67,7 +67,7 @@ A [`Tags`] list holds 16 tags on the stack and always ends with `TAG_DONE`;
 Most methods are still `unsafe`. The types cannot say whether an argument may
 be NULL, how long the system keeps a pointer, or what must be freed; the
 Autodoc for each vector does. Resources and three devices have an `open()`
-that takes no version ([`Timer`], [`Console`], [`Input`]); for any other
+that takes no version ([`Timer`], [`Console`], [`Input`](struct@Input)); for any other
 device, wrap the `io_Device` of a request opened with `OpenDevice` with
 `from_raw`. Requests to a device are under "Device I/O" below.
 
