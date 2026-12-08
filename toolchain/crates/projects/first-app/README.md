@@ -23,7 +23,8 @@ Outputs: `toolchain/crates/target/m68020-unknown-amigaos/release/{{PROJECT_NAME}
 same Amiga drawer and double-click the icon, or run the executable from a
 Shell: `{{PROJECT_NAME}} "Hello" WIDTH 320`, or `{{PROJECT_NAME}} ?` for the
 template. Window drawing and close-gadget
-behavior passed on Miggy1200; Workbench icon launch has FS-UAE coverage.
+behavior passed on Miggy1200 before the program took arguments; Shell
+arguments, tool types, and Workbench icon launch have FS-UAE coverage only.
 
 ## Customizing
 
