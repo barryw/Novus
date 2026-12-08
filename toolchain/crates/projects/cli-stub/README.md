@@ -22,7 +22,9 @@ use `eprintln!` for diagnostics. A program can return `Result` from `main`.
 
 Start with `src/main.rs`. Add `amiga = { path = "../../amiga" }` under
 `[dependencies]` in `Cargo.toml` when you need windows, DOS handles, or the
-`amiga::sys` NDK escape hatch. Add `amiga-core` for its native modules, such
+`amiga::sys` NDK escape hatch. For AmigaDOS-style arguments (`FROM/A,TO/K`),
+derive `amiga::args::ReadArgs` on a struct and call `Options::read_args()`;
+see the `amiga` guide. Add `amiga-core` for its native modules, such
 as `amiga_core::rdb`, only when needed. The package name is set when this project is generated.
 
 The same executable startup supports Workbench. If you want an icon, build

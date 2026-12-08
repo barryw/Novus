@@ -12,7 +12,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | --- | --- | --- |
 | `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers. Explicit `unsafe`. |
 | `amiga-core` | L2 | Native ownership and behavior; all FFI and unsafe code above L1. |
-| `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
+| `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `args` (with the `ReadArgs` and `ToolTypes` derives), `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
 | `amiga-macros` | — | `#[amiga_library]` and `#[amiga_device]`; use them through `amiga::library::prelude` and `amiga::device::prelude`. |
 
 ## `amiga-core` modules
@@ -20,6 +20,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | Module | Scope | Host build |
 | --- | --- | --- |
 | crate root | Exec libraries, `Dos`, files, device I/O, workers, semaphores, instance ports, argument parsing | `parse_command_line`, `parse_decimal_u32` |
+| `args` | `ReadArgs` and icon tool types behind `#[derive(ReadArgs, ToolTypes)]` (feature `alloc`) | templates, tool type parsing |
 | `display` | `Exec`, `Graphics`, `Intuition`, windows, screens, `Canvas`, exit cleanup of leaked windows | no |
 | `hardware` | CPU, FPU, and chipset classes | no |
 | `mem` | Chip/Fast memory allocator (feature `std`) | no |

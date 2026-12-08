@@ -23,6 +23,7 @@ libraries, devices, and DOS handlers need linker support that is still pending.
 | Need | Where |
 | --- | --- |
 | Windows, drawing, DOS, ReAction, layout, shared imports | `amiga` |
+| Shell arguments and icon tool types into a struct | [`args`] |
 | Raw NDK functions, types, and constants | [`amiga-sys`](../amiga_sys/index.html), also [`sys`] |
 | DOS handles, arguments, output, device I/O | [`amiga-core`](../amiga_core/index.html) |
 | Portable settings I/O and AmigaDOS adapter | [`amiga_core::fileops`] |
@@ -110,6 +111,38 @@ fn run() -> Result<(), AmigaError> {
 rejects the window. Drop the window before dropping `Graphics` or `Intuition`;
 Rust enforces these borrows. Drawing uses the screen's active pens and font;
 `Canvas::text` takes bytes in that font's encoding, not UTF-8 text.
+
+## Arguments and tool types
+
+Derive [`ReadArgs`](trait@args::ReadArgs) to read the Shell command line with dos.library
+`ReadArgs`, and [`ToolTypes`](trait@args::ToolTypes) to read the program's icon. Each field is
+an option: `String`, `Option<String>`, `i32`, `Option<i32>`, `bool`,
+`Vec<String>` or `Vec<i32>`. Mistakes in the struct are compile errors.
+
+```rust,no_run
+use amiga::prelude::*;
+
+#[derive(ReadArgs, ToolTypes)]
+struct Options {
+    title: Option<String>,            // TITLE
+    #[arg(keyword, default = 640)]
+    width: i32,                       // WIDTH/N/K, WIDTH=640 in the icon
+    quiet: bool,                      // QUIET/S, QUIET=NO in the icon
+}
+
+fn main() {
+    match amiga::args::from_shell_or_icon::<Options>() {
+        Ok(options) => println!("{}", options.width),
+        Err(error) => eprintln!("{error}"),  // for example "WIDTH: bad number"
+    }
+}
+```
+
+From a Shell the command line is read; `?` shows the template. From
+Workbench the icon's tool types are read; `ReadArgs::read_args` alone sees an
+empty command line there. `build.sh --workbench` and `--commodity` write each
+`ToolTypes` struct's defaults into the program's `.info`. Copy the program
+and its `.info` into one drawer.
 
 ## Runtime hardware checks
 

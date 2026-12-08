@@ -1,7 +1,8 @@
 # {{PROJECT_NAME}} Workbench tool
 
 This project builds a windowed AmigaOS application for 68020 or newer
-machines. `src/main.rs` opens Exec and Intuition through the
+machines. `src/main.rs` reads its title and size with
+`#[derive(ReadArgs, ToolTypes)]`, opens Exec and Intuition through the
 `amiga` facade, then waits for the close gadget. Commented canvas code shows
 optional drawing. Handles
 close when their Rust owners drop. Shared executable startup handles Shell
@@ -17,13 +18,19 @@ AMIGA_NDK=/path/to/NDK3.2R4 python3 toolchain/build-executable-llvm.py workbench
 ```
 
 Outputs: `toolchain/crates/target/m68020-unknown-amigaos/release/{{PROJECT_NAME}}` and
-`{{PROJECT_NAME}}.info`. Copy both to the same Amiga drawer and double-click
-the icon, or run the executable from a Shell. Window drawing and close-gadget
+`{{PROJECT_NAME}}.info`, a tool icon whose tool types are the defaults:
+`TITLE=My First Rust Amiga App`, `WIDTH=640`, `HEIGHT=256`. Copy both to the
+same Amiga drawer and double-click the icon, or run the executable from a
+Shell: `{{PROJECT_NAME}} "Hello" WIDTH 320`, or `{{PROJECT_NAME}} ?` for the
+template. Window drawing and close-gadget
 behavior passed on Miggy1200; Workbench icon launch has FS-UAE coverage.
 
 ## Customizing
 
-Change title, dimensions, and close gadget through `intuition.window(...)`.
+Add a field to `Options` for each setting: it becomes a Shell argument and
+an icon tool type. Workbench's Information window edits the tool types. Bad
+arguments print the AmigaDOS error and exit with `RETURN_FAIL`. Change the
+close gadget and other window options through `intuition.window(...)`.
 Draw inside the `window.canvas(&graphics)` scope; edit the `Event` match to
 handle more input. Keep the event loop active while the window should stay
 open. `AmigaError` propagates opening and event failures through `?`.
