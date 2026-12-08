@@ -1,2 +1,3 @@
 # timer.device, reviewed against the NDK 3.2 timer.doc Autodocs.
 # Every vector has a reviewed method in timer.rs: AddTime, SubTime, CmpTime, ReadEClock, GetSysTime.
+# The device's commands are `timer::Command` values for the reviewed `DoIO` and `SendIO` of exec.rs.

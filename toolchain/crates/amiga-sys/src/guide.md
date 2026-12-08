@@ -69,7 +69,7 @@ be NULL, how long the system keeps a pointer, or what must be freed; the
 Autodoc for each vector does. Resources and three devices have an `open()`
 that takes no version ([`Timer`], [`Console`], [`Input`]); for any other
 device, wrap the `io_Device` of a request opened with `OpenDevice` with
-`from_raw`.
+`from_raw`. Requests to a device are under "Device I/O" below.
 
 ### Reviewed methods
 
@@ -124,6 +124,8 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | GadTools gadgets must leave their window before they are freed, and their `VisualInfo` freed after them | `AddGList` moves the [`gadtools::GadgetList`] into the [`intuition::Window`], which owns it until `RemoveGList` gives it back; the list borrows its [`gadtools::VisualInfo`] | frees a list that is in a window, uses it after it was added, or frees the `VisualInfo` first |
 | menus are changed only while detached, and freed after the strip is cleared | `SetMenuStrip` moves the [`gadtools::Menus`] into the [`intuition::Window`]; `ClearMenuStrip` gives them back, [`intuition::Window::menu_strip`] reads them meanwhile | changes or frees attached menus |
 | a window's messages pass through GadTools while it has GadTools gadgets, and a refresh is bracketed | `GT_GetIMsg` takes the window and serves it with or without a list; `GT_BeginRefresh` borrows the window exclusively | holds a message across `RemoveGList`, `ClearMenuStrip` or `CloseWindow`, or calls anything but drawing during a refresh |
+| an I/O request is the device's from `SendIO` until `WaitIO`, its reply port must outlive it, and the device is closed before it is deleted | `CreateIORequest` moves the [`exec::MsgPort`] into the [`exec::IORequest`]; `OpenDevice` turns that into an [`exec::DeviceRequest`], which aborts and waits for a command in progress before it closes | starts a request that is not open, uses one after `CloseDevice`, deletes or reads the port under a request, writes a request's fields |
+| a device command and its fields fit the device and the unit | [`exec::Unit`] names device, unit and request type, and has the commands as values: [`timer::Unit`], [`timer::Command`] | opens `timer.device` with an `IOStdReq`, or gives `DoIO` a bare command number |
 | a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped; [`intuition::Window::set_font`] moves a font into the window, which closes it after itself | closes a font a window's RastPort guard still has, or uses a font the window took |
 | a public screen's display belongs to other programs | [`intuition::Screen::rport`] and [`intuition::Screen::bitmap`] of a locked public screen only read; the drawing methods refuse them when the program runs | closes or unlocks the screen while holding either |
 | a colour table names only registers the colour map has, and ends with a terminator | [`intuition::ScreenTag::Colors`] and [`intuition::ScreenTag::Colors32`] take slices, check them against the depth and build the table | gives 32-bit colours where `ColorSpec`s are wanted, or a table that is gone before the screen opens |
@@ -188,6 +190,71 @@ the other fields are reached through `as_raw`.
 The module functions that take the base as first argument and raw pointers
 throughout, such as [`intuition::OpenWindowTagList`], remain for whatever
 the methods rule out. The examples below use them.
+
+### Device I/O
+
+`CreateMsgPort`, `CreateIORequest`, `OpenDevice`, then `DoIO` or `SendIO`,
+`CheckIO`, `WaitIO` and `AbortIO`, then `CloseDevice`, `DeleteIORequest` and
+`DeleteMsgPort`: the steps are those of C, and each value owns the one
+before. The request owns its reply port, and the open request owns the
+request, so one field of a struct holds all three and dropping it undoes
+them in order.
+
+```rust,no_run
+use amiga_sys::exec::DeviceRequest;
+use amiga_sys::timer::{Command, Unit};
+use amiga_sys::types as t;
+use amiga_sys::Exec;
+
+/// Signals every `micros` microseconds.
+struct Ticker<'a> {
+    exec: &'a Exec,
+    request: DeviceRequest<'a, Unit>,
+    micros: u32,
+}
+
+impl<'a> Ticker<'a> {
+    fn open(exec: &'a Exec, micros: u32) -> Option<Ticker<'a>> {
+        let request = exec.CreateIORequest(exec.CreateMsgPort()?)?;
+        let mut ticker = Ticker { exec, request: exec.OpenDevice(Unit::VBlank, request).ok()?, micros };
+        ticker.start();
+        Some(ticker)
+    }
+
+    fn start(&mut self) {
+        let time = t::timeval { tv_secs: self.micros / 1_000_000, tv_micro: self.micros % 1_000_000 };
+        self.exec.SendIO(&mut self.request, Command::AddRequest(time));
+    }
+
+    /// Waits for the timer or one of `others`; true when it was the timer.
+    fn wait(&mut self, others: u32) -> bool {
+        self.exec.Wait(self.request.signal_mask() | others);
+        let ticked = self.exec.CheckIO(&self.request) && self.exec.WaitIO(&mut self.request) == Some(0);
+        if ticked {
+            self.start();
+        }
+        ticked
+    }
+}
+```
+
+What the open request checks when the program runs: a command is refused
+(`DoIO` gives `None`, `SendIO` false) while the request is in progress and
+when the unit does not take it with these values; `CheckIO` is false,
+`WaitIO` is `None` and `AbortIO` does nothing for a request that is not in
+progress; [`exec::DeviceRequest::read`] is `None` while it is. A request
+dropped or closed in progress is aborted and waited for first, so the
+device never holds a request that has been freed.
+
+A command is a value of the unit's [`exec::Unit::Command`], written into the
+request by the unit: only commands that name no memory outside the request
+and harm no other program are values. `timer.device` has `TR_ADDREQUEST`
+and `TR_GETSYSTIME` on all five units; `TR_SETSYSTIME`, the commands of
+every other device, and several requests on one reply port go through the
+module functions with [`exec::DeviceRequest::as_raw`], or through an
+`unsafe impl` of [`exec::Unit`] for the device. The device's vectors are
+reached through the open request: [`exec::DeviceRequest::device`] for the
+timer.
 
 The `AddGList`, `RemoveGList` and `RefreshGList` methods take GadTools lists
 only. Gadgets of another making (BOOPSI objects, a program's own `Gadget`

@@ -272,6 +272,230 @@ impl Drop for MsgPort<'_> {
     }
 }
 
+/// An NDK I/O request structure: `IORequest`, or a device's own that begins
+/// with one, such as `IOStdReq` and `timerequest`.
+///
+/// # Safety
+/// The type must be `#[repr(C)]`, begin with a `t::IORequest`, and be plain
+/// data of the NDK that the device it is used with takes as its request.
+pub unsafe trait Request: Copy {}
+
+// SAFETY: the NDK's request structures, each beginning with an IORequest.
+unsafe impl Request for t::IORequest {}
+// SAFETY: as above.
+unsafe impl Request for t::IOStdReq {}
+// SAFETY: as above.
+unsafe impl Request for t::timerequest {}
+
+/// A unit of a device whose requests and commands are known well enough to
+/// start them without `unsafe`: what [`Library::OpenDevice`] opens. A value
+/// names the device, the unit number and the flags of `OpenDevice`;
+/// [`crate::timer::Unit`] is one.
+///
+/// # Safety
+/// An implementation promises all of this:
+/// - [`Unit::NAME`] is a device's own name in its own letter case, and the
+///   device takes requests of [`Unit::Request`]. [`Unit::ROM`] is true only
+///   for a device that is in the ROM of every Kickstart from V37 on, so that
+///   opening it never loads a file.
+/// - Every value's [`Unit::number`] and [`Unit::flags`] may be given to
+///   `OpenDevice` for that device: the open may fail but does no harm.
+/// - [`Unit::prepare`] writes nothing but `io_Command` and the fields after
+///   the `IORequest` that begins the request, sets every field the command
+///   reads, and returns true only when the request then holds a command that
+///   is sound to start with `DoIO` and with `SendIO` whatever the value was:
+///   one that names no memory outside the request and harms no other
+///   program.
+/// - Every such command completes on its own or when `AbortIO` is called
+///   for it: a request in progress is aborted and waited for when its guard
+///   is dropped.
+pub unsafe trait Unit: Copy {
+    /// The request structure of the device.
+    type Request: Request;
+    /// A command with its arguments, as [`Library::DoIO`] and
+    /// [`Library::SendIO`] take it.
+    type Command;
+    /// The device's name, as `OpenDevice` wants it.
+    const NAME: &'static core::ffi::CStr;
+    /// True for a device in the ROM; any other is only opened by a process.
+    const ROM: bool;
+    /// The unit number for `OpenDevice`.
+    fn number(self) -> t::ULONG;
+    /// The flags for `OpenDevice`.
+    fn flags(self) -> t::ULONG { 0 }
+    /// Writes `command` into an idle request opened on this unit. False if
+    /// this unit does not take the command with these values.
+    fn prepare(self, command: Self::Command, request: &mut Self::Request) -> bool;
+}
+
+/// An I/O request from [`Library::CreateIORequest`], deleted when dropped,
+/// and its reply port after it. It is opened on no device: give it to
+/// [`Library::OpenDevice`]. It cannot leave the task that created its port.
+///
+/// The request owns its reply port, so nothing else can take a reply off
+/// the port or delete the port under a request the device still has.
+/// Several requests that share one port are left to the raw vectors.
+pub struct IORequest<'a, R: Request> {
+    exec: &'a Library,
+    request: core::ptr::NonNull<R>,
+    // Dropped after `Drop::drop` has deleted the request that replies to it.
+    port: MsgPort<'a>,
+}
+
+impl<'a, R: Request> IORequest<'a, R> {
+    /// Wraps a request obtained elsewhere, which this value then owns
+    /// together with its reply port.
+    ///
+    /// # Safety
+    /// `CreateIORequest` must have returned `request`, for at least the
+    /// size of `R`. It must be open on no device, not in progress, and
+    /// deleted by nothing else. Its `mn_ReplyPort` must be a port that
+    /// `CreateMsgPort` made in the calling task, that nothing else deletes,
+    /// that holds no message, and that nothing else is sent or replied to.
+    pub unsafe fn from_raw(exec: &'a Library, request: core::ptr::NonNull<R>) -> Self {
+        // SAFETY: the caller vouches for the request and for its reply port, which is not NULL.
+        let port = unsafe { MsgPort::from_raw(exec, core::ptr::NonNull::new_unchecked((*request.as_ptr().cast::<t::IORequest>()).io_Message.mn_ReplyPort)) };
+        Self { exec, request, port }
+    }
+
+    /// The request, for raw vector calls. It is the system's memory: what
+    /// is written to it must leave it a request this guard can delete.
+    pub fn as_raw(&self) -> core::ptr::NonNull<R> { self.request }
+
+    /// The signal of the request's reply port as a mask, for
+    /// [`Library::Wait`].
+    pub fn signal_mask(&self) -> t::ULONG { self.port.signal_mask() }
+
+    /// Gives up the request and its reply port, which is its
+    /// `mn_ReplyPort`, without deleting either.
+    pub fn into_raw(self) -> core::ptr::NonNull<R> {
+        let (request, port) = self.into_parts();
+        port.into_raw();
+        request
+    }
+
+    /// The request and its port, with nothing deleted.
+    fn into_parts(self) -> (core::ptr::NonNull<R>, MsgPort<'a>) {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so the port is moved out once.
+        (this.request, unsafe { core::ptr::read(&this.port) })
+    }
+
+    fn io(&self) -> *mut t::IORequest { self.request.as_ptr().cast() }
+}
+
+impl<R: Request> Drop for IORequest<'_, R> {
+    fn drop(&mut self) {
+        // SAFETY: CreateIORequest returned this request, which is open on no
+        // device and not in progress, and nothing else deletes it. Its port
+        // is deleted after it, when the field is dropped.
+        unsafe { DeleteIORequest(self.exec.as_raw(), self.request.as_ptr().cast()) };
+    }
+}
+
+/// A request open on a device, from [`Library::OpenDevice`]: what
+/// [`Library::DoIO`], [`Library::SendIO`], [`Library::CheckIO`],
+/// [`Library::WaitIO`] and [`Library::AbortIO`] work on. When dropped, a
+/// command still in progress is aborted and waited for, the device is
+/// closed, and the request and its reply port are deleted, in that order.
+/// It cannot leave the task that created its port.
+///
+/// The guard knows whether the request is in progress: from a successful
+/// [`Library::SendIO`] until [`Library::WaitIO`] has taken it back. Until
+/// then the device owns the request, and nothing starts, reads or frees it.
+pub struct DeviceRequest<'a, U: Unit> {
+    request: IORequest<'a, U::Request>,
+    unit: U,
+    in_progress: bool,
+}
+
+impl<'a, U: Unit> DeviceRequest<'a, U> {
+    /// Wraps a request that is open on a device.
+    ///
+    /// # Safety
+    /// A successful `OpenDevice` on the device, unit number and flags of
+    /// `unit` must have opened `request`, nothing else may close it, and it
+    /// must not be in progress.
+    pub unsafe fn from_raw(request: IORequest<'a, U::Request>, unit: U) -> Self { Self { request, unit, in_progress: false } }
+
+    /// The request, for raw vector calls. While it is in progress it is the
+    /// device's; and it must be left as this guard knows it: open, and in
+    /// progress or not as [`DeviceRequest::in_progress`] says.
+    pub fn as_raw(&self) -> core::ptr::NonNull<U::Request> { self.request.request }
+
+    /// The unit the request was opened on.
+    pub fn unit(&self) -> U { self.unit }
+
+    /// The signal of the request's reply port as a mask, for
+    /// [`Library::Wait`]: it arrives when a request started with
+    /// [`Library::SendIO`] has completed.
+    pub fn signal_mask(&self) -> t::ULONG { self.request.signal_mask() }
+
+    /// True from a successful [`Library::SendIO`] until
+    /// [`Library::WaitIO`] has taken the request back.
+    pub fn in_progress(&self) -> bool { self.in_progress }
+
+    /// A copy of the request as the device left it, for the results of the
+    /// last command. `None` while the request is in progress, when its
+    /// contents are the device's to change.
+    pub fn read(&self) -> Option<U::Request> {
+        // SAFETY: the request is valid while the guard exists, and nothing writes to it while it is idle.
+        (!self.in_progress).then(|| unsafe { self.request.request.as_ptr().read() })
+    }
+
+    /// Gives up the request without closing or deleting anything: it stays
+    /// open on its device, and in progress if it was.
+    pub fn into_raw(self) -> core::ptr::NonNull<U::Request> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so the request is moved out once.
+        unsafe { core::ptr::read(&this.request) }.into_raw()
+    }
+
+    /// Writes `command` into the request and marks it active. False, with
+    /// nothing started, while it is in progress or if the unit refuses.
+    fn start(&mut self, command: U::Command) -> bool {
+        if self.in_progress {
+            return false;
+        }
+        // SAFETY: the request is valid and idle, so nothing else reads or
+        // writes it; the unit writes only its command.
+        unsafe {
+            if !self.unit.prepare(command, &mut *self.request.request.as_ptr()) {
+                return false;
+            }
+            // "It is illegal to start IO using ... a request with type
+            // NT_REPLYMSG", which is what a completed one has: "Active
+            // requests have type NT_MESSAGE."
+            (*self.request.io()).io_Message.mn_Node.ln_Type = t::NT_MESSAGE as u8;
+        }
+        true
+    }
+
+    /// `AbortIO` and `WaitIO` for a request in progress, then `CloseDevice`.
+    fn close(&mut self) {
+        let (exec, io) = (self.request.exec.as_raw(), self.request.io());
+        // SAFETY: the request is open on its device. One in progress was
+        // started and not taken back: the device completes it, at the latest
+        // when asked to abort, and WaitIO takes it off the port, which
+        // signals this task. Then nothing is outstanding, and the device is
+        // closed once.
+        unsafe {
+            if core::mem::take(&mut self.in_progress) {
+                AbortIO(exec, io);
+                WaitIO(exec, io);
+            }
+            CloseDevice(exec, io);
+        }
+    }
+}
+
+impl<U: Unit> Drop for DeviceRequest<'_, U> {
+    fn drop(&mut self) {
+        // The request and its port are deleted after this, when the field is dropped.
+        self.close();
+    }
+}
+
 impl Library {
     /// The requirements to pass on for `size` bytes, or `None` for a size
     /// that is zero or that the allocator's rounding would wrap around.
@@ -574,6 +798,136 @@ impl Library {
         // SAFETY: the port is valid while its guard exists, and signals this
         // task, which the guard cannot leave.
         core::ptr::NonNull::new(unsafe { WaitPort(self.as_raw(), port.port.as_ptr()) })
+    }
+
+    /// Creates an I/O request of the type `R` that replies to `port`
+    /// (`CreateIORequest`). The request owns the port from then on: both
+    /// are deleted when the result is dropped. `None` when out of memory;
+    /// the port is then deleted.
+    ///
+    /// ```no_run
+    /// use amiga_sys::timer::{Command, Unit};
+    /// use amiga_sys::types as t;
+    /// let exec = amiga_sys::Exec::open(37)?;
+    /// let port = exec.CreateMsgPort().ok_or("no port")?;
+    /// let request = exec.CreateIORequest(port).ok_or("no request")?;
+    /// let mut request = exec.OpenDevice(Unit::VBlank, request).map_err(|_| "no timer.device")?;
+    /// // Half a second, or Ctrl-C.
+    /// exec.SendIO(&mut request, Command::AddRequest(t::timeval { tv_secs: 0, tv_micro: 500_000 }));
+    /// let signals = exec.Wait(request.signal_mask() | t::SIGBREAKF_CTRL_C);
+    /// if exec.CheckIO(&request) {
+    ///     assert_eq!(exec.WaitIO(&mut request), Some(0));
+    /// } else {
+    ///     exec.AbortIO(&request);
+    ///     exec.WaitIO(&mut request);
+    /// }
+    /// // Dropping the request closes the device and deletes request and port.
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn CreateIORequest<'a, R: Request>(&self, port: MsgPort<'a>) -> Option<IORequest<'a, R>> {
+        const { assert!(size_of::<R>() >= size_of::<t::IORequest>() && size_of::<R>() <= u16::MAX as usize) };
+        // SAFETY: the port is valid and outlives the request, which owns it; the size is that of a request.
+        let request = core::ptr::NonNull::new(unsafe { CreateIORequest(self.as_raw(), port.port.as_ptr(), size_of::<R>() as t::ULONG) })?;
+        Some(IORequest { exec: port.exec, request: request.cast(), port })
+    }
+
+    /// Deletes an I/O request (`DeleteIORequest`) and gives back its reply
+    /// port. Dropping the request deletes both.
+    pub fn DeleteIORequest<'a, R: Request>(&self, request: IORequest<'a, R>) -> MsgPort<'a> {
+        let (raw, port) = request.into_parts();
+        // SAFETY: CreateIORequest returned this request, which is open on no device, not in progress, and deleted once.
+        unsafe { DeleteIORequest(self.as_raw(), raw.as_ptr().cast()) };
+        port
+    }
+
+    /// Opens a unit of a device with `request` (`OpenDevice`); the unit
+    /// names the device and the flags. `Err` with the device's error code
+    /// (`IOERR_OPENFAIL`, ...) when it does not open; the request and its
+    /// port are then deleted. A device that is not in the ROM is only opened
+    /// by a process, since loading it takes DOS; from a plain task the
+    /// result is `Err(IOERR_OPENFAIL)`.
+    pub fn OpenDevice<'a, U: Unit>(&self, unit: U, request: IORequest<'a, U::Request>) -> Result<DeviceRequest<'a, U>, t::BYTE> {
+        if !U::ROM && !crate::in_process() {
+            return Err(t::IOERR_OPENFAIL as t::BYTE);
+        }
+        // SAFETY: the name is the device's own, NUL-terminated; the request
+        // is new or closed, of the device's type, with a reply port that
+        // outlives it; unit number and flags are ones the device takes.
+        match unsafe { OpenDevice(self.as_raw(), U::NAME.as_ptr().cast(), unit.number(), request.io(), unit.flags()) } {
+            0 => Ok(DeviceRequest { request, unit, in_progress: false }),
+            error => Err(error),
+        }
+    }
+
+    /// Closes the device a request is open on (`CloseDevice`) and gives the
+    /// request back, free to be opened again or deleted. A command still in
+    /// progress is aborted and waited for first (`AbortIO`, `WaitIO`).
+    pub fn CloseDevice<'a, U: Unit>(&self, request: DeviceRequest<'a, U>) -> IORequest<'a, U::Request> {
+        let mut request = core::mem::ManuallyDrop::new(request);
+        request.close();
+        // SAFETY: `request` is never dropped, so the closed request is moved out once.
+        unsafe { core::ptr::read(&request.request) }
+    }
+
+    /// Performs a command and waits until it is complete (`DoIO`). The
+    /// result is the request's `io_Error`: zero for success. `None`, with
+    /// nothing done, while the request is in progress and when the unit does
+    /// not take the command with these values. It waits as long as the
+    /// command takes. Results are in [`DeviceRequest::read`].
+    pub fn DoIO<U: Unit>(&self, request: &mut DeviceRequest<'_, U>, command: U::Command) -> Option<t::BYTE> {
+        // SAFETY: the request is open, idle, marked active and holds a sound
+        // command; the caller is the task its reply port signals.
+        request.start(command).then(|| unsafe { DoIO(self.as_raw(), request.request.io()) })
+    }
+
+    /// Starts a command and returns without waiting for it (`SendIO`). The
+    /// request is then in progress, and the device's, until
+    /// [`Library::WaitIO`] has taken it back; its port's signal arrives when
+    /// it is complete. False, with nothing started, while the request is
+    /// already in progress and when the unit does not take the command with
+    /// these values.
+    pub fn SendIO<U: Unit>(&self, request: &mut DeviceRequest<'_, U>, command: U::Command) -> bool {
+        if !request.start(command) {
+            return false;
+        }
+        // SAFETY: the request is open, idle, marked active and holds a sound
+        // command; it stays allocated and untouched until WaitIO.
+        unsafe { SendIO(self.as_raw(), request.request.io()) };
+        request.in_progress = true;
+        true
+    }
+
+    /// True when a request started with [`Library::SendIO`] has completed
+    /// and waits at its port to be taken back with [`Library::WaitIO`]
+    /// (`CheckIO`). False while it is still in progress, and for a request
+    /// with nothing to take back.
+    pub fn CheckIO<U: Unit>(&self, request: &DeviceRequest<'_, U>) -> bool {
+        // SAFETY: the request is valid and was started.
+        request.in_progress && !unsafe { CheckIO(self.as_raw(), request.request.io()) }.is_null()
+    }
+
+    /// Waits until a request started with [`Library::SendIO`] is complete
+    /// and takes it back from its port (`WaitIO`). The result is its
+    /// `io_Error`: zero for success, `IOERR_ABORTED` after an abort. `None`
+    /// at once for a request that is not in progress. It waits as long as
+    /// the command takes: ask with [`Library::CheckIO`] first, or abort.
+    /// The port's signal may stay set when the request had already
+    /// completed.
+    pub fn WaitIO<U: Unit>(&self, request: &mut DeviceRequest<'_, U>) -> Option<t::BYTE> {
+        // SAFETY: the request was started and not taken back, and the caller
+        // is the task its reply port signals, which the guard cannot leave.
+        core::mem::take(&mut request.in_progress).then(|| unsafe { WaitIO(self.as_raw(), request.request.io()) })
+    }
+
+    /// Asks the device to complete a request in progress early (`AbortIO`).
+    /// The request stays in progress until [`Library::WaitIO`] has taken it
+    /// back, which then does not wait long. Nothing happens for a request
+    /// that is not in progress.
+    pub fn AbortIO<U: Unit>(&self, request: &DeviceRequest<'_, U>) {
+        if request.in_progress {
+            // SAFETY: the request was started on a device that is still open.
+            unsafe { AbortIO(self.as_raw(), request.request.io()) };
+        }
     }
 
     /// Finds a public message port by name (`FindPort`), with task switching

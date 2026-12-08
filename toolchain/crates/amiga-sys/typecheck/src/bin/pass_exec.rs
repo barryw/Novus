@@ -83,7 +83,7 @@ fn ports(exec: &Exec) {
     }
     // The raw port still serves the vectors that keep their contract.
     // SAFETY: compile-only.
-    let request = unsafe { exec.CreateIORequest(port.as_raw(), 40) };
+    unsafe { exec.AddPort(port.as_raw()) };
     let raw: NonNull<t::MsgPort> = port.as_raw();
     exec.DeleteMsgPort(port);
     if let Some(port) = exec.CreateMsgPort() {
@@ -91,6 +91,79 @@ fn ports(exec: &Exec) {
         let borrowed = core::mem::ManuallyDrop::new(unsafe { amiga_sys::exec::MsgPort::from_raw(exec, port.as_raw()) });
         let _ = exec.GetMsg(&borrowed);
         let _: NonNull<t::MsgPort> = port.into_raw();
+    }
+}
+
+fn requests(exec: &Exec) {
+    use amiga_sys::exec::{DeviceRequest, IORequest};
+    use amiga_sys::timer::{Command, Unit};
+    let Some(port) = exec.CreateMsgPort() else { return };
+    // Any NDK request structure; the port moves in and comes back.
+    let Some(plain) = exec.CreateIORequest::<t::IORequest>(port) else { return };
+    let _: (NonNull<t::IORequest>, u32) = (plain.as_raw(), plain.signal_mask());
+    let port: amiga_sys::exec::MsgPort<'_> = exec.DeleteIORequest(plain);
+    let Some(standard) = exec.CreateIORequest::<t::IOStdReq>(port) else { return };
+    let raw: NonNull<t::IOStdReq> = standard.into_raw();
+    // SAFETY: compile-only.
+    let port = exec.DeleteIORequest(unsafe { IORequest::from_raw(exec, raw) });
+    // The request's type follows from the unit it is opened on.
+    let Some(request) = exec.CreateIORequest(port) else { return };
+    let opened: Result<DeviceRequest<'_, Unit>, i8> = exec.OpenDevice(Unit::VBlank, request);
+    let Ok(mut request) = opened else { return };
+    let time = t::timeval { tv_secs: 1, tv_micro: 0 };
+    let _: Option<i8> = exec.DoIO(&mut request, Command::GetSysTime);
+    let _: Option<t::timeval> = request.read().map(|read: t::timerequest| read.tr_time);
+    let _: bool = exec.SendIO(&mut request, Command::AddRequest(time));
+    let _: (Unit, u32, bool, NonNull<t::timerequest>) = (request.unit(), request.signal_mask(), request.in_progress(), request.as_raw());
+    let _: u32 = exec.Wait(request.signal_mask() | t::SIGBREAKF_CTRL_C);
+    let _: bool = exec.CheckIO(&request);
+    exec.AbortIO(&request);
+    let _: Option<i8> = exec.WaitIO(&mut request);
+    // Closed, the request opens another unit.
+    let closed: IORequest<'_, t::timerequest> = exec.CloseDevice(request);
+    let Ok(mut request) = exec.OpenDevice(Unit::EClock, closed) else { return };
+    let _: bool = exec.SendIO(&mut request, Command::AddEClock(t::EClockVal { ev_hi: 0, ev_lo: 1 }));
+    let raw: NonNull<t::timerequest> = request.into_raw();
+    // SAFETY: compile-only.
+    drop(unsafe { DeviceRequest::from_raw(IORequest::from_raw(exec, raw), Unit::EClock) });
+}
+
+/// One struct owns a window's timer beside other things, with `&mut self` methods.
+struct Ticker<'a> {
+    exec: &'a Exec,
+    request: amiga_sys::exec::DeviceRequest<'a, amiga_sys::timer::Unit>,
+    ticks: u32,
+}
+
+impl<'a> Ticker<'a> {
+    fn open(exec: &'a Exec) -> Option<Self> {
+        let request = exec.CreateIORequest(exec.CreateMsgPort()?)?;
+        Some(Self { exec, request: exec.OpenDevice(amiga_sys::timer::Unit::VBlank, request).ok()?, ticks: 0 })
+    }
+
+    fn start(&mut self, micros: u32) {
+        self.stop();
+        let time = t::timeval { tv_secs: micros / 1_000_000, tv_micro: micros % 1_000_000 };
+        self.exec.SendIO(&mut self.request, amiga_sys::timer::Command::AddRequest(time));
+    }
+
+    fn stop(&mut self) {
+        self.exec.AbortIO(&self.request);
+        self.exec.WaitIO(&mut self.request);
+    }
+
+    fn wait(&mut self, others: u32) -> u32 {
+        let signals = self.exec.Wait(self.request.signal_mask() | others);
+        if self.exec.CheckIO(&self.request) && self.exec.WaitIO(&mut self.request) == Some(0) {
+            self.ticks += 1;
+        }
+        signals
+    }
+
+    fn now(&self) -> t::timeval {
+        let mut now = t::timeval { tv_secs: 0, tv_micro: 0 };
+        self.request.device().GetSysTime(&mut now);
+        now
     }
 }
 
@@ -105,5 +178,6 @@ fn lists(exec: &Exec) {
 }
 
 fn main() {
-    let _ = (memory as fn(_), pools as fn(_), signals as fn(_), arbitration as fn(_), ports as fn(_), lists as fn(_));
+    let _ = (memory as fn(_), pools as fn(_), signals as fn(_), arbitration as fn(_), ports as fn(_), requests as fn(_), lists as fn(_));
+    let _ = (Ticker::open as fn(_) -> _, Ticker::start as fn(&mut _, _), Ticker::wait as fn(&mut _, _) -> _, Ticker::now as fn(&_) -> _);
 }

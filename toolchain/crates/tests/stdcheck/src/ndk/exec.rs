@@ -229,6 +229,29 @@ pub fn check() -> crate::Check {
         ensure!(allocated_signals() == before);
     }
 
+    // I/O requests: the request owns its reply port and gives it back; both go when it is dropped.
+    // Requests on a device are in the timer check.
+    {
+        let _forbidden = exec.Forbid();
+        let free = exec.AvailMem(t::MEMF_ANY);
+        let port = exec.CreateMsgPort().ok_or("CreateMsgPort failed")?;
+        let (raw, mask) = (port.as_raw(), port.signal_mask());
+        let request = exec.CreateIORequest::<t::IOStdReq>(port).ok_or("CreateIORequest failed")?;
+        ensure!(exec.AvailMem(t::MEMF_ANY) < free && request.signal_mask() == mask);
+        // SAFETY: the request is valid while its guard exists.
+        let message = unsafe { (*request.as_raw().as_ptr()).io_Message };
+        ensure!(message.mn_ReplyPort == raw.as_ptr() && message.mn_Length as usize == size_of::<t::IOStdReq>());
+        let port = exec.DeleteIORequest(request);
+        ensure!(port.as_raw() == raw && allocated_signals() == before | mask);
+        let kept = exec.CreateIORequest::<t::IORequest>(port).ok_or("CreateIORequest failed")?.into_raw();
+        // SAFETY: the request is valid; into_raw deleted neither it nor its port.
+        ensure!(allocated_signals() == before | mask && unsafe { (*kept.as_ptr()).io_Message.mn_ReplyPort } == raw.as_ptr());
+        ensure!(exec.AvailMem(t::MEMF_ANY) < free);
+        // SAFETY: into_raw gave up the request and its port, which this guard deletes once.
+        drop(unsafe { amiga_sys::exec::IORequest::from_raw(&exec, kept) });
+        ensure!(allocated_signals() == before && exec.AvailMem(t::MEMF_ANY) == free);
+    }
+
     // Public semaphores and resources are found by name.
     {
         let name = c"novus stdcheck semaphore";
