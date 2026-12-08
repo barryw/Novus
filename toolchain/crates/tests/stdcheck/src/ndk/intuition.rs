@@ -635,8 +635,7 @@ pub fn check() -> Check {
 
 /// One colour of an open screen, as `GetRGB4` gives it.
 fn colour(gfx: &Graphics, screen: &Screen<'_>, register: i32) -> u32 {
-    // SAFETY: the screen is open; its ViewPort's colour map is read by the vector that reads one.
-    unsafe { amiga_sys::graphics::GetRGB4(gfx.as_raw(), (*screen.view_port().as_ptr()).ColorMap, register) }
+    screen.color_map(gfx).and_then(|map| gfx.GetRGB4(&map, register)).map_or(!0, u32::from)
 }
 
 /// The palette a screen opens with, the RastPort and bitmap of a screen, the

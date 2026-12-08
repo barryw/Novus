@@ -545,6 +545,16 @@ impl<'a> Screen<'a> {
         unsafe { crate::graphics::BitMap::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned) }
     }
 
+    /// The colour map of the screen's ViewPort (`ViewPort.ColorMap`),
+    /// borrowed: for `GetRGB4`, `GetRGB32`, `FindColor`, and its length.
+    /// `None` if the ViewPort has none.
+    pub fn color_map<'r>(&'r self, gfx: &'r crate::graphics::Library) -> Option<crate::graphics::ColorMap<'r>> {
+        // SAFETY: the screen is open while its guard is borrowed; Intuition
+        // made its colour map with `GetColorMap` and frees it only when the
+        // screen closes. The guard does not own it.
+        unsafe { Some(crate::graphics::ColorMap::from_raw(gfx, NonNull::new((*self.screen.as_ptr()).ViewPort.ColorMap)?, false)) }
+    }
+
     /// `BarHeight`: the height of the screen's title bar, less one.
     pub fn bar_height(&self) -> t::BYTE {
         // SAFETY: as for `left_edge`.
