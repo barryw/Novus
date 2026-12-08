@@ -2,7 +2,7 @@
 //! methods, on a screen of the check's own that opens behind the others.
 
 use crate::Check;
-use amiga_sys::intuition::{BadFormat, EasyStruct, Overscan, Screen, ScreenTag, Title, Window, WindowTag};
+use amiga_sys::intuition::{Attr, BadFormat, Class, ClassKind, EasyStruct, Method, Object, ObjectTag, Overscan, Position, Screen, ScreenTag, Title, Window, WindowTag};
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition};
 use std::ffi::{CStr, CString};
@@ -515,7 +515,109 @@ pub fn check() -> Check {
     ensure!(answer == Ok(-1) && ended_by == t::IDCMP_INTUITICKS);
     let mut ended_by = t::IDCMP_INTUITICKS;
     ensure!(intuition.EasyRequestArgs(None, &easy(c"On the default public screen", c"OK"), &mut ended_by) == Ok(-1));
+
+    // A requester the program handles itself. Intuition's timer event ends
+    // it as it did the one above; until then there is no answer.
+    println!("ndk: intuition: requester guard");
+    ensure!(intuition.BuildEasyRequestArgs(&window, &easy(c"%s", c"OK"), 0).is_err());
+    ensure!(intuition.BuildEasyRequestArgs(None, &easy(c"fine", gadgets_7), 0).is_err());
+    let mut waited = false;
+    super::reaction::steady(&dos, 6, || {
+        waited = !waited;
+        let text = EasyStruct { title: Some(c"novus ndk check"), text: c"A requester that is not waited for", gadgets: c"Stop|Go on" };
+        let request = if waited { intuition.BuildEasyRequestArgs(&window, &text, t::IDCMP_INTUITICKS | t::IDCMP_LONELYMESSAGE) } else { intuition.BuildEasyRequestArgs(None, &text, t::IDCMP_INTUITICKS) };
+        let request = request.map_err(|error| error.to_string())?;
+        let mut ended_by = 0;
+        if let Some(answer) = request.answer() {
+            // Intuition could not show it: the answer stands in, and no vector is called with it.
+            println!("  requester not shown, answer {answer}");
+            ensure!((answer == 0 || answer == 1) && request.as_raw().is_none() && request.signal_mask() == 0);
+            ensure!(intuition.SysReqHandler(&request, None, false) == Some(answer));
+        } else {
+            ensure!(request.as_raw().is_some() && request.signal_mask() != 0);
+            let mut answer = if waited { intuition.SysReqHandler(&request, &mut ended_by, true) } else { None };
+            for _ in 0..250 {
+                if answer.is_some() {
+                    break;
+                }
+                dos.Delay(1);
+                answer = intuition.SysReqHandler(&request, &mut ended_by, false);
+            }
+            ensure!(answer == Some(-1) && ended_by == t::IDCMP_INTUITICKS);
+        }
+        intuition.FreeSysRequest(request);
+        Ok(())
+    })?;
     intuition.ScreenToBack(&screen);
+
+    // BOOPSI: the classes in Intuition's ROM by name, each made with no
+    // attribute and disposed of, with memory given back.
+    println!("ndk: intuition: boopsi");
+    const ROM: [&CStr; 9] = [c"rootclass", c"icclass", c"modelclass", c"gadgetclass", c"buttongclass", c"frbuttonclass", c"strgclass", c"propgclass", c"groupgclass"];
+    ensure!(Class::public(c"window.class").is_none() && Class::public(c"sysiclass").is_none() && Class::public(c"").is_none());
+    super::reaction::steady(&dos, 20, || {
+        for name in ROM {
+            let class = Class::public(name).ok_or("a ROM class is not offered")?;
+            ensure!(class.as_raw().is_none());
+            let object = intuition.NewObjectA(class, []).ok_or_else(|| format!("NewObjectA {name:?}"))?;
+            ensure!(object.kind() == class.kind() && object.handle().as_raw() == object.as_raw() && object.window().is_none());
+            intuition.DisposeObject(object);
+        }
+        // Typed tags on a gadget class: the object is a `struct Gadget`.
+        let button = Class::public(c"buttongclass").ok_or("no buttongclass")?;
+        let mut gadget = intuition.NewObjectA(button, [ObjectTag::GA_ID(7), ObjectTag::GA_RelVerify(true), ObjectTag::GA_Text(&CString::new("copied").unwrap())]).ok_or("no gadget")?;
+        let handle = gadget.handle();
+        // SAFETY: an object of a gadget class starts with its `struct Gadget`, read here.
+        let id = |gadget: &Object<'_>| unsafe { (*gadget.as_raw().cast::<t::Gadget>().as_ptr()).GadgetID };
+        ensure!(handle.kind() == ClassKind::RomGadget && id(&gadget) == 7);
+        ensure!(intuition.SetAttrsA(&mut gadget, handle, [ObjectTag::GA_ID(9)]).is_some() && id(&gadget) == 9);
+        ensure!(intuition.SetGadgetAttrsA(&mut gadget, handle, [ObjectTag::GA_Text(c"another"), ObjectTag::GA_Disabled(true)]).is_some());
+        let read = intuition.GetAttr(Attr::GA_ID, &gadget, handle);
+        ensure!(read.is_none() || read == Some(9));
+        // Refused, with nothing sent: a tag of another class, alone or after
+        // one of this class; a method of another class; too many tags.
+        ensure!(intuition.SetAttrsA(&mut gadget, handle, [ObjectTag::WINDOW_Position(Position::TopLeft)]).is_none());
+        ensure!(intuition.SetAttrsA(&mut gadget, handle, [ObjectTag::GA_ID(1), ObjectTag::STRINGA_TextVal(c"x")]).is_none() && id(&gadget) == 9);
+        ensure!(intuition.GetAttr(Attr::WINDOW_SigMask, &gadget, handle).is_none());
+        ensure!(gadget.WM_OPEN().is_none() && gadget.WM_HANDLEINPUT().is_none() && gadget.DoMethodA(handle, Method::WM_CLOSE).is_none());
+        ensure!(intuition.NewObjectA(button, (0..49).map(|_| ObjectTag::GA_ID(1))).is_none());
+        ensure!(intuition.NewObjectA(button, (0..48).map(|_| ObjectTag::GA_ID(1))).is_some());
+        let root = Class::public(c"rootclass").ok_or("no rootclass")?;
+        ensure!(intuition.NewObjectA(root, [ObjectTag::GA_ID(1)]).is_none());
+        // A handle is good only with the object that owns what it names.
+        let other = intuition.NewObjectA(root, []).ok_or("no object")?;
+        let stale = other.handle();
+        ensure!(intuition.SetAttrsA(&mut gadget, stale, [ObjectTag::GA_ID(1)]).is_none() && intuition.GetAttr(Attr::GA_ID, &gadget, stale).is_none());
+        drop(other);
+        ensure!(intuition.SetAttrsA(&mut gadget, stale, [ObjectTag::GA_ID(1)]).is_none() && id(&gadget) == 9);
+        Ok(())
+    })?;
+    // Out of its guard and back: the same object, disposed of once.
+    let object = intuition.NewObjectA(Class::public(c"rootclass").ok_or("no rootclass")?, []).ok_or("no object")?;
+    let raw = object.into_raw();
+    // SAFETY: the object is this task's, owned by nothing else, and of a class in ROM.
+    let object = unsafe { Object::from_raw(&intuition, raw, ClassKind::Other) }.ok_or("no memory")?;
+    ensure!(object.as_raw() == raw);
+    // amiga.lib's DoMethodA keeps A2, as the C ABI requires of every function:
+    // it once loaded the object there without saving the caller's value.
+    let (mut message, kept): ([u32; 1], u32) = ([0x7FFF_0000], 0);
+    let kept = {
+        let mut kept = kept;
+        // SAFETY: the object is live; rootclass answers an unknown method with 0.
+        unsafe {
+            core::arch::asm!(
+                "move.l {m},-(%sp)", "move.l {o},-(%sp)", "jsr ({f})", "addq.l #8,%sp",
+                f = in(reg_addr) amiga_sys::alib::DoMethodA as *const () as u32,
+                m = in(reg_data) message.as_mut_ptr() as u32,
+                o = in(reg_data) raw.as_ptr() as u32,
+                lateout("d0") _, lateout("d1") _, lateout("a0") _, lateout("a1") _,
+                inlateout("a2") 0x5A5A_1234u32 => kept,
+            );
+        }
+        kept
+    };
+    ensure!(kept == 0x5A5A_1234);
+    drop(object);
 
     // Closing gives everything back: the window's signal, the screen's entry.
     intuition.CloseWindow(window);

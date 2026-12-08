@@ -4,14 +4,14 @@ use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use core::ptr::NonNull;
 
-fn object(intuition: &Intuition, previous: NonNull<t::Gadget>, text: &core::ffi::CStr) -> Option<NonNull<core::ffi::c_void>> {
+fn tags(utility: &amiga_sys::Utility, previous: NonNull<t::Gadget>, text: &core::ffi::CStr) -> Option<NonNull<t::TagItem>> {
     let tags = Tags::new()
         .tag(t::GA_Text, text)
         .tag(t::GA_Width, 320u32)
         .tag(t::GA_Immediate, true)
         .tag(t::GA_Previous, previous);
     // SAFETY: compile-only.
-    unsafe { intuition.NewObjectA(None, c"buttongclass", &tags) }
+    unsafe { utility.CloneTagItems(&tags) }
 }
 
 fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Window>, raw: *mut t::Window) {
@@ -59,7 +59,7 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
     }
     if let Some(v47) = intuition.v47() {
         // SAFETY: compile-only.
-        unsafe { v47.SetGadgetAttrsA(None, window, None, &Tags::new()) };
+        unsafe { v47.IntuitionControlA(core::ptr::null_mut(), &Tags::new()) };
     }
     if let Some(memory) = exec.AllocVec(16, t::MEMF_CLEAR) {
         let _: (*mut u8, usize) = (memory.as_ptr(), memory.len());
@@ -72,7 +72,7 @@ fn levels(intuition: &Intuition, exec: &Exec, window: NonNull<t::Window>) {
 fn open() -> Result<(), amiga_sys::OpenError> {
     let dos = Dos::open(37)?;
     let _ = files(&dos);
-    let _ = (object as fn(_, _, _) -> _, pointers as fn(_, _, _, _), levels as fn(_, _, _));
+    let _ = (tags as fn(_, _, _) -> _, pointers as fn(_, _, _, _), levels as fn(_, _, _));
     Ok(())
 }
 

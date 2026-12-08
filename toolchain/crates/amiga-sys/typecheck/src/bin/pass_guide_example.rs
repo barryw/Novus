@@ -3,7 +3,7 @@
 #![allow(unused)]
 use amiga_sys::intuition::WindowTag;
 use amiga_sys::types as t;
-use amiga_sys::{Intuition, OpenError, Tags};
+use amiga_sys::{Intuition, OpenError, Tags, Utility};
 
 fn show(title: &core::ffi::CStr) -> Result<(), OpenError> {
     let intuition = Intuition::open(37)?;
@@ -19,11 +19,11 @@ fn show(title: &core::ffi::CStr) -> Result<(), OpenError> {
         .tag(t::GA_Text, title)
         .tag(t::GA_Width, 320u32)
         .tag(t::GA_Immediate, true);
-    // SAFETY: a public class by name; the tag list and its text outlive the
-    // object, which is in no window and disposed of once.
+    let utility = Utility::open(37)?;
+    // SAFETY: the list ends with TAG_DONE, and the copy is freed once.
     unsafe {
-        if let Some(button) = intuition.NewObjectA(None, c"frbuttonclass", &tags) {
-            intuition.DisposeObject(button.as_ptr());
+        if let Some(copy) = utility.CloneTagItems(&tags) {
+            utility.FreeTagItems(copy);
         }
     }
     intuition.CloseWindow(window);

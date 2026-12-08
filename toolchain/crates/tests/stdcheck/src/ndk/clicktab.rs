@@ -21,7 +21,7 @@ pub fn check() -> Check {
     unsafe { clicktab.GetClickTabNodeAttrsA(node.as_raw(), tags.as_mut_ptr()) };
     ensure!(number as u16 == 7);
     let raw = node.into_raw();
-    // SAFETY: the node came from this library, is in no list, and its text is static.
+    // SAFETY: the node came from this library and is in no list; its text is a copy `into_raw` left alive.
     let node = unsafe { amiga_sys::clicktab::Node::from_raw(&clicktab, raw) };
     ensure!(node.as_raw() == raw);
     clicktab.FreeClickTabNode(node);

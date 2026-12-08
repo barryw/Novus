@@ -1881,30 +1881,8 @@ impl Library {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn EasyRequestArgs<'r, 'w: 'r, 'i>(&self, window: impl Into<Option<&'r Window<'w>>>, easyStruct: &EasyStruct<'_>, idcmpPtr: impl Into<Option<&'i mut t::ULONG>>) -> Result<t::LONG, BadFormat> {
-        let gadgets = easyStruct.gadgets.to_bytes();
-        if !takes_no_arguments(easyStruct.text) || !takes_no_arguments(easyStruct.gadgets) || gadgets.is_empty() || gadgets.contains(&b'\n') {
-            return Err(BadFormat);
-        }
         let window = window.into();
-        let title = match (easyStruct.title, window) {
-            (Some(title), _) => title.to_bytes().len(),
-            // SAFETY: the window is open; its title is NULL, a copy its guard
-            // owns, or a string `Window::from_raw` was promised.
-            (None, Some(window)) => unsafe {
-                let title = (*window.window.as_ptr()).Title;
-                if title.is_null() { 0 } else { CStr::from_ptr(title.cast()).to_bytes().len() }
-            },
-            (None, None) => 0,
-        };
-        let mut lines = easyStruct.text.to_bytes().split(|byte| *byte == b'\n');
-        if title > REQUEST_TITLE
-            || lines.clone().count() > REQUEST_LINES
-            || lines.any(|line| line.len() > REQUEST_LINE)
-            || gadgets.len() > REQUEST_GADGET_BYTES
-            || gadgets.split(|byte| *byte == b'|').count() > REQUEST_GADGETS
-        {
-            return Err(BadFormat);
-        }
+        easyStruct.check(window)?;
         let easy = t::EasyStruct {
             es_StructSize: core::mem::size_of::<t::EasyStruct>() as t::ULONG,
             es_Flags: 0,
@@ -1960,5 +1938,2024 @@ impl V39<'_> {
     pub fn HelpControl(&self, window: &Window<'_>, gadgetHelp: bool) {
         // SAFETY: the window is open; the flags are one of the two values allowed.
         unsafe { HelpControl(self.as_raw(), window.window.as_ptr(), if gadgetHelp { t::HC_GADGETHELP } else { 0 }) };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BOOPSI objects, the ReAction classes, and non-blocking system requesters.
+// Reviewed against intuition.doc and the class Autodocs of NDK 3.2
+// (window_cl, layout_gc, listbrowser_gc, chooser_gc, clicktab_gc, string_gc,
+// integer_gc, slider_gc, scroller_gc, space_gc, getfile_gc, label_ic,
+// bevel_ic, button_gc, checkbox_gc).
+// ---------------------------------------------------------------------------
+
+/// The head of a block of Exec memory an object or list owns: the next block
+/// of its chain and the tag the block was made for. The bytes follow.
+#[repr(C)]
+pub(crate) struct Kept {
+    pub(crate) next: *mut Kept,
+    tag: t::Tag,
+}
+
+impl Kept {
+    /// A block holding `parts` one after the other, each followed by a NUL
+    /// if `terminate`. NULL without memory.
+    pub(crate) fn new<'p>(tag: t::Tag, parts: impl Iterator<Item = &'p [u8]> + Clone, terminate: bool) -> *mut Kept {
+        let size = core::mem::size_of::<Kept>() + parts.clone().map(|part| part.len() + terminate as usize).sum::<usize>();
+        // SAFETY: AllocVec takes any size and these requirements.
+        let block = unsafe { crate::exec::AllocVec(crate::exec_base(), size as t::ULONG, t::MEMF_PUBLIC | t::MEMF_CLEAR) }.cast::<Kept>();
+        if !block.is_null() {
+            // SAFETY: the block is new, cleared, and has room for the head and every part.
+            unsafe {
+                (*block).tag = tag;
+                let mut at = Self::bytes(block);
+                for part in parts {
+                    at.copy_from_nonoverlapping(part.as_ptr(), part.len());
+                    at = at.add(part.len() + terminate as usize);
+                }
+            }
+        }
+        block
+    }
+
+    /// Where the bytes of a block start.
+    pub(crate) fn bytes(block: *mut Kept) -> *mut u8 { block.wrapping_add(1).cast() }
+
+    /// Frees a chain of blocks.
+    ///
+    /// # Safety
+    /// Every block must be from [`Kept::new`], freed once, and nothing may read it afterwards.
+    pub(crate) unsafe fn free(mut chain: *mut Kept) {
+        while !chain.is_null() {
+            // SAFETY: the caller's; the link is read before the block goes.
+            unsafe {
+                let next = (*chain).next;
+                crate::exec::FreeVec(crate::exec_base(), chain.cast());
+                chain = next;
+            }
+        }
+    }
+}
+
+/// Defines, in the module of a ReAction class that shows an Exec list of its
+/// own nodes, the node guard `Node`, the list guard `List` and `NewList`.
+/// `$accept` decides from the list's `info`, its length and a node's `info`
+/// whether the node may be added, and gives the list's new `info`.
+macro_rules! node_list {
+    ($class:literal, $alloc:literal, $free:ident, $labels:literal, $start:expr, $accept:expr) => {
+        #[doc = concat!("A ", $class, " node from [`Library::", $alloc, "`], freed when dropped. The class keeps its")]
+        /// nodes private: this is a handle to one. The node owns a copy of
+        /// the text it shows.
+        ///
+        #[doc = concat!("A gadget shows the nodes of a [`List`] given to it with `", $labels, "`: [`List::AddTail`] moves a node in.")]
+        pub struct Node<'a> {
+            library: &'a Library,
+            node: core::ptr::NonNull<t::Node>,
+            /// The copy of the text, or NULL.
+            text: *mut crate::intuition::Kept,
+            /// What the list's rule looks at.
+            info: u32,
+        }
+
+        impl<'a> Node<'a> {
+            /// Wraps a node obtained elsewhere, which this value then owns.
+            ///
+            /// # Safety
+            #[doc = concat!("`node` must be a node from the raw `", $alloc, "` of this library that")]
+            /// nothing else frees, linked in no list when this value is dropped or
+            /// given to a [`List`], and everything its attributes point to must
+            /// stay valid for `'a`.
+            pub unsafe fn from_raw(library: &'a Library, node: core::ptr::NonNull<t::Node>) -> Self { Self { library, node, text: core::ptr::null_mut(), info: 0 } }
+
+            /// The node, for raw vector calls.
+            pub fn as_raw(&self) -> core::ptr::NonNull<t::Node> { self.node }
+
+            /// Gives up the node without freeing it; free it with the raw
+            #[doc = concat!("`", stringify!($free), "`. The copy of its text is never freed, so the node stays valid.")]
+            pub fn into_raw(self) -> core::ptr::NonNull<t::Node> {
+                let node = self.node;
+                core::mem::forget(self);
+                node
+            }
+        }
+
+        impl Drop for Node<'_> {
+            fn drop(&mut self) {
+                // SAFETY: the allocator returned this node, nothing else frees
+                // it, and it is in no list: a list takes a node over without
+                // dropping it. Its text is its own and has no other reader.
+                unsafe {
+                    $free(self.library.as_raw(), self.node.as_ptr());
+                    crate::intuition::Kept::free(self.text);
+                }
+            }
+        }
+
+        #[doc = concat!("An Exec list of ", $class, " nodes from [`Library::NewList`], for `", $labels, "`. It owns its")]
+        /// nodes and their texts and frees them when dropped. A gadget that
+        /// is given the list owns it; the object that holds the gadget
+        /// detaches the list before it gives it back or frees it.
+        pub struct List<'a> {
+            library: &'a Library,
+            /// The list header: Exec memory of the list's own, which never moves.
+            list: core::ptr::NonNull<t::List>,
+            texts: *mut crate::intuition::Kept,
+            count: usize,
+            info: u32,
+        }
+
+        impl<'a> List<'a> {
+            /// Wraps a list a guard gave up with [`List::into_raw`], which
+            /// this value then owns.
+            ///
+            /// # Safety
+            /// `list` must be the header from `into_raw` of a list of this
+            /// library, attached to no gadget, and every node in it one from
+            /// this library's allocator that nothing else frees. `info` must
+            /// be what the list's rule keeps: 0 for a chooser, the number of
+            /// columns every node has for a listbrowser, and for a clicktab 1
+            /// if each node's number is its position, else 0.
+            pub unsafe fn from_raw(library: &'a Library, list: core::ptr::NonNull<t::List>, info: u32) -> Self {
+                let mut made = Self { library, list, texts: core::ptr::null_mut(), count: 0, info };
+                // SAFETY: the caller's list is initialised; its nodes are counted.
+                unsafe {
+                    let mut node = list.as_ref().lh_Head;
+                    while !(*node).ln_Succ.is_null() {
+                        (made.count, node) = (made.count + 1, (*node).ln_Succ);
+                    }
+                }
+                made
+            }
+
+            /// The list header, for raw vector calls. It belongs to the guard.
+            pub fn as_raw(&self) -> core::ptr::NonNull<t::List> { self.list }
+
+            /// Gives up the list without freeing it. The header, the nodes
+            /// and the copies of their texts stay valid; give the list back
+            /// to a guard with [`List::from_raw`] to free it.
+            pub fn into_raw(self) -> core::ptr::NonNull<t::List> {
+                let list = self.list;
+                core::mem::forget(self);
+                list
+            }
+
+            /// Adds a node at the end of the list (exec's `AddTail`), which
+            /// owns it from here on. `Err` with the node when the list does
+            /// not take it; see [`Library::NewList`].
+            pub fn AddTail(&mut self, node: Node<'a>) -> Result<(), Node<'a>> {
+                let accept: fn(u32, usize, u32) -> Option<u32> = $accept;
+                let Some(info) = accept(self.info, self.count, node.info) else {
+                    return Err(node);
+                };
+                // SAFETY: the list is initialised and in no gadget (a gadget's
+                // list is owned by its object); the node is in no list; its
+                // text block is linked into the list's chain, freed after the nodes.
+                unsafe {
+                    crate::exec::AddTail(crate::exec_base(), self.list.as_ptr(), node.node.as_ptr());
+                    if !node.text.is_null() {
+                        (*node.text).next = self.texts;
+                        self.texts = node.text;
+                    }
+                }
+                (self.info, self.count) = (info, self.count + 1);
+                core::mem::forget(node);
+                Ok(())
+            }
+
+            /// How many nodes the list has.
+            pub fn len(&self) -> usize { self.count }
+
+            /// True for a list without nodes.
+            pub fn is_empty(&self) -> bool { self.count == 0 }
+
+            /// What the list's rule keeps about its nodes.
+            pub(crate) fn info(&self) -> u32 { self.info }
+
+            /// The node at `position` in the list's present order.
+            #[allow(dead_code)]
+            pub(crate) fn node(&self, position: usize) -> Option<core::ptr::NonNull<t::Node>> {
+                if position >= self.count {
+                    return None;
+                }
+                // SAFETY: the list is initialised and has `count` nodes, in
+                // whatever order its gadget sorted them into.
+                unsafe {
+                    let mut node = self.list.as_ref().lh_Head;
+                    for _ in 0..position {
+                        node = (*node).ln_Succ;
+                    }
+                    core::ptr::NonNull::new(node).filter(|node| !node.as_ref().ln_Succ.is_null())
+                }
+            }
+        }
+
+        impl Drop for List<'_> {
+            fn drop(&mut self) {
+                // SAFETY: the list is in no gadget, or its object would own
+                // it; every node came from this library's allocator and is
+                // freed once, then the texts the nodes pointed to, then the header.
+                unsafe {
+                    loop {
+                        let node = crate::exec::RemHead(crate::exec_base(), self.list.as_ptr());
+                        if node.is_null() {
+                            break;
+                        }
+                        $free(self.library.as_raw(), node);
+                    }
+                    crate::intuition::Kept::free(self.texts);
+                    crate::exec::FreeVec(crate::exec_base(), self.list.as_ptr().cast());
+                }
+            }
+        }
+
+        impl Library {
+            #[doc = concat!("An empty Exec list for `", $labels, "` (amiga.lib's `NewList` on a header the guard owns).")]
+            /// `None` without memory.
+            pub fn NewList(&self) -> Option<List<'_>> {
+                // SAFETY: AllocVec takes any size and these requirements.
+                let list = core::ptr::NonNull::new(unsafe { crate::exec::AllocVec(crate::exec_base(), core::mem::size_of::<t::List>() as t::ULONG, t::MEMF_PUBLIC | t::MEMF_CLEAR) }.cast::<t::List>())?;
+                // SAFETY: the header is new; this is what `NewList` does.
+                unsafe {
+                    let header = list.as_ptr();
+                    (*header).lh_Head = (&raw mut (*header).lh_Tail).cast();
+                    (*header).lh_TailPred = (&raw mut (*header).lh_Head).cast();
+                }
+                Some(List { library: self, list, texts: core::ptr::null_mut(), count: 0, info: $start })
+            }
+        }
+    };
+}
+pub(crate) use node_list;
+
+/// Which class an object is of: what decides the typed tags and methods it
+/// takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ClassKind {
+    /// A class this module has no typed tags for: one wrapped with
+    /// [`Class::from_raw`], or `rootclass`, `icclass` or `modelclass` by name.
+    Other,
+    /// A gadget class of Intuition's own, by name: it takes the `GA_` tags.
+    RomGadget,
+    /// window.class.
+    Window,
+    /// layout.gadget.
+    Layout,
+    /// The page class of layout.gadget.
+    Page,
+    /// button.gadget.
+    Button,
+    /// checkbox.gadget.
+    CheckBox,
+    /// chooser.gadget.
+    Chooser,
+    /// clicktab.gadget.
+    ClickTab,
+    /// getfile.gadget.
+    GetFile,
+    /// integer.gadget.
+    Integer,
+    /// listbrowser.gadget.
+    ListBrowser,
+    /// scroller.gadget.
+    Scroller,
+    /// slider.gadget.
+    Slider,
+    /// space.gadget.
+    Space,
+    /// string.gadget.
+    String,
+    /// label.image.
+    Label,
+    /// bevel.image.
+    Bevel,
+}
+
+/// The bit of a class in a tag's set of classes.
+const fn class(kind: ClassKind) -> u32 { 1 << kind as u32 }
+
+/// The ReAction gadget classes.
+const REACTION_GADGETS: u32 = class(ClassKind::Layout)
+    | class(ClassKind::Page)
+    | class(ClassKind::Button)
+    | class(ClassKind::CheckBox)
+    | class(ClassKind::Chooser)
+    | class(ClassKind::ClickTab)
+    | class(ClassKind::GetFile)
+    | class(ClassKind::Integer)
+    | class(ClassKind::ListBrowser)
+    | class(ClassKind::Scroller)
+    | class(ClassKind::Slider)
+    | class(ClassKind::Space)
+    | class(ClassKind::String);
+/// Every subclass of `gadgetclass` known here.
+const GADGETS: u32 = REACTION_GADGETS | class(ClassKind::RomGadget);
+/// The ReAction image classes.
+const IMAGES: u32 = class(ClassKind::Label) | class(ClassKind::Bevel);
+/// The classes that come from a disk library and may use DOS.
+const DISK: u32 = REACTION_GADGETS | IMAGES | class(ClassKind::Window);
+
+/// The classes in Intuition's ROM that can be made by name with no
+/// attribute given: `rootclass`, the interconnection classes, and
+/// `gadgetclass` with its subclasses. They are part of Intuition, so
+/// nothing has to be kept open for them.
+const ROM_CLASSES: [(&CStr, ClassKind); 9] = [
+    (c"rootclass", ClassKind::Other),
+    (c"icclass", ClassKind::Other),
+    (c"modelclass", ClassKind::Other),
+    (c"gadgetclass", ClassKind::RomGadget),
+    (c"buttongclass", ClassKind::RomGadget),
+    (c"frbuttonclass", ClassKind::RomGadget),
+    (c"strgclass", ClassKind::RomGadget),
+    (c"propgclass", ClassKind::RomGadget),
+    (c"groupgclass", ClassKind::RomGadget),
+];
+
+/// A BOOPSI class to make objects of, for [`Library::NewObjectA`]: the
+/// `classPtr` and `classID` of the NDK in one value. A ReAction class comes
+/// from the `..._GetClass` method of its library handle, which stays
+/// borrowed; a class of Intuition's own from [`Class::public`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Class<'a> {
+    class: *mut t::IClass,
+    name: Option<&'static CStr>,
+    kind: ClassKind,
+    /// The version of the class library; zero when not known.
+    version: u16,
+    library: PhantomData<&'a ()>,
+}
+
+impl<'a> Class<'a> {
+    /// The class a `..._GetClass` vector returned, of a library open for `'a`.
+    pub(crate) fn of(class: *mut t::IClass, kind: ClassKind, version: u16) -> Option<Self> {
+        (!class.is_null()).then_some(Self { class, name: None, kind, version, library: PhantomData })
+    }
+
+    /// A public class of Intuition's own, by its name in
+    /// `intuition/classusr.h`: `rootclass`, `icclass`, `modelclass`,
+    /// `gadgetclass`, `buttongclass`, `frbuttonclass`, `strgclass`,
+    /// `propgclass` or `groupgclass`. `None` for any other name: a public
+    /// class from a disk library exists only while that library is open,
+    /// which a name does not ensure (use the library's `..._GetClass`), and
+    /// the image classes and `pointerclass` need attributes that point to
+    /// other structures (use [`Class::from_raw`]).
+    pub fn public(classID: &CStr) -> Option<Class<'static>> {
+        let (name, kind) = *ROM_CLASSES.iter().find(|(name, _)| *name == classID)?;
+        Some(Class { class: core::ptr::null_mut(), name: Some(name), kind, version: 0, library: PhantomData })
+    }
+
+    /// Wraps a class obtained elsewhere, such as one from `MakeClass`. Its
+    /// objects are of [`ClassKind::Other`] and take raw tags only.
+    ///
+    /// # Safety
+    /// `class` must be a BOOPSI class that exists, with its dispatcher
+    /// loaded, for `'a`, and whose objects can be made with an empty tag list.
+    pub unsafe fn from_raw(class: NonNull<t::IClass>) -> Self {
+        Self { class: class.as_ptr(), name: None, kind: ClassKind::Other, version: 0, library: PhantomData }
+    }
+
+    /// The class pointer, for raw vector calls; `None` for a class by name.
+    pub fn as_raw(&self) -> Option<NonNull<t::IClass>> { NonNull::new(self.class) }
+
+    /// Which class this is.
+    pub fn kind(&self) -> ClassKind { self.kind }
+}
+
+/// `WINDOW_Position`: where a window.class window opens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Position {
+    /// `WPOS_CENTERSCREEN`: centred on its screen.
+    CenterScreen = t::WPOS_CENTERSCREEN as u8,
+    /// `WPOS_CENTERMOUSE`: centred under the pointer.
+    CenterMouse = t::WPOS_CENTERMOUSE as u8,
+    /// `WPOS_TOPLEFT`: at the top left, below the screen's title bar.
+    TopLeft = t::WPOS_TOPLEFT as u8,
+    /// `WPOS_FULLSCREEN`: at the top left, filling the visible part of the screen.
+    FullScreen = t::WPOS_FULLSCREEN as u8,
+}
+
+/// The direction of a layout group, a slider or a scroller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Orientation {
+    /// `LAYOUT_ORIENT_HORIZ`, `SORIENT_HORIZ`: side by side, or left to right.
+    Horizontal,
+    /// `LAYOUT_ORIENT_VERT`, `SORIENT_VERT`: one above the other, or top to bottom.
+    Vertical,
+}
+
+impl Orientation {
+    /// `FREEHORIZ` or `FREEVERT`, which sliders and scrollers take.
+    fn freedom(self) -> u32 { if self == Orientation::Horizontal { t::SORIENT_HORIZ } else { t::SORIENT_VERT } }
+}
+
+/// A bevel of `images/bevel.h`, for the `..._BevelStyle` tags and `BEVEL_Style`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Bevel {
+    /// `BVS_THIN`: a thin bevel.
+    Thin = t::BVS_THIN as u8,
+    /// `BVS_BUTTON`: the bevel of a button.
+    Button = t::BVS_BUTTON as u8,
+    /// `BVS_GROUP`: the box around a group.
+    Group = t::BVS_GROUP as u8,
+    /// `BVS_FIELD`: the bevel of a text field.
+    Field = t::BVS_FIELD as u8,
+    /// `BVS_NONE`: no bevel.
+    None = t::BVS_NONE as u8,
+    /// `BVS_DROPBOX`: a drop box.
+    DropBox = t::BVS_DROPBOX as u8,
+    /// `BVS_SBAR_HORIZ`: a vertical separator bar (the NDK's naming).
+    SBarHoriz = t::BVS_SBAR_HORIZ as u8,
+    /// `BVS_SBAR_VERT`: a horizontal separator bar (the NDK's naming).
+    SBarVert = t::BVS_SBAR_VERT as u8,
+    /// `BVS_BOX`: a thin black border.
+    Box = t::BVS_BOX as u8,
+}
+
+/// The list a chooser, clicktab or listbrowser gadget shows: what
+/// [`Object::labels`] lends and [`Object::take_labels`] gives back.
+pub enum Labels<'a> {
+    /// The `CHOOSER_Labels` of a chooser.gadget.
+    Chooser(crate::chooser::List<'a>),
+    /// The `CLICKTAB_Labels` of a clicktab.gadget.
+    ClickTab(crate::clicktab::List<'a>),
+    /// The `LISTBROWSER_Labels` of a listbrowser.gadget.
+    ListBrowser(crate::listbrowser::List<'a>),
+}
+
+impl Labels<'_> {
+    /// The list header and the number of nodes.
+    fn parts(&self) -> (NonNull<t::List>, usize, u32) {
+        match self {
+            Labels::Chooser(list) => (list.as_raw(), list.len(), list.info()),
+            Labels::ClickTab(list) => (list.as_raw(), list.len(), list.info()),
+            Labels::ListBrowser(list) => (list.as_raw(), list.len(), list.info()),
+        }
+    }
+
+    /// The tag a gadget is given the list with.
+    fn tag(&self) -> t::Tag {
+        match self {
+            Labels::Chooser(_) => t::CHOOSER_Labels,
+            Labels::ClickTab(_) => t::CLICKTAB_Labels,
+            Labels::ListBrowser(_) => t::LISTBROWSER_Labels,
+        }
+    }
+}
+
+/// [`ObjectTag::flags`]: only when the object is made.
+const AT_NEW: u8 = 1;
+/// [`ObjectTag::flags`]: for a window.class object, only while its window is closed.
+const WHEN_CLOSED: u8 = 2;
+/// [`ObjectTag::flags`]: a `CHILD_` tag, which follows the child it is for.
+const OF_CHILD: u8 = 4;
+/// [`ObjectTag::flags`]: adds the object it carries to a layout or page.
+const ADDS: u8 = 8;
+
+/// What a tag carries besides its data word.
+enum Carried<'a, 'c> {
+    /// Nothing: the data word is the value.
+    Value,
+    /// A text, copied here. With `kept` the object keeps the pointer and the
+    /// copy lives as long as the object; without, the class copies the text
+    /// during the call.
+    Text { text: &'c CStr, kept: bool },
+    /// The four words of `WA_Zoom`, copied and kept.
+    Zoom([t::WORD; 4]),
+    /// An object the receiver owns from here on.
+    Child(Object<'a>),
+    /// A label list the gadget owns from here on.
+    Labels(Labels<'a>),
+    /// Column information the gadget owns from here on.
+    Columns(crate::listbrowser::ColumnInfo<'a>),
+    /// A message port the window object owns from here on.
+    Port(crate::exec::MsgPort<'a>),
+}
+
+/// One attribute of a BOOPSI object, for [`Library::NewObjectA`],
+/// [`Library::SetAttrsA`] and [`Library::SetGadgetAttrsA`]. Each constructor
+/// is the tag of the same name in the NDK headers, with a value that cannot
+/// be wrong for it, and knows the classes that take it: a list with a tag
+/// for another class than the object's is refused whole, before the object
+/// sees it. The tags that take hooks, images, bitmaps, fonts and other
+/// pointers are left to [`ObjectTag::raw`].
+///
+/// A tag that carries an [`Object`], a label list, column information or a
+/// message port moves it into the object the tag is given to, which owns it
+/// from then on. `'a` is the borrow of the libraries, screens and other
+/// things the object keeps using; `'c` that of texts, which are copied.
+pub struct ObjectTag<'a, 'c> {
+    tag: t::Tag,
+    data: u32,
+    /// The classes that take the tag, as bits of [`class`].
+    classes: u32,
+    flags: u8,
+    carried: Carried<'a, 'c>,
+}
+
+impl<'a, 'c> ObjectTag<'a, 'c> {
+    fn new(tag: t::Tag, data: u32, classes: u32, flags: u8) -> Self { Self { tag, data, classes, flags, carried: Carried::Value } }
+
+    fn text(tag: t::Tag, text: &'c CStr, classes: u32, flags: u8, kept: bool) -> Self { Self { carried: Carried::Text { text, kept }, ..Self::new(tag, 0, classes, flags) } }
+
+    fn child(tag: t::Tag, object: Object<'a>, classes: u32, flags: u8) -> Self { Self { carried: Carried::Child(object), ..Self::new(tag, 0, classes, flags) } }
+
+    /// Any tag with any data, for what the typed constructors leave out.
+    ///
+    /// # Safety
+    /// `data` must be what the class of the object the tag is given to
+    /// documents for `tag`, and what it points to must stay valid for as
+    /// long as that class keeps it. The tag must not make the object own or
+    /// disown another object (see [`Object::adopt`]), and must not give a
+    /// window.class object a menu strip, a shared port or a hook.
+    pub unsafe fn raw(tag: t::Tag, data: u32) -> Self { Self::new(tag, data, !0, 0) }
+
+    /// A `WA_` tag for a window.class object, with the values and checks of
+    /// [`Library::OpenWindowTagList`]. The object keeps copies of the texts
+    /// and the zoom box, which it reads each time its window opens.
+    /// window.class sets the position, the inner size and the title at any
+    /// time and the rest only while the window is closed (so says its
+    /// Autodoc); a list that would change the rest of an open window is
+    /// refused. `WA_DetailPen` and `WA_BlockPen` are refused: what Intuition
+    /// does with a pen the screen has no colour for is not documented, and
+    /// the screen is not known before the window opens.
+    ///
+    /// The Autodoc lists the `WA_` tags window.class supports. One it does
+    /// not list either reaches `OpenWindowTagList` unchanged or is ignored;
+    /// its value is valid either way.
+    pub fn WA(tag: WindowTag<'a, 'c>) -> Self {
+        let (id, data) = (tag.0.ti_Tag, tag.0.ti_Data);
+        let any_time = matches!(id, t::WA_Left | t::WA_Top | t::WA_Width | t::WA_Height | t::WA_InnerWidth | t::WA_InnerHeight | t::WA_Title);
+        let classes = if matches!(id, t::WA_DetailPen | t::WA_BlockPen) { 0 } else { class(ClassKind::Window) };
+        let mut made = Self::new(id, data, classes, if any_time { 0 } else { WHEN_CLOSED });
+        // SAFETY: only `WindowTag::Title`, `ScreenTitle` and `PubScreenName`
+        // make these tags, from a string borrowed for `'c`; only
+        // `WindowTag::Zoom` makes that tag, from four words borrowed for `'c`.
+        unsafe {
+            match id {
+                t::WA_Title | t::WA_ScreenTitle | t::WA_PubScreenName => made.carried = Carried::Text { text: CStr::from_ptr(data as *const core::ffi::c_char), kept: true },
+                t::WA_Zoom => made.carried = Carried::Zoom(*(data as *const [t::WORD; 4])),
+                _ => {}
+            }
+        }
+        made
+    }
+
+    /// `WINDOW_Layout`: the layout.gadget object that fills the window. The
+    /// window object owns it and disposes of it with itself. Only when the
+    /// window object is made.
+    pub fn WINDOW_Layout(layout: Object<'a>) -> Self { Self::child(t::WINDOW_Layout, layout, class(ClassKind::Window), AT_NEW) }
+
+    /// `WINDOW_AppPort`: the port for the window's messages from Workbench,
+    /// which gives it an iconify gadget's use and `WM_ICONIFY`. The window
+    /// object owns the port, replies what is left at it when it goes, and
+    /// deletes it; [`Object::app_port`] lends it, for its signal. Only when
+    /// the window object is made.
+    pub fn WINDOW_AppPort(port: crate::exec::MsgPort<'a>) -> Self { Self { carried: Carried::Port(port), ..Self::new(t::WINDOW_AppPort, 0, class(ClassKind::Window), AT_NEW) } }
+
+    /// `WINDOW_Position`: where the window opens. Only while it is closed.
+    pub fn WINDOW_Position(position: Position) -> Self { Self::new(t::WINDOW_Position, position as u32, class(ClassKind::Window), WHEN_CLOSED) }
+
+    /// `WINDOW_IconTitle`: the title of the icon of the iconified window; the object keeps a copy.
+    pub fn WINDOW_IconTitle(title: &'c CStr) -> Self { Self::text(t::WINDOW_IconTitle, title, class(ClassKind::Window), WHEN_CLOSED, true) }
+
+    /// `LAYOUT_AddChild`: a gadget object added at the end of the group,
+    /// which owns it and disposes of it with itself. The `CHILD_` tags that
+    /// follow are for this child. Any ReAction gadget, a group included.
+    ///
+    /// In [`Library::NewObjectA`], or for layout.gadget V47 and later in
+    /// [`Library::SetGadgetAttrsA`]: the Autodoc says setting it was not
+    /// supported before, and must go through `SetGadgetAttrs`. Follow a set
+    /// on an open window with `WM_RETHINK`.
+    pub fn LAYOUT_AddChild(gadget: Object<'a>) -> Self { Self::child(t::LAYOUT_AddChild, gadget, class(ClassKind::Layout), ADDS) }
+
+    /// `LAYOUT_AddImage`: as [`ObjectTag::LAYOUT_AddChild`], for a label.image or bevel.image object.
+    pub fn LAYOUT_AddImage(image: Object<'a>) -> Self { Self::child(t::LAYOUT_AddImage, image, class(ClassKind::Layout), ADDS) }
+
+    /// `CHILD_Label`: a label.image object shown beside the child added
+    /// just before; the group owns it.
+    pub fn CHILD_Label(label: Object<'a>) -> Self { Self::child(t::CHILD_Label, label, class(ClassKind::Layout), OF_CHILD) }
+
+    /// `PAGE_Add`: a gadget object, usually a group, added as the next page
+    /// of a page object, which owns it. Only when the page object is made.
+    pub fn PAGE_Add(page: Object<'a>) -> Self { Self::child(t::PAGE_Add, page, class(ClassKind::Page), ADDS | AT_NEW) }
+
+    /// `LAYOUT_Orientation`: side by side or one above the other.
+    pub fn LAYOUT_Orientation(orientation: Orientation) -> Self {
+        Self::new(t::LAYOUT_Orientation, if orientation == Orientation::Horizontal { t::LAYOUT_ORIENT_HORIZ } else { t::LAYOUT_ORIENT_VERT }, class(ClassKind::Layout), 0)
+    }
+
+    /// `LAYOUT_BevelStyle`: the bevel drawn around the group.
+    pub fn LAYOUT_BevelStyle(style: Bevel) -> Self { Self::new(t::LAYOUT_BevelStyle, style as u32, class(ClassKind::Layout), 0) }
+
+    /// `SLIDER_Orientation`: the direction the knob moves in.
+    pub fn SLIDER_Orientation(orientation: Orientation) -> Self { Self::new(t::SLIDER_Orientation, orientation.freedom(), class(ClassKind::Slider), 0) }
+
+    /// `SCROLLER_Orientation`: the direction the knob moves in.
+    pub fn SCROLLER_Orientation(orientation: Orientation) -> Self { Self::new(t::SCROLLER_Orientation, orientation.freedom(), class(ClassKind::Scroller), 0) }
+
+    /// `SPACE_BevelStyle`: the bevel the gadget draws around its area. The
+    /// header calls it broken before space.gadget 45.1: refused before V46,
+    /// since a version alone does not tell 45.0 from 45.1.
+    pub fn SPACE_BevelStyle(style: Bevel) -> Self { Self::new(t::SPACE_BevelStyle, style as u32, class(ClassKind::Space), 0) }
+
+    /// `BEVEL_Style`: the bevel a bevel.image draws.
+    pub fn BEVEL_Style(style: Bevel) -> Self { Self::new(t::BEVEL_Style, style as u32, class(ClassKind::Bevel), 0) }
+
+    /// `GA_Text`: the gadget's label. The object keeps a copy.
+    pub fn GA_Text(text: &'c CStr) -> Self { Self::text(t::GA_Text, text, GADGETS, 0, true) }
+
+    /// `LABEL_Text`: the text of a label.image. The object keeps a copy. Only when it is made.
+    pub fn LABEL_Text(text: &'c CStr) -> Self { Self::text(t::LABEL_Text, text, class(ClassKind::Label), AT_NEW, true) }
+
+    /// `STRINGA_TextVal`: the text of a string.gadget, which copies it into
+    /// its buffer. A text longer than the gadget's `STRINGA_MaxChars` less
+    /// one is cut to that here.
+    pub fn STRINGA_TextVal(text: &'c CStr) -> Self { Self::text(t::STRINGA_TextVal, text, class(ClassKind::String), 0, false) }
+
+    /// `GETFILE_TitleText`: the title of the file requester. The object keeps a copy.
+    pub fn GETFILE_TitleText(text: &'c CStr) -> Self { Self::text(t::GETFILE_TitleText, text, class(ClassKind::GetFile), 0, true) }
+
+    /// `GETFILE_FullFile`: the whole file name, drawer included. The object keeps a copy.
+    pub fn GETFILE_FullFile(name: &'c CStr) -> Self { Self::text(t::GETFILE_FullFile, name, class(ClassKind::GetFile), 0, true) }
+
+    /// `GETFILE_File`: the file's name without its drawer. The object keeps a copy.
+    pub fn GETFILE_File(name: &'c CStr) -> Self { Self::text(t::GETFILE_File, name, class(ClassKind::GetFile), 0, true) }
+
+    /// `GETFILE_Drawer`: the drawer. The object keeps a copy.
+    pub fn GETFILE_Drawer(name: &'c CStr) -> Self { Self::text(t::GETFILE_Drawer, name, class(ClassKind::GetFile), 0, true) }
+
+    /// `CHOOSER_Labels`: the list of choices, which the gadget owns from
+    /// here on. A list the gadget had before is detached first
+    /// (`CHOOSER_Labels` set to `~0`, as the Autodoc asks) and freed
+    /// afterwards, and the gadget's choice goes back to the first (for a
+    /// listbrowser, to no row) unless the same list of tags sets it.
+    pub fn CHOOSER_Labels(labels: crate::chooser::List<'a>) -> Self { Self { carried: Carried::Labels(Labels::Chooser(labels)), ..Self::new(t::CHOOSER_Labels, 0, class(ClassKind::Chooser), 0) } }
+
+    /// `CLICKTAB_Labels`: the list of tabs; see [`ObjectTag::CHOOSER_Labels`].
+    pub fn CLICKTAB_Labels(labels: crate::clicktab::List<'a>) -> Self { Self { carried: Carried::Labels(Labels::ClickTab(labels)), ..Self::new(t::CLICKTAB_Labels, 0, class(ClassKind::ClickTab), 0) } }
+
+    /// `LISTBROWSER_Labels`: the list of rows; see
+    /// [`ObjectTag::CHOOSER_Labels`]. Refused if its rows have fewer
+    /// columns than the gadget's column information.
+    pub fn LISTBROWSER_Labels(labels: crate::listbrowser::List<'a>) -> Self { Self { carried: Carried::Labels(Labels::ListBrowser(labels)), ..Self::new(t::LISTBROWSER_Labels, 0, class(ClassKind::ListBrowser), 0) } }
+
+    /// `LISTBROWSER_ColumnInfo`: the columns, which the gadget owns from
+    /// here on. Only when the gadget is made.
+    pub fn LISTBROWSER_ColumnInfo(info: crate::listbrowser::ColumnInfo<'a>) -> Self { Self { carried: Carried::Columns(info), ..Self::new(t::LISTBROWSER_ColumnInfo, 0, class(ClassKind::ListBrowser), AT_NEW) } }
+
+    /// `LISTBROWSER_Selected`: the selected row, by its position in the
+    /// list; `None` for no row (the NDK's -1). Refused past the end of the list.
+    pub fn LISTBROWSER_Selected(row: Option<t::UWORD>) -> Self { Self::new(t::LISTBROWSER_Selected, row.map_or(!0, u32::from), class(ClassKind::ListBrowser), 0) }
+}
+
+/// Defines the constructors of tags whose data is one value of a type that
+/// cannot name memory: each is named as its tag and takes the classes that
+/// take the tag and its flags.
+macro_rules! object_tags {
+    ($($(#[$doc:meta])* $name:ident($value:ty) = $classes:expr, $flags:expr;)*) => {
+        impl ObjectTag<'_, '_> {$(
+            $(#[$doc])*
+            pub fn $name(value: $value) -> Self { Self::new(t::$name, value as u32, $classes, $flags) }
+        )*}
+    };
+}
+
+object_tags! {
+    /// `GA_ID`: the number that says which gadget an event is from.
+    GA_ID(u16) = GADGETS, 0;
+    /// `GA_RelVerify`: report the gadget when it is released.
+    GA_RelVerify(bool) = GADGETS, 0;
+    /// `GA_Disabled`: the gadget is ghosted and takes no input.
+    GA_Disabled(bool) = GADGETS, 0;
+    /// `GA_Selected`: the gadget is selected; the state of a checkbox.
+    GA_Selected(bool) = GADGETS, 0;
+    /// `GA_TabCycle`: the Tab key moves to and from this gadget.
+    GA_TabCycle(bool) = GADGETS, 0;
+    /// `GA_ReadOnly`: the gadget shows its value and takes no input.
+    GA_ReadOnly(bool) = GADGETS, 0;
+    /// `WINDOW_IconifyGadget`: an iconify gadget in the title bar. Only while the window is closed.
+    WINDOW_IconifyGadget(bool) = class(ClassKind::Window), WHEN_CLOSED;
+    /// `WINDOW_LockWidth`: the user cannot change the window's width. Only while it is closed.
+    WINDOW_LockWidth(bool) = class(ClassKind::Window), WHEN_CLOSED;
+    /// `WINDOW_LockHeight`: the user cannot change the window's height. Only while it is closed.
+    WINDOW_LockHeight(bool) = class(ClassKind::Window), WHEN_CLOSED;
+    /// `LAYOUT_SpaceInner`: space between the children.
+    LAYOUT_SpaceInner(bool) = class(ClassKind::Layout), 0;
+    /// `LAYOUT_SpaceOuter`: space around the group.
+    LAYOUT_SpaceOuter(bool) = class(ClassKind::Layout), 0;
+    /// `LAYOUT_DeferLayout`: the window's task lays the group out, not the input task.
+    LAYOUT_DeferLayout(bool) = class(ClassKind::Layout), 0;
+    /// `CHILD_WeightedWidth`: the child's share of spare width, 0 for its minimum; 100 when not given.
+    CHILD_WeightedWidth(u16) = class(ClassKind::Layout), OF_CHILD;
+    /// `CHILD_WeightedHeight`: the child's share of spare height.
+    CHILD_WeightedHeight(u16) = class(ClassKind::Layout), OF_CHILD;
+    /// `CHILD_MinWidth`: the child's least width in pixels.
+    CHILD_MinWidth(u16) = class(ClassKind::Layout), OF_CHILD;
+    /// `CHILD_MinHeight`: the child's least height in pixels.
+    CHILD_MinHeight(u16) = class(ClassKind::Layout), OF_CHILD;
+    /// `CHILD_NominalSize`: ask the child for its nominal size, not its minimum.
+    CHILD_NominalSize(bool) = class(ClassKind::Layout), OF_CHILD;
+    /// `PAGE_Current`: the page shown, counted from 0. Refused past the pages the object was made with.
+    PAGE_Current(u16) = class(ClassKind::Page), 0;
+    /// `INTEGER_Number`: the number. The class brings it into the range of
+    /// `INTEGER_Minimum` and `INTEGER_Maximum`. Like those, refused if it
+    /// has more characters, sign included, than the gadget's `INTEGER_MaxChars`.
+    INTEGER_Number(i32) = class(ClassKind::Integer), 0;
+    /// `INTEGER_Minimum`: the least number.
+    INTEGER_Minimum(i32) = class(ClassKind::Integer), 0;
+    /// `INTEGER_Maximum`: the greatest number.
+    INTEGER_Maximum(i32) = class(ClassKind::Integer), 0;
+    /// `INTEGER_MaxChars`: the most characters of the number, sign included:
+    /// 1 to 11, 10 when not given. Only when the gadget is made.
+    INTEGER_MaxChars(u8) = class(ClassKind::Integer), AT_NEW;
+    /// `INTEGER_Arrows`: buttons that step the number.
+    INTEGER_Arrows(bool) = class(ClassKind::Integer), 0;
+    /// `STRINGA_MaxChars`: the most characters of the text, its NUL
+    /// included: 2 to 128 (`SG_DEFAULTMAXCHARS`, the size of the gadget's
+    /// own buffers; more needs buffers given with raw tags). 128 when not
+    /// given. Only when the gadget is made.
+    STRINGA_MaxChars(u8) = class(ClassKind::String), AT_NEW;
+    /// `SLIDER_Level`: the level.
+    SLIDER_Level(i16) = class(ClassKind::Slider), 0;
+    /// `SLIDER_Min`: the least level.
+    SLIDER_Min(i16) = class(ClassKind::Slider), 0;
+    /// `SLIDER_Max`: the greatest level.
+    SLIDER_Max(i16) = class(ClassKind::Slider), 0;
+    /// `SCROLLER_Top`: the first visible unit.
+    SCROLLER_Top(i16) = class(ClassKind::Scroller), 0;
+    /// `SCROLLER_Visible`: how many units are visible.
+    SCROLLER_Visible(i16) = class(ClassKind::Scroller), 0;
+    /// `SCROLLER_Total`: how many units there are.
+    SCROLLER_Total(i16) = class(ClassKind::Scroller), 0;
+    /// `SPACE_MinWidth`: the least width of the area.
+    SPACE_MinWidth(u16) = class(ClassKind::Space), 0;
+    /// `SPACE_MinHeight`: the least height of the area.
+    SPACE_MinHeight(u16) = class(ClassKind::Space), 0;
+    /// `SPACE_Transparent`: the gadget does not erase its area before it redraws.
+    SPACE_Transparent(bool) = class(ClassKind::Space), 0;
+    /// `GETFILE_DoSaveMode`: the requester asks for a file to save to.
+    GETFILE_DoSaveMode(bool) = class(ClassKind::GetFile), 0;
+    /// `GETFILE_DrawersOnly`: the requester asks for a drawer.
+    GETFILE_DrawersOnly(bool) = class(ClassKind::GetFile), 0;
+    /// `GETFILE_ReadOnly`: the name is shown, not edited in the gadget. Only when the gadget is made.
+    GETFILE_ReadOnly(bool) = class(ClassKind::GetFile), AT_NEW;
+    /// `CHOOSER_PopUp`: a pop-up menu that shows the choice made. Only when the gadget is made.
+    CHOOSER_PopUp(bool) = class(ClassKind::Chooser), AT_NEW;
+    /// `CHOOSER_DropDown`: a drop-down menu under a title. Only when the gadget is made.
+    CHOOSER_DropDown(bool) = class(ClassKind::Chooser), AT_NEW;
+    /// `CHOOSER_Selected`: the choice, by its position in the list. Refused past the end of the list.
+    CHOOSER_Selected(u16) = class(ClassKind::Chooser), 0;
+    /// `CLICKTAB_Current`: the current tab. The headers call it both a
+    /// position and a tab's number, so it is refused unless it is 0 or the
+    /// tabs are numbered by position and the list has one of this number.
+    CLICKTAB_Current(u16) = class(ClassKind::ClickTab), 0;
+    /// `LISTBROWSER_Top`: the first visible row. Refused past the end of the list.
+    LISTBROWSER_Top(u16) = class(ClassKind::ListBrowser), 0;
+    /// `LISTBROWSER_MakeVisible`: a row to scroll into view. Refused past the end of the list.
+    LISTBROWSER_MakeVisible(u16) = class(ClassKind::ListBrowser), 0;
+    /// `LISTBROWSER_ShowSelected`: the selected row stays highlighted.
+    LISTBROWSER_ShowSelected(bool) = class(ClassKind::ListBrowser), 0;
+    /// `LISTBROWSER_MultiSelect`: several rows can be selected.
+    LISTBROWSER_MultiSelect(bool) = class(ClassKind::ListBrowser), AT_NEW;
+    /// `LISTBROWSER_ColumnTitles`: the columns have titles. Refused unless
+    /// the gadget has column information with a title for every column.
+    LISTBROWSER_ColumnTitles(bool) = class(ClassKind::ListBrowser), 0;
+    /// `LISTBROWSER_TitleClickable`: a click on a title is reported
+    /// (`LBRE_TITLECLICK`). Refused like [`ObjectTag::LISTBROWSER_ColumnTitles`].
+    LISTBROWSER_TitleClickable(bool) = class(ClassKind::ListBrowser), 0;
+    /// `LISTBROWSER_SortColumn`: the column the list is sorted by. Refused
+    /// for a column the gadget's column information does not have.
+    LISTBROWSER_SortColumn(u16) = class(ClassKind::ListBrowser), 0;
+    /// `LISTBROWSER_MinVisible`: the least number of rows the gadget shows.
+    LISTBROWSER_MinVisible(u16) = class(ClassKind::ListBrowser), 0;
+}
+
+/// A number an object can be asked for, for [`Library::GetAttr`]: each is
+/// the attribute of the same name, with the classes that have it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Attr(t::Tag, u32);
+
+/// Defines the attributes of [`Attr`] and the two types like it.
+macro_rules! attrs {
+    ($type:ident: $($(#[$doc:meta])* $name:ident = $classes:expr;)*) => {
+        #[allow(non_upper_case_globals)]
+        impl $type {$(
+            $(#[$doc])*
+            pub const $name: $type = $type(t::$name, $classes);
+        )*}
+    };
+}
+
+attrs! { Attr:
+    /// The signals to `Wait` for before `WM_HANDLEINPUT`. Observed with
+    /// window.class 47: the window's signal while it is open, and always
+    /// that of the port given with `WINDOW_AppPort`.
+    WINDOW_SigMask = class(ClassKind::Window);
+    /// The window's left edge, also while it is closed.
+    WA_Left = class(ClassKind::Window);
+    /// The window's top edge.
+    WA_Top = class(ClassKind::Window);
+    /// The window's inner width.
+    WA_InnerWidth = class(ClassKind::Window);
+    /// The window's inner height.
+    WA_InnerHeight = class(ClassKind::Window);
+    /// Nonzero when the gadget is selected: the state of a checkbox.
+    GA_Selected = GADGETS;
+    /// Nonzero when the gadget is disabled.
+    GA_Disabled = GADGETS;
+    /// The gadget's number.
+    GA_ID = GADGETS;
+    /// The page shown.
+    PAGE_Current = class(ClassKind::Page);
+    /// The number, as a signed longword.
+    INTEGER_Number = class(ClassKind::Integer);
+    /// The level, as a signed word in a longword.
+    SLIDER_Level = class(ClassKind::Slider);
+    /// The first visible unit.
+    SCROLLER_Top = class(ClassKind::Scroller);
+    /// The position of the choice in the list.
+    CHOOSER_Selected = class(ClassKind::Chooser);
+    /// The current tab.
+    CLICKTAB_Current = class(ClassKind::ClickTab);
+    /// The position of the selected row, `!0` for none.
+    LISTBROWSER_Selected = class(ClassKind::ListBrowser);
+    /// The first visible row.
+    LISTBROWSER_Top = class(ClassKind::ListBrowser);
+    /// How many rows are selected.
+    LISTBROWSER_NumSelected = class(ClassKind::ListBrowser);
+    /// What the gadget last reported, `LBRE_` flags.
+    LISTBROWSER_RelEvent = class(ClassKind::ListBrowser);
+    /// The column of the last report.
+    LISTBROWSER_RelColumn = class(ClassKind::ListBrowser);
+    /// The column the list is sorted by.
+    LISTBROWSER_SortColumn = class(ClassKind::ListBrowser);
+}
+
+/// A text an object can be asked for, for [`Object::GetAttrString`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StringAttr(t::Tag, u32);
+
+attrs! { StringAttr:
+    /// What a string.gadget holds.
+    STRINGA_TextVal = class(ClassKind::String);
+    /// The whole file name of a getfile.gadget.
+    GETFILE_FullFile = class(ClassKind::GetFile);
+    /// The file's name without its drawer.
+    GETFILE_File = class(ClassKind::GetFile);
+    /// The drawer.
+    GETFILE_Drawer = class(ClassKind::GetFile);
+}
+
+/// A box an object can be asked for, for [`Object::GetAttrBox`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BoxAttr(t::Tag, u32);
+
+attrs! { BoxAttr:
+    /// The area of a space.gadget the program draws in, relative to its window.
+    SPACE_AreaBox = class(ClassKind::Space);
+}
+
+/// A method with its arguments, for [`Object::DoMethodA`] and the V39
+/// handle's `DoGadgetMethodA`: the message structure of the same name in
+/// the NDK headers, built for the call. `WM_OPEN` and `WM_HANDLEINPUT`,
+/// whose results are not plain numbers, are [`Object::WM_OPEN`] and
+/// [`Object::WM_HANDLEINPUT`]. `LM_ADDCHILD` and the other `LM_` methods of
+/// `gadgets/layout.h` are marked as AmigaOS 4 only there; AmigaOS 3.2 adds
+/// a child with [`ObjectTag::LAYOUT_AddChild`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(non_camel_case_types)]
+pub enum Method {
+    /// window.class: closes the window and keeps the gadgets. The object's
+    /// [`Object::window`] is gone first, with the menu strip attached through it.
+    WM_CLOSE,
+    /// window.class: closes the window and shows an icon on the Workbench
+    /// for it. Needs `WINDOW_AppPort`, refused without. [`Object::WM_OPEN`]
+    /// brings the window back. The menu strip is cleared first, as for
+    /// `WM_CLOSE`, also when the class then leaves the window open: observed
+    /// with window.class 47, the result is 0 and the window stays where
+    /// Workbench is not running.
+    WM_ICONIFY,
+    /// window.class: lays the open window out again, as after a child was added.
+    WM_RETHINK,
+    /// listbrowser.gadget (V42 of it): sorts the attached list by a column,
+    /// `LBMSORT_REVERSE` with `reverse`, comparing texts. Refused for a
+    /// column the gadget's column information does not have. Only through
+    /// the V39 handle's `DoGadgetMethodA`, which gives the gadget what it
+    /// needs to redraw; [`Object::DoMethodA`] refuses it.
+    LBM_SORT {
+        /// `lbs_Column`: the column to sort by.
+        lbs_Column: u16,
+        /// `lbs_Direction`: `LBMSORT_REVERSE` when true, `LBMSORT_FORWARD` otherwise.
+        reverse: bool,
+    },
+    /// getfile.gadget: shows its file requester over the object's open
+    /// window and waits for the user. The result is 1 when a file was
+    /// chosen. Refused while the window is closed, and for a plain task.
+    GFILE_REQUEST,
+}
+
+/// The next [`Record::serial`].
+// ponytail: wraps after 2^32 objects; a wider counter if a program ever makes that many
+static OBJECT_SERIAL: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// What an [`Object`] keeps for itself and for each object it owns.
+struct Record<'a> {
+    next: *mut Record<'a>,
+    object: *mut core::ffi::c_void,
+    /// A number no other record has, so that a handle is not taken for a
+    /// later object at the same address.
+    serial: u32,
+    kind: ClassKind,
+    /// The version of the class library, zero when not known.
+    version: u16,
+    /// `STRINGA_MaxChars` or `INTEGER_MaxChars`; for a page, its number of pages.
+    limit: u16,
+    /// The copies of texts and the zoom box the object points to.
+    texts: *mut Kept,
+    labels: Option<Labels<'a>>,
+    columns: Option<crate::listbrowser::ColumnInfo<'a>>,
+    port: Option<crate::exec::MsgPort<'a>>,
+}
+
+impl<'a> Record<'a> {
+    /// A record for an object of this class that is not made yet. NULL without memory.
+    fn new(kind: ClassKind, version: u16) -> *mut Self {
+        // SAFETY: AllocVec takes any size and these requirements.
+        let record = unsafe { crate::exec::AllocVec(crate::exec_base(), core::mem::size_of::<Self>() as t::ULONG, t::MEMF_PUBLIC) }.cast::<Self>();
+        if !record.is_null() {
+            let limit = match kind {
+                ClassKind::String => t::SG_DEFAULTMAXCHARS as u16,
+                ClassKind::Integer => 10,
+                _ => 0,
+            };
+            let serial = OBJECT_SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // SAFETY: the block is new and large enough.
+            unsafe { record.write(Self { next: core::ptr::null_mut(), object: core::ptr::null_mut(), serial, kind, version, limit, texts: core::ptr::null_mut(), labels: None, columns: None, port: None }) };
+        }
+        record
+    }
+
+    /// Frees a record and what it owns.
+    ///
+    /// # Safety
+    /// The record must be from [`Record::new`], freed once, and its object
+    /// must be disposed of or never made: nothing reads what it owns any more.
+    unsafe fn free(record: *mut Self) {
+        // SAFETY: the caller's. The port's messages are Workbench's, sent
+        // for the app window or icon the disposed object has removed: each
+        // is replied before the port's guard deletes the port.
+        unsafe {
+            if let Some(port) = &(*record).port {
+                loop {
+                    let message = crate::exec::GetMsg(crate::exec_base(), port.as_raw().as_ptr());
+                    if message.is_null() {
+                        break;
+                    }
+                    crate::exec::ReplyMsg(crate::exec_base(), message);
+                }
+            }
+            let texts = (*record).texts;
+            core::ptr::drop_in_place(record);
+            Kept::free(texts);
+            crate::exec::FreeVec(crate::exec_base(), record.cast());
+        }
+    }
+}
+
+/// An object of an [`Object`]: itself, or one it owns. A copyable handle
+/// that does not keep the object alive: the methods that take it with its
+/// `Object` check that it names one of that `Object`'s objects, and refuse
+/// it otherwise, as they do once the object is disposed of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Handle {
+    object: NonNull<core::ffi::c_void>,
+    serial: u32,
+    kind: ClassKind,
+}
+
+impl Handle {
+    /// The object, for raw vector calls. It belongs to the [`Object`] that owns it.
+    pub fn as_raw(&self) -> NonNull<core::ffi::c_void> { self.object }
+
+    /// The class the object was made of.
+    pub fn kind(&self) -> ClassKind { self.kind }
+}
+
+/// A BOOPSI object from [`Library::NewObjectA`], disposed of when dropped
+/// (`DisposeObject`), with every object it owns. It can only be used by the
+/// task that made it.
+///
+/// An object given to another with a tag such as
+/// [`ObjectTag::LAYOUT_AddChild`] or [`ObjectTag::WINDOW_Layout`] moves into
+/// it: the receiver disposes of it, so it can be neither disposed of twice
+/// nor forgotten. Take its [`Object::handle`] first; the handle stays good,
+/// with the `Object` at the top, for setting and reading its attributes.
+///
+/// The object also owns what its objects were given: copies of texts, label
+/// lists, column information and an app port, all freed after the objects.
+/// A window.class object owns the guard of its open window as well.
+///
+/// What the objects borrow must outlive the `Object`: open the libraries
+/// and get the screen first.
+pub struct Object<'a> {
+    intuition: &'a Library,
+    /// The object's own record, followed by those of the objects it owns.
+    records: NonNull<Record<'a>>,
+    /// The window of a window.class object, while it is open.
+    window: Option<Window<'a>>,
+}
+
+impl<'a> Object<'a> {
+    /// Wraps an object obtained elsewhere, which this value then owns.
+    /// `None` without memory, with the object not disposed of.
+    ///
+    /// # Safety
+    /// `object` must be a BOOPSI object of a class of `kind` that this task
+    /// made, that no other object owns and nothing else disposes of, in no
+    /// window's or requester's gadget list, with no window open, and its
+    /// class and everything it points to must stay valid for `'a`.
+    pub unsafe fn from_raw(intuition: &'a Library, object: NonNull<core::ffi::c_void>, kind: ClassKind) -> Option<Self> {
+        let records = NonNull::new(Record::new(kind, 0))?;
+        // SAFETY: the record is new.
+        unsafe { (*records.as_ptr()).object = object.as_ptr() };
+        Some(Self { intuition, records, window: None })
+    }
+
+    /// The object, for raw vector calls.
+    pub fn as_raw(&self) -> NonNull<core::ffi::c_void> { self.handle().object }
+
+    /// Gives up the object without disposing of it. What it was given
+    /// through this value is never freed, so the object stays valid; a
+    /// window it has open stays open.
+    pub fn into_raw(self) -> NonNull<core::ffi::c_void> {
+        let object = self.as_raw();
+        core::mem::forget(self);
+        object
+    }
+
+    /// The handle of the object itself.
+    pub fn handle(&self) -> Handle {
+        // SAFETY: the first record is the object's own, alive with the value.
+        let record = unsafe { self.records.as_ref() };
+        // SAFETY: a record of a made object has its address.
+        Handle { object: unsafe { NonNull::new_unchecked(record.object) }, serial: record.serial, kind: record.kind }
+    }
+
+    /// The class the object was made of.
+    pub fn kind(&self) -> ClassKind { self.handle().kind }
+
+    /// The record of a handle, if it names one of this value's objects.
+    // ponytail: walks the records; a table if a window ever has thousands of objects
+    fn find(&self, member: Handle) -> Option<NonNull<Record<'a>>> {
+        let mut record = self.records.as_ptr();
+        // SAFETY: the records are the value's own, linked until it is dropped.
+        unsafe {
+            while !record.is_null() && ((*record).object != member.object.as_ptr() || (*record).serial != member.serial) {
+                record = (*record).next;
+            }
+        }
+        NonNull::new(record)
+    }
+
+    /// Makes this value the owner of `child` and of all `child` owns,
+    /// keeping its handles good: what the tags that carry an object do.
+    ///
+    /// # Safety
+    /// One of this value's objects must own `child` in BOOPSI's sense: it
+    /// disposes of `child` when it is disposed of itself, as after a raw
+    /// tag or method gave it the object.
+    pub unsafe fn adopt(&mut self, child: Object<'a>) {
+        let child = core::mem::ManuallyDrop::new(child);
+        // SAFETY: both chains are alive and end in NULL; the child's records
+        // join this value's, which frees them after its own object is disposed of.
+        unsafe {
+            let mut last = self.records.as_ptr();
+            while !(*last).next.is_null() {
+                last = (*last).next;
+            }
+            (*last).next = child.records.as_ptr();
+        }
+    }
+
+    /// The open window of a window.class object: the guard the menu calls,
+    /// the drawing methods and `EasyRequestArgs` take. `None` while it is
+    /// closed or iconified. [`Method::WM_CLOSE`], [`Method::WM_ICONIFY`]
+    /// and dropping the object take the value exclusively, so no borrow of
+    /// the window outlives it.
+    pub fn window(&self) -> Option<&Window<'a>> { self.window.as_ref() }
+
+    /// The port given with [`ObjectTag::WINDOW_AppPort`]: add its
+    /// `signal_mask` to the signals waited for, and call
+    /// [`Object::WM_HANDLEINPUT`] when it arrives.
+    pub fn app_port(&self) -> Option<&crate::exec::MsgPort<'a>> {
+        // SAFETY: the first record is the object's own.
+        unsafe { self.records.as_ref() }.port.as_ref()
+    }
+
+    /// The label list a chooser, clicktab or listbrowser gadget shows, to
+    /// read: its length, and for a listbrowser the user data of its rows in
+    /// the order the gadget has sorted them into.
+    pub fn labels(&self, member: Handle) -> Option<&Labels<'a>> {
+        // SAFETY: the record is this value's and borrowed with it.
+        unsafe { (*self.find(member)?.as_ptr()).labels.as_ref() }
+    }
+
+    /// Takes the label list back from its gadget, to change or free it: the
+    /// gadget's labels are set to `~0` first, which the Autodocs ask for
+    /// before a list is touched, through `SetGadgetAttrsA` with the open
+    /// window. Give the list again with the class's `..._Labels` tag.
+    pub fn take_labels(&mut self, member: Handle) -> Option<Labels<'a>> {
+        let record = self.find(member)?.as_ptr();
+        // SAFETY: the record is this value's, borrowed exclusively.
+        let labels = unsafe { (*record).labels.take() }?;
+        self.send(record, true, &[t::TagItem { ti_Tag: labels.tag(), ti_Data: !0 }, t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }]);
+        Some(labels)
+    }
+
+    /// The window pointer of the open window, or NULL.
+    fn window_ptr(&self) -> *mut t::Window { self.window.as_ref().map_or(core::ptr::null_mut(), |window| window.as_raw().as_ptr()) }
+
+    /// `SetGadgetAttrsA` with the open window and a refresh if asked for,
+    /// or `SetAttrsA`, with a finished tag list for one of the objects.
+    fn send(&self, record: *mut Record<'a>, gadget: bool, items: &[t::TagItem]) -> t::ULONG {
+        let (intuition, window) = (self.intuition.as_raw(), self.window_ptr());
+        // SAFETY: the object is alive and this value's; the list ends with
+        // TAG_DONE and was checked against the object's class; the window
+        // is NULL or the open one the object is in, as it is owned by the
+        // window object at the top. A nonzero result asks for a redraw of
+        // this one gadget, which is not between BeginRefresh and EndRefresh:
+        // no method of a window.class window's guard begins one.
+        unsafe {
+            let object = (*record).object;
+            if !gadget {
+                return SetAttrsA(intuition, object, items.as_ptr());
+            }
+            let result = SetGadgetAttrsA(intuition, object.cast(), window, core::ptr::null_mut(), items.as_ptr());
+            if result != 0 && !window.is_null() {
+                RefreshGList(intuition, object.cast(), window, core::ptr::null_mut(), 1);
+            }
+            result
+        }
+    }
+
+    /// Reads one longword attribute of one of the objects.
+    fn get(&self, member: Handle, attribute: t::Tag, classes: u32) -> Option<t::ULONG> {
+        let record = self.find(member)?.as_ptr();
+        let mut value: t::ULONG = 0;
+        // SAFETY: the object is alive and this value's; its class has the
+        // attribute and stores one longword for it.
+        unsafe { (classes & class((*record).kind) != 0 && GetAttr(self.intuition.as_raw(), attribute, (*record).object, &mut value) != 0).then_some(value) }
+    }
+
+    /// Sends a message to one of the objects, as amiga.lib's `DoMethodA` does:
+    /// through the dispatcher of the object's class.
+    ///
+    /// # Safety
+    /// `message` must be a complete message of a method of the object's class.
+    unsafe fn method(&self, record: *mut Record<'a>, message: &mut [u32]) -> t::ULONG {
+        let result: u32;
+        // SAFETY: the object is alive; the caller answers for the message.
+        // A BOOPSI object follows its `struct _Object`, whose last field is
+        // its class, and the class starts with its dispatcher hook: the
+        // hook's entry is called with the hook in A0, the object in A2 and
+        // the message in A1, returns in D0 and keeps the other registers,
+        // as `utility.library/CallHookPkt` documents for every hook.
+        unsafe {
+            let object = (*record).object;
+            let class = object.cast::<*mut t::IClass>().sub(1).read();
+            core::arch::asm!(
+                "jsr ({entry})",
+                entry = in(reg_addr) (*class).cl_Dispatcher.h_Entry.map_or(0, |entry| entry as usize as u32),
+                lateout("d0") result,
+                lateout("d1") _,
+                inlateout("a0") class as u32 => _,
+                inlateout("a1") message.as_mut_ptr() as u32 => _,
+                in("a2") object as u32,
+            );
+        }
+        result
+    }
+
+    /// Lets go of the window guard, and with it of the menu strip attached
+    /// through it, before the window closes.
+    fn forget_window(&mut self) {
+        self.window = None;
+    }
+
+    /// Makes the guard agree with the window the object says it has, after
+    /// a method that may have closed or opened it.
+    fn sync_window(&mut self) {
+        let now = self.get(self.handle(), t::WINDOW_Window, !0).unwrap_or(0) as *mut t::Window;
+        if self.window.as_ref().is_some_and(|window| window.as_raw().as_ptr() != now) {
+            // The window the guard names is gone: nothing of it is touched again.
+            core::mem::forget(self.window.take());
+        }
+        if let (None, Some(window)) = (&self.window, NonNull::new(now)) {
+            // SAFETY: as in `WM_OPEN`: the object's open window, which only the object closes.
+            self.window = Some(unsafe { Window::borrow_raw(self.intuition, window) });
+        }
+    }
+
+    /// Opens the window of a window.class object (`WM_OPEN`) unless it is
+    /// open, also after `WM_ICONIFY`, and lends it. `None` if it cannot be
+    /// opened, for an object of another class, and for a plain task (the
+    /// class may use DOS).
+    ///
+    /// The window is closed by `WM_CLOSE`, `WM_ICONIFY` or the object's
+    /// drop, none of which the borrow checker allows while the result or
+    /// anything borrowed from it is in use. Menus go on it with
+    /// [`Object::SetMenuStrip`].
+    pub fn WM_OPEN(&mut self) -> Option<&Window<'a>> {
+        // SAFETY: the first record is the object's own.
+        let record = self.records.as_ptr();
+        if self.kind() != ClassKind::Window || !crate::in_process() {
+            return None;
+        }
+        if self.window.is_none() {
+            // SAFETY: WM_OPEN takes no arguments. Its result is the window
+            // this task now has open through the object, which alone closes
+            // it: in `WM_CLOSE`, `WM_ICONIFY` and its disposal, each after
+            // the guard is dropped. The object was given no menu strip,
+            // shared port or hook, so the only strip is one attached through
+            // the guard; window.class takes and replies the window's
+            // messages inside WM_HANDLEINPUT, so none is held between calls;
+            // the font is the one the window opened with.
+            let window = NonNull::new(unsafe { self.method(record, &mut [t::WM_OPEN]) } as *mut t::Window)?;
+            // SAFETY: as above.
+            self.window = Some(unsafe { Window::borrow_raw(self.intuition, window) });
+        }
+        self.window.as_ref()
+    }
+
+    /// Handles the window's input (`WM_HANDLEINPUT`) and returns the next
+    /// event the program is to know of: the result, whose high word is the
+    /// `WMHI_` class (mask with `WMHI_CLASSMASK`) and whose low word is the
+    /// gadget's ID or the menu number, and the `Code` of the message.
+    /// `None` when there is no more (`WMHI_LASTMSG`), for an object of
+    /// another class and for a plain task.
+    ///
+    /// Call it until it gives `None` whenever a signal of
+    /// [`Attr::WINDOW_SigMask`] or of the [`Object::app_port`] arrives; also
+    /// while the window is iconified, where it reports `WMHI_UNICONIFY`.
+    ///
+    /// The Autodoc names no case in which window.class closes or opens the
+    /// window in this method. Should the object's window be another
+    /// afterwards, the guard is given up without touching the old window,
+    /// and a strip attached through it is never freed.
+    ///
+    /// ```no_run
+    /// # fn events(exec: &amiga_sys::Exec, intuition: &amiga_sys::Intuition, object: &mut amiga_sys::intuition::Object<'_>) -> Option<()> {
+    /// use amiga_sys::intuition::Attr;
+    /// use amiga_sys::types::{WMHI_CLASSMASK, WMHI_CLOSEWINDOW, WMHI_GADGETUP, WMHI_GADGETMASK};
+    /// loop {
+    ///     exec.Wait(intuition.GetAttr(Attr::WINDOW_SigMask, object, object.handle())?);
+    ///     while let Some((result, code)) = object.WM_HANDLEINPUT() {
+    ///         match result & WMHI_CLASSMASK {
+    ///             WMHI_CLOSEWINDOW => return Some(()),
+    ///             WMHI_GADGETUP => println!("gadget {} code {code}", result & WMHI_GADGETMASK),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// # }
+    /// ```
+    pub fn WM_HANDLEINPUT(&mut self) -> Option<(t::ULONG, t::UWORD)> {
+        if self.kind() != ClassKind::Window || !crate::in_process() {
+            return None;
+        }
+        let mut code: t::UWORD = 0;
+        // SAFETY: a wmHandle message: the method and a pointer to a writable word.
+        let result = unsafe { self.method(self.records.as_ptr(), &mut [t::WM_HANDLEINPUT, &raw mut code as u32]) };
+        self.sync_window();
+        (result != t::WMHI_LASTMSG).then_some((result, code))
+    }
+
+    /// Sends one of the objects a method that needs no `GadgetInfo`, as
+    /// amiga.lib's `DoMethodA` does, and returns its result. `None`, with
+    /// nothing sent, for a handle that is not one of this value's objects,
+    /// a method of another class than the object's, and what the method
+    /// names as refused.
+    pub fn DoMethodA(&mut self, member: Handle, message: Method) -> Option<t::ULONG> {
+        let record = self.find(member)?.as_ptr();
+        // SAFETY: the record is this value's.
+        let kind = unsafe { (*record).kind };
+        let on_window = kind == ClassKind::Window && crate::in_process();
+        // SAFETY: each message is the structure of its method, for an object of the method's class.
+        unsafe {
+            match message {
+                Method::WM_CLOSE | Method::WM_ICONIFY if on_window && (message == Method::WM_CLOSE || (*record).port.is_some()) => {
+                    self.forget_window();
+                    let result = self.method(record, &mut [if message == Method::WM_CLOSE { t::WM_CLOSE } else { t::WM_ICONIFY }]);
+                    // A window that stayed open has its guard again.
+                    self.sync_window();
+                    Some(result)
+                }
+                Method::WM_RETHINK if on_window && self.window.is_some() => Some(self.method(record, &mut [t::WM_RETHINK])),
+                // A gfileRequest with the window the requester locks.
+                Method::GFILE_REQUEST if kind == ClassKind::GetFile && self.window.is_some() && crate::in_process() => Some(self.method(record, &mut [t::GFILE_REQUEST, self.window_ptr() as u32])),
+                _ => None,
+            }
+        }
+    }
+
+    /// Copies a text one of the objects holds into `buffer`, cut to fit, and returns
+    /// it (`GetAttr`, which gives a pointer into the object). Task
+    /// switching is forbidden during the copy, since the user's typing
+    /// changes the text. `None` where [`Library::GetAttr`] gives it, for an
+    /// object without the text, and for an empty buffer.
+    pub fn GetAttrString<'b>(&self, attrID: StringAttr, member: Handle, buffer: &'b mut [u8]) -> Option<&'b CStr> {
+        let room = buffer.len().checked_sub(1)?;
+        let text = NonNull::new(self.get(member, attrID.0, attrID.1)? as *mut u8)?.as_ptr();
+        // SAFETY: the attribute is a pointer to the NUL-terminated string
+        // the living object holds; no other task changes it during the copy.
+        unsafe {
+            crate::exec::Forbid(crate::exec_base());
+            let mut length = 0;
+            while length < room && *text.add(length) != 0 {
+                buffer[length] = *text.add(length);
+                length += 1;
+            }
+            crate::exec::Permit(crate::exec_base());
+            buffer[length] = 0;
+            CStr::from_bytes_with_nul(&buffer[..=length]).ok()
+        }
+    }
+
+    /// Reads a box from one of the objects (`GetAttr`, which gives a pointer to an
+    /// `IBox` in the object). `None` where [`Library::GetAttr`] gives it.
+    pub fn GetAttrBox(&self, attrID: BoxAttr, member: Handle) -> Option<t::IBox> {
+        let area = NonNull::new(self.get(member, attrID.0, attrID.1)? as *mut t::IBox)?;
+        // SAFETY: the attribute is a pointer to an IBox inside the living object.
+        Some(unsafe { area.as_ptr().read() })
+    }
+
+    /// Attaches menus to the open window of a window.class object
+    /// ([`Library::SetMenuStrip`] on [`Object::window`]). The window guard
+    /// owns them until [`Object::ClearMenuStrip`] gives them back or the
+    /// window closes. `Err` with the menus while the window is closed, and
+    /// where `SetMenuStrip` gives it. Ask for `IDCMP_MENUPICK` with
+    /// `WA_IDCMP` to be told of picks as `WMHI_MENUPICK`.
+    pub fn SetMenuStrip(&mut self, menu: crate::gadtools::Menus<'a>) -> Result<(), crate::gadtools::Menus<'a>> {
+        match self.window.as_mut() {
+            Some(window) => self.intuition.SetMenuStrip(window, menu),
+            None => Err(menu),
+        }
+    }
+
+    /// Attaches menus again after [`Object::ClearMenuStrip`]; see [`Library::ResetMenuStrip`].
+    pub fn ResetMenuStrip(&mut self, menu: crate::gadtools::Menus<'a>) -> Result<(), crate::gadtools::Menus<'a>> {
+        match self.window.as_mut() {
+            Some(window) => self.intuition.ResetMenuStrip(window, menu),
+            None => Err(menu),
+        }
+    }
+
+    /// Detaches the menu strip from the open window and gives the menus
+    /// back; see [`Library::ClearMenuStrip`].
+    pub fn ClearMenuStrip(&mut self) -> Option<crate::gadtools::Menus<'a>> {
+        let window = self.window.as_mut()?;
+        self.intuition.ClearMenuStrip(window)
+    }
+}
+
+impl Drop for Object<'_> {
+    fn drop(&mut self) {
+        // The strip attached through the window's guard is cleared while the window is open.
+        self.forget_window();
+        // SAFETY: the object is alive, this value's, owned by no other
+        // object and in no gadget list of the program's making; disposing
+        // of it closes its window and disposes of the objects it owns. Only
+        // then is what they pointed to freed.
+        unsafe {
+            let mut record = self.records.as_ptr();
+            DisposeObject(self.intuition.as_raw(), (*record).object);
+            while !record.is_null() {
+                let next = (*record).next;
+                Record::free(record);
+                record = next;
+            }
+        }
+    }
+}
+
+/// The most tags one object call takes.
+const MAX_OBJECT_TAGS: usize = 48;
+
+/// How many characters a number has in decimal, its sign included.
+fn digits(number: i32) -> u16 {
+    let (mut count, mut rest) = (1 + (number < 0) as u16, number.unsigned_abs() / 10);
+    while rest != 0 {
+        (count, rest) = (count + 1, rest / 10);
+    }
+    count
+}
+
+/// A [`Prepared`] in Exec memory of its own: it is too large for the 4K
+/// stack a program may run on.
+struct Held<'a, 'c>(NonNull<Prepared<'a, 'c>>);
+
+impl<'a, 'c> Held<'a, 'c> {
+    /// An empty list for an object whose record has this `limit`. `None` without memory.
+    fn new(limit: u16) -> Option<Self> {
+        // SAFETY: AllocVec takes any size and these requirements.
+        let block = NonNull::new(unsafe { crate::exec::AllocVec(crate::exec_base(), core::mem::size_of::<Prepared<'_, '_>>() as t::ULONG, t::MEMF_PUBLIC | t::MEMF_CLEAR) }.cast::<Prepared<'a, 'c>>())?;
+        // SAFETY: the block is new and large enough. Cleared memory is what
+        // every field but the tags starts as: TAG_DONE items, NULL chains, false.
+        unsafe {
+            for index in 0..MAX_OBJECT_TAGS {
+                (&raw mut (*block.as_ptr()).tags[index]).write(None);
+            }
+            (*block.as_ptr()).limit = limit;
+        }
+        Some(Self(block))
+    }
+}
+
+impl<'a, 'c> core::ops::Deref for Held<'a, 'c> {
+    type Target = Prepared<'a, 'c>;
+    // SAFETY: the block is initialised and this value's until it is dropped.
+    fn deref(&self) -> &Self::Target { unsafe { self.0.as_ref() } }
+}
+
+impl core::ops::DerefMut for Held<'_, '_> {
+    // SAFETY: as for `deref`.
+    fn deref_mut(&mut self) -> &mut Self::Target { unsafe { self.0.as_mut() } }
+}
+
+impl Drop for Held<'_, '_> {
+    fn drop(&mut self) {
+        // SAFETY: the block is initialised, dropped once and then freed.
+        unsafe {
+            core::ptr::drop_in_place(self.0.as_ptr());
+            crate::exec::FreeVec(crate::exec_base(), self.0.as_ptr().cast());
+        }
+    }
+}
+
+/// A tag list that passed the checks of [`Library::prepare`], with what its
+/// tags carried.
+struct Prepared<'a, 'c> {
+    tags: [Option<ObjectTag<'a, 'c>>; MAX_OBJECT_TAGS],
+    /// Room for a tag that resets the selection after each list of labels.
+    items: [t::TagItem; MAX_OBJECT_TAGS + 4],
+    /// New copies the object will point to.
+    kept: *mut Kept,
+    /// Copies only read during the call.
+    lent: *mut Kept,
+    /// The record's new `limit`.
+    limit: u16,
+    /// True when the list brings a label list.
+    labels: bool,
+}
+
+impl<'a> Prepared<'a, '_> {
+    /// After the call: moves what the tags carried into `owner`, whose
+    /// record `record` is the receiving object's.
+    ///
+    /// # Safety
+    /// The object of `record`, one of `owner`'s, must have been given the
+    /// list, so that it owns the children and points to the rest.
+    unsafe fn commit(&mut self, owner: &mut Object<'a>, record: *mut Record<'a>) {
+        // SAFETY: the record is `owner`'s and alive; what replaces a list,
+        // column information or text is in the object now, so the old one has no reader.
+        unsafe {
+            (*record).limit = self.limit;
+            for tag in self.tags.iter_mut().filter_map(Option::take) {
+                match tag.carried {
+                    Carried::Child(child) => owner.adopt(child),
+                    Carried::Labels(labels) => (*record).labels = Some(labels),
+                    Carried::Columns(columns) => (*record).columns = Some(columns),
+                    Carried::Port(port) => (*record).port = Some(port),
+                    _ => {}
+                }
+            }
+            while !self.kept.is_null() {
+                let (new, mut link) = (self.kept, &raw mut (*record).texts);
+                self.kept = (*new).next;
+                // The copy this one replaces goes.
+                while !(*link).is_null() {
+                    let old = *link;
+                    if (*old).tag == (*new).tag {
+                        *link = (*old).next;
+                        (*old).next = core::ptr::null_mut();
+                        Kept::free(old);
+                    } else {
+                        link = &raw mut (*old).next;
+                    }
+                }
+                (*new).next = (*record).texts;
+                (*record).texts = new;
+            }
+        }
+    }
+
+    /// After a `NewObjectA` that failed: the Autodocs do not say whether a
+    /// class that fails to make an object disposes of the objects it was
+    /// given, so those are given up, not disposed of a second time.
+    fn fail(&mut self) {
+        for tag in self.tags.iter_mut().filter_map(Option::take) {
+            if let Carried::Child(child) = tag.carried {
+                core::mem::forget(child);
+            }
+        }
+    }
+}
+
+impl Drop for Prepared<'_, '_> {
+    fn drop(&mut self) {
+        // SAFETY: the call is over or was never made: nothing reads the copies.
+        unsafe {
+            Kept::free(self.kept);
+            Kept::free(self.lent);
+        }
+    }
+}
+
+impl Library {
+    /// Checks a tag list against the class and state of the object it is
+    /// for and builds the list the object is given. `record` is the
+    /// object's; `new` when it is being made; `open` while the window
+    /// object at the top has its window open; `gadget` for `SetGadgetAttrsA`.
+    fn prepare<'a, 'c>(&self, record: &Record<'a>, new: bool, open: bool, gadget: bool, tags: impl IntoIterator<Item = ObjectTag<'a, 'c>>) -> Option<Held<'a, 'c>> {
+        let mut held = Held::new(record.limit)?;
+        let prepared = &mut *held;
+        let mut count = 0;
+        for tag in tags {
+            // Past the limit the list is refused; what it carried is dropped with it.
+            *prepared.tags.get_mut(count)? = Some(tag);
+            count += 1;
+        }
+        let kind = record.kind;
+        // What the object will have once the list is applied.
+        let (mut length, mut regular, mut node_columns) = record.labels.as_ref().map_or((0, 1, 0), |labels| (labels.parts().1, labels.parts().2, labels.parts().2));
+        let (mut columns, mut titled) = record.columns.as_ref().map_or((None, false), |info| (Some(info.columns()), info.titled()));
+        let mut pages = record.limit;
+        let mut owned = [0u8; 4];
+        for tag in prepared.tags.iter().flatten() {
+            match &tag.carried {
+                Carried::Labels(labels) => {
+                    (length, regular, node_columns) = (labels.parts().1, labels.parts().2, labels.parts().2);
+                    (prepared.labels, owned[0]) = (true, owned[0] + 1);
+                }
+                Carried::Columns(info) => (columns, titled, owned[1]) = (Some(info.columns()), info.titled(), owned[1] + 1),
+                Carried::Port(_) => owned[2] += 1,
+                Carried::Child(_) if tag.tag == t::WINDOW_Layout => owned[3] += 1,
+                Carried::Child(_) if tag.tag == t::PAGE_Add => pages += 1,
+                _ => {}
+            }
+            if matches!(tag.tag, t::STRINGA_MaxChars | t::INTEGER_MaxChars) {
+                prepared.limit = tag.data as u16;
+            }
+        }
+        if kind == ClassKind::Page {
+            prepared.limit = pages;
+        }
+        // Rows narrower than the columns shown are not documented to be handled.
+        let fits = kind != ClassKind::ListBrowser || length == 0 || node_columns >= u32::from(columns.unwrap_or(1));
+        if owned.iter().any(|count| *count > 1) || !fits {
+            return None;
+        }
+        let limit = prepared.limit;
+        // The list of labels goes first, whatever its place: the tags that
+        // name a row are then about this list. A gadget that already lives
+        // forgets the row it had selected in its old list.
+        let mut out = 0;
+        let mut emit = |items: &mut [t::TagItem], tag: t::Tag, data: u32| {
+            items[out] = t::TagItem { ti_Tag: tag, ti_Data: data };
+            out += 1;
+        };
+        for tag in prepared.tags.iter().flatten() {
+            if let Carried::Labels(labels) = &tag.carried {
+                emit(&mut prepared.items, tag.tag, labels.parts().0.as_ptr() as u32);
+                match labels {
+                    _ if new => {}
+                    Labels::Chooser(_) => emit(&mut prepared.items, t::CHOOSER_Selected, 0),
+                    Labels::ClickTab(_) => emit(&mut prepared.items, t::CLICKTAB_Current, 0),
+                    Labels::ListBrowser(_) => {
+                        emit(&mut prepared.items, t::LISTBROWSER_Selected, !0);
+                        emit(&mut prepared.items, t::LISTBROWSER_Top, 0);
+                    }
+                }
+            }
+        }
+        let mut after_child = false;
+        for index in 0..count {
+            let tag = prepared.tags[index].as_ref()?;
+            let (id, data) = (tag.tag, tag.data);
+            let child = match &tag.carried {
+                Carried::Child(child) => Some(child.kind()),
+                _ => None,
+            };
+            let child_is = |classes: u32| child.is_some_and(|kind| classes & class(kind) != 0);
+            let allowed = tag.classes & class(kind) != 0
+                && (tag.flags & AT_NEW == 0 || new)
+                && (tag.flags & WHEN_CLOSED == 0 || !open)
+                && (tag.flags & OF_CHILD == 0 || after_child)
+                // Adding to a living group: layout.gadget V47, through SetGadgetAttrs.
+                && (tag.flags & ADDS == 0 || new || (gadget && record.version >= 47))
+                && match id {
+                    t::WA_Width | t::WA_Height => (1..=0x7FFF).contains(&data),
+                    t::WA_InnerWidth | t::WA_InnerHeight => data <= 0x7FFF - 254,
+                    t::WA_Zoom => matches!(tag.carried, Carried::Zoom(zoom) if zoom[2] >= 1 && zoom[3] >= 1),
+                    t::WINDOW_Layout => child_is(class(ClassKind::Layout)),
+                    t::LAYOUT_AddChild | t::PAGE_Add => child_is(REACTION_GADGETS),
+                    t::LAYOUT_AddImage => child_is(IMAGES),
+                    t::CHILD_Label => child_is(class(ClassKind::Label)),
+                    t::SPACE_BevelStyle => record.version >= 46,
+                    t::STRINGA_MaxChars => (2..=t::SG_DEFAULTMAXCHARS).contains(&data),
+                    t::INTEGER_MaxChars => (1..=11).contains(&data),
+                    t::INTEGER_Number | t::INTEGER_Minimum | t::INTEGER_Maximum => digits(data as i32) <= limit,
+                    t::PAGE_Current => data < u32::from(limit),
+                    t::CHOOSER_Selected => data == 0 || (data as usize) < length,
+                    t::CLICKTAB_Current => data == 0 || (regular == 1 && (data as usize) < length),
+                    t::LISTBROWSER_Selected => data == !0 || (data as usize) < length,
+                    t::LISTBROWSER_Top | t::LISTBROWSER_MakeVisible => data == 0 || (data as usize) < length,
+                    t::LISTBROWSER_SortColumn => columns.is_some_and(|columns| data < u32::from(columns)),
+                    t::LISTBROWSER_ColumnTitles | t::LISTBROWSER_TitleClickable => data == 0 || (columns.is_some() && titled),
+                    _ => true,
+                };
+            if !allowed {
+                return None;
+            }
+            after_child = tag.flags & (ADDS | OF_CHILD) != 0 && id != t::PAGE_Add;
+            let data = match &tag.carried {
+                Carried::Value => data,
+                Carried::Text { text, kept } => {
+                    let bytes = text.to_bytes();
+                    // A string gadget's buffer holds `limit` bytes, NUL included.
+                    let bytes = if id == t::STRINGA_TextVal { &bytes[..bytes.len().min(usize::from(limit).saturating_sub(1))] } else { bytes };
+                    let copy = NonNull::new(Kept::new(id, core::iter::once(bytes), true))?.as_ptr();
+                    let chain = if *kept { &mut prepared.kept } else { &mut prepared.lent };
+                    // SAFETY: the block is new and joins a chain `prepared` frees or hands on.
+                    unsafe { (*copy).next = *chain };
+                    *chain = copy;
+                    Kept::bytes(copy) as u32
+                }
+                Carried::Zoom(zoom) => {
+                    let words = zoom.map(t::WORD::to_be_bytes);
+                    let copy = NonNull::new(Kept::new(id, words.iter().map(|word| word.as_slice()), false))?.as_ptr();
+                    // SAFETY: as for a text.
+                    unsafe { (*copy).next = prepared.kept };
+                    prepared.kept = copy;
+                    Kept::bytes(copy) as u32
+                }
+                Carried::Child(child) => child.as_raw().as_ptr() as u32,
+                Carried::Labels(_) => continue,
+                Carried::Columns(info) => info.as_raw().as_ptr() as u32,
+                Carried::Port(port) => port.as_raw().as_ptr() as u32,
+            };
+            emit(&mut prepared.items, id, data);
+        }
+        Some(held)
+    }
+
+    /// Makes an object of a class (`NewObjectA`; the [`Class`] is its
+    /// `classPtr` or `classID`), disposed of when the result is dropped.
+    /// The tags are taken by value, from an array or a `Vec`: those that
+    /// carry an object move it into the new one.
+    ///
+    /// `None` when the class cannot make the object, and, with the class
+    /// not asked, for more than 48 tags, a tag that is not for this class
+    /// or that its constructor names as refused, a list that brings two
+    /// label lists, column lists, ports or layouts, a `CHILD_` tag that
+    /// follows no child, without memory for a copy, and for a ReAction
+    /// class when the caller is a plain task (the classes may use DOS).
+    /// What a refused list carried is freed and its objects are disposed
+    /// of. When the class itself fails, the objects the list carried are
+    /// given up without being disposed of: the Autodocs do not say whether
+    /// the failing class has disposed of them.
+    ///
+    /// ```no_run
+    /// use amiga_sys::intuition::{ObjectTag, Orientation, WindowTag};
+    /// use amiga_sys::types::{IDCMP_CLOSEWINDOW, IDCMP_GADGETUP};
+    /// let intuition = amiga_sys::Intuition::open(39)?;
+    /// let (windows, layouts, buttons) = (amiga_sys::Window::open(44)?, amiga_sys::Layout::open(44)?, amiga_sys::Button::open(44)?);
+    /// let button = intuition.NewObjectA(buttons.BUTTON_GetClass().ok_or("no class")?, [
+    ///     ObjectTag::GA_ID(1), ObjectTag::GA_RelVerify(true), ObjectTag::GA_Text(c"_Press"),
+    /// ]).ok_or("no button")?;
+    /// let pressed = button.handle();
+    /// let group = intuition.NewObjectA(layouts.LAYOUT_GetClass().ok_or("no class")?, [
+    ///     ObjectTag::LAYOUT_Orientation(Orientation::Vertical),
+    ///     ObjectTag::LAYOUT_AddChild(button), ObjectTag::CHILD_WeightedHeight(0),
+    /// ]).ok_or("no group")?;
+    /// let mut window = intuition.NewObjectA(windows.WINDOW_GetClass().ok_or("no class")?, [
+    ///     ObjectTag::WA(WindowTag::Title(c"Hello")), ObjectTag::WA(WindowTag::CloseGadget(true)),
+    ///     ObjectTag::WA(WindowTag::DragBar(true)), ObjectTag::WA(WindowTag::IDCMP(IDCMP_CLOSEWINDOW | IDCMP_GADGETUP)),
+    ///     ObjectTag::WINDOW_Layout(group),
+    /// ]).ok_or("no window object")?;
+    /// window.WM_OPEN().ok_or("no window")?;
+    /// intuition.SetGadgetAttrsA(&mut window, pressed, [ObjectTag::GA_Disabled(true)]);
+    /// // Dropping `window` closes it and disposes of the group and the button.
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn NewObjectA<'a, 'c>(&'a self, classPtr: Class<'a>, tagList: impl IntoIterator<Item = ObjectTag<'a, 'c>>) -> Option<Object<'a>> {
+        if DISK & class(classPtr.kind) != 0 && !crate::in_process() {
+            return None;
+        }
+        let record = NonNull::new(Record::new(classPtr.kind, classPtr.version))?;
+        // SAFETY: the record is new and this function's until an object owns it.
+        let prepared = self.prepare(unsafe { record.as_ref() }, true, false, false, tagList);
+        let Some(mut prepared) = prepared else {
+            // SAFETY: no object was made.
+            unsafe { Record::free(record.as_ptr()) };
+            return None;
+        };
+        let name = classPtr.name.map_or(core::ptr::null(), |name| name.as_ptr().cast());
+        // SAFETY: the class exists for `'a`, by pointer from an open class
+        // library or by the name of a class in Intuition's ROM; the list
+        // ends with TAG_DONE and holds only tags of this class with values
+        // of the documented type, whose pointers are copies, lists and
+        // objects the new object's record owns from here on.
+        let Some(object) = NonNull::new(unsafe { NewObjectA(self.as_raw(), classPtr.class, name, prepared.items.as_ptr()) }) else {
+            prepared.fail();
+            // SAFETY: no object was made.
+            unsafe { Record::free(record.as_ptr()) };
+            return None;
+        };
+        // SAFETY: the record is new; the object was given the list.
+        unsafe {
+            (*record.as_ptr()).object = object.as_ptr();
+            let mut made = Object { intuition: self, records: record, window: None };
+            prepared.commit(&mut made, record.as_ptr());
+            Some(made)
+        }
+    }
+
+    /// Disposes of an object and of all it owns (`DisposeObject`), as
+    /// dropping it does. A window it has open is closed.
+    pub fn DisposeObject(&self, object: Object<'_>) {
+        drop(object);
+    }
+
+    /// `SetAttrsA` or `SetGadgetAttrsA` for one of the objects of `object`.
+    fn change<'a, 'c>(&self, object: &mut Object<'a>, member: Handle, gadget: bool, tags: impl IntoIterator<Item = ObjectTag<'a, 'c>>) -> Option<t::ULONG> {
+        let record = object.find(member)?.as_ptr();
+        // SAFETY: the record is `object`'s, borrowed exclusively.
+        let mut prepared = self.prepare(unsafe { &*record }, false, object.window.is_some(), gadget, tags)?;
+        // SAFETY: as above.
+        if gadget && GADGETS & class(unsafe { (*record).kind }) == 0 {
+            return None;
+        }
+        // SAFETY: as above. A list the gadget shows is detached before another replaces it.
+        if let Some(old) = unsafe { (*record).labels.as_ref() }.filter(|_| prepared.labels) {
+            object.send(record, true, &[t::TagItem { ti_Tag: old.tag(), ti_Data: !0 }, t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }]);
+        }
+        let result = object.send(record, gadget, &prepared.items);
+        // SAFETY: the object of `record` was given the list.
+        unsafe { prepared.commit(object, record) };
+        Some(result)
+    }
+
+    /// Sets attributes of an object (`SetAttrsA`): `member` is `object`
+    /// itself or one of the objects it owns. The result is the object's own.
+    /// For a gadget use [`Library::SetGadgetAttrsA`], which lets it redraw.
+    ///
+    /// `None`, with nothing set and what the list carried freed, for a
+    /// handle that is not one of `object`'s, and for a list
+    /// [`Library::NewObjectA`] would refuse or one with a tag that can
+    /// only be given when the object is made.
+    pub fn SetAttrsA<'a, 'c>(&self, object: &mut Object<'a>, member: Handle, tagList: impl IntoIterator<Item = ObjectTag<'a, 'c>>) -> Option<t::ULONG> {
+        self.change(object, member, false, tagList)
+    }
+
+    /// Sets attributes of a gadget (`SetGadgetAttrsA` with no requester):
+    /// `gadget` is `object` itself or a gadget it owns. The window is the
+    /// open window of `object` when that is a window.class object, so the
+    /// gadget redraws; where the gadget asks for it by a nonzero result,
+    /// `RefreshGList` is called for it as well. The result is the gadget's.
+    ///
+    /// `None` where [`Library::SetAttrsA`] gives it, and for an object that
+    /// is not a gadget.
+    pub fn SetGadgetAttrsA<'a, 'c>(&self, object: &mut Object<'a>, gadget: Handle, tagList: impl IntoIterator<Item = ObjectTag<'a, 'c>>) -> Option<t::ULONG> {
+        self.change(object, gadget, true, tagList)
+    }
+
+    /// Reads a number from an object (`GetAttr`): `member` is `object`
+    /// itself or one of the objects it owns. `None` for a handle that is
+    /// not one of `object`'s, an attribute of another class, and when the
+    /// object says it has no such attribute.
+    pub fn GetAttr(&self, attrID: Attr, object: &Object<'_>, member: Handle) -> Option<t::ULONG> {
+        object.get(member, attrID.0, attrID.1)
+    }
+}
+
+impl V39<'_> {
+    /// Sends a gadget a method that wants a `GadgetInfo`
+    /// (`DoGadgetMethodA` with no requester): `gad` is `object` itself or a
+    /// gadget it owns, and the window is the open window of `object` when
+    /// that is a window.class object, so that the gadget can redraw.
+    /// `None`, with nothing sent, for a handle that is not one of
+    /// `object`'s and for a method that is not [`Method::LBM_SORT`] for a
+    /// listbrowser: the vector writes the `GadgetInfo` into the second
+    /// longword of the message, which the other methods use for an
+    /// argument of their own.
+    pub fn DoGadgetMethodA(&self, object: &mut Object<'_>, gad: Handle, message: Method) -> Option<t::ULONG> {
+        let record = object.find(gad)?.as_ptr();
+        // SAFETY: the record is `object`'s.
+        let (kind, columns) = unsafe { ((*record).kind, (*record).columns.as_ref().map_or(0, |info| info.columns())) };
+        let Method::LBM_SORT { lbs_Column, reverse } = message else {
+            return None;
+        };
+        if kind != ClassKind::ListBrowser || lbs_Column >= columns {
+            return None;
+        }
+        let mut sort = [t::LBM_SORT, 0, lbs_Column as u32, if reverse { t::LBMSORT_REVERSE } else { t::LBMSORT_FORWARD }, 0];
+        // SAFETY: the gadget is alive and `object`'s; the window is NULL or
+        // the open one it is in; the message is a whole lbSort with room
+        // for the GadgetInfo and no compare hook.
+        Some(unsafe { DoGadgetMethodA(self.as_raw(), (*record).object.cast(), object.window_ptr(), core::ptr::null_mut(), sort.as_mut_ptr().cast()) })
+    }
+}
+
+impl EasyStruct<'_> {
+    /// What [`Library::EasyRequestArgs`] documents as refused, for a
+    /// requester whose default title is `window`'s.
+    fn check(&self, window: Option<&Window<'_>>) -> Result<(), BadFormat> {
+        let gadgets = self.gadgets.to_bytes();
+        if !takes_no_arguments(self.text) || !takes_no_arguments(self.gadgets) || gadgets.is_empty() || gadgets.contains(&b'\n') {
+            return Err(BadFormat);
+        }
+        let title = match (self.title, window) {
+            (Some(title), _) => title.to_bytes().len(),
+            // SAFETY: the window is open; its title is NULL, a copy its guard
+            // owns, or a string `Window::from_raw` was promised.
+            (None, Some(window)) => unsafe {
+                let title = (*window.window.as_ptr()).Title;
+                if title.is_null() { 0 } else { CStr::from_ptr(title.cast()).to_bytes().len() }
+            },
+            (None, None) => 0,
+        };
+        let mut lines = self.text.to_bytes().split(|byte| *byte == b'\n');
+        if title > REQUEST_TITLE
+            || lines.clone().count() > REQUEST_LINES
+            || lines.any(|line| line.len() > REQUEST_LINE)
+            || gadgets.len() > REQUEST_GADGET_BYTES
+            || gadgets.split(|byte| *byte == b'|').count() > REQUEST_GADGETS
+        {
+            return Err(BadFormat);
+        }
+        Ok(())
+    }
+}
+
+/// A requester from [`Library::BuildEasyRequestArgs`], which the program
+/// handles itself with [`Library::SysReqHandler`]; removed when dropped
+/// (`FreeSysRequest`). It keeps its reference window borrowed, and owns
+/// copies of its texts.
+///
+/// Intuition may return 0 or 1 in place of a window when it cannot show
+/// the requester: the guard then holds that answer, which
+/// [`SysRequest::answer`] and `SysReqHandler` give, and no window.
+pub struct SysRequest<'r> {
+    intuition: &'r Library,
+    /// The requester's window, or the answer Intuition gave in its place.
+    window: Result<NonNull<t::Window>, t::LONG>,
+    /// The `EasyStruct` and its strings.
+    texts: *mut Kept,
+}
+
+impl<'r> SysRequest<'r> {
+    /// Wraps a requester obtained elsewhere, which this value then frees.
+    ///
+    /// # Safety
+    /// `window` must be a window the raw `BuildEasyRequestArgs` or
+    /// `BuildSysRequest` returned to this task, not 0 or 1, that nothing
+    /// else frees, and what it was built from must stay valid for `'r`.
+    pub unsafe fn from_raw(intuition: &'r Library, window: NonNull<t::Window>) -> Self { Self { intuition, window: Ok(window), texts: core::ptr::null_mut() } }
+
+    /// The requester's window, for raw vector calls; `None` when Intuition
+    /// gave an answer in its place. Never close it: drop the guard.
+    pub fn as_raw(&self) -> Option<NonNull<t::Window>> { self.window.ok() }
+
+    /// Gives up the requester without freeing it; free it with the raw
+    /// `FreeSysRequest`. The copies of its texts are never freed.
+    pub fn into_raw(self) -> Option<NonNull<t::Window>> {
+        let window = self.window.ok();
+        core::mem::forget(self);
+        window
+    }
+
+    /// The answer Intuition gave in place of a requester it could not show:
+    /// 0, to be taken as the rightmost gadget ("cancel"), or 1, as the
+    /// leftmost. `None` when the requester is shown.
+    pub fn answer(&self) -> Option<t::LONG> { self.window.err() }
+
+    /// The signal of the requester window's port, as a mask for `Wait`;
+    /// zero when there is no window.
+    pub fn signal_mask(&self) -> t::ULONG {
+        // SAFETY: the window is open until the guard is dropped; its port is read.
+        self.window.map_or(0, |window| unsafe {
+            let port = (*window.as_ptr()).UserPort;
+            if port.is_null() { 0 } else { 1 << ((*port).mp_SigBit & 31) }
+        })
+    }
+}
+
+impl Drop for SysRequest<'_> {
+    fn drop(&mut self) {
+        // SAFETY: BuildEasyRequestArgs returned this window, it is freed
+        // once, and no message of its port is held: SysReqHandler replies
+        // them. Then nothing reads the texts.
+        unsafe {
+            if let Ok(window) = self.window {
+                FreeSysRequest(self.intuition.as_raw(), window.as_ptr());
+            }
+            Kept::free(self.texts);
+        }
+    }
+}
+
+impl Library {
+    /// Shows a requester without waiting for the answer
+    /// (`BuildEasyRequestArgs` with no arguments), removed when the result
+    /// is dropped. `window` chooses the screen and the default title, and
+    /// stays borrowed; without it the requester is on the default public
+    /// screen. `idcmp` are `IDCMP_` events that also end the requester, the
+    /// two bits reserved for the system cleared. Wait for
+    /// [`SysRequest::signal_mask`] and ask [`Library::SysReqHandler`].
+    ///
+    /// The texts are checked as [`Library::EasyRequestArgs`] checks them,
+    /// and for the same reason no arguments are taken: format the text
+    /// first. The requester keeps copies of them.
+    ///
+    /// The Autodoc documents two results that are not windows, 0 and 1,
+    /// for a requester that could not be shown; see [`SysRequest::answer`].
+    ///
+    /// ```no_run
+    /// use amiga_sys::intuition::EasyStruct;
+    /// let exec = amiga_sys::Exec::open(37)?;
+    /// let intuition = amiga_sys::Intuition::open(37)?;
+    /// let text = EasyStruct { title: Some(c"Copy"), text: c"Copying 12 files...", gadgets: c"Stop" };
+    /// let request = intuition.BuildEasyRequestArgs(None, &text, 0)?;
+    /// let stopped = loop {
+    ///     // ... copy the next file, then look for an answer without waiting.
+    ///     if let Some(answer) = intuition.SysReqHandler(&request, None, false) {
+    ///         break answer == 0;
+    ///     }
+    /// };
+    /// intuition.FreeSysRequest(request);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn BuildEasyRequestArgs<'r, 'w: 'r>(&'r self, window: impl Into<Option<&'r Window<'w>>>, easyStruct: &EasyStruct<'_>, idcmp: t::ULONG) -> Result<SysRequest<'r>, BadFormat> {
+        let window = window.into();
+        easyStruct.check(window)?;
+        // The Autodoc does not say when Intuition stops reading the
+        // structure and its strings: copies live as long as the requester.
+        let head = [0u8; core::mem::size_of::<t::EasyStruct>()];
+        let title = easyStruct.title.map_or(&[][..], CStr::to_bytes_with_nul);
+        let parts = [&head[..], title, easyStruct.text.to_bytes_with_nul(), easyStruct.gadgets.to_bytes_with_nul()];
+        let texts = NonNull::new(Kept::new(0, parts.into_iter(), false)).ok_or(BadFormat)?.as_ptr();
+        // SAFETY: the block has room for the structure, which is aligned
+        // there, and the strings behind it.
+        let built = unsafe {
+            let easy = Kept::bytes(texts).cast::<t::EasyStruct>();
+            let strings = easy.add(1).cast::<u8>();
+            easy.write(t::EasyStruct {
+                es_StructSize: core::mem::size_of::<t::EasyStruct>() as t::ULONG,
+                es_Flags: 0,
+                es_Title: if title.is_empty() { core::ptr::null() } else { strings.cast() },
+                es_TextFormat: strings.add(title.len()).cast(),
+                es_GadgetFormat: strings.add(title.len() + parts[2].len()).cast(),
+            });
+            let window = window.map_or(core::ptr::null_mut(), |window| window.window.as_ptr());
+            // SAFETY: the window is open or NULL and stays open while the
+            // result borrows its guard; the structure and its strings live
+            // until the requester is freed; the formats take no arguments.
+            BuildEasyRequestArgs(self.as_raw(), window, easy, idcmp & !IDCMP_PRIVATE, core::ptr::null())
+        };
+        let window = match built as usize {
+            answer @ (0 | 1) => Err(answer as t::LONG),
+            _ => Ok(NonNull::new(built).ok_or(BadFormat)?),
+        };
+        Ok(SysRequest { intuition: self, window, texts })
+    }
+
+    /// Handles the input of a requester (`SysReqHandler`) and returns the
+    /// answer once there is one: the gadget's number as
+    /// [`Library::EasyRequestArgs`] gives it, or -1 when one of the events
+    /// asked for with `idcmp` ended it, which `idcmpPtr` then holds. `None`
+    /// while there is no answer (the NDK's -2). With `waitInput` the call
+    /// waits for the next message first. The requester stays until its
+    /// guard is dropped, and can be asked again.
+    ///
+    /// For a requester Intuition could not show, the result is its
+    /// [`SysRequest::answer`] at once and Intuition is not called: the
+    /// Autodoc does not say that this vector takes 0 or 1.
+    pub fn SysReqHandler<'i>(&self, window: &SysRequest<'_>, idcmpPtr: impl Into<Option<&'i mut t::ULONG>>, waitInput: bool) -> Option<t::LONG> {
+        let request = match window.window {
+            Ok(request) => request,
+            Err(answer) => return Some(answer),
+        };
+        let idcmp = idcmpPtr.into().map_or(core::ptr::null_mut(), core::ptr::from_mut);
+        // SAFETY: the window is a requester's, not freed; the flags are a writable ULONG or NULL.
+        let answer = unsafe { SysReqHandler(self.as_raw(), request.as_ptr(), idcmp, waitInput as t::BOOL) };
+        (answer != -2).then_some(answer)
+    }
+
+    /// Removes a requester (`FreeSysRequest`), as dropping it does.
+    pub fn FreeSysRequest(&self, window: SysRequest<'_>) {
+        drop(window);
     }
 }

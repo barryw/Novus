@@ -158,4 +158,91 @@ fn rest(intuition: &Intuition) {
     intuition.UnlockIBase(lock);
 }
 
+fn boopsi<'a>(exec: &'a Exec, intuition: &'a Intuition, windows: &'a amiga_sys::Window, layout: &'a amiga_sys::Layout, button: &'a amiga_sys::Button, chooser: &'a amiga_sys::Chooser, menus: amiga_sys::gadtools::Menus<'a>) -> Option<()> {
+    use amiga_sys::intuition::{Attr, BoxAttr, Class, ClassKind, Handle, Labels, Method, Object, ObjectTag, Orientation, Position, StringAttr};
+    let root: Class<'static> = Class::public(c"rootclass")?;
+    let plain: Object<'_> = intuition.NewObjectA(root, [])?;
+    let _: (ClassKind, NonNull<core::ffi::c_void>) = (plain.kind(), plain.as_raw());
+    intuition.DisposeObject(plain);
+    // Texts are copied: a tag list can be built from short-lived strings.
+    let pressed: Handle;
+    let press = {
+        let label = std::ffi::CString::new("_Press").unwrap();
+        intuition.NewObjectA(button.BUTTON_GetClass()?, vec![ObjectTag::GA_ID(1), ObjectTag::GA_RelVerify(true), ObjectTag::GA_Text(&label)])?
+    };
+    pressed = press.handle();
+    let mut labels = chooser.NewList()?;
+    labels.AddTail(chooser.AllocChooserNodeA(c"One")?).ok()?;
+    let choice = intuition.NewObjectA(chooser.CHOOSER_GetClass()?, [ObjectTag::CHOOSER_PopUp(true), ObjectTag::CHOOSER_Labels(labels), ObjectTag::CHOOSER_Selected(0)])?;
+    let chosen = choice.handle();
+    let group = intuition.NewObjectA(layout.LAYOUT_GetClass()?, [
+        ObjectTag::LAYOUT_Orientation(Orientation::Vertical),
+        ObjectTag::LAYOUT_AddChild(press),
+        ObjectTag::CHILD_WeightedHeight(0),
+        ObjectTag::LAYOUT_AddChild(choice),
+    ])?;
+    let port = exec.CreateMsgPort()?;
+    let mut window = intuition.NewObjectA(windows.WINDOW_GetClass()?, [
+        ObjectTag::WA(WindowTag::Title(c"Title")),
+        ObjectTag::WA(WindowTag::IDCMP(t::IDCMP_CLOSEWINDOW | t::IDCMP_MENUPICK)),
+        ObjectTag::WINDOW_Position(Position::CenterScreen),
+        ObjectTag::WINDOW_IconifyGadget(true),
+        ObjectTag::WINDOW_AppPort(port),
+        ObjectTag::WINDOW_Layout(group),
+    ])?;
+    let top = window.handle();
+    let opened: &Window<'_> = window.WM_OPEN()?;
+    intuition.WindowToFront(opened);
+    let _: Result<(), amiga_sys::gadtools::Menus<'_>> = window.SetMenuStrip(menus);
+    let mask: u32 = intuition.GetAttr(Attr::WINDOW_SigMask, &window, top)? | window.app_port()?.signal_mask();
+    while let Some((result, code)) = window.WM_HANDLEINPUT() {
+        let (_, _): (u32, u16) = (result & t::WMHI_CLASSMASK, code);
+    }
+    let _: Option<u32> = intuition.SetGadgetAttrsA(&mut window, pressed, [ObjectTag::GA_Disabled(true)]);
+    let _: Option<u32> = intuition.SetAttrsA(&mut window, top, [ObjectTag::WA(WindowTag::Title(c"Other"))]);
+    let _: Option<u32> = intuition.GetAttr(Attr::CHOOSER_Selected, &window, chosen);
+    let mut buffer = [0u8; 32];
+    let _: Option<&core::ffi::CStr> = window.GetAttrString(StringAttr::STRINGA_TextVal, pressed, &mut buffer);
+    let _: Option<t::IBox> = window.GetAttrBox(BoxAttr::SPACE_AreaBox, pressed);
+    if let Some(Labels::Chooser(list)) = window.labels(chosen) {
+        let _: usize = list.len();
+    }
+    if let Some(Labels::Chooser(list)) = window.take_labels(chosen) {
+        let _: Option<u32> = intuition.SetGadgetAttrsA(&mut window, chosen, [ObjectTag::CHOOSER_Labels(list)]);
+    }
+    let _: Option<u32> = intuition.v39()?.DoGadgetMethodA(&mut window, chosen, Method::LBM_SORT { lbs_Column: 0, reverse: false });
+    let _: Option<amiga_sys::gadtools::Menus<'_>> = window.ClearMenuStrip();
+    let _: Option<u32> = window.DoMethodA(top, Method::WM_ICONIFY);
+    let _: Option<&Window<'_>> = window.WM_OPEN();
+    let _: Option<u32> = window.DoMethodA(top, Method::WM_CLOSE);
+    let _: Option<&Window<'_>> = window.window();
+    // SAFETY: compile-only.
+    unsafe {
+        let _: Option<u32> = intuition.SetAttrsA(&mut window, top, [ObjectTag::raw(t::WINDOW_HintInfo, 0)]);
+        let raw = window.into_raw();
+        let again = Object::from_raw(intuition, raw, ClassKind::Window)?;
+        let other = Object::from_raw(intuition, raw, ClassKind::Other)?;
+        let mut again = again;
+        again.adopt(other);
+        let _ = Class::from_raw(NonNull::dangling()).as_raw();
+    }
+    Some(())
+}
+
+fn requests(intuition: &Intuition, window: &Window<'_>) -> Result<(), amiga_sys::intuition::BadFormat> {
+    use amiga_sys::intuition::SysRequest;
+    let text = EasyStruct { title: None, text: c"Working...", gadgets: c"Stop" };
+    let request: SysRequest<'_> = intuition.BuildEasyRequestArgs(window, &text, t::IDCMP_DISKINSERTED)?;
+    let (_, _, _): (Option<i32>, u32, Option<NonNull<t::Window>>) = (request.answer(), request.signal_mask(), request.as_raw());
+    let mut idcmp = 0;
+    let _: Option<i32> = intuition.SysReqHandler(&request, &mut idcmp, false);
+    let _: Option<i32> = intuition.SysReqHandler(&request, None, true);
+    intuition.FreeSysRequest(request);
+    if let Some(raw) = intuition.BuildEasyRequestArgs(None, &text, 0)?.into_raw() {
+        // SAFETY: compile-only.
+        drop(unsafe { SysRequest::from_raw(intuition, raw) });
+    }
+    Ok(())
+}
+
 fn main() {}

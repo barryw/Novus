@@ -1,8 +1,7 @@
 # Reviewed against the NDK 3.2 layout_gc.doc (layout_gc and page_gc entries).
 # Every vector but the class getters works on gadgets, windows and requesters
 # of intuition.library, for which this library has no guard.
-LAYOUT_GetClass: safe
-PAGE_GetClass: safe
+# LAYOUT_GetClass and PAGE_GetClass have reviewed methods in layout.rs.
 ActivateLayoutGadget: `gadget` must be the live root layout.gadget object of `window`, `window` the open window it is attached to, `requester` the requester the layout is in or NULL, and `object` the address of a live BOOPSI gadget inside that layout's hierarchy. The rules of intuition's `ActivateGadget` apply. Returns FALSE when the gadget could not be activated, as for one on a hidden page.
 FlushLayoutDomainCache: `gadget` must be a live layout.gadget object; pass the topmost layout of the window, whose whole hierarchy is flushed.
 RethinkLayout: `gadget` must be a live layout.gadget object that is attached, itself or through a parent layout, to the open window `window`; `requester` is that window's requester or NULL. The layout's `GM_LAYOUT` method runs during the call, and `GM_RENDER` too when `refresh` is not zero. Pass zero for `refresh` when answering a `LAYOUT_RequestLayout` notification under `LAYOUT_DeferLayout`, and while a datatype object in the layout has not reported `DTA_Sync`. The Autodoc declares no result though the vector returns a `BOOL`: its meaning is not documented.

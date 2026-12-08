@@ -26,9 +26,13 @@ pub fn check() -> Check {
     // SAFETY: the node is live; each tag but the column numbers points to a writable ULONG.
     unsafe { listbrowser.GetListBrowserNodeAttrsA(node.as_raw(), tags.as_mut_ptr()) };
     ensure!(columns as u16 == 3);
-    ensure!(read == text.map(|text| text.as_ptr() as u32));
+    // The node shows copies of the texts, which it owns.
+    for (read, text) in read.into_iter().zip(text) {
+        // SAFETY: the attribute is the column's NUL-terminated text.
+        ensure!(read != text.as_ptr() as u32 && unsafe { std::ffi::CStr::from_ptr(read as *const _) } == text);
+    }
     let raw = node.into_raw();
-    // SAFETY: the node came from this library, is in no list, and its text is static.
+    // SAFETY: the node came from this library and is in no list; its text is a copy `into_raw` left alive.
     let node = unsafe { amiga_sys::listbrowser::Node::from_raw(&listbrowser, raw) };
     ensure!(node.as_raw() == raw);
     listbrowser.FreeListBrowserNode(node);
@@ -58,7 +62,8 @@ pub fn check() -> Check {
                 unsafe { listbrowser.GetListBrowserNodeAttrsA(node.as_raw(), tags.as_mut_ptr()) };
                 let used = before.saturating_sub(free_memory());
                 println!("  listbrowser: {count} columns: node of {columns:#x} columns, {used} bytes");
-                ensure!(columns as usize == count && last == wide[0].as_ptr() as u32);
+                // SAFETY: the attribute is the column's NUL-terminated text.
+                ensure!(columns as usize == count && last != 0 && unsafe { std::ffi::CStr::from_ptr(last as *const _) } == wide[0]);
             }
             None => println!("  listbrowser: {count} columns: NULL"),
         }

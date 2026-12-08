@@ -2,70 +2,46 @@
 // ndkgen would generate for the vector of the same name; the raw vector stays.
 // Reviewed against the NDK 3.2 chooser_gc.doc Autodocs.
 
-/// A chooser node from [`Library::AllocChooserNodeA`], freed when dropped. The class keeps
-/// its nodes private: this is a handle to one, and its text is
-/// borrowed for as long as the node lives.
-///
-/// A gadget shows the nodes of an Exec list given to it with `CHOOSER_Labels`.
-/// Linking a node into such a list is the caller's `unsafe` work through
-/// [`Node::as_raw`] or [`Node::into_raw`]: while it is linked, or its list
-/// is attached to a gadget, the node must not be dropped.
-pub struct Node<'a> {
-    library: &'a Library,
-    node: core::ptr::NonNull<t::Node>,
-}
-
-impl<'a> Node<'a> {
-    /// Wraps a node obtained elsewhere, which this value then owns.
-    ///
-    /// # Safety
-    /// `node` must be a node from the raw `AllocChooserNodeA` of this library that
-    /// nothing else frees, linked in no list when this value is dropped, and
-    /// everything its attributes point to must stay valid for `'a`.
-    pub unsafe fn from_raw(library: &'a Library, node: core::ptr::NonNull<t::Node>) -> Self { Self { library, node } }
-
-    /// The node, for raw vector calls and for linking it into a list.
-    pub fn as_raw(&self) -> core::ptr::NonNull<t::Node> { self.node }
-
-    /// Gives up the node without freeing it; free it with the raw
-    /// `FreeChooserNode`, before the strings it was given are gone.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::Node> {
-        let node = self.node;
-        core::mem::forget(self);
-        node
-    }
-}
-
-impl Drop for Node<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocChooserNodeA returned this node, nothing else frees it, and
-        // only unsafe code could have linked it into a list.
-        unsafe { FreeChooserNode(self.library.as_raw(), self.node.as_ptr()) };
-    }
-}
+crate::intuition::node_list!("chooser", "AllocChooserNodeA", FreeChooserNode, "CHOOSER_Labels", 0, |_, _, _| Some(0));
 
 impl Library {
+    /// The chooser.gadget class (`CHOOSER_GetClass`), for
+    /// [`Intuition::NewObjectA`](crate::Intuition::NewObjectA). It borrows
+    /// the handle: the library stays open while an object of the class lives.
+    pub fn CHOOSER_GetClass(&self) -> Option<crate::intuition::Class<'_>> {
+        // SAFETY: the handle holds the open base; the vector takes no arguments.
+        crate::intuition::Class::of(unsafe { CHOOSER_GetClass(self.as_raw()) }, crate::intuition::ClassKind::Chooser, self.version())
+    }
+
     /// Allocates a node showing `text` as one line of a chooser's menu
     /// (`AllocChooserNodeA` with `CNA_Text`, the one attribute a node must
-    /// have). `None` when the vector returns NULL; the Autodoc does not say
+    /// have). The node gets a copy of the text. `None` without memory for
+    /// the copy and when the vector returns NULL; the Autodoc does not say
     /// when it does, or that NULL means failure. Other attributes are set
     /// with the raw `SetChooserNodeAttrsA`.
     ///
     /// ```no_run
     /// let chooser = amiga_sys::Chooser::open(0)?;
-    /// let node = chooser.AllocChooserNodeA(c"Coffee").ok_or("no node")?;
-    /// drop(node); // frees it
+    /// let mut labels = chooser.NewList().ok_or("no list")?;
+    /// for text in [c"Coffee", c"Tea"] {
+    ///     labels.AddTail(chooser.AllocChooserNodeA(text).ok_or("no node")?).map_err(|_| "not added")?;
+    /// }
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn AllocChooserNodeA<'a>(&'a self, text: &'a core::ffi::CStr) -> Option<Node<'a>> {
+    pub fn AllocChooserNodeA(&self, text: &core::ffi::CStr) -> Option<Node<'_>> {
+        let copy = core::ptr::NonNull::new(crate::intuition::Kept::new(0, core::iter::once(text.to_bytes()), true))?;
         let mut tags = [
-            t::TagItem { ti_Tag: t::CNA_Text, ti_Data: text.as_ptr() as u32 },
+            t::TagItem { ti_Tag: t::CNA_Text, ti_Data: crate::intuition::Kept::bytes(copy.as_ptr()) as u32 },
             t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
         ];
-        // SAFETY: the tag list ends with TAG_DONE and its one string is
-        // NUL-terminated and borrowed for the life of the node.
-        let node = core::ptr::NonNull::new(unsafe { AllocChooserNodeA(self.as_raw(), tags.as_mut_ptr()) })?;
-        Some(Node { library: self, node })
+        // SAFETY: the tag list ends with TAG_DONE and its one string is a
+        // NUL-terminated copy that lives as long as the node.
+        let node = core::ptr::NonNull::new(unsafe { AllocChooserNodeA(self.as_raw(), tags.as_mut_ptr()) });
+        if node.is_none() {
+            // SAFETY: no node was made to read the copy.
+            unsafe { crate::intuition::Kept::free(copy.as_ptr()) };
+        }
+        Some(Node { library: self, node: node?, text: copy.as_ptr(), info: 0 })
     }
 
     /// Frees a node (`FreeChooserNode`), as dropping it does.

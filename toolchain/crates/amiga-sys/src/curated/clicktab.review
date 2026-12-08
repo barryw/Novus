@@ -1,5 +1,5 @@
 # Reviewed against the NDK 3.2 clicktab_gc.doc and gadgets/clicktab.h.
 # AllocClickTabNodeA and FreeClickTabNode have reviewed methods in clicktab.rs.
-CLICKTAB_GetClass: safe
+# CLICKTAB_GetClass has a reviewed method in clicktab.rs.
 SetClickTabNodeAttrsA: `node` must be a live node from `AllocClickTabNodeA` that is not in a list attached to a clicktab gadget: detach the list first by setting `CLICKTAB_Labels` to `~0` on the gadget, then attach it again and render the gadget anew; inside a layout group turn domain caching off for the clicktab (`CHILD_CacheDomain`) when tabs change. `tags` must end in `TAG_DONE` and hold only `TNA_` tags with data of the type each one names. `TNA_HelpText` is copied; no copy is documented for the string of `TNA_Text` or the images of `TNA_Image` and `TNA_SelImage`: keep them valid until the node is freed or the attribute is replaced.
 GetClickTabNodeAttrsA: `node` must be a live node from `AllocClickTabNodeA`. `tags` must end in `TAG_DONE`, and every `ti_Data` must point to storage the vector may write the attribute to during the call; the size written is not documented, so give each a `ULONG`.

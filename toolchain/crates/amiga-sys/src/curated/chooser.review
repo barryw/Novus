@@ -1,6 +1,6 @@
 # Reviewed against the NDK 3.2 chooser_gc.doc and gadgets/chooser.h.
 # AllocChooserNodeA and FreeChooserNode have reviewed methods in chooser.rs.
-CHOOSER_GetClass: safe
+# CHOOSER_GetClass has a reviewed method in chooser.rs.
 SetChooserNodeAttrsA: `node` must be a live node from `AllocChooserNodeA` that is not in a list attached to a chooser gadget: detach the list first by setting `CHOOSER_Labels` to `~0` on the gadget, and attach it again afterwards. `tags` must end in `TAG_DONE` and hold only `CNA_` tags with data of the type each one names. No copy is documented for the string of `CNA_Text` or the images of `CNA_Image` and `CNA_SelImage`: keep them valid until the node is freed or the attribute is replaced.
 GetChooserNodeAttrsA: `node` must be a live node from `AllocChooserNodeA`. `tags` must end in `TAG_DONE`, and every `ti_Data` must point to storage the vector may write the attribute to during the call; the size written is not documented, so give each a `ULONG`.
 ShowChooser: There is no Autodoc; `gadgets/chooser.h` only says a chooser created with `CHOOSER_Hidden` can be popped up under the mouse pointer with this vector. `o` must be a live chooser.gadget object created with `CHOOSER_Hidden` set and `w` the open window it is attached to. What `xpos` and `ypos` are relative to and what the result means are not documented. Dismiss the pop-up with `HideChooser` before the object is disposed or the window closed.

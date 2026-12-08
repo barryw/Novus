@@ -2,7 +2,7 @@
 #![allow(unused)]
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
-use amiga_sys::dos::{Access, Args, ConsoleMode, DateFormat, DosObject, DosObjectType, Error, File, FileInfo, Lock, OpenMode, Pattern, PatternNoCase, SeekFrom, SegList};
+use amiga_sys::dos::{Access, AnchorPath, Args, ConsoleMode, DateFormat, DosEntry, DosEntryType, DosListLock, DosObject, DosObjectType, Error, ExAllControl, ExAllEntry, ExAllType, File, FileInfo, Lock, Notify, NotifyBy, OpenMode, Pattern, PatternNoCase, SeekFrom, SegList};
 use core::ffi::CStr;
 use core::ptr::NonNull;
 
@@ -127,6 +127,110 @@ fn objects(dos: &Dos) -> Option<()> {
     Some(())
 }
 
+fn lists<'a>(dos: &'a Dos, kept: Lock<'a>) -> Option<Lock<'a>> {
+    let list: DosListLock = dos.LockDosList(t::LDF_VOLUMES | t::LDF_ASSIGNS | t::LDF_READ)?;
+    let flags: u32 = list.flags();
+    let head: NonNull<t::DosList> = list.as_raw();
+    // The C loop, with the entry before in hand.
+    let mut entry: Option<DosEntry> = None;
+    let mut name = [0u8; 32];
+    while let Some(next) = dos.NextDosEntry(&list, entry, t::LDF_VOLUMES) {
+        let kind: Option<DosEntryType> = next.entry_type();
+        let copied: &[u8] = next.name(&mut name);
+        let task: Option<NonNull<t::MsgPort>> = next.task();
+        let date: Option<t::DateStamp> = next.volume_date();
+        let disk: Option<i32> = next.disk_type();
+        let raw: NonNull<t::DosList> = next.as_raw();
+        entry = Some(next);
+    }
+    // The same as an iterator; entries are copies and can be kept while the list is locked.
+    let assigns = list.entries(t::LDF_ASSIGNS);
+    let mut locks = [t::BPTR::NULL; 4];
+    for assign in assigns {
+        let count: usize = assign.locks(&mut locks);
+        let path: Option<&[u8]> = assign.assign_name(&mut name);
+    }
+    let found: Option<DosEntry> = dos.FindDosEntry(&list, None, c"SYS", t::LDF_ASSIGNS);
+    let again: Option<DosEntry> = dos.FindDosEntry(&list, found, c"SYS", t::LDF_ASSIGNS | t::LDF_VOLUMES);
+    // Locks nest, and one may be had only if the list is free.
+    let nested: Option<DosListLock> = dos.AttemptLockDosList(t::LDF_DEVICES | t::LDF_WRITE);
+    drop(nested);
+    dos.UnLockDosList(list);
+    let list = dos.LockDosList(t::LDF_DEVICES | t::LDF_READ)?;
+    let head = list.into_raw();
+    // SAFETY: compile-only.
+    drop(unsafe { DosListLock::from_raw(dos, t::LDF_DEVICES | t::LDF_READ, head) });
+
+    // An assign takes its lock on success and hands it back on failure.
+    let back: Lock = match dos.AssignLock(c"WORK", Some(kept)) {
+        Ok(()) => dos.Lock(c"RAM:", Access::Read).ok()?,
+        Err((error, lock)) => lock?,
+    };
+    let cancelled: Result<(), (Error, Option<Lock>)> = dos.AssignLock(c"WORK", None);
+    let back: Lock = match dos.AssignAdd(c"WORK", back) {
+        Ok(()) => dos.Lock(c"RAM:", Access::Read).ok()?,
+        Err((error, lock)) => lock,
+    };
+    let removed: Result<(), Error> = dos.RemAssignList(c"WORK", &back);
+    let late: Result<(), Error> = dos.AssignLate(c"LATER", c"DF0:c");
+    let path: Result<(), Error> = dos.AssignPath(c"EACH", c"DF0:c");
+    Some(back)
+}
+
+fn watches(dos: &Dos, exec: &Exec) -> Result<(), Error> {
+    let by_signal: Notify = dos.StartNotify(c"RAM:file", NotifyBy::Signal, t::NRF_NOTIFY_INITIAL, 1)?;
+    let by_message: Notify = dos.StartNotify(c"RAM:", NotifyBy::Message, t::NRF_WAIT_REPLY | t::NRF_NOTIFY_INITIAL, 2)?;
+    let arrived: u32 = exec.Wait(by_signal.signal_mask() | by_message.signal_mask());
+    while by_message.take_message() {}
+    let request: NonNull<t::NotifyRequest> = by_message.as_raw();
+    dos.EndNotify(by_message);
+    drop(by_signal);
+    Ok(())
+}
+
+fn scans(dos: &Dos, directory: &Lock) -> Result<u32, Error> {
+    let mut control: ExAllControl = ExAllControl::new(dos, directory, ExAllControl::MIN_SIZE, ExAllType::Owner, Some(c"#?.info"))?;
+    let raw: NonNull<t::ExAllControl> = control.as_raw();
+    let mut bytes = 0;
+    while let Some(entries) = dos.ExAll(&mut control)? {
+        for entry in entries {
+            let entry: ExAllEntry = entry;
+            let name: &CStr = entry.name();
+            let kind: Option<i32> = entry.entry_type();
+            let protection: Option<u32> = entry.protection();
+            let date: Option<t::DateStamp> = entry.date();
+            let comment: Option<&CStr> = entry.comment();
+            let owner: (Option<u16>, Option<u16>) = (entry.owner_uid(), entry.owner_gid());
+            let data: NonNull<t::ExAllData> = entry.as_raw();
+            bytes += entry.size().unwrap_or(0);
+        }
+    }
+    // Left before its end: by dropping, or by name from V39.
+    let mut early = ExAllControl::new(dos, directory, 4096, ExAllType::Name, None)?;
+    let first: usize = dos.ExAll(&mut early)?.map_or(0, Iterator::count);
+    match dos.v39() {
+        Some(v39) => v39.ExAllEnd(early),
+        None => drop(early),
+    }
+    // The lock is free again once the scan is gone.
+    let again: FileInfo = dos.Examine(directory)?;
+
+    let mut anchor: AnchorPath = dos.MatchFirst(c"RAM:#?", 256, (t::APF_DOWILD | t::APF_DODOT | t::APF_FollowHLinks) as u8, t::SIGBREAKF_CTRL_C)?;
+    loop {
+        let path: &CStr = anchor.path();
+        let (size, flags, broke): (i32, u8, u32) = (anchor.info().fib_Size, anchor.flags(), anchor.found_break());
+        let raw: NonNull<t::AnchorPath> = anchor.as_raw();
+        anchor.set_flags(t::APF_DODIR as u8);
+        let more: bool = dos.MatchNext(&mut anchor)?;
+        if !more {
+            break;
+        }
+    }
+    dos.MatchEnd(anchor);
+    Ok(bytes)
+}
+
 fn main() {
+    let _ = (lists as fn(_, _) -> _, watches as fn(_, _) -> _, scans as fn(_, _) -> _);
     let _ = (locks as fn(_, _) -> _, files as fn(_, _) -> _, text as fn(_) -> _, arguments as fn(_) -> _, objects as fn(_) -> _);
 }

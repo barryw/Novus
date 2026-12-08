@@ -5,14 +5,15 @@ use amiga_sys::{Chooser, Clicktab, Colorwheel, Datebrowser, Listbrowser, Radiobu
 use core::ptr::NonNull;
 
 fn check() -> Result<(), amiga_sys::OpenError> {
-    // Every class getter is a safe method returning a checked pointer.
-    let classes: [Option<NonNull<t::Class>>; 10] = [
-        amiga_sys::Window::open(0)?.WINDOW_GetClass(),
-        amiga_sys::Layout::open(0)?.LAYOUT_GetClass(),
-        amiga_sys::Layout::open(0)?.PAGE_GetClass(),
-        amiga_sys::Button::open(0)?.BUTTON_GetClass(),
-        amiga_sys::string::Library::open(0)?.STRING_GetClass(),
-        amiga_sys::Label::open(0)?.LABEL_GetClass(),
+    // The getters of the classes with typed tags give a class for NewObjectA,
+    // the others a checked pointer.
+    let typed: [Option<amiga_sys::intuition::Class<'_>>; 4] = [
+        amiga_sys::Checkbox::open(0)?.CHECKBOX_GetClass(),
+        amiga_sys::Integer::open(0)?.INTEGER_GetClass(),
+        amiga_sys::Slider::open(0)?.SLIDER_GetClass(),
+        amiga_sys::Getfile::open(0)?.GETFILE_GetClass(),
+    ];
+    let classes: [Option<NonNull<t::Class>>; 4] = [
         amiga_sys::Arexx::open(0)?.AREXX_GetClass(),
         amiga_sys::Texteditor::open(0)?.TEXTEDITOR_GetClass(),
         amiga_sys::Virtual::open(0)?.VIRTUAL_GetClass(),

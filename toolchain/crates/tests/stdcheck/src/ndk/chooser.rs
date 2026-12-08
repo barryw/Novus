@@ -14,10 +14,12 @@ pub fn check() -> Check {
     let mut tags = [t::TagItem { ti_Tag: t::CNA_Text, ti_Data: &raw mut read as u32 }, t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }];
     // SAFETY: the node is live; the one tag points to a writable ULONG.
     unsafe { chooser.GetChooserNodeAttrsA(node.as_raw(), tags.as_mut_ptr()) };
-    ensure!(read == text.as_ptr() as u32);
+    // The node shows a copy of the text, which it owns.
+    // SAFETY: the attribute is the node's NUL-terminated text.
+    ensure!(read != text.as_ptr() as u32 && unsafe { std::ffi::CStr::from_ptr(read as *const _) } == text);
     // Out of its guard and back: the same node.
     let raw = node.into_raw();
-    // SAFETY: the node came from this library, is in no list, and its text is static.
+    // SAFETY: the node came from this library and is in no list; its text is a copy `into_raw` left alive.
     let node = unsafe { amiga_sys::chooser::Node::from_raw(&chooser, raw) };
     ensure!(node.as_raw() == raw);
     chooser.FreeChooserNode(node);

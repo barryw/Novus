@@ -1265,3 +1265,1068 @@ impl Library {
         crate::in_process() && unsafe { SameDevice(self.as_raw(), lock1.lock, lock2.lock) } != 0
     }
 }
+
+/// Cleared public memory from `AllocVec`, or NULL.
+fn alloc_vec(size: usize) -> *mut u8 {
+    if size > i32::MAX as usize {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: AllocVec takes any size and these requirements.
+    unsafe { crate::exec::AllocVec(crate::exec_base(), size.max(1) as t::ULONG, t::MEMF_PUBLIC | t::MEMF_CLEAR).cast() }
+}
+
+/// Frees memory from [`alloc_vec`]; NULL is accepted.
+///
+/// # Safety
+/// `memory` must be NULL or a block from `alloc_vec` that is not used again.
+unsafe fn free_vec(memory: *mut u8) {
+    // SAFETY: AllocVec returned this block, or it is NULL, which FreeVec accepts.
+    unsafe { crate::exec::FreeVec(crate::exec_base(), memory.cast()) };
+}
+
+/// The DOS list flags that name kinds of entry.
+const LDF_KINDS: t::ULONG = t::LDF_DEVICES | t::LDF_VOLUMES | t::LDF_ASSIGNS;
+
+/// The DOS list flags that say how the list is locked.
+const LDF_ACCESS: t::ULONG = t::LDF_READ | t::LDF_WRITE;
+
+/// How many [`DosListLock`]s the program holds. While it holds one, the
+/// methods that change assigns refuse: called by the task that holds the
+/// lock they would wait for it for ever, or free an entry it still reads.
+static DOS_LIST_LOCKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The DOS list of devices, volumes and assigns, locked by
+/// [`Library::LockDosList`] or [`Library::AttemptLockDosList`] and unlocked
+/// when dropped.
+///
+/// While the list is locked nothing may be called that waits for a handler:
+/// no `Lock`, `Open`, `Info`, `NameFromLock`, no requester, and nothing in
+/// another library that reads a file. The handler may be waiting for the
+/// list, and then neither ever continues; on current systems task switching
+/// is forbidden as well. So an entry offers only copies of what the list
+/// itself holds: copy the names out, drop this, then ask the handlers.
+pub struct DosListLock<'a> {
+    dos: &'a Library,
+    flags: t::ULONG,
+    head: core::ptr::NonNull<t::DosList>,
+}
+
+impl<'a> DosListLock<'a> {
+    /// Counts a lock that is held.
+    fn held(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>) -> Self {
+        DOS_LIST_LOCKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self { dos, flags, head }
+    }
+
+    /// Wraps a lock on the DOS list obtained elsewhere, which this value
+    /// then undoes.
+    ///
+    /// # Safety
+    /// `head` must be what `LockDosList` or a successful
+    /// `AttemptLockDosList` returned for `flags`, in the calling task, and
+    /// nothing else may undo that call.
+    pub unsafe fn from_raw(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>) -> Self { Self::held(dos, flags, head) }
+
+    /// What `LockDosList` returned, for raw vector calls. It is not an entry.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::DosList> { self.head }
+
+    /// The flags the list was locked with, which `UnLockDosList` needs.
+    pub fn flags(&self) -> t::ULONG { self.flags }
+
+    /// Gives up the lock without undoing it: the list stays locked until
+    /// the raw `UnLockDosList` is called with [`DosListLock::flags`].
+    pub fn into_raw(self) -> core::ptr::NonNull<t::DosList> {
+        DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        let head = self.head;
+        core::mem::forget(self);
+        head
+    }
+
+    /// Every entry of the kinds in `flags`, first to last, as repeated
+    /// [`Library::NextDosEntry`] calls give them. None for kinds that are
+    /// not locked.
+    pub fn entries(&self, flags: t::ULONG) -> DosEntries<'_> { DosEntries { list: self, at: None, flags } }
+}
+
+impl Drop for DosListLock<'_> {
+    fn drop(&mut self) {
+        DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: this task locked the list with these flags, once for this value, which cannot leave the task.
+        unsafe { UnLockDosList(self.dos.as_raw(), self.flags) };
+    }
+}
+
+/// The entries of a locked DOS list, from [`DosListLock::entries`].
+pub struct DosEntries<'l> {
+    list: &'l DosListLock<'l>,
+    at: Option<DosEntry<'l>>,
+    /// Zero once the last entry has been given.
+    flags: t::ULONG,
+}
+
+impl<'l> Iterator for DosEntries<'l> {
+    type Item = DosEntry<'l>;
+
+    fn next(&mut self) -> Option<DosEntry<'l>> {
+        self.at = self.list.dos.NextDosEntry(self.list, self.at, self.flags);
+        if self.at.is_none() {
+            self.flags = 0;
+        }
+        self.at
+    }
+}
+
+/// What an entry of the DOS list is: its `dol_Type`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(i32)]
+pub enum DosEntryType {
+    /// `DLT_DEVICE`: a device, such as `DF0`.
+    Device = t::DLT_DEVICE as i32,
+    /// `DLT_DIRECTORY`: an assign to one or more locked directories.
+    Directory = t::DLT_DIRECTORY as i32,
+    /// `DLT_VOLUME`: a volume, in a drive or not.
+    Volume = t::DLT_VOLUME as i32,
+    /// `DLT_LATE`: an assign to a path that is locked when first used, and
+    /// is a `Directory` from then on.
+    Late = t::DLT_LATE as i32,
+    /// `DLT_NONBINDING`: an assign to a path that is looked up at each use.
+    NonBinding = t::DLT_NONBINDING as i32,
+}
+
+/// An entry of the DOS list, valid while the list stays locked. Its methods
+/// copy out of the list and call no handler; see [`DosListLock`].
+#[derive(Clone, Copy)]
+pub struct DosEntry<'l> {
+    entry: core::ptr::NonNull<t::DosList>,
+    list: core::marker::PhantomData<&'l DosListLock<'l>>,
+}
+
+impl<'l> DosEntry<'l> {
+    /// The entry, for raw vector calls. It may be read while the list is
+    /// locked and changed only under `LDF_WRITE`.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::DosList> { self.entry }
+
+    /// What the entry is; `None` for a type `dos/dosextens.h` does not
+    /// define, `DLT_PRIVATE` included.
+    pub fn entry_type(&self) -> Option<DosEntryType> {
+        // SAFETY: the entry is on the list, which is locked for `'l`.
+        Some(match unsafe { (*self.entry.as_ptr()).dol_Type } as u32 {
+            t::DLT_DEVICE => DosEntryType::Device,
+            t::DLT_DIRECTORY => DosEntryType::Directory,
+            t::DLT_VOLUME => DosEntryType::Volume,
+            t::DLT_LATE => DosEntryType::Late,
+            t::DLT_NONBINDING => DosEntryType::NonBinding,
+            _ => return None,
+        })
+    }
+
+    /// Copies the entry's name (`dol_Name`, a BSTR), without a colon, into
+    /// `buffer` and returns the part filled: all of the name, at most 255
+    /// bytes, or as much as fits.
+    pub fn name<'b>(&self, buffer: &'b mut [u8]) -> &'b [u8] {
+        // SAFETY: the entry is on the list, which is locked for `'l`.
+        let name = unsafe { (*self.entry.as_ptr()).dol_Name };
+        if name.is_null() {
+            return &buffer[..0];
+        }
+        // SAFETY: a BSTR is a length byte and that many characters, which the entry keeps while it is on the list.
+        let length = usize::from(unsafe { name.to_ptr().read() }).min(buffer.len());
+        // SAFETY: `length` bytes follow the length byte and fit in `buffer`, which the list does not overlap.
+        unsafe { core::ptr::copy_nonoverlapping(name.to_ptr().add(1), buffer.as_mut_ptr(), length) };
+        &buffer[..length]
+    }
+
+    /// The message port of the entry's handler (`dol_Task`): `None` for a
+    /// device whose handler has not been started and for a volume that is
+    /// not in a drive. The port is not kept alive by the lock on the list.
+    pub fn task(&self) -> Option<core::ptr::NonNull<t::MsgPort>> {
+        // SAFETY: the entry is on the list, which is locked for `'l`.
+        core::ptr::NonNull::new(unsafe { (*self.entry.as_ptr()).dol_Task })
+    }
+
+    /// When a volume was created (`dol_VolumeDate`); `None` for an entry
+    /// that is not a volume.
+    pub fn volume_date(&self) -> Option<t::DateStamp> {
+        // SAFETY: the entry is on the list, which is locked for `'l`, and a volume's `dol_misc` is `dol_volume`.
+        (self.entry_type() == Some(DosEntryType::Volume)).then(|| unsafe { (*self.entry.as_ptr()).dol_misc.dol_volume.dol_VolumeDate })
+    }
+
+    /// A volume's `dol_DiskType`, such as `ID_DOS_DISK`; `None` for an
+    /// entry that is not a volume. Many filing systems leave it zero:
+    /// `Info` gives the type for certain, after the list is unlocked.
+    pub fn disk_type(&self) -> Option<t::LONG> {
+        // SAFETY: the entry is on the list, which is locked for `'l`, and a volume's `dol_misc` is `dol_volume`.
+        (self.entry_type() == Some(DosEntryType::Volume)).then(|| unsafe { (*self.entry.as_ptr()).dol_misc.dol_volume.dol_DiskType })
+    }
+
+    /// Copies the path of a late or non-binding assign (`dol_AssignName`)
+    /// into `buffer` and returns the part filled, cut short if it does not
+    /// fit; `None` for any other entry.
+    pub fn assign_name<'b>(&self, buffer: &'b mut [u8]) -> Option<&'b [u8]> {
+        if !matches!(self.entry_type(), Some(DosEntryType::Late | DosEntryType::NonBinding)) {
+            return None;
+        }
+        // SAFETY: the entry is on the list, which is locked for `'l`, and for these types `dol_misc` is `dol_assign`.
+        let name = unsafe { (*self.entry.as_ptr()).dol_misc.dol_assign.dol_AssignName };
+        let mut length = 0;
+        // SAFETY: the path is NULL or a NUL-terminated string the entry keeps while it is on the list; reading stops at its NUL.
+        while !name.is_null() && length < buffer.len() && unsafe { name.add(length).read() } != 0 {
+            // SAFETY: as above; this byte was just read.
+            buffer[length] = unsafe { name.add(length).read() };
+            length += 1;
+        }
+        Some(&buffer[..length])
+    }
+
+    /// Copies the locks of an assign to directories into `buffer`, as many
+    /// as fit: `dol_Lock`, then the `al_Lock` of each `AssignList` of a
+    /// multi-directory assign. Returns how many the assign has; zero for
+    /// any other entry. The locks are the assign's: they are numbers to
+    /// show or compare, not locks to use.
+    pub fn locks(&self, buffer: &mut [t::BPTR]) -> usize {
+        if self.entry_type() != Some(DosEntryType::Directory) {
+            return 0;
+        }
+        // SAFETY: the entry is on the list, which is locked for `'l`, and a directory assign's `dol_misc` is `dol_assign`.
+        let (first, mut more) = unsafe { ((*self.entry.as_ptr()).dol_Lock, (*self.entry.as_ptr()).dol_misc.dol_assign.dol_List) };
+        let mut count = 0;
+        let mut put = |lock| {
+            if let Some(slot) = buffer.get_mut(count) {
+                *slot = lock;
+            }
+            count += 1;
+        };
+        put(first);
+        while !more.is_null() {
+            // SAFETY: the assign's list is `AssignList`s linked through `al_Next` and ended by NULL, unchanged while the list is locked.
+            unsafe {
+                put((*more).al_Lock);
+                more = (*more).al_Next;
+            }
+        }
+        count
+    }
+}
+
+/// How [`Library::StartNotify`] tells of a change.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum NotifyBy {
+    /// `NRF_SEND_MESSAGE`: a `NotifyMessage` at a port the [`Notify`] makes
+    /// and owns, taken and replied by [`Notify::take_message`].
+    Message = t::NRF_SEND_MESSAGE,
+    /// `NRF_SEND_SIGNAL`: a signal of the calling task that the [`Notify`]
+    /// allocates and frees.
+    Signal = t::NRF_SEND_SIGNAL,
+}
+
+/// A request to be told when a file or directory changes, from
+/// [`Library::StartNotify`]. It owns the `NotifyRequest`, the name in it,
+/// and the message port or signal the handler uses. Dropping it ends the
+/// request (`EndNotify`), replies every message still at the port, and
+/// frees all of it. It cannot leave the task that started it.
+///
+/// The Autodoc calls `EndNotify` safe after a `StartNotify` that failed.
+/// Kickstart 3.2 crashes in it when the name led to no handler, so the
+/// request is ended only if it was sent to one (`nr_Handler`).
+pub struct Notify<'a> {
+    dos: &'a Library,
+    /// A block from `alloc_vec`: the request, then the name.
+    request: core::ptr::NonNull<t::NotifyRequest>,
+}
+
+impl Notify<'_> {
+    /// The request, for raw vector calls. It must not be changed.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::NotifyRequest> { self.request }
+
+    /// The request's message port, for one that sends messages.
+    fn port(&self) -> Option<core::ptr::NonNull<t::MsgPort>> {
+        // SAFETY: the request is alive, and with NRF_SEND_MESSAGE its `nr_stuff` is `nr_Msg`, set by StartNotify below.
+        unsafe { ((*self.request.as_ptr()).nr_Flags & t::NRF_SEND_MESSAGE != 0).then(|| (*self.request.as_ptr()).nr_stuff.nr_Msg.nr_Port).and_then(core::ptr::NonNull::new) }
+    }
+
+    /// The signal that arrives when the object changes, as a mask for
+    /// `Wait`: the signal itself, or the signal of the message port.
+    pub fn signal_mask(&self) -> t::ULONG {
+        // SAFETY: the request and its port are alive; without a port its `nr_stuff` is `nr_Signal`.
+        let bit = unsafe { self.port().map_or((*self.request.as_ptr()).nr_stuff.nr_Signal.nr_SignalNum, |port| (*port.as_ptr()).mp_SigBit) };
+        1u32.checked_shl(bit.into()).unwrap_or(0)
+    }
+
+    /// Takes the next `NotifyMessage` off the port and replies it. True if
+    /// there was one: the object has changed. Always false for a request
+    /// that sends a signal. Call it until it is false each time
+    /// [`Notify::signal_mask`] arrives.
+    pub fn take_message(&self) -> bool {
+        let Some(port) = self.port() else { return false };
+        // SAFETY: the port is this value's own; only the handler sends to it, and every message is replied once, here or in `drop`.
+        unsafe {
+            let message = crate::exec::GetMsg(crate::exec_base(), port.as_ptr());
+            if !message.is_null() {
+                crate::exec::ReplyMsg(crate::exec_base(), message);
+            }
+            !message.is_null()
+        }
+    }
+}
+
+impl Drop for Notify<'_> {
+    fn drop(&mut self) {
+        let exec = crate::exec_base();
+        let request = self.request.as_ptr();
+        // SAFETY: the request was passed to StartNotify and is as that call left it, with the filing system it was sent to in `nr_Handler`; the caller is the process that started it. EndNotify removes and replies what is queued at the port; whatever is found there afterwards is replied too before the port goes. The signal was allocated in this task.
+        unsafe {
+            if !(*request).nr_Handler.is_null() {
+                EndNotify(self.dos.as_raw(), request);
+            }
+            if let Some(port) = self.port() {
+                loop {
+                    let message = crate::exec::GetMsg(exec, port.as_ptr());
+                    if message.is_null() {
+                        break;
+                    }
+                    crate::exec::ReplyMsg(exec, message);
+                }
+                crate::exec::DeleteMsgPort(exec, port.as_ptr());
+            } else if (*request).nr_Flags & t::NRF_SEND_SIGNAL != 0 {
+                crate::exec::FreeSignal(exec, (*request).nr_stuff.nr_Signal.nr_SignalNum as t::BYTE);
+            }
+            free_vec(request.cast());
+        }
+    }
+}
+
+/// What [`Library::ExAll`] reports about each entry: an `ED_` value. Each
+/// includes those before it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(i32)]
+pub enum ExAllType {
+    /// `ED_NAME`: the name.
+    Name = t::ED_NAME as i32,
+    /// `ED_TYPE`: and the type.
+    Type = t::ED_TYPE as i32,
+    /// `ED_SIZE`: and the size in bytes.
+    Size = t::ED_SIZE as i32,
+    /// `ED_PROTECTION`: and the protection bits.
+    Protection = t::ED_PROTECTION as i32,
+    /// `ED_DATE`: and the date.
+    Date = t::ED_DATE as i32,
+    /// `ED_COMMENT`: and the comment. Every filing system with `ExAll`
+    /// goes this far.
+    Comment = t::ED_COMMENT as i32,
+    /// `ED_OWNER`: and the owner's user and group id. V37, and any filing
+    /// system that keeps none, fails with `ERROR_BAD_NUMBER`: scan again
+    /// with `Comment`.
+    Owner = t::ED_OWNER as i32,
+}
+
+/// One scan of a directory with [`Library::ExAll`]: the `ExAllControl` from
+/// `AllocDosObject`, the buffer, the tokenized pattern, and a borrow of the
+/// directory's lock. Dropping it ends a scan that is not finished.
+pub struct ExAllControl<'a> {
+    control: DosObject<'a>,
+    lock: t::BPTR,
+    /// A block from `alloc_vec`: `size` bytes of buffer, then the pattern.
+    buffer: *mut u8,
+    size: t::LONG,
+    data: ExAllType,
+    /// True between an `ExAll` call that returned non-zero and the end.
+    more: bool,
+    /// True once the scan has ended.
+    done: bool,
+    locked: core::marker::PhantomData<&'a Lock<'a>>,
+}
+
+impl<'a> ExAllControl<'a> {
+    /// The smallest buffer accepted. The NDK names no minimum; this holds
+    /// an entry with the longest name and comment the ROM filing system
+    /// keeps.
+    pub const MIN_SIZE: usize = 512;
+
+    /// Prepares a scan of the directory `lock` is on, `size` bytes of
+    /// entries at a time, each reported up to `data`. With `pattern`, only
+    /// names that match it are reported, upper and lower case being the
+    /// same; it is tokenized here by `ParsePatternNoCase`. No entry is
+    /// read yet.
+    ///
+    /// Errors: `ERROR_BAD_NUMBER` for a `size` below
+    /// [`ExAllControl::MIN_SIZE`] or above 2 GB; `ERROR_OBJECT_WRONG_TYPE`
+    /// for a lock that is not on a directory (the lock is examined first,
+    /// which the V39 directory cache filing system also needs);
+    /// `ERROR_ACTION_NOT_KNOWN` with `dos.library` V40 to V46, whose ROM
+    /// filing system can crash the machine from `ExAll` when the disk has
+    /// an error unless a SetPatch that cannot be asked for has run: read
+    /// the directory with [`Library::Examine`] and [`Library::ExNext`]
+    /// there; `ERROR_NO_FREE_STORE`; and what `ParsePatternNoCase` fails
+    /// with.
+    pub fn new(dos: &'a Library, lock: &'a Lock<'_>, size: usize, data: ExAllType, pattern: Option<&core::ffi::CStr>) -> Result<Self, Error> {
+        dos.process()?;
+        if !(Self::MIN_SIZE..=i32::MAX as usize - 3).contains(&size) {
+            return Err(error(t::ERROR_BAD_NUMBER));
+        }
+        if (40..47).contains(&dos.version()) {
+            return Err(error(t::ERROR_ACTION_NOT_KNOWN));
+        }
+        if dos.Examine(lock)?.fib_DirEntryType <= 0 {
+            return Err(error(t::ERROR_OBJECT_WRONG_TYPE));
+        }
+        let size = (size + 3) & !3;
+        let room = pattern.map_or(0, |pattern| pattern.to_bytes().len() * 2 + 2);
+        let control = dos.AllocDosObject(DosObjectType::ExAllControl).ok_or(error(t::ERROR_NO_FREE_STORE))?;
+        let scan = Self { control, lock: lock.lock, buffer: alloc_vec(size + room), size: size as t::LONG, data, more: false, done: false, locked: core::marker::PhantomData };
+        if scan.buffer.is_null() {
+            return Err(error(t::ERROR_NO_FREE_STORE));
+        }
+        let raw = scan.as_raw().as_ptr();
+        // SAFETY: AllocDosObject made the control block, which nothing else uses yet.
+        unsafe {
+            (*raw).eac_LastKey = 0;
+            (*raw).eac_MatchString = core::ptr::null_mut();
+            (*raw).eac_MatchFunc = core::ptr::null_mut();
+        }
+        if let Some(pattern) = pattern {
+            // SAFETY: the pattern is NUL-terminated, `room` bytes after the buffer are writable, and the caller is a process.
+            let tokens = unsafe { scan.buffer.add(size) };
+            if unsafe { ParsePatternNoCase(dos.as_raw(), pattern.as_ptr().cast(), tokens, room as t::LONG) } < 0 {
+                return Err(dos.failure());
+            }
+            // SAFETY: as above; the tokens live as long as the control block.
+            unsafe { (*raw).eac_MatchString = tokens };
+        }
+        Ok(scan)
+    }
+
+    /// The `ExAllControl`, for raw vector calls.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::ExAllControl> { self.control.object.cast() }
+
+    /// One more `ExAll` call with the scan's arguments; true if the scan
+    /// goes on.
+    ///
+    /// # Safety
+    /// The caller must be a process and the scan not have ended.
+    unsafe fn call(&mut self) -> bool {
+        let raw = self.as_raw().as_ptr();
+        // SAFETY: the lock is on a directory and held, the buffer is longword aligned and `size` bytes, the control block is from AllocDosObject with `eac_LastKey` zero at first and untouched since, its pattern is NULL or tokenized, and lock, buffer, size and type are the same at every call of the scan.
+        self.more = unsafe {
+            (*raw).eac_Entries = 0;
+            ExAll(self.control.dos.as_raw(), self.lock, self.buffer.cast(), self.size, self.data as t::LONG, raw)
+        } != 0;
+        self.done = !self.more;
+        self.more
+    }
+}
+
+impl Drop for ExAllControl<'_> {
+    fn drop(&mut self) {
+        let dos = self.control.dos;
+        if self.more && dos.version() >= 47 {
+            // SAFETY: these are the arguments of the ExAll call that returned non-zero, and the scan has not ended; the vector exists from V39.
+            unsafe { ExAllEnd(dos.as_raw(), self.lock, self.buffer.cast(), self.size, self.data as t::LONG, self.as_raw().as_ptr()) };
+        }
+        // V37 has no ExAllEnd, and that of V39 is not called: on Kickstart 3.0, for a scan of RAM:, it returns with D2 changed to 1035 (ACTION_EXAMINE_ALL_END) and all chip memory gone from the free list. There the scan is run to its end, as the Autodoc requires of V37.
+        // SAFETY: the value cannot leave its task, which was a process when it made it, and the scan has not ended.
+        while self.more && unsafe { self.call() } {}
+        // SAFETY: the scan has ended, so nothing uses the buffer or the pattern in it.
+        unsafe { free_vec(self.buffer) };
+    }
+}
+
+/// The entries one [`Library::ExAll`] call put in the buffer. They are
+/// replaced by the next call, which cannot be made while this is used.
+pub struct ExAllEntries<'c> {
+    next: *const t::ExAllData,
+    left: t::ULONG,
+    start: usize,
+    end: usize,
+    data: ExAllType,
+    buffer: core::marker::PhantomData<&'c [u8]>,
+}
+
+impl<'c> Iterator for ExAllEntries<'c> {
+    type Item = ExAllEntry<'c>;
+
+    fn next(&mut self) -> Option<ExAllEntry<'c>> {
+        /// The bytes of an `ExAllData` that each `ED_` value fills.
+        const FILLED: [usize; 7] = [8, 12, 16, 20, 32, 36, 40];
+        let address = self.next as usize;
+        let inside = address >= self.start && address % 2 == 0 && address.checked_add(FILLED[self.data as usize - 1]).is_some_and(|end| end <= self.end);
+        if self.left == 0 || !inside {
+            self.left = 0;
+            return None;
+        }
+        self.left -= 1;
+        let entry = ExAllEntry { entry: self.next, start: self.start, end: self.end, data: self.data, buffer: core::marker::PhantomData };
+        // SAFETY: the entry lies in the buffer ExAll filled, word aligned, and every entry has `ed_Next`.
+        self.next = unsafe { (*self.next).ed_Next };
+        Some(entry)
+    }
+}
+
+/// One entry of a directory, as [`Library::ExAll`] reported it. What the
+/// scan's [`ExAllType`] does not include is `None`.
+#[derive(Clone, Copy)]
+pub struct ExAllEntry<'c> {
+    entry: *const t::ExAllData,
+    start: usize,
+    end: usize,
+    data: ExAllType,
+    buffer: core::marker::PhantomData<&'c [u8]>,
+}
+
+impl<'c> ExAllEntry<'c> {
+    /// The `ExAllData`, for raw reads. Only the fields the scan's
+    /// [`ExAllType`] includes exist.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::ExAllData> {
+        // SAFETY: the iterator checked that the entry lies in the buffer.
+        unsafe { core::ptr::NonNull::new_unchecked(self.entry.cast_mut()) }
+    }
+
+    /// A string of the entry: empty unless it lies in the buffer.
+    fn text(&self, text: *const u8) -> &'c core::ffi::CStr {
+        let address = text as usize;
+        if address < self.start || address >= self.end {
+            return c"";
+        }
+        // SAFETY: these bytes are in the buffer, which was cleared when allocated and is not written while `'c` lasts.
+        let bytes = unsafe { core::slice::from_raw_parts(text, self.end - address) };
+        core::ffi::CStr::from_bytes_until_nul(bytes).unwrap_or(c"")
+    }
+
+    /// The name (`ed_Name`).
+    pub fn name(&self) -> &'c core::ffi::CStr {
+        // SAFETY: the entry lies in the buffer and every entry has `ed_Name`.
+        self.text(unsafe { (*self.entry).ed_Name })
+    }
+
+    /// The type (`ed_Type`), as `fib_DirEntryType`: positive for a
+    /// directory, negative for a file, `ST_SOFTLINK` for a soft link.
+    pub fn entry_type(&self) -> Option<t::LONG> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Type).then(|| unsafe { (*self.entry).ed_Type })
+    }
+
+    /// The size in bytes (`ed_Size`).
+    pub fn size(&self) -> Option<t::ULONG> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Size).then(|| unsafe { (*self.entry).ed_Size })
+    }
+
+    /// The protection bits (`ed_Prot`).
+    pub fn protection(&self) -> Option<t::ULONG> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Protection).then(|| unsafe { (*self.entry).ed_Prot })
+    }
+
+    /// When it was last changed (`ed_Days`, `ed_Mins`, `ed_Ticks`).
+    pub fn date(&self) -> Option<t::DateStamp> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Date).then(|| unsafe { t::DateStamp { ds_Days: (*self.entry).ed_Days as t::LONG, ds_Minute: (*self.entry).ed_Mins as t::LONG, ds_Tick: (*self.entry).ed_Ticks as t::LONG } })
+    }
+
+    /// The comment (`ed_Comment`); empty when there is none.
+    pub fn comment(&self) -> Option<&'c core::ffi::CStr> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Comment).then(|| self.text(unsafe { (*self.entry).ed_Comment }))
+    }
+
+    /// The owner's user id (`ed_OwnerUID`).
+    pub fn owner_uid(&self) -> Option<t::UWORD> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Owner).then(|| unsafe { (*self.entry).ed_OwnerUID })
+    }
+
+    /// The owner's group id (`ed_OwnerGID`).
+    pub fn owner_gid(&self) -> Option<t::UWORD> {
+        // SAFETY: the entry lies in the buffer and is filled this far.
+        (self.data >= ExAllType::Owner).then(|| unsafe { (*self.entry).ed_OwnerGID })
+    }
+}
+
+/// The `AnchorPath` flags a program may give to [`Library::MatchFirst`].
+const APF_GIVEN: u32 = t::APF_DOWILD | t::APF_DODOT | t::APF_FollowHLinks;
+
+/// The `AnchorPath` flags a program may change between matches.
+const APF_CHANGED: u32 = t::APF_DODIR | t::APF_DIDDIR;
+
+/// A search by [`Library::MatchFirst`]: the `AnchorPath`, longword aligned,
+/// with its buffer for the full path. `MatchEnd` is called when it is
+/// dropped.
+pub struct AnchorPath<'a> {
+    dos: &'a Library,
+    /// A block from `alloc_vec`: the `AnchorPath`, then its buffer.
+    anchor: core::ptr::NonNull<t::AnchorPath>,
+    /// True while the last call found a match, so that `MatchNext` may follow.
+    matched: bool,
+}
+
+impl AnchorPath<'_> {
+    /// The `AnchorPath`, for raw reads: `ap_Current->an_Lock` is a lock on
+    /// the directory of the match, DOS's own, until the next `MatchNext`.
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::AnchorPath> { self.anchor }
+
+    /// What `Examine` says of the match (`ap_Info`).
+    pub fn info(&self) -> &t::FileInfoBlock {
+        // SAFETY: the block is alive and only `MatchNext`, which borrows this value exclusively, writes to it.
+        unsafe { &(*self.anchor.as_ptr()).ap_Info }
+    }
+
+    /// The full path of the match (`ap_Buf`); empty when
+    /// [`Library::MatchFirst`] was given no room for it.
+    pub fn path(&self) -> &core::ffi::CStr {
+        // SAFETY: `ap_Strlen` bytes from `ap_Buf` on are in the block, which was cleared when allocated.
+        let bytes = unsafe { core::slice::from_raw_parts((&raw const (*self.anchor.as_ptr()).ap_Buf).cast::<u8>(), (*self.anchor.as_ptr()).ap_Strlen as usize) };
+        core::ffi::CStr::from_bytes_until_nul(bytes).unwrap_or(c"")
+    }
+
+    /// The `APF_` flags (`ap_Flags`): `APF_ITSWILD` when the pattern has
+    /// wildcards, `APF_DIDDIR` when the match is a directory the search
+    /// has just left, `APF_DirChanged`, `APF_NOMEMERR`.
+    pub fn flags(&self) -> u8 {
+        // SAFETY: the block is alive.
+        unsafe { (*self.anchor.as_ptr()).ap_Flags as u8 }
+    }
+
+    /// Sets `APF_DODIR`, to enter the directory just matched at the next
+    /// [`Library::MatchNext`], and `APF_DIDDIR` as in `flags`; a program
+    /// clears `APF_DIDDIR` after it has seen it. Other flags stay as they
+    /// are, and `APF_DODIR` is left clear unless the match is a directory
+    /// and not a soft link. In V37, after a pattern that is one
+    /// directory's name, do not change the current directory between
+    /// setting `APF_DODIR` and the next `MatchNext`: the name is locked
+    /// again, relative to it.
+    pub fn set_flags(&mut self, flags: u8) {
+        let kind = self.info().fib_DirEntryType;
+        let enter = self.matched && kind > 0 && kind != t::ST_SOFTLINK as t::LONG;
+        let changed = u32::from(flags) & if enter { APF_CHANGED } else { t::APF_DIDDIR };
+        // SAFETY: the block is alive, and these two flags are the program's to change between calls.
+        unsafe { (*self.anchor.as_ptr()).ap_Flags = ((u32::from(self.flags()) & !APF_CHANGED) | changed) as t::BYTE };
+    }
+
+    /// The break signals that ended the search with `ERROR_BREAK`
+    /// (`ap_FoundBreak`).
+    pub fn found_break(&self) -> t::ULONG {
+        // SAFETY: the block is alive.
+        unsafe { (*self.anchor.as_ptr()).ap_FoundBreak as t::ULONG }
+    }
+}
+
+impl Drop for AnchorPath<'_> {
+    fn drop(&mut self) {
+        // SAFETY: MatchFirst was called with this AnchorPath, at this address, and MatchEnd not yet; the value cannot leave its task, a process. Nothing uses the block afterwards.
+        unsafe {
+            MatchEnd(self.dos.as_raw(), self.anchor.as_ptr());
+            free_vec(self.anchor.as_ptr().cast());
+        }
+    }
+}
+
+impl Library {
+    /// The kinds of entry in `flags`, if they are kinds `list` has locked
+    /// and `flags` has nothing but kinds and `LDF_READ` or `LDF_WRITE`.
+    fn list_kinds(&self, list: &DosListLock<'_>, flags: t::ULONG) -> Option<t::ULONG> {
+        let kinds = flags & LDF_KINDS;
+        (kinds != 0 && kinds & !list.flags == 0 && flags & !(LDF_KINDS | LDF_ACCESS) == 0).then_some(kinds)
+    }
+
+    /// Locks the DOS list (`LockDosList`), waiting until it is free.
+    /// `flags` are `LDF_READ` or `LDF_WRITE` and one or more of
+    /// `LDF_DEVICES`, `LDF_VOLUMES` and `LDF_ASSIGNS`; anything else is
+    /// `None`, as is a 127th lock inside others (each also forbids task
+    /// switching). The list is unlocked when the result is dropped. Read
+    /// [`DosListLock`] for what must not be called meanwhile; a handler
+    /// must not ask for `LDF_WRITE` here but use
+    /// [`Library::AttemptLockDosList`].
+    ///
+    /// ```no_run
+    /// use amiga_sys::types::{LDF_READ, LDF_VOLUMES};
+    /// let dos = amiga_sys::Dos::open(37)?;
+    /// let mut names = [[0u8; 32]; 8];
+    /// let mut lengths = [0; 8];
+    /// let list = dos.LockDosList(LDF_VOLUMES | LDF_READ).ok_or("bad flags")?;
+    /// let mut entry = None;
+    /// let mut count = 0;
+    /// while let Some(next) = dos.NextDosEntry(&list, entry, LDF_VOLUMES) {
+    ///     if count < names.len() && next.task().is_some() {
+    ///         lengths[count] = next.name(&mut names[count]).len();
+    ///         count += 1;
+    ///     }
+    ///     entry = Some(next);
+    /// }
+    /// dos.UnLockDosList(list);
+    /// // Only now may the volumes be locked or asked for their size.
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn LockDosList(&self, flags: t::ULONG) -> Option<DosListLock<'_>> {
+        self.lock_list(flags, |flags| {
+            // SAFETY: the flags are an access and kinds, and the result's drop is the one UnLockDosList with them.
+            unsafe { LockDosList(self.as_raw(), flags) }
+        })
+    }
+
+    /// Locks the DOS list if it is free (`AttemptLockDosList`), and is
+    /// `None` at once if it is not; otherwise as [`Library::LockDosList`].
+    /// Before 39.24 the vector's result for a busy list can be 1, which is
+    /// `None` here too.
+    pub fn AttemptLockDosList(&self, flags: t::ULONG) -> Option<DosListLock<'_>> {
+        self.lock_list(flags, |flags| {
+            // SAFETY: the flags are an access and kinds, and the result's drop is the one UnLockDosList with them.
+            unsafe { AttemptLockDosList(self.as_raw(), flags) }
+        })
+    }
+
+    /// Checks the flags and the forbid count, locks, and wraps a result
+    /// that says the list is locked.
+    fn lock_list(&self, flags: t::ULONG, lock: impl FnOnce(t::ULONG) -> *mut t::DosList) -> Option<DosListLock<'_>> {
+        let access = flags & LDF_ACCESS;
+        // SAFETY: ExecBase is valid, and the count read is the calling task's.
+        let nested = unsafe { (*crate::exec_base()).TDNestCnt };
+        if (access != t::LDF_READ && access != t::LDF_WRITE) || flags & LDF_KINDS == 0 || flags & !(LDF_KINDS | LDF_ACCESS) != 0 || nested >= t::BYTE::MAX - 1 {
+            return None;
+        }
+        let head = lock(flags);
+        (head as usize > 1).then(|| DosListLock::held(self, flags, core::ptr::NonNull::new(head).unwrap_or(core::ptr::NonNull::dangling())))
+    }
+
+    /// Unlocks the DOS list (`UnLockDosList`), as dropping the lock does.
+    pub fn UnLockDosList(&self, list: DosListLock<'_>) {
+        drop(list);
+    }
+
+    /// The entry after `dlist` of the kinds in `flags` (`NextDosEntry`), or
+    /// the first one for `None`. `None` after the last, and for kinds
+    /// `list` has not locked.
+    pub fn NextDosEntry<'l>(&self, list: &'l DosListLock<'_>, dlist: Option<DosEntry<'l>>, flags: t::ULONG) -> Option<DosEntry<'l>> {
+        let kinds = self.list_kinds(list, flags)?;
+        let from = dlist.map_or(list.head, |entry| entry.entry);
+        // SAFETY: the list is locked for these kinds for `'l`, and `from` is what locking returned or an entry got from the list since.
+        let entry = core::ptr::NonNull::new(unsafe { NextDosEntry(self.as_raw(), from.as_ptr(), kinds) })?;
+        Some(DosEntry { entry, list: core::marker::PhantomData })
+    }
+
+    /// The next entry after `dlist`, or the first for `None`, with this
+    /// name and of the kinds in `flags` (`FindDosEntry`). The name has no
+    /// colon, and upper and lower case are the same. `None` if there is
+    /// none, for a name with a colon, and for kinds `list` has not locked.
+    ///
+    /// The vector starts its search with `dlist` itself, and finds an
+    /// entry of that name again and again; the loop in the Autodoc of
+    /// `LockDosList` never ends. This method goes on to the entry after
+    /// one the vector hands back.
+    pub fn FindDosEntry<'l>(&self, list: &'l DosListLock<'_>, dlist: Option<DosEntry<'l>>, name: &core::ffi::CStr, flags: t::ULONG) -> Option<DosEntry<'l>> {
+        let kinds = self.list_kinds(list, flags)?;
+        if name.to_bytes().contains(&b':') {
+            return None;
+        }
+        // SAFETY: the list is locked for these kinds for `'l`, `from` is what locking returned or an entry got from the list since, and the name is NUL-terminated.
+        let find = |from: core::ptr::NonNull<t::DosList>| core::ptr::NonNull::new(unsafe { FindDosEntry(self.as_raw(), from.as_ptr(), name.as_ptr().cast(), kinds) });
+        let mut entry = find(dlist.map_or(list.head, |entry| entry.entry))?;
+        if dlist.is_some_and(|from| from.entry == entry) {
+            entry = find(self.NextDosEntry(list, dlist, kinds)?.entry)?;
+        }
+        Some(DosEntry { entry, list: core::marker::PhantomData })
+    }
+
+    /// Checks what every assign call needs: a process, a name of 1 to 30
+    /// bytes without a colon, and that the program holds no
+    /// [`DosListLock`] (`ERROR_OBJECT_IN_USE`). The NDK gives no longest
+    /// name; Kickstart 3.2 refuses 31 bytes itself, and loses 16 bytes of
+    /// memory each time it does.
+    fn assign(&self, name: &core::ffi::CStr) -> Result<(), Error> {
+        self.process()?;
+        let bytes = name.to_bytes();
+        if bytes.is_empty() || bytes.len() > 30 || bytes.contains(&b':') {
+            return Err(error(t::ERROR_INVALID_COMPONENT_NAME));
+        }
+        if DOS_LIST_LOCKS.load(core::sync::atomic::Ordering::Relaxed) != 0 {
+            return Err(error(t::ERROR_OBJECT_IN_USE));
+        }
+        Ok(())
+    }
+
+    /// Makes `name`, given without a colon, an assign to what `lock` is on
+    /// (`AssignLock`), replacing an assign of that name; `None` cancels
+    /// the assign. On success the lock is the assign's; on failure it is
+    /// handed back with the error. The old assign's locks are released:
+    /// a program still working through them loses its footing, as when
+    /// the user cancels an assign.
+    ///
+    /// Refused without calling: a name that is empty, longer than 30
+    /// bytes or has a colon (`ERROR_INVALID_COMPONENT_NAME`), and any
+    /// assign call while the program holds a [`DosListLock`]
+    /// (`ERROR_OBJECT_IN_USE`).
+    ///
+    /// ```no_run
+    /// use amiga_sys::dos::Access;
+    /// let dos = amiga_sys::Dos::open(37)?;
+    /// let work = dos.Lock(c"RAM:", Access::Read)?;
+    /// dos.AssignLock(c"WORK", Some(work)).map_err(|(error, _lock)| error)?;
+    /// dos.AssignLock(c"WORK", None).map_err(|(error, _)| error)?;
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn AssignLock<'k>(&self, name: &core::ffi::CStr, lock: Option<Lock<'k>>) -> Result<(), (Error, Option<Lock<'k>>)> {
+        if let Err(failure) = self.assign(name) {
+            return Err((failure, lock));
+        }
+        // SAFETY: the name is NUL-terminated without a colon, the lock is zero or one this value owns, and the caller is a process.
+        if unsafe { AssignLock(self.as_raw(), name.as_ptr().cast(), lock.as_ref().map_or(t::BPTR::NULL, |lock| lock.lock)) } == 0 {
+            return Err((self.failure(), lock));
+        }
+        // The assign owns the lock now.
+        lock.map(Lock::into_raw);
+        Ok(())
+    }
+
+    /// Makes `name` an assign to a path that is locked when the assign is
+    /// first used (`AssignLate`). Refusals as for [`Library::AssignLock`].
+    /// The NDK does not say whether an assign of that name is replaced.
+    pub fn AssignLate(&self, name: &core::ffi::CStr, path: &core::ffi::CStr) -> Result<(), Error> {
+        self.assign(name)?;
+        // SAFETY: both strings are NUL-terminated, the name without a colon, and the caller is a process.
+        self.done(unsafe { AssignLate(self.as_raw(), name.as_ptr().cast(), path.as_ptr().cast()) } != 0)
+    }
+
+    /// Makes `name` an assign to a path that is looked up each time the
+    /// assign is used (`AssignPath`). Refusals as for
+    /// [`Library::AssignLock`]. The NDK does not say whether an assign of
+    /// that name is replaced.
+    pub fn AssignPath(&self, name: &core::ffi::CStr, path: &core::ffi::CStr) -> Result<(), Error> {
+        self.assign(name)?;
+        // SAFETY: both strings are NUL-terminated, the name without a colon, and the caller is a process.
+        self.done(unsafe { AssignPath(self.as_raw(), name.as_ptr().cast(), path.as_ptr().cast()) } != 0)
+    }
+
+    /// Adds a directory to an assign (`AssignAdd`), which must have been
+    /// made by `AssignLock` or be a late assign already used. On success
+    /// the lock is the assign's; on failure it is handed back with the
+    /// error. Refusals as for [`Library::AssignLock`].
+    pub fn AssignAdd<'k>(&self, name: &core::ffi::CStr, lock: Lock<'k>) -> Result<(), (Error, Lock<'k>)> {
+        if let Err(failure) = self.assign(name) {
+            return Err((failure, lock));
+        }
+        // SAFETY: the name is NUL-terminated without a colon, this value owns the lock, and the caller is a process.
+        if unsafe { AssignAdd(self.as_raw(), name.as_ptr().cast(), lock.lock) } == 0 {
+            return Err((self.failure(), lock));
+        }
+        // The assign owns the lock now.
+        lock.into_raw();
+        Ok(())
+    }
+
+    /// Takes the directory `lock` is on out of an assign
+    /// (`RemAssignList`); the lock stays the caller's. Before 39.24 the
+    /// first directory of an assign is never removed. Refusals as for
+    /// [`Library::AssignLock`].
+    pub fn RemAssignList(&self, name: &core::ffi::CStr, lock: &Lock<'_>) -> Result<(), Error> {
+        self.assign(name)?;
+        // SAFETY: the name is NUL-terminated without a colon, the lock is held, and the caller is a process.
+        self.done(unsafe { RemAssignList(self.as_raw(), name.as_ptr().cast(), lock.lock) } != 0)
+    }
+
+    /// Asks to be told when the file or directory `name` changes
+    /// (`StartNotify`); for a file, when it is closed after a change.
+    /// `flags` may have `NRF_NOTIFY_INITIAL`, to be told once at the start
+    /// as well, and with [`NotifyBy::Message`] `NRF_WAIT_REPLY`, to be
+    /// sent no message while one is not yet replied; anything else is
+    /// `ERROR_BAD_NUMBER`. `user_data` goes into `nr_UserData`. The
+    /// request is ended when the result is dropped.
+    ///
+    /// Not every filing system does this: one that does not fails the
+    /// call with its error, most often `ERROR_ACTION_NOT_KNOWN`. A name on
+    /// a device that is not a filing system (`IsFileSystem`), such as
+    /// `CON:` or `NIL:`, or on one whose name is longer than 30 bytes, is
+    /// `ERROR_ACTION_NOT_KNOWN` without a request being made: such a
+    /// handler may be gone before the request could be ended. Out of
+    /// memory, ports or signals is `ERROR_NO_FREE_STORE`.
+    ///
+    /// ```no_run
+    /// use amiga_sys::dos::NotifyBy;
+    /// use amiga_sys::types::SIGBREAKF_CTRL_C;
+    /// let dos = amiga_sys::Dos::open(37)?;
+    /// let exec = amiga_sys::Exec::open(37)?;
+    /// let notify = dos.StartNotify(c"RAM:watched", NotifyBy::Signal, 0, 0)?;
+    /// while exec.Wait(notify.signal_mask() | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C == 0 {
+    ///     dos.PutStr(c"changed\n")?;
+    /// }
+    /// dos.EndNotify(notify);
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn StartNotify(&self, name: &core::ffi::CStr, by: NotifyBy, flags: t::ULONG, user_data: t::ULONG) -> Result<Notify<'_>, Error> {
+        self.process()?;
+        let allowed = t::NRF_NOTIFY_INITIAL | if by == NotifyBy::Message { t::NRF_WAIT_REPLY } else { 0 };
+        if flags & !allowed != 0 {
+            return Err(error(t::ERROR_BAD_NUMBER));
+        }
+        // A path with no device, or one that starts with a colon, is on the filing system of the current directory.
+        let mut device = [0u8; 32];
+        if let Some(colon) = name.to_bytes().iter().position(|&byte| byte == b':').filter(|&colon| colon > 0) {
+            let Some(room) = device.get_mut(..=colon).filter(|room| room.len() < 32) else { return Err(error(t::ERROR_ACTION_NOT_KNOWN)) };
+            room.copy_from_slice(&name.to_bytes()[..=colon]);
+            // SAFETY: `device` is a NUL-terminated device name with its colon, and the caller is a process.
+            if unsafe { IsFileSystem(self.as_raw(), device.as_ptr()) } == 0 {
+                return Err(error(t::ERROR_ACTION_NOT_KNOWN));
+            }
+        }
+        let exec = crate::exec_base();
+        let bytes = name.to_bytes_with_nul();
+        let block = alloc_vec(size_of::<t::NotifyRequest>() + bytes.len()).cast::<t::NotifyRequest>();
+        let request = core::ptr::NonNull::new(block).ok_or(error(t::ERROR_NO_FREE_STORE))?;
+        // SAFETY: the block holds a cleared NotifyRequest and room for the name after it; a port or signal made here is the calling task's.
+        let ready = unsafe {
+            let text = block.add(1).cast::<u8>();
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), text, bytes.len());
+            (*block).nr_Name = text;
+            (*block).nr_UserData = user_data;
+            match by {
+                NotifyBy::Message => {
+                    let port = crate::exec::CreateMsgPort(exec);
+                    (*block).nr_stuff.nr_Msg.nr_Port = port;
+                    !port.is_null()
+                }
+                NotifyBy::Signal => {
+                    let signal = crate::exec::AllocSignal(exec, -1);
+                    (*block).nr_stuff.nr_Signal.nr_Task = crate::exec::FindTask(exec, core::ptr::null());
+                    (*block).nr_stuff.nr_Signal.nr_SignalNum = signal as t::UBYTE;
+                    signal >= 0
+                }
+            }
+        };
+        if !ready {
+            // SAFETY: nothing else has the block.
+            unsafe { free_vec(block.cast()) };
+            return Err(error(t::ERROR_NO_FREE_STORE));
+        }
+        // SAFETY: as above; the flags are set last, so that only a request with its port or signal says it has one.
+        unsafe { (*block).nr_Flags = by as t::ULONG | flags };
+        let notify = Notify { dos: self, request };
+        // SAFETY: the caller is a process; the request has a NUL-terminated name, one of the two flags with its port or its task and signal, and zeroes elsewhere; it, the name and the port or signal stay as they are until EndNotify in `drop`.
+        if unsafe { StartNotify(self.as_raw(), block) } == 0 {
+            let failure = self.failure();
+            // Its drop ends the request if a filing system was given it, and frees it.
+            drop(notify);
+            return Err(failure);
+        }
+        Ok(notify)
+    }
+
+    /// Ends a notification request (`EndNotify`), as dropping it does.
+    pub fn EndNotify(&self, notify: Notify<'_>) {
+        drop(notify);
+    }
+
+    /// Reads the next entries of a directory into the scan's buffer
+    /// (`ExAll`): one call of the Autodoc's loop. `Ok(Some(entries))` for
+    /// each call made, the last one included, with none, some or many
+    /// entries; `Ok(None)`, without calling, once the scan has ended. An
+    /// error ends the scan. A filing system without `ExAll` is read by
+    /// DOS with `Examine` and `ExNext`, with the same result.
+    ///
+    /// ```no_run
+    /// use amiga_sys::dos::{Access, ExAllControl, ExAllType};
+    /// let dos = amiga_sys::Dos::open(37)?;
+    /// let directory = dos.Lock(c"RAM:", Access::Read)?;
+    /// let mut control = ExAllControl::new(&dos, &directory, 2048, ExAllType::Size, Some(c"#?.info"))?;
+    /// let mut bytes = 0;
+    /// while let Some(entries) = dos.ExAll(&mut control)? {
+    ///     for entry in entries {
+    ///         bytes += entry.size().unwrap_or(0);
+    ///     }
+    /// }
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn ExAll<'c>(&self, control: &'c mut ExAllControl<'_>) -> Result<Option<ExAllEntries<'c>>, Error> {
+        self.process()?;
+        if control.done {
+            return Ok(None);
+        }
+        // SAFETY: the caller is a process and the scan has not ended.
+        if !unsafe { control.call() } {
+            let failure = self.failure();
+            if failure != error(t::ERROR_NO_MORE_ENTRIES) {
+                return Err(failure);
+            }
+        }
+        let start = control.buffer as usize;
+        // SAFETY: the control block is alive, and ExAll set its count of entries.
+        let left = unsafe { (*control.as_raw().as_ptr()).eac_Entries };
+        Ok(Some(ExAllEntries { next: control.buffer.cast(), left, start, end: start + control.size as usize, data: control.data, buffer: core::marker::PhantomData }))
+    }
+
+    /// Finds the first file or directory that matches a pattern
+    /// (`MatchFirst`). `strlen` is the room for the full path of each
+    /// match, [`AnchorPath::path`]; with zero only the name, in
+    /// [`AnchorPath::info`], is given. `flags` may have `APF_DOWILD`,
+    /// `APF_DODOT` and `APF_FollowHLinks`, and `break_bits` the
+    /// `SIGBREAKF_CTRL_C` to `SIGBREAKF_CTRL_F` signals that end the
+    /// search with `ERROR_BREAK`; anything else, or a `strlen` above
+    /// 32767, is `ERROR_BAD_NUMBER`. An error, `ERROR_NO_MORE_ENTRIES`
+    /// and `ERROR_OBJECT_NOT_FOUND` for no match included, ends the
+    /// search. A name without wildcards that is a soft link which cannot
+    /// be resolved is `ERROR_OBJECT_NOT_FOUND`.
+    ///
+    /// ```no_run
+    /// let dos = amiga_sys::Dos::open(37)?;
+    /// let mut anchor = dos.MatchFirst(c"RAM:#?.info", 256, 0, 0)?;
+    /// loop {
+    ///     dos.PutStr(anchor.path())?;
+    ///     if !dos.MatchNext(&mut anchor)? {
+    ///         break;
+    ///     }
+    /// }
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn MatchFirst(&self, pat: &core::ffi::CStr, strlen: usize, flags: u8, break_bits: t::ULONG) -> Result<AnchorPath<'_>, Error> {
+        self.process()?;
+        const BREAKS: t::ULONG = t::SIGBREAKF_CTRL_C | t::SIGBREAKF_CTRL_D | t::SIGBREAKF_CTRL_E | t::SIGBREAKF_CTRL_F;
+        if strlen > i16::MAX as usize || u32::from(flags) & !APF_GIVEN != 0 || break_bits & !BREAKS != 0 {
+            return Err(error(t::ERROR_BAD_NUMBER));
+        }
+        let block = alloc_vec(size_of::<t::AnchorPath>() + strlen).cast::<t::AnchorPath>();
+        let anchor = core::ptr::NonNull::new(block).ok_or(error(t::ERROR_NO_FREE_STORE))?;
+        // SAFETY: the block holds a cleared AnchorPath, longword aligned, and `strlen` bytes after it.
+        unsafe {
+            (*block).ap_BreakBits = break_bits as t::LONG;
+            (*block).ap_Flags = flags as t::BYTE;
+            (*block).ap_Strlen = strlen as t::WORD;
+        }
+        // From here `drop` calls MatchEnd, which every MatchFirst needs whatever it returned.
+        let mut search = AnchorPath { dos: self, anchor, matched: false };
+        // SAFETY: the pattern is NUL-terminated, the AnchorPath is set up with no search open in it and stays at its address until MatchEnd, and the caller is a process.
+        let failure = unsafe { MatchFirst(self.as_raw(), pat.as_ptr().cast(), block) };
+        if failure != 0 {
+            return Err(Error { code: failure });
+        }
+        search.matched = true;
+        Ok(search)
+    }
+
+    /// Finds the next match (`MatchNext`). `Ok(false)` after the last
+    /// one, and from then on without calling; an error ends the search
+    /// too.
+    pub fn MatchNext(&self, anchor: &mut AnchorPath<'_>) -> Result<bool, Error> {
+        self.process()?;
+        if !anchor.matched {
+            return Ok(false);
+        }
+        // SAFETY: MatchFirst and every MatchNext since returned zero for this AnchorPath, which is at the same address with only the two flags changed, and the caller is a process.
+        let failure = unsafe { MatchNext(self.as_raw(), anchor.anchor.as_ptr()) };
+        anchor.matched = failure == 0;
+        if failure == 0 || failure == t::ERROR_NO_MORE_ENTRIES as t::LONG { Ok(anchor.matched) } else { Err(Error { code: failure }) }
+    }
+
+    /// Ends a search (`MatchEnd`), as dropping it does.
+    pub fn MatchEnd(&self, anchor: AnchorPath<'_>) {
+        drop(anchor);
+    }
+}
+
+impl V39<'_> {
+    /// Ends a scan before its last entry (`ExAllEnd`), as dropping it
+    /// does. Dropping works with V37 too, which has no `ExAllEnd`: there
+    /// the rest of the directory is read and thrown away, as its Autodoc
+    /// requires. So it is with V39, whose `ExAllEnd` damages the list of
+    /// free memory when the filing system cannot end a scan (seen with
+    /// `RAM:` on Kickstart 3.0); the vector is called from V47.
+    pub fn ExAllEnd(&self, control: ExAllControl<'_>) {
+        drop(control);
+    }
+}

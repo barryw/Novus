@@ -18,7 +18,7 @@ argument order. A handle is opened at a version, never older than 37
 ```rust,no_run
 use amiga_sys::intuition::WindowTag;
 use amiga_sys::types as t;
-use amiga_sys::{Intuition, OpenError, Tags};
+use amiga_sys::{Intuition, OpenError, Tags, Utility};
 
 fn show(title: &core::ffi::CStr) -> Result<(), OpenError> {
     let intuition = Intuition::open(37)?;
@@ -34,11 +34,11 @@ fn show(title: &core::ffi::CStr) -> Result<(), OpenError> {
         .tag(t::GA_Text, title)
         .tag(t::GA_Width, 320u32)
         .tag(t::GA_Immediate, true);
-    // SAFETY: a public class by name; the tag list and its text outlive the
-    // object, which is in no window and disposed of once.
+    let utility = Utility::open(37)?;
+    // SAFETY: the list ends with TAG_DONE, and the copy is freed once.
     unsafe {
-        if let Some(button) = intuition.NewObjectA(None, c"frbuttonclass", &tags) {
-            intuition.DisposeObject(button.as_ptr());
+        if let Some(copy) = utility.CloneTagItems(&tags) {
+            utility.FreeTagItems(copy);
         }
     }
     intuition.CloseWindow(window);
@@ -118,6 +118,11 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | mode constants | [`dos::OpenMode`], [`dos::Access`], [`dos::SeekFrom`], [`dos::ConsoleMode`] | passes a lock mode to `Open`, or a bare number |
 | failure is zero or -1, reason in `IoErr` | `Result<_, dos::Error>` carrying the code | ignores the failure (a warning; an error under `deny(unused_must_use)`) |
 | memory must be freed, once | [`exec::Allocation`] frees when dropped | uses memory after freeing it |
+| the DOS list is read only while it is locked | `LockDosList` returns a [`dos::DosListLock`]; a [`dos::DosEntry`] borrows it and gives copies of what the list holds | uses an entry after the list is unlocked |
+| `AssignLock` and `AssignAdd` keep the lock only if they succeed | the [`dos::Lock`](struct@dos::Lock) moves in and comes back with the error | uses a lock an assign has taken |
+| a `NotifyRequest`, its name and its port or signal stay until `EndNotify`, and every `NotifyMessage` is replied | [`dos::Notify`] owns them all and replies | uses a request after ending it, or moves it to another task |
+| an `ExAll` scan keeps its lock, buffer and `ExAllControl` until it ends, and is ended if it is left | [`dos::ExAllControl`] owns them and borrows the lock; the entries borrow the scan | unlocks the directory during a scan, or keeps an entry across the next `ExAll` |
+| `MatchEnd` after every `MatchFirst`, with the `AnchorPath` where it was | [`dos::AnchorPath`] | keeps `ap_Info` across `MatchNext` |
 | a window must be closed before its screen, and its title kept | [`intuition::Window`] borrows its [`intuition::Screen`] and owns copies of its titles | closes the screen first |
 | a message must be replied before the port goes | [`intuition::IntuiMessage`] replies when dropped and borrows the window | closes the window or changes its IDCMP flags while holding one |
 | a tag's value has the type the tag wants | [`intuition::WindowTag`], [`intuition::ScreenTag`] | gives a tag a value of another type, or a screen tag to a window |
@@ -130,6 +135,11 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | a commodity message is replied, before its port goes | [`commodities::CxMsg`] replies when dropped and borrows the broker | deletes the broker while holding a message, or reads its event after the reply |
 | an ARexx message and each argument string is freed once, and not while it is on its way | [`rexxsyslib::RexxMsg`] owns its argument strings; [`rexxsyslib::Port::PutMsg`] takes it and [`rexxsyslib::Arrived::Reply`] gives it back | touches a message that was sent, or an argument string that was put in one |
 | an ARexx command is replied, once, before the port goes; a result string only if `RXFF_RESULT` asks for it | [`rexxsyslib::Command`] replies when dropped or by `reply`, and borrows its [`rexxsyslib::Port`], which waits for its own messages and drains the rest when dropped | reads a command after replying, or removes the port while holding one |
+| a BOOPSI object is disposed of once, by its owner | [`intuition::Object`] disposes when dropped; a tag that gives an object to another (`LAYOUT_AddChild`, `WINDOW_Layout`, ...) takes it by value | disposes of a child its parent owns, uses it after giving it away, or forgets it |
+| a tag is for one class and has one type of value | [`intuition::ObjectTag`], [`intuition::Attr`], [`intuition::Method`] | gives a tag a value of another type (a tag of another class is refused when the program runs) |
+| a window.class window is closed by its object | [`intuition::Object::WM_OPEN`] lends the [`intuition::Window`] | keeps the window past `WM_CLOSE`, `WM_ICONIFY` or the object's disposal |
+| a label list is detached before it is changed or freed | the gadget's [`intuition::Object`] owns the list; `take_labels` detaches it and gives it back | changes or frees a list a gadget shows |
+| `BuildEasyRequestArgs` may return 0 or 1 for a window | [`intuition::SysRequest`] holds the window or the answer | passes 0 or 1 to `SysReqHandler`, or uses a requester after `FreeSysRequest` |
 | a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped; [`intuition::Window::set_font`] moves a font into the window, which closes it after itself | closes a font a window's RastPort guard still has, or uses a font the window took |
 | a public screen's display belongs to other programs | [`intuition::Screen::rport`] and [`intuition::Screen::bitmap`] of a locked public screen only read; the drawing methods refuse them when the program runs | closes or unlocks the screen while holding either |
 | a colour table names only registers the colour map has, and ends with a terminator | [`intuition::ScreenTag::Colors`] and [`intuition::ScreenTag::Colors32`] take slices, check them against the depth and build the table | gives 32-bit colours where `ColorSpec`s are wanted, or a table that is gone before the screen opens |
@@ -261,11 +271,83 @@ reached through the open request: [`exec::DeviceRequest::device`] for the
 timer.
 
 The `AddGList`, `RemoveGList` and `RefreshGList` methods take GadTools lists
-only. Gadgets of another making (BOOPSI objects, a program's own `Gadget`
-structures) go through the module functions of the same names, with
-`intuition.as_raw()` and `window.as_raw()`. A window that someone else closes,
-such as a window.class object's, gets a guard from the unsafe
-[`intuition::Window::borrow_raw`]; every window method then works on it.
+only. Gadgets of another making (a program's own `Gadget` structures, BOOPSI
+gadgets outside a layout) go through the module functions of the same names,
+with `intuition.as_raw()` and `window.as_raw()`. A window that someone else
+closes gets a guard from the unsafe [`intuition::Window::borrow_raw`]; every
+window method then works on it. A window.class object does this itself.
+### BOOPSI objects and ReAction
+
+[`Intuition::NewObjectA`] makes an object of a [`intuition::Class`]: a class
+of Intuition's own by name ([`intuition::Class::public`]), or a ReAction class
+from the `..._GetClass` method of its library handle, which the object keeps
+borrowed. The tags are [`intuition::ObjectTag`] values named as in the NDK
+headers. An object given to another moves into it; keep its
+[`intuition::Handle`] to set and read its attributes through the object at
+the top, which checks that the handle is one of its own. Texts are copied,
+so a tag list can be built from strings that do not outlive the call.
+
+```rust,no_run
+use amiga_sys::intuition::{Attr, Method, ObjectTag, WindowTag};
+use amiga_sys::types as t;
+
+fn pick() -> Result<Option<u32>, Box<dyn core::error::Error>> {
+    let exec = amiga_sys::Exec::open(39)?;
+    let intuition = amiga_sys::Intuition::open(39)?;
+    let (windows, layouts, choosers) = (amiga_sys::Window::open(44)?, amiga_sys::Layout::open(44)?, amiga_sys::Chooser::open(44)?);
+    let mut labels = choosers.NewList().ok_or("no list")?;
+    for text in [c"Coffee", c"Tea"] {
+        labels.AddTail(choosers.AllocChooserNodeA(text).ok_or("no node")?).map_err(|_| "not added")?;
+    }
+    let chooser = intuition.NewObjectA(choosers.CHOOSER_GetClass().ok_or("no class")?, [
+        ObjectTag::GA_ID(1), ObjectTag::GA_RelVerify(true), ObjectTag::CHOOSER_PopUp(true), ObjectTag::CHOOSER_Labels(labels),
+    ]).ok_or("no chooser")?;
+    let choice = chooser.handle();
+    let group = intuition.NewObjectA(layouts.LAYOUT_GetClass().ok_or("no class")?, [ObjectTag::LAYOUT_AddChild(chooser)]).ok_or("no group")?;
+    let mut window = intuition.NewObjectA(windows.WINDOW_GetClass().ok_or("no class")?, [
+        ObjectTag::WA(WindowTag::Title(c"Drink")), ObjectTag::WA(WindowTag::CloseGadget(true)), ObjectTag::WA(WindowTag::DragBar(true)),
+        ObjectTag::WA(WindowTag::IDCMP(t::IDCMP_CLOSEWINDOW | t::IDCMP_GADGETUP)), ObjectTag::WINDOW_Layout(group),
+    ]).ok_or("no window object")?;
+    let top = window.handle();
+    window.WM_OPEN().ok_or("no window")?;
+    let picked = 'events: loop {
+        exec.Wait(intuition.GetAttr(Attr::WINDOW_SigMask, &window, top).ok_or("no signals")?);
+        while let Some((result, _code)) = window.WM_HANDLEINPUT() {
+            match result & t::WMHI_CLASSMASK {
+                t::WMHI_CLOSEWINDOW => break 'events None,
+                t::WMHI_GADGETUP => break 'events intuition.GetAttr(Attr::CHOOSER_Selected, &window, choice),
+                _ => {}
+            }
+        }
+    };
+    window.DoMethodA(top, Method::WM_CLOSE);
+    // Dropping `window` disposes of the group, the chooser and its labels.
+    Ok(picked)
+}
+```
+
+What the typed calls refuse when the program runs, returning `None` with
+nothing sent to the object: a tag or method of another class than the
+object's; a handle that is not one of the object's; a tag that is only for
+`NewObjectA`, or for a closed window, at another time; a row, choice, tab,
+page or column the gadget does not have; a number or text too long for the
+gadget's buffer; more than 48 tags. [`intuition::ObjectTag::raw`] is the way
+past the typed tags, [`intuition::Object::as_raw`] and the module functions
+the way past the methods.
+
+The window of a window.class object is lent as `&Window`: the menu calls go
+through [`intuition::Object::SetMenuStrip`], and what would change the
+window's port or gadget list (`ModifyIDCMP`, `AddGList`) cannot be called.
+`WINDOW_AppPort` takes the message port by value; wait for its signal too.
+The NDK 3.2 headers mark `LM_ADDCHILD` and the other `LM_` methods as
+AmigaOS 4 only and have no `WM_UNICONIFY`: add a child with the `LAYOUT_AddChild` tag through
+`SetGadgetAttrsA` (layout.gadget 47), and bring an iconified window back
+with `WM_OPEN`.
+
+[`Intuition::BuildEasyRequestArgs`] shows a requester that
+[`Intuition::SysReqHandler`] is asked about while the program goes on; like
+`EasyRequestArgs` it takes finished text, with `%` written `%%`.
+
 
 A C macro or amiga.lib function that is no vector of its library cannot be
 a method of the handle, so it is a module function that takes the handle
@@ -278,6 +360,83 @@ answers 0 for a description that names no key (`"alt ,"`); the method
 returns [`commodities::IxError::NoKey`] for it. `IsRexxMsg` is true only for
 a message an ARexx program sent, not for every `RexxMsg`:
 [`rexxsyslib::Port::GetMsg`] goes by the message's length instead.
+
+### The DOS list, notification and `ExAll`
+
+```rust,no_run
+use amiga_sys::Dos;
+use amiga_sys::dos::{Access, Error, ExAllControl, ExAllType, NotifyBy};
+use amiga_sys::types::{LDF_READ, LDF_VOLUMES};
+
+fn volumes_and_files(dos: &Dos) -> Result<usize, Error> {
+    // Names are copied out while the list is locked. Nothing that waits for a
+    // handler (Lock, Info, NameFromLock, a requester) may be called until it
+    // is unlocked: the handler may be waiting for the list.
+    let mut names = [[0u8; 32]; 16];
+    let mut count = 0;
+    if let Some(list) = dos.LockDosList(LDF_VOLUMES | LDF_READ) {
+        for volume in list.entries(LDF_VOLUMES).filter(|volume| volume.task().is_some()).take(16) {
+            volume.name(&mut names[count]);
+            count += 1;
+        }
+    }
+    // Told by a signal when RAM: changes, until `notify` is dropped.
+    let notify = dos.StartNotify(c"RAM:", NotifyBy::Signal, 0, 0)?;
+    let _mask = notify.signal_mask();
+    // A directory read many entries to a packet.
+    let directory = dos.Lock(c"RAM:", Access::Read)?;
+    let mut control = ExAllControl::new(dos, &directory, 4096, ExAllType::Type, None)?;
+    let mut files = 0;
+    while let Some(entries) = dos.ExAll(&mut control)? {
+        files += entries.filter(|entry| entry.entry_type().is_some_and(|kind| kind < 0)).count();
+    }
+    Ok(files + count)
+}
+```
+
+What these refuse when the program runs, each with an AmigaDOS error:
+
+- An assign call (`AssignLock`, `AssignLate`, `AssignPath`, `AssignAdd`,
+  `RemAssignList`) while the program holds a [`dos::DosListLock`]:
+  `ERROR_OBJECT_IN_USE`. It would wait for its own lock, or free an entry
+  that is being read. An assign's name is 1 to 30 bytes without a colon.
+- `StartNotify` for a name on a device that is not a filing system (`CON:`,
+  `NIL:`, a device that does not exist): `ERROR_ACTION_NOT_KNOWN`, the error
+  of a filing system without notification. Always be ready for it: the
+  Autodoc says not to depend on notification.
+- [`dos::ExAllControl::new`] with `dos.library` V40 to V46 (AmigaOS 3.1 to
+  3.9): `ERROR_ACTION_NOT_KNOWN`. The Autodoc of `ExAll` reports that the
+  V40 filing system can crash from it on a disk error, mended only by a
+  SetPatch a program cannot ask for. Read the directory with `Examine` and
+  `ExNext` instead, which every version does. Also refused: a buffer under
+  512 bytes, and a lock that is not on a directory.
+- `ExAllType::Owner` is `ERROR_BAD_NUMBER` from V37 and from any filing
+  system that keeps no owner: scan again with `ExAllType::Comment`.
+
+Leaving a scan early is `ExAllEnd` from V47. V37 has none, and that of V39
+damages the list of free memory on Kickstart 3.0 when the filing system
+cannot end a scan: there the guard reads the directory to its end. A handler without `ExAll` is read by DOS
+itself with `Examine` and `ExNext`, with the same results.
+
+[`dos::Notify`] makes its own message port or signal: one request, one
+signal bit. A program that must watch more objects than it has signal bits
+(16) shares a port between requests with the raw `StartNotify`.
+
+The module functions that take the base as first argument and raw pointers
+throughout, such as [`intuition::OpenWindowTagList`], remain for whatever
+the methods rule out. The examples below use them.
+
+The `AddGList`, `RemoveGList` and `RefreshGList` methods take GadTools lists
+only. Gadgets of another making (BOOPSI objects, a program's own `Gadget`
+structures) go through the module functions of the same names, with
+`intuition.as_raw()` and `window.as_raw()`. A window that someone else closes,
+such as a window.class object's, gets a guard from the unsafe
+[`intuition::Window::borrow_raw`]; every window method then works on it.
+
+Checks: `tools/ndkgen` tests the generator's rules; `smoke/test-ndk-typecheck.py`
+compiles the programs in `typecheck/`, each of which must or must not
+compile, then compiles every example in this documentation;
+`stdcheck --novus-check ndk` calls the handles on a running system.
 
 ### The clipboard
 
