@@ -23,6 +23,19 @@ fn check(icon: &Icon) -> Result<(), amiga_sys::dos::Error> {
     let copy: &core::ffi::CStr = icon.BumpRevision(&mut buffer, c"tool");
     icon.DeleteDiskObject(c"RAM:tool")?;
     icon.FreeDiskObject(empty);
+    let mut tool = tool;
+    let fields: (u8, Option<&core::ffi::CStr>, i32, i32, i32) = (tool.do_Type(), tool.do_DefaultTool(), tool.do_CurrentX(), tool.do_CurrentY(), tool.do_StackSize());
+    let entries: Vec<std::ffi::CString> = tool.do_ToolTypes().map(|entry: &core::ffi::CStr| entry.into()).collect();
+    let entries: Vec<&core::ffi::CStr> = entries.iter().map(|entry| entry.as_c_str()).collect();
+    let set: bool = tool.set_do_ToolTypes(&entries);
+    let set: bool = tool.set_do_ToolTypes(&[c"DONOTWAIT", c"LEFT=40"]);
+    let set: bool = tool.set_do_DefaultTool(c"SYS:Utilities/MultiView");
+    let set: bool = tool.set_do_DefaultTool(None);
+    tool.set_do_CurrentX(t::NO_ICON_POSITION as i32);
+    tool.set_do_CurrentY(10);
+    tool.set_do_StackSize(8192);
+    icon.PutDiskObject(c"RAM:tool", &tool)?;
+    let value: Option<&core::ffi::CStr> = icon.FindToolType(&tool, c"LEFT");
     let kept = tool.into_raw();
     // SAFETY: compile-only.
     drop(unsafe { DiskObject::from_raw(icon, kept) });

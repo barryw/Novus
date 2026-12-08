@@ -559,7 +559,9 @@ impl Drop for DrawInfo<'_> {
 /// the GadTools gadget list [`Library::AddGList`] moved in and the menus
 /// [`Library::SetMenuStrip`] moved in. [`Library::RemoveGList`] and
 /// [`Library::ClearMenuStrip`] give them back; a window that is dropped
-/// detaches them, closes, and then frees them.
+/// detaches them, closes, and then frees them. Likewise the AppWindow the
+/// workbench handle's `AddAppWindowA` made of it, which is removed before
+/// the window closes.
 ///
 /// What a gadget list and menus borrow must outlive the window: get the
 /// screen first, then its `VisualInfo`, then open the window.
@@ -581,6 +583,8 @@ pub struct Window<'a> {
     gadget_count: t::WORD,
     /// The window's menu strip.
     menus: Option<crate::gadtools::Menus<'a>>,
+    /// Workbench's AppWindow for the window.
+    app_window: Option<crate::wb::AppWindow<'a>>,
 }
 
 /// [`Window::state`]: `GT_BeginRefresh` was called and `GT_EndRefresh` not yet.
@@ -592,7 +596,7 @@ impl<'a> Window<'a> {
     fn new(intuition: &'a Library, window: NonNull<t::Window>, owned: bool, title: *mut u8, screen_title: *mut u8) -> Self {
         // SAFETY: the window is open and has a RastPort, whose font pointer is read.
         let font = unsafe { (*(*window.as_ptr()).RPort).Font };
-        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None }
+        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None, app_window: None }
     }
 
     /// Wraps a window obtained elsewhere, which this value then owns.
@@ -661,6 +665,26 @@ impl<'a> Window<'a> {
     /// The window's menu strip, if [`Library::SetMenuStrip`] attached one:
     /// what [`Library::ItemAddress`] takes.
     pub fn menu_strip(&self) -> Option<&crate::gadtools::Menus<'a>> { self.menus.as_ref() }
+
+    /// Workbench's AppWindow for the window, if the workbench handle's
+    /// `AddAppWindowA` added one and `RemoveAppWindow` has not removed it.
+    pub fn app_window(&self) -> Option<&crate::wb::AppWindow<'a>> { self.app_window.as_ref() }
+
+    /// Gives the window its AppWindow to keep; it has none.
+    pub(crate) fn set_app_window(&mut self, app: crate::wb::AppWindow<'a>) {
+        self.app_window = Some(app);
+    }
+
+    /// Takes the window off Workbench's list of AppWindows
+    /// (`RemoveAppWindow`). `None` for a window that is not on it, and
+    /// false when Workbench did not remove it: the window keeps it then.
+    pub(crate) fn remove_app_window(&mut self) -> Option<bool> {
+        let removed = self.app_window.as_ref()?.remove();
+        if removed {
+            self.app_window = None;
+        }
+        Some(removed)
+    }
 
     /// The window's `RastPort` (`RPort`), for graphics.library. Drawing
     /// through it is clipped to the window.
@@ -868,7 +892,10 @@ impl Drop for Window<'_> {
     fn drop(&mut self) {
         // Detached now, freed when this returns: after the window has closed.
         let (_menus, _gadgets) = (self.take_menus(), self.take_gadgets());
-        if self.owned {
+        // Workbench must let go of the window before it closes. A window
+        // Workbench will not take off its list of AppWindows stays open.
+        let listed = self.remove_app_window() == Some(false);
+        if self.owned && !listed {
             // SAFETY: the guard owns the open window; no message of its port is
             // held, each borrows the guard. Intuition frees those still queued.
             unsafe { CloseWindow(self.intuition.as_raw(), self.window.as_ptr()) };

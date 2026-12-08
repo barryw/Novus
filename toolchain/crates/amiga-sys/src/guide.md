@@ -125,11 +125,60 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | menus are changed only while detached, and freed after the strip is cleared | `SetMenuStrip` moves the [`gadtools::Menus`] into the [`intuition::Window`]; `ClearMenuStrip` gives them back, [`intuition::Window::menu_strip`] reads them meanwhile | changes or frees attached menus |
 | a window's messages pass through GadTools while it has GadTools gadgets, and a refresh is bracketed | `GT_GetIMsg` takes the window and serves it with or without a list; `GT_BeginRefresh` borrows the window exclusively | holds a message across `RemoveGList`, `ClearMenuStrip` or `CloseWindow`, or calls anything but drawing during a refresh |
 | a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped | closes a font a window's RastPort guard still has |
+| an AppWindow is removed before its window closes, and its port outlives both | `AddAppWindowA` moves the AppWindow into the [`intuition::Window`], which removes it before it closes and borrows the [`wb::AppPort`] | deletes the port under an AppWindow, AppIcon or AppMenuItem, or uses one after its `RemoveApp...` call |
+| an `AppMessage` is replied, its locks and names are Workbench's until then, and the port is looked at once more before it goes | [`wb::AppMessage`] replies when dropped and lends its [`wb::WBArg`]s; a dropped [`wb::AppPort`] replies what is left | uses an argument after the reply, or releases Workbench's lock |
+| tool types of the program's own are put in for `PutDiskObject` and taken out before `FreeDiskObject` | [`icon::DiskObject::set_do_ToolTypes`] and `set_do_DefaultTool` keep their copies in the guard, which puts the icon's own back | changes the tool types while holding one of them |
 
 They also check, when the program runs, what no type can: DOS vectors return
 [`dos::Error::NOT_A_PROCESS`] or `None` when called from a plain Exec task,
 `Delay(0)` and `Wait(0)` return at once, and `AllocVec(0)` is `None`.
 `into_raw` takes a handle or memory out of its guard for the raw vectors.
+
+### Workbench and icons
+
+A program that takes dropped icons makes its port first, then the window:
+
+```rust,no_run
+use amiga_sys::intuition::WindowTag;
+use amiga_sys::wb::AppPort;
+use amiga_sys::{Dos, Exec, Icon, Intuition, Workbench};
+
+fn run(exec: &Exec, dos: &Dos, intuition: &Intuition, workbench: &Workbench, icon: &Icon) -> Option<()> {
+    let port = AppPort::new(exec.CreateMsgPort()?);
+    let mut window = intuition.OpenWindowTagList(&[WindowTag::Title(c"Drop a project here")])?;
+    // NULL from AddAppWindow: Workbench is not running. The program goes on without drops.
+    let listed = workbench.AddAppWindowA(0, 0, &mut window, &port).is_some();
+    exec.Wait(port.signal_mask() | amiga_sys::types::SIGBREAKF_CTRL_C);
+    while let Some(message) = port.get_msg() {
+        for argument in message.am_ArgList(dos) {
+            // Inside the drawer the icon was dropped from, read its icon and keep its tool types.
+            let Some(drawer) = argument.wa_Lock() else { continue };
+            let _ = dos.CurrentDir(drawer, || {
+                let Some(mut object) = icon.GetDiskObjectNew(argument.wa_Name()) else { return };
+                let mut entries: Vec<std::ffi::CString> = object.do_ToolTypes().filter(|entry| !entry.to_bytes().starts_with(b"SEEN")).map(Into::into).collect();
+                entries.push(c"SEEN".into());
+                let entries: Vec<&core::ffi::CStr> = entries.iter().map(|entry| entry.as_c_str()).collect();
+                if object.set_do_ToolTypes(&entries) {
+                    let _ = icon.PutDiskObject(argument.wa_Name(), &object);
+                }
+            });
+        }
+        // Replied here, when `message` is dropped; its locks and names end with it.
+    }
+    // The window removes its AppWindow and closes, then the port replies what is left and is deleted.
+    Some(())
+}
+```
+
+`AddAppWindowA`, `AddAppIconA` and `AddAppMenuItemA` take no tags (before
+workbench.library V44 the tag list must be NULL) and `AddAppIconA` no lock;
+the raw vectors take both. An [`wb::AppPort`] serves Workbench alone: a port
+that other messages arrive at stays an [`exec::MsgPort`] and its messages
+are read through the raw vectors. A window has one AppWindow; its pointer,
+for `AddAppWindowDropZoneA`, is `window.app_window()?.as_raw()`.
+[`icon::DiskObject`] reads `do_Type`, `do_DefaultTool`, `do_ToolTypes`,
+`do_CurrentX`, `do_CurrentY` and `do_StackSize` and sets all but `do_Type`;
+the other fields are reached through `as_raw`.
 
 The module functions that take the base as first argument and raw pointers
 throughout, such as [`intuition::OpenWindowTagList`], remain for whatever

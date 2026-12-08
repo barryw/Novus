@@ -13,8 +13,7 @@ pub fn check() -> Check {
         return Ok(());
     };
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
-    // SAFETY: AvailMem takes any requirements.
-    let free = || unsafe { exec.AvailMem(t::MEMF_ANY) };
+    let free = || exec.AvailMem(t::MEMF_ANY);
     let name = c"RAM:novus-ndk-icon";
     let error = |error: amiga_sys::dos::Error| error.to_string();
     // An empty icon, and an icon that is not there.
@@ -44,20 +43,45 @@ pub fn check() -> Check {
     ensure!(before.saturating_sub(free()) < 16 * 1024);
     // A default icon, written with tool types, read back and deleted.
     ensure!(icon.GetDefDiskObject(IconType::Device).is_some() || icon.version() <= 40 || icon.GetDefDiskObject(IconType::Disk).is_none());
-    if let Some(tool) = icon.GetDefDiskObject(IconType::Tool) {
-        // SAFETY: the icon is live while `tool` is.
-        ensure!(unsafe { tool.as_raw().as_ref().do_Type } == t::WBTOOL as u8);
-        let mut tool_types = [c"FILETYPE=text|ILBM".as_ptr().cast_mut().cast::<u8>(), c"DONOTWAIT".as_ptr().cast_mut().cast(), std::ptr::null_mut()];
-        // SAFETY: the array is NULL-terminated and outlives its use; the icon's own array is put back before it is freed.
-        let original = unsafe { std::mem::replace(&mut (*tool.as_raw().as_ptr()).do_ToolTypes, tool_types.as_mut_ptr()) };
-        let written = icon.PutDiskObject(name, &tool);
-        // SAFETY: as above.
-        unsafe { (*tool.as_raw().as_ptr()).do_ToolTypes = original };
-        written.map_err(error)?;
+    if let Some(mut tool) = icon.GetDefDiskObject(IconType::Tool) {
+        ensure!(tool.do_Type() == t::WBTOOL as u8);
+        // The icon's own tool types and default tool, as they came.
+        let own: Vec<std::ffi::CString> = tool.do_ToolTypes().map(Into::into).collect();
+        let own_tool = tool.do_DefaultTool().map(std::ffi::CStr::to_owned);
+        // SAFETY: the icon is live while `tool` is; two of its pointers are read.
+        let own_pointers = unsafe { (tool.as_raw().as_ref().do_ToolTypes, tool.as_raw().as_ref().do_DefaultTool) };
+        println!("ndk: icon: the default tool icon has {} tool types, default tool {own_tool:?}, stack {}", own.len(), tool.do_StackSize());
+        // Tool types of the program's own: read back, found, replaced, emptied.
+        ensure!(tool.set_do_ToolTypes(&[c"FILETYPE=text|ILBM", c"DONOTWAIT", c""]));
+        ensure!(tool.do_ToolTypes().eq([c"FILETYPE=text|ILBM", c"DONOTWAIT", c""]));
+        ensure!(icon.FindToolType(&tool, c"filetype") == Some(c"text|ILBM"));
+        ensure!(tool.set_do_ToolTypes(&[]) && tool.do_ToolTypes().next().is_none() && icon.FindToolType(&tool, c"FILETYPE").is_none());
+        // The classic merge: every entry but those set anew, then those.
+        let mut merged: Vec<std::ffi::CString> = [c"DONOTWAIT", c"LEFT=1", c"(TOP=9)"].into_iter().filter(|entry| !entry.to_bytes().starts_with(b"LEFT=")).map(Into::into).collect();
+        merged.extend([c"LEFT=40".into(), c"FILETYPE=text|ILBM".into()]);
+        let entries: Vec<&std::ffi::CStr> = merged.iter().map(|entry| entry.as_c_str()).collect();
+        ensure!(tool.set_do_ToolTypes(&entries) && tool.do_ToolTypes().eq(entries.iter().copied()));
+        ensure!(tool.set_do_DefaultTool(c"SYS:Utilities/MultiView") && tool.do_DefaultTool() == Some(c"SYS:Utilities/MultiView"));
+        ensure!(tool.set_do_DefaultTool(None) && tool.do_DefaultTool().is_none());
+        ensure!(tool.set_do_DefaultTool(c"C:novus-ndk-tool") && tool.do_DefaultTool() == Some(c"C:novus-ndk-tool"));
+        tool.set_do_StackSize(12345);
+        tool.set_do_CurrentX(77);
+        tool.set_do_CurrentY(t::NO_ICON_POSITION as i32);
+        ensure!((tool.do_StackSize(), tool.do_CurrentX(), tool.do_CurrentY()) == (12345, 77, t::NO_ICON_POSITION as i32));
+        // A write that fails leaves the icon and its tool types as they are.
+        ensure!(icon.PutDiskObject(c"RAM:novus-ndk-no-such-drawer/icon", &tool).is_err() && tool.do_ToolTypes().count() == 4);
+        icon.PutDiskObject(name, &tool).map_err(error)?;
+        // Given up, the icon has its own pointers again; taken back, it is freed as it came.
+        let raw = tool.into_raw();
+        // SAFETY: the icon is live: it was given up, not freed.
+        ensure!(unsafe { (raw.as_ref().do_ToolTypes, raw.as_ref().do_DefaultTool) } == own_pointers);
+        // SAFETY: icon.library made this icon, complete, and nothing else frees it.
+        let tool = unsafe { amiga_sys::icon::DiskObject::from_raw(&icon, raw) };
+        ensure!(tool.do_ToolTypes().map(std::ffi::CStr::to_owned).eq(own.iter().cloned()) && tool.do_DefaultTool().map(std::ffi::CStr::to_owned) == own_tool);
         drop(tool);
         let read = icon.GetDiskObject(name).ok_or("icon not read back")?;
-        // SAFETY: the icon is live while `read` is.
-        ensure!(unsafe { read.as_raw().as_ref().do_Type } == t::WBTOOL as u8);
+        ensure!(read.do_Type() == t::WBTOOL as u8 && read.do_ToolTypes().eq(entries.iter().copied()));
+        ensure!(read.do_DefaultTool() == Some(c"C:novus-ndk-tool") && (read.do_StackSize(), read.do_CurrentX(), read.do_CurrentY()) == (12345, 77, t::NO_ICON_POSITION as i32));
         let value = icon.FindToolType(&read, c"FILETYPE").ok_or("no FILETYPE")?;
         ensure!(value == c"text|ILBM");
         ensure!(icon.FindToolType(&read, c"filetype") == Some(value));
@@ -65,13 +89,34 @@ pub fn check() -> Check {
         ensure!(icon.FindToolType(&read, c"MAXSIZE").is_none() && icon.FindToolType(&read, c"text").is_none());
         ensure!(icon.MatchToolValue(value, c"ilbm") && icon.MatchToolValue(value, c"TEXT"));
         ensure!(!icon.MatchToolValue(value, c"tex") && !icon.MatchToolValue(value, c""));
-        ensure!(icon.GetDiskObjectNew(name).is_some());
+        ensure!(icon.GetDiskObjectNew(name).is_some_and(|new| new.do_ToolTypes().count() == 4));
         drop(read);
+        // Read, changed, written and freed over and over: the copies go with the guard.
+        let mut free_after = [0u32; 12];
+        for after in &mut free_after {
+            for _ in 0..16 {
+                let mut again = icon.GetDiskObject(name).ok_or("icon not read back")?;
+                let kept: Vec<std::ffi::CString> = again.do_ToolTypes().map(Into::into).collect();
+                let kept: Vec<&std::ffi::CStr> = kept.iter().map(|entry| entry.as_c_str()).collect();
+                ensure!(again.set_do_ToolTypes(&kept) && again.set_do_ToolTypes(&kept[..2]) && again.set_do_ToolTypes(&kept));
+                ensure!(again.set_do_DefaultTool(c"C:novus-ndk-tool") && again.set_do_DefaultTool(c"C:novus-ndk-tool"));
+                icon.PutDiskObject(name, &again).map_err(error)?;
+            }
+            *after = free();
+        }
+        println!("ndk: icon: free after each round of tool types: {free_after:?}");
+        ensure!(free_after[6..].iter().all(|after| after.abs_diff(free_after[5]) < 2048));
         icon.DeleteDiskObject(name).map_err(error)?;
         ensure!(icon.GetDiskObject(name).is_none());
     } else {
         println!("ndk: icon has no default tool icon");
     }
+    // An empty icon has no tool types and no default tool until it is given some.
+    let mut empty = icon.GetDiskObject(None).ok_or("no empty DiskObject")?;
+    ensure!(empty.do_ToolTypes().next().is_none() && empty.do_DefaultTool().is_none() && empty.do_Type() == 0);
+    ensure!(empty.set_do_ToolTypes(&[c"A=1", c"B"]) && empty.do_ToolTypes().eq([c"A=1", c"B"]) && icon.FindToolType(&empty, c"a") == Some(c"1"));
+    ensure!(empty.set_do_DefaultTool(c"x") && empty.do_DefaultTool() == Some(c"x"));
+    drop(empty);
     // An object with no icon gets a default one or none; an empty icon is written or refused.
     let _ = icon.GetDiskObjectNew(c"RAM:novus-ndk-no-such-object");
     let _ = icon.GetDiskObjectNew(c"RAM:");
