@@ -155,6 +155,12 @@ They also check, when the program runs, what no type can: DOS vectors return
 `Delay(0)` and `Wait(0)` return at once, and `AllocVec(0)` is `None`.
 `into_raw` takes a handle or memory out of its guard for the raw vectors.
 
+The safe methods also work around defects in the libraries themselves, such
+as Kickstart 3.1's `IEEESPMul`, which crashes on a machine without FPU, or
+`EndNotify`, which crashes on 3.2 after a failed `StartNotify`. Each is listed,
+with what was observed and what the method does instead, in
+`toolchain/OS_DEFECTS.md`. The raw vectors keep the defects.
+
 ### Workbench and icons
 
 A program that takes dropped icons makes its port first, then the window:

@@ -27,7 +27,5 @@ IEEESPAbs: safe
 IEEESPNeg: safe
 IEEESPAdd: safe
 IEEESPSub: safe
-IEEESPMul: safe
-IEEESPDiv: safe
 IEEESPFloor: safe
 IEEESPCeil: safe
