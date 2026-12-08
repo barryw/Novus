@@ -105,6 +105,39 @@ pub fn check() -> Check {
         }
         println!("ndk: icon: free after each round of tool types: {free_after:?}");
         ensure!(free_after[6..].iter().all(|after| after.abs_diff(free_after[5]) < 2048));
+        // An icon file in use: Workbench opens it a moment after each write.
+        {
+            use amiga_sys::dos::Access;
+            use std::time::{Duration, Instant};
+            let info = c"RAM:novus-ndk-icon.info";
+            let dos = amiga_sys::Dos::open(37).map_err(|error| error.to_string())?;
+            let object = icon.GetDiskObject(name).ok_or("icon not read back")?;
+            let in_use = |result: Result<(), amiga_sys::dos::Error>| result.is_err_and(|refused| refused.code == t::ERROR_OBJECT_IN_USE as i32);
+            // Held for longer than the tries last: the error comes back after them.
+            let held = dos.Lock(info, Access::Read).map_err(|error| error.to_string())?;
+            let start = Instant::now();
+            ensure!(in_use(icon.PutDiskObject(name, &object)) && in_use(icon.DeleteDiskObject(name)) && start.elapsed() >= Duration::from_secs(3));
+            drop(held);
+            // Held by another process for a moment: the write and the delete go through.
+            for put in [true, false] {
+                let (locked, ready) = std::sync::mpsc::channel();
+                let holder = std::thread::spawn(move || {
+                    let Ok(dos) = amiga_sys::Dos::open(37) else { return false };
+                    let Ok(held) = dos.Lock(info, Access::Read) else { return false };
+                    let _ = locked.send(());
+                    std::thread::sleep(Duration::from_millis(400));
+                    drop(held);
+                    true
+                });
+                ensure!(ready.recv().is_ok());
+                let start = Instant::now();
+                let done = if put { icon.PutDiskObject(name, &object) } else { icon.DeleteDiskObject(name) };
+                done.map_err(|refused| format!("line {}: {refused}", line!()))?;
+                ensure!(holder.join().ok() == Some(true) && start.elapsed() >= Duration::from_millis(200));
+            }
+            ensure!(icon.GetDiskObject(name).is_none());
+            icon.PutDiskObject(name, &object).map_err(|refused| format!("line {}: {refused}", line!()))?;
+        }
         icon.DeleteDiskObject(name).map_err(|refused| format!("line {}: {refused}", line!()))?;
         ensure!(icon.GetDiskObject(name).is_none());
     } else {

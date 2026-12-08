@@ -268,6 +268,23 @@ impl Library {
         if crate::in_process() { Ok(()) } else { Err(crate::dos::Error::NOT_A_PROCESS) }
     }
 
+    /// Runs `call` until it succeeds or fails with another error than
+    /// `ERROR_OBJECT_IN_USE`, waiting a tenth of a second between tries, for
+    /// up to two seconds.
+    fn patient(&self, call: impl Fn() -> bool) -> Result<(), crate::dos::Error> {
+        for _ in 0..20 {
+            if call() {
+                return Ok(());
+            }
+            let error = self.failure();
+            match crate::Dos::open(36) {
+                Ok(dos) if error.code == t::ERROR_OBJECT_IN_USE as t::LONG => dos.Delay(5),
+                _ => return Err(error),
+            }
+        }
+        if call() { Ok(()) } else { Err(self.failure()) }
+    }
+
     /// The error of the last failed call, taken from the process.
     fn failure(&self) -> crate::dos::Error {
         // SAFETY: only called after `process` succeeded, so the task is a
@@ -332,11 +349,13 @@ impl Library {
     /// those given with [`DiskObject::set_do_ToolTypes`] and
     /// [`DiskObject::set_do_DefaultTool`]. A name longer than [`MAX_NAME`]
     /// is refused with `ERROR_INVALID_COMPONENT_NAME` and not passed on.
+    /// A write the icon file refuses as in use is tried again for up to two
+    /// seconds (see [`Library::DeleteDiskObject`]).
     pub fn PutDiskObject(&self, name: &core::ffi::CStr, diskobj: &DiskObject<'_>) -> Result<(), crate::dos::Error> {
         self.process()?;
         let name = checked(Some(name))?;
         // SAFETY: the name is NUL-terminated and of a length DOS can use, the icon is a complete one from icon.library whose tool types and default tool are its own or the guard's copies, and the caller is a process.
-        if unsafe { PutDiskObject(self.as_raw(), name, diskobj.object.as_ptr()) } != 0 { Ok(()) } else { Err(self.failure()) }
+        self.patient(|| unsafe { PutDiskObject(self.as_raw(), name, diskobj.object.as_ptr()) } != 0)
     }
 
     /// Deletes the icon of the object `name`, given without `.info`
@@ -344,11 +363,18 @@ impl Library {
     /// reports success when there is no such icon; V37 and V39 report
     /// `ERROR_OBJECT_NOT_FOUND`. A name longer than [`MAX_NAME`] is refused
     /// with `ERROR_INVALID_COMPONENT_NAME` and not passed on.
+    ///
+    /// Workbench, told of each icon written or deleted, opens the `.info`
+    /// file a moment later, and other programs that watch drawers do the
+    /// same; a second write or delete of that icon in that moment fails with
+    /// `ERROR_OBJECT_IN_USE` (OS_DEFECTS.md). This and
+    /// [`Library::PutDiskObject`] try again while that is the error, for up
+    /// to two seconds, and then return it.
     pub fn DeleteDiskObject(&self, name: &core::ffi::CStr) -> Result<(), crate::dos::Error> {
         self.process()?;
         let name = checked(Some(name))?;
         // SAFETY: the name is NUL-terminated and of a length DOS can use, and the caller is a process.
-        if unsafe { DeleteDiskObject(self.as_raw(), name) } != 0 { Ok(()) } else { Err(self.failure()) }
+        self.patient(|| unsafe { DeleteDiskObject(self.as_raw(), name) } != 0)
     }
 
     /// Finds the tool type `typeName` of an icon and returns its value: the

@@ -31,6 +31,12 @@ hardware yet unless stated.
 | graphics.library 37 | `TextFit` counts too few characters (Autodoc BUGS). | Observed on Kickstart 2.04: 2 characters where 3.0 and 3.2 fit 3. | Passed through and documented on the method. |
 | iffparse.library before 39 | Clipboard support broken (Autodoc BUGS). | From the Autodoc. | `OpenClipboard` returns `None` before V39. |
 
+## Races with the running system
+
+| Where | Hazard | Evidence | Shield |
+| --- | --- | --- | --- |
+| icon.library and Workbench | A write or delete of an icon right after another write of it fails with `ERROR_OBJECT_IN_USE` (202): the program watching the drawer opens the `.info` file a moment after each write. A program that saves its settings twice, or reads, changes and writes its icon at once, gets the error. Not a fault of one library, but every icon writer meets it. | Observed on the Miggy1200 (icon.library 51, Workbench and MiggyDesktop running): a write immediately after the previous one failed with 202, the same write 3 s later succeeded. Not seen under FS-UAE, where no Workbench runs. | `icon::Library::PutDiskObject` and `DeleteDiskObject` try again for up to two seconds while the error is 202. `ndk/icon.rs` holds the file from another process for 0.4 s and checks that the write goes through, and that a longer hold still returns 202. |
+
 ## Adding to this list
 
 A defect goes here when a check in `stdcheck` shows it (or the Autodoc admits
