@@ -70,7 +70,8 @@ fn resolved_parent_path(path: &Path) -> io::Result<Vec<u8>> {
     Ok(raw)
 }
 
-fn call_path(path: &Path, follow_final_link: bool, mut call: impl FnMut(u32) -> u32) -> io::Result<u32> {
+// `dyn`, not generic: one copy of the soft-link resolution serves every caller.
+fn call_path(path: &Path, follow_final_link: bool, call: &mut dyn FnMut(u32) -> u32) -> io::Result<u32> {
     if !crate::sys::thread::is_dos_process() {
         return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
     }
@@ -127,7 +128,8 @@ fn call_path(path: &Path, follow_final_link: bool, mut call: impl FnMut(u32) -> 
                         }
                         target_path
                     };
-                    let suffix = path.strip_prefix(prefix).unwrap();
+                    // `prefix` is one of `path`'s ancestors, so this always strips.
+                    let Ok(suffix) = path.strip_prefix(prefix) else { break };
                     redirected = Some(if suffix.as_os_str().is_empty() { target_path } else { target_path.join(suffix) });
                 }
                 break;
@@ -393,7 +395,16 @@ impl OpenOptions {
 impl File {
     pub(crate) fn raw_handle(&self) -> u32 { self.handle.0 }
 
+    // Inlined, so that where the options are constants, as in `File::open`,
+    // `File::create` and `fs::read`, a program does not carry the exclusive
+    // creation that `create_new` needs.
+    #[inline(always)]
     pub fn open(path: &Path, options: &OpenOptions) -> io::Result<File> {
+        if options.create_new { File::open_new(path, options) } else { File::open_named(path, options) }
+    }
+
+    /// Checks `options`; true if they ask for write access.
+    fn writable(options: &OpenOptions) -> io::Result<bool> {
         let writable = options.write || options.append;
         if (options.truncate || options.create || options.create_new) && !writable {
             return Err(io::const_error!(io::ErrorKind::InvalidInput, "creating or truncating a file requires write or append access"));
@@ -407,24 +418,29 @@ impl File {
         if !crate::sys::thread::is_dos_process() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
         }
+        Ok(writable)
+    }
 
-        if options.create_new {
-            let name = native_path(path)?;
-            // SAFETY: `name` is a valid NUL-terminated string.
-            unsafe {
-                let lock = sys::lock(addr(name.as_ptr()), SHARED_LOCK);
-                if lock != 0 {
-                    sys::unlock(lock);
-                    return Err(io::Error::from_raw_os_error(ERROR_OBJECT_EXISTS as i32));
-                }
-                if sys::io_err() != ERROR_OBJECT_NOT_FOUND {
-                    return Err(io::Error::last_os_error());
-                }
+    fn open_new(path: &Path, options: &OpenOptions) -> io::Result<File> {
+        let writable = File::writable(options)?;
+        let name = native_path(path)?;
+        // SAFETY: `name` is a valid NUL-terminated string.
+        unsafe {
+            let lock = sys::lock(addr(name.as_ptr()), SHARED_LOCK);
+            if lock != 0 {
+                sys::unlock(lock);
+                return Err(io::Error::from_raw_os_error(ERROR_OBJECT_EXISTS as i32));
             }
-            let file = File { handle: Arc::new(Handle(create_exclusive(path)?, Mutex::new(None))), readable: options.read, writable, append: options.append };
-            return Ok(file);
+            if sys::io_err() != ERROR_OBJECT_NOT_FOUND {
+                return Err(io::Error::last_os_error());
+            }
         }
+        let file = File { handle: Arc::new(Handle(create_exclusive(path)?, Mutex::new(None))), readable: options.read, writable, append: options.append };
+        Ok(file)
+    }
 
+    fn open_named(path: &Path, options: &OpenOptions) -> io::Result<File> {
+        let writable = File::writable(options)?;
         let mode = if options.create && options.truncate {
             MODE_NEWFILE
         } else if options.create {
@@ -433,7 +449,7 @@ impl File {
             MODE_OLDFILE
         };
         // SAFETY: call_path passes a valid NUL-terminated name.
-        let handle = call_path(path, true, |name| unsafe { sys::open(name, mode) })?;
+        let handle = call_path(path, true, &mut |name| unsafe { sys::open(name, mode) })?;
 
         let file = File { handle: Arc::new(Handle(handle, Mutex::new(None))), readable: options.read, writable, append: options.append };
         if options.truncate && mode == MODE_OLDFILE {
@@ -837,7 +853,7 @@ impl DirBuilder {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         // SAFETY: call_path passes a valid name, and the returned lock is released here.
-        let lock = call_path(path, false, |name| unsafe { sys::create_dir(name) })?;
+        let lock = call_path(path, false, &mut |name| unsafe { sys::create_dir(name) })?;
         unsafe { sys::unlock(lock) };
         Ok(())
     }
@@ -845,7 +861,7 @@ impl DirBuilder {
 
 fn lock_path(path: &Path) -> io::Result<u32> {
     // SAFETY: call_path passes a valid NUL-terminated name.
-    call_path(path, true, |name| unsafe { sys::lock(name, SHARED_LOCK) })
+    call_path(path, true, &mut |name| unsafe { sys::lock(name, SHARED_LOCK) })
 }
 
 pub struct Dir {
@@ -979,7 +995,7 @@ pub fn unlink(path: &Path) -> io::Result<()> {
         return Err(io::const_error!(io::ErrorKind::IsADirectory, "is a directory"));
     }
     // SAFETY: call_path passes a valid NUL-terminated name.
-    call_path(path, false, |name| unsafe { sys::delete_file(name) }).map(|_| ())
+    call_path(path, false, &mut |name| unsafe { sys::delete_file(name) }).map(|_| ())
 }
 
 pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
@@ -1076,7 +1092,7 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
 pub fn set_perm(path: &Path, permissions: FilePermissions) -> io::Result<()> {
     let target = if lstat(path)?.file_type.soft_link { Cow::Owned(canonicalize(path)?) } else { Cow::Borrowed(path) };
     // SAFETY: call_path passes a valid NUL-terminated name.
-    call_path(&target, true, |name| unsafe { sys::set_protection(name, permissions.protection) }).map(|_| ())
+    call_path(&target, true, &mut |name| unsafe { sys::set_protection(name, permissions.protection) }).map(|_| ())
 }
 
 pub fn set_perm_nofollow(path: &Path, permissions: FilePermissions) -> io::Result<()> {
@@ -1105,7 +1121,7 @@ pub fn rmdir(path: &Path) -> io::Result<()> {
         return Err(io::const_error!(io::ErrorKind::NotADirectory, "not a directory"));
     }
     // SAFETY: call_path passes a valid NUL-terminated name.
-    call_path(path, false, |name| unsafe { sys::delete_file(name) }).map(|_| ())
+    call_path(path, false, &mut |name| unsafe { sys::delete_file(name) }).map(|_| ())
 }
 
 pub fn remove_dir_all(path: &Path) -> io::Result<()> {
@@ -1157,7 +1173,7 @@ pub fn readlink(path: &Path) -> io::Result<PathBuf> {
 pub fn symlink(original: &Path, link: &Path) -> io::Result<()> {
     let target = if original.is_absolute() { native_path(original)? } else { to_native(original.as_os_str())? };
     // SAFETY: both names are valid NUL-terminated strings for MakeLink.
-    call_path(link, false, |name| unsafe { sys::make_link(name, addr(target.as_ptr()), 1) }).map(|_| ())
+    call_path(link, false, &mut |name| unsafe { sys::make_link(name, addr(target.as_ptr()), 1) }).map(|_| ())
 }
 
 pub fn link(source: &Path, destination: &Path) -> io::Result<()> {
@@ -1166,7 +1182,7 @@ pub fn link(source: &Path, destination: &Path) -> io::Result<()> {
     }
     let lock = lock_path(source)?;
     // SAFETY: the source lock and destination name remain valid for MakeLink.
-    let result = call_path(destination, false, |name| unsafe { sys::make_link(name, lock, 0) }).map(|_| ());
+    let result = call_path(destination, false, &mut |name| unsafe { sys::make_link(name, lock, 0) }).map(|_| ());
     unsafe { sys::unlock(lock) };
     result
 }
