@@ -4,9 +4,8 @@
 //! the rest is safe.
 
 use crate::ilbm::{Rgb, row_bytes};
-use amiga_sys::{Graphics, Intuition};
-use amiga_sys::gadtools::{MenuItem, Menus};
-use amiga_sys::graphics::{self, BitMap, ColorMap, RastPort, V39};
+use amiga_sys::Graphics;
+use amiga_sys::graphics::{self, BitMap, RastPort, V39};
 use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
 use core::ptr::NonNull;
@@ -120,61 +119,10 @@ pub unsafe fn standard<'x>(gfx: &'x Graphics, bitmap: NonNull<t::BitMap>) -> Opt
     }
 }
 
-/// The bitmap a screen displays, borrowed for as long as the screen's guard
-/// is. `None` when it is not a planar one (a graphics card's).
-pub fn screen_bitmap<'s>(gfx: &'s Graphics, screen: &'s Screen<'_>) -> Option<BitMap<'s>> {
-    // SAFETY: the screen is open while its guard is borrowed, and its
-    // RastPort names the bitmap it displays, which lives as long as it does.
-    unsafe { standard(gfx, NonNull::new((*screen.rast_port().as_ptr()).BitMap)?) }
-}
-
-/// How many colour registers a screen has.
-fn registers(screen: &Screen<'_>) -> Option<(NonNull<t::ColorMap>, usize)> {
-    // SAFETY: the screen is open, so its ViewPort and the colour map
-    // Intuition gave it are valid; two fields are read.
-    unsafe {
-        let map = NonNull::new((*screen.view_port().as_ptr()).ColorMap)?;
-        Some((map, (*map.as_ptr()).Count as usize))
-    }
-}
-
-/// Sets a screen's colours from the first of `colours`: all 24 bits with
-/// `LoadRGB32` from graphics.library 39, four bits a component with
-/// `LoadRGB4` before. Returns how many registers were set.
-pub fn load_palette(gfx: &Graphics, gfx39: Option<&V39<'_>>, screen: &Screen<'_>, colours: &[Rgb]) -> usize {
-    let Some((_, entries)) = registers(screen) else { return 0 };
-    let colours = &colours[..colours.len().min(entries).min(256)];
-    if colours.is_empty() {
-        return 0;
-    }
-    match gfx39 {
-        Some(v39) => {
-            // One record: a count and first register, three longwords a colour, and a zero count to end.
-            let mut table = vec![(colours.len() as u32) << 16];
-            table.extend(colours.iter().flatten().map(|part| u32::from_be_bytes([*part; 4])));
-            table.push(0);
-            // SAFETY: the ViewPort of an open screen; the table is one
-            // complete record and a terminator, and names only registers the
-            // screen's colour map has.
-            unsafe { v39.LoadRGB32(screen.view_port(), table.as_ptr()) };
-        }
-        None => {
-            let table: Vec<u16> = colours.iter().map(|[red, green, blue]| (*red as u16 >> 4) << 8 | (*green as u16 >> 4) << 4 | *blue as u16 >> 4).collect();
-            // SAFETY: the ViewPort of an open screen, whose colour map has at
-            // least this many entries; the table holds a word for each.
-            unsafe { gfx.LoadRGB4(screen.view_port(), table.as_ptr(), table.len() as i16) };
-        }
-    }
-    colours.len()
-}
-
 /// The first `count` colours a screen shows, as its colour map has them.
 pub fn screen_palette(gfx: &Graphics, gfx39: Option<&V39<'_>>, screen: &Screen<'_>, count: usize) -> Vec<Rgb> {
-    let Some((map, entries)) = registers(screen) else { return Vec::new() };
-    // SAFETY: Intuition allocated the screen's colour map with `GetColorMap`
-    // and keeps it while the screen is open, which the borrow of the guard
-    // ensures until this function returns. It is not owned.
-    let map = unsafe { ColorMap::from_raw(gfx, map, false) };
+    let Some(map) = screen.color_map(gfx) else { return Vec::new() };
+    let entries = map.len();
     let count = count.min(entries);
     match gfx39 {
         Some(v39) => {
@@ -189,35 +137,4 @@ pub fn screen_palette(gfx: &Graphics, gfx39: Option<&V39<'_>>, screen: &Screen<'
             .map(|colour| [8, 4, 0].map(|shift| (colour >> shift & 15) as u8 * 17))
             .collect(),
     }
-}
-
-/// The pen a menu item's text is written in; `None` for an item that is
-/// not a text. The self test uses it to see which pen GadTools took.
-pub fn item_text_pen(item: &MenuItem<'_>) -> Option<u8> {
-    // L1 gap: `MenuItem` has no accessor for its `ItemFill`.
-    // SAFETY: the item belongs to menus that are borrowed, so it and what
-    // it points to are allocated; with `ITEMTEXT` its `ItemFill` is NULL or
-    // an `IntuiText`, which GadTools made and nothing writes.
-    unsafe {
-        let item = item.as_raw().as_ref();
-        (item.Flags as u32 & t::ITEMTEXT != 0).then(|| item.ItemFill.cast::<t::IntuiText>().as_ref()).flatten().map(|text| text.FrontPen)
-    }
-}
-
-/// Makes one menu item name another as the next of a multiple selection
-/// (`NextSelect`), which otherwise only a user does by picking several
-/// items in one go; `MENUNULL` ends the chain. For the self test. False if
-/// the menus are attached or have no such item.
-pub fn chain_items(intuition: &Intuition, menus: &mut Menus<'_>, item: u16, next: u16) -> bool {
-    // Only detached menus hand out an item to change.
-    if menus.item_mut(item).is_none() {
-        return false;
-    }
-    let Some(item) = intuition.ItemAddress(menus, item) else { return false };
-    // L1 gap: nothing writes `NextSelect`; `MenuItemMut` has no setter for it.
-    // SAFETY: the menus are borrowed exclusively and are no window's strip,
-    // as the check above saw, so Intuition neither reads nor writes them;
-    // the item is one of theirs, and one word of it is written.
-    unsafe { (*item.as_raw().as_ptr()).NextSelect = next };
-    true
 }

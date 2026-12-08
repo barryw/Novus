@@ -88,7 +88,33 @@ pub fn choose(palette: &[Rgb], pens: usize, complemented: bool) -> Option<Choice
 
 /// The longest line and the most lines Intuition's requester is given here.
 const LINE: usize = 70;
-const LINES: usize = 12;
+pub const LINES: usize = 12;
+
+/// A text broken at spaces into lines no wider than `room`, as `width`
+/// measures them, and no more than `rows` of them (or [`LINES`]). A line
+/// that is carried over is indented two spaces more than its first part.
+/// `None` when it does not fit: a word is too wide, or there are too many
+/// lines.
+pub fn fit(text: &str, room: u32, rows: usize, width: impl Fn(&str) -> u32) -> Option<String> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let hang = " ".repeat(line.len() - line.trim_start().len() + 2);
+        let mut words = line.split(' ');
+        let mut current = words.next().unwrap_or_default().to_string();
+        for word in words {
+            let joined = format!("{current} {word}");
+            // Runs of spaces and the indent stay with what is before them.
+            if word.is_empty() || current.trim().is_empty() || width(&joined) <= room {
+                current = joined;
+            } else {
+                lines.push(current.trim_end().to_string());
+                current = format!("{hang}{word}");
+            }
+        }
+        lines.push(current.trim_end().to_string());
+    }
+    (lines.len() <= rows.min(LINES) && lines.iter().all(|line| width(line) <= room)).then(|| lines.join("\n"))
+}
 
 /// A text as a requester takes it: every `%` doubled, since the text is a
 /// format; lines cut to 70 bytes and the text to 12 lines, with `...` where
@@ -166,6 +192,24 @@ mod tests {
         assert_eq!(choose(&[BLACK, GREY, WHITE, WHITE], 2, false).map(|chosen| (chosen.dark, chosen.light, chosen.fill)), Some((0, 1, 0)));
         assert_eq!(choose(&[BLACK], 1, false), None);
         assert_eq!(choose(&[], 0, true), None);
+    }
+
+    #[test]
+    fn texts_are_broken_to_fit() {
+        let eight = |text: &str| 8 * text.len() as u32;
+        let report = "pic.iff: IFF ILBM\n  Size         320 x 256 pixels at (0, 0)\n\n  Planes       5";
+        // Wide enough: as it was.
+        assert_eq!(fit(report, 8 * 41, 12, eight).as_deref(), Some(report));
+        // A line too wide is broken at the last space that fits, the rest indented under its start.
+        assert_eq!(fit(report, 8 * 34, 12, eight).as_deref(), Some("pic.iff: IFF ILBM\n  Size         320 x 256 pixels at\n    (0, 0)\n\n  Planes       5"));
+        // Not at the spaces of the indent or of a run: what follows them goes on the next line whole.
+        assert_eq!(fit("  Size         320 x 256", 8 * 14, 12, eight).as_deref(), Some("  Size\n    320 x 256"));
+        // A word wider than the room, or more lines than allowed, does not fit.
+        assert_eq!(fit("SYS:a/very/long/path.iff", 8 * 20, 12, eight), None);
+        assert_eq!(fit(report, 8 * 34, 4, eight), None);
+        assert_eq!(fit(&"x\n".repeat(LINES + 1), 80, 99, eight), None);
+        assert!(fit(&"word ".repeat(200), 8 * 30, 99, eight).is_none());
+        assert!(fit(&"word ".repeat(60), 8 * 30, 99, eight).is_some_and(|text| text.lines().all(|line| line.len() <= 30)));
     }
 
     #[test]

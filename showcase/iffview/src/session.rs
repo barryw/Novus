@@ -77,12 +77,13 @@ pub enum Ui {
 }
 
 /// Runs `body` where its requester can be read: on the picture's own screen
-/// if its pens leave a text readable there, and otherwise on the default
-/// public screen, brought to the front for as long as it takes. Afterwards
-/// the picture's window is the active one again, so that the menus are its.
-fn readable<R>(shown: &Shown<'_>, body: impl FnOnce(Option<&Window<'_>>) -> R) -> R {
+/// if its pens leave a text readable there and the requester `fits`, and
+/// otherwise on the default public screen, brought to the front for as long
+/// as it takes. Afterwards the picture's window is the active one again, so
+/// that the menus are its.
+fn readable<R>(shown: &Shown<'_>, fits: bool, body: impl FnOnce(Option<&Window<'_>>) -> R) -> R {
     let intuition = shown.sys.intuition;
-    let result = if shown.pens.readable {
+    let result = if shown.pens.readable && fits {
         body(Some(shown.window()))
     } else {
         let public = intuition.LockPubScreen(None);
@@ -99,9 +100,12 @@ fn readable<R>(shown: &Shown<'_>, body: impl FnOnce(Option<&Window<'_>>) -> R) -
 }
 
 impl Ui {
-    /// Shows a message and waits until the user has read it.
+    /// Shows a message and waits until the user has read it. A text too wide
+    /// for the picture's screen is broken into shorter lines; one that cannot
+    /// be, or cannot be read there, is shown whole on the default public screen.
     pub fn tell(&mut self, shown: &Shown<'_>, text: &str) {
-        let body = legible::requester_text(text);
+        let fitted = shown.pens.readable.then(|| shown.fit(text)).flatten();
+        let body = legible::requester_text(fitted.as_deref().unwrap_or(text));
         let easy = EasyStruct { title: Some(c"iffview"), text: &body, gadgets: c"OK" };
         let mut ticks = t::IDCMP_INTUITICKS;
         let ends = match self {
@@ -111,7 +115,7 @@ impl Ui {
                 Some(&mut ticks)
             }
         };
-        if readable(shown, |window| shown.sys.intuition.EasyRequestArgs(window, &easy, ends)).is_err() {
+        if readable(shown, fitted.is_some(), |window| shown.sys.intuition.EasyRequestArgs(window, &easy, ends)).is_err() {
             // The text was made to fit; this is for a reader of the shell.
             eprintln!("iffview: {text}");
         }
@@ -119,9 +123,9 @@ impl Ui {
 
     /// Asks for a file to open or to save to. `Ok(None)` when the user
     /// cancelled.
-    fn ask_file(&mut self, shown: &Shown<'_>, save: bool) -> Result<Option<CString>, &'static str> {
+    fn ask_file(&mut self, shown: &Shown<'_>, save: bool) -> Result<Option<CString>, String> {
         match self {
-            Ui::User => readable(shown, |window| datatype::ask_file(&shown.sys, window, save)),
+            Ui::User => readable(shown, true, |window| datatype::ask_file(&shown.sys, window, save)),
             Ui::Script { files, .. } => Ok(files.pop()),
         }
     }
@@ -170,7 +174,7 @@ fn command(shown: &mut Shown<'_>, context: &mut Context<'_>, command: Command, f
                 Err(why) => Some(format!("{}:\n{why}", path.to_string_lossy())),
             },
             Ok(None) => None,
-            Err(why) => Some(why.to_string()),
+            Err(why) => Some(why),
         },
         Command::SaveAs => match (context.ui.ask_file(shown, true), sys.iffparse) {
             (Ok(Some(path)), Some(iffparse)) => {
@@ -178,7 +182,7 @@ fn command(shown: &mut Shown<'_>, context: &mut Context<'_>, command: Command, f
                 saved.err().map(|why| format!("{}:\n{why}", path.to_string_lossy()))
             }
             (Ok(_), _) => None,
-            (Err(why), _) => Some(why.to_string()),
+            (Err(why), _) => Some(why),
         },
         Command::Copy => sys.iffparse.and_then(|iffparse| {
             let copied = grab(shown).and_then(|grabbed| iff::copy(iffparse, &grabbed).map_err(|error| error.to_string()));

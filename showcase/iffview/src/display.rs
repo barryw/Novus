@@ -5,7 +5,6 @@
 //! shown.
 
 use crate::chip::{self, Planar};
-use crate::clip::Clipboard;
 use crate::ilbm::{self, EXTRA_HALFBRITE, HAM, HIRES, Header, LACE, Picture, Rgb};
 use crate::layout::Layout;
 use crate::legible;
@@ -312,8 +311,16 @@ pub fn show<R>(sys: Sys<'_>, picture: Option<&Picture>, title_bar: bool, body: i
     if let (Some(chosen), Some(table)) = (&chosen, &table) {
         tags.extend([ScreenTag::Pens(table), ScreenTag::DetailPen(chosen.dark), ScreenTag::BlockPen(chosen.light)]);
     }
+    // The screen opens in the picture's colours: all 24 bits from Intuition 39,
+    // which prefers them, four bits a component before, which knows only those.
+    let palette = picture.map_or(&[][..], |picture| &picture.palette[..picture.registers()]);
+    let colours32: Vec<[u32; 3]> = palette.iter().map(|colour| colour.map(|part| u32::from_be_bytes([part; 4]))).collect();
+    let colours4: Vec<t::ColorSpec> = (0..).zip(palette).map(|(index, [red, green, blue])| t::ColorSpec { ColorIndex: index, Red: (red >> 4).into(), Green: (green >> 4).into(), Blue: (blue >> 4).into() }).collect();
+    if !palette.is_empty() {
+        tags.extend([ScreenTag::Colors(&colours4), ScreenTag::Colors32(&colours32)]);
+    }
     let screen = sys.intuition.OpenScreenTagList(&tags).map_err(Error::NoScreen)?;
-    let colours = picture.map_or(0, |picture| chip::load_palette(sys.gfx, sys.gfx39, &screen, &picture.palette[..picture.registers()]));
+    let colours = palette.len();
     let pens = pens(&sys, &screen, picture.map(|_| colours), chosen.as_ref());
 
     // The menus, as a C program makes them: the screen's VisualInfo, the
@@ -351,7 +358,7 @@ pub fn show<R>(sys: Sys<'_>, picture: Option<&Picture>, title_bar: bool, body: i
     }
     let mut window = sys.intuition.OpenWindowTagList(&tags).ok_or(Error::NoWindow)?;
     sys.intuition.SetMenuStrip(&mut window, menus).map_err(|_| Error::NoMenus("SetMenuStrip"))?;
-    let clipboard = sys.iffparse.is_some_and(|iffparse| Clipboard::open(iffparse).is_some());
+    let clipboard = sys.iffparse.is_some_and(|iffparse| iffparse.OpenClipboard(t::PRIMARY_CLIP as u8).is_some());
     let layout = Layout::new((width as i32, height as i32), (size.0 as i32, size.1 as i32));
     let mut shown = Shown { sys, picture, bitmap: bitmap.as_ref(), screen: &screen, window, mode: &mode, colours, pens, clipboard, layout, title_bar, activated: None };
     if !shown.sync() {
@@ -396,7 +403,7 @@ impl<'a> Shown<'a> {
     /// whatever lies in front of the window there.
     fn displayed(&self, left: i16, top: i16, width: u16, height: u16, planes: u8) -> Result<Planar<'a>, Error> {
         let mut copy = Planar::new(self.sys.gfx, self.sys.gfx39, width, height, planes).ok_or(Error::NoBitMap)?;
-        let displayed = chip::screen_bitmap(self.sys.gfx, self.screen).ok_or(Error::NotPlanar)?;
+        let displayed = self.screen.bitmap(self.sys.gfx).ok_or(Error::NotPlanar)?;
         if copy.copy_from(&displayed, left, top, width as i16, height as i16) { Ok(copy) } else { Err(Error::Blit) }
     }
 
@@ -500,8 +507,8 @@ impl<'a> Shown<'a> {
     /// multiple selection, as Intuition does while a user picks several
     /// items; `None` ends the chain. The self test has no user to do it.
     pub fn chain(&mut self, first: Command, next: Option<Command>) -> bool {
-        let intuition = self.sys.intuition;
-        self.change_menus(|menus| chip::chain_items(intuition, menus, first.number(), next.map_or(t::MENUNULL as u16, Command::number)))
+        let next = next.map_or(t::MENUNULL as u16, Command::number);
+        self.change_menus(|menus| menus.item_mut(first.number()).map(|mut item| item.set_next_select(next)).is_some())
     }
 
     /// Scrolls by this many pixels, as far as the picture goes.
@@ -528,6 +535,26 @@ impl<'a> Shown<'a> {
         if self.flags(Command::TitleBar).is_some_and(|flags| (flags & t::CHECKED as u16 != 0) != on) {
             self.change_menus(|menus| menus.item_mut(Command::TitleBar.number()).map(|mut item| item.set_checked(on)).is_some());
         }
+    }
+
+    /// A text broken into lines that fit a requester on this screen, as the
+    /// screen's font measures them; `None` if it cannot be made to fit.
+    pub fn fit(&self, text: &str) -> Option<String> {
+        let gfx = self.sys.gfx;
+        let attr = self.screen.rast_port_font()?;
+        let font = gfx.OpenFont(attr.ta_Name(), attr.ta_YSize, attr.ta_Style, attr.ta_Flags)?;
+        let ruler = gfx.InitRastPort(None)?;
+        gfx.SetFont(&ruler, &font);
+        // What Intuition puts round the text, measured with topaz 9 on Kickstart
+        // 2.04, 3.0 and 3.2 alike: 42 pixels across on a lores screen and 66 on
+        // a hires one; 49 down, of which title bar and button grow with the
+        // font, and each line two more than the font.
+        // ponytail: the hires margin everywhere; a superhires screen has more
+        // room than any text a requester takes.
+        let room = (self.screen.width() as i32 - 66).max(0) as u32;
+        let height = attr.ta_YSize as i32;
+        let rows = (self.screen.height() as i32 - 31 - 2 * height) / (height + 2);
+        legible::fit(text, room, rows.max(0) as usize, |line| gfx.TextLength(&ruler, line.as_bytes()).map_or(u32::MAX, |width| width.max(0) as u32))
     }
 
     /// The signals that say the window has messages.

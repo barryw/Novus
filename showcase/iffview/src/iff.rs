@@ -1,11 +1,11 @@
 //! Reading and writing ILBM pictures with iffparse.library: in files, and
 //! on the clipboard.
 
-use crate::clip::Clipboard;
 use crate::ilbm::{self, BMHD, BODY, CAMG, CMAP, FORM, Header, ILBM, Picture};
 use crate::sys::Sys;
 use amiga_sys::dos::{self, OpenMode};
-use amiga_sys::iffparse::{self, Control, Mode};
+use amiga_sys::iffparse::{self, Control, Handle, Mode};
+use amiga_sys::types::PRIMARY_CLIP;
 use amiga_sys::{Dos, Iffparse};
 use std::ffi::CStr;
 use std::fmt;
@@ -181,18 +181,23 @@ fn write_file(iffparse: &Iffparse, file: &dos::File<'_>, picture: &Picture, body
 /// paste. Returns the size of its body.
 pub fn copy(iffparse: &Iffparse, picture: &Picture) -> Result<usize, Error> {
     let body = picture.encode_body()?;
-    let mut clipboard = Clipboard::open(iffparse).ok_or(Error::NoClipboard)?;
-    let mut iff = clipboard.stream().ok_or(iffparse::Error::NOMEM)?;
-    write(iffparse, &mut iff, picture, &body)?;
+    write(iffparse, &mut clipboard(iffparse)?, picture, &body)?;
     Ok(body.len())
 }
 
 /// The picture on the clipboard, if what it holds is an ILBM form.
 pub fn clipboard_picture(sys: &Sys<'_>, iffparse: &Iffparse) -> Result<Picture, Error> {
-    let mut clipboard = Clipboard::open(iffparse).ok_or(Error::NoClipboard)?;
-    let mut iff = clipboard.stream().ok_or(iffparse::Error::NOMEM)?;
     // A clip is in memory: its chunk cannot claim more than is there.
-    read(sys, iffparse, &mut iff, usize::MAX).map(|(picture, ..)| picture)
+    read(sys, iffparse, &mut clipboard(iffparse)?, usize::MAX).map(|(picture, ..)| picture)
+}
+
+/// An IFF handle on the primary clipboard unit, not yet open. Dropping it
+/// closes the stream and then the clipboard.
+fn clipboard(iffparse: &Iffparse) -> Result<Handle<'_>, Error> {
+    let clip = iffparse.OpenClipboard(PRIMARY_CLIP as u8).ok_or(Error::NoClipboard)?;
+    let mut iff = iffparse.AllocIFF().ok_or(iffparse::Error::NOMEM)?;
+    iffparse.InitIFFasClip(&mut iff, clip)?;
+    Ok(iff)
 }
 
 /// Writes a picture as an ILBM file, its body as the picture's header says

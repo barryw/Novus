@@ -1,12 +1,12 @@
 //! Pictures in any format the system has a data type for, through
-//! datatypes.library, and the ASL file requester. Both answer through
+//! datatypes.library, and the ASL file requester. Data types answer through
 //! structures of their own, so this is the second of the two modules with
 //! `unsafe` code.
 
 use crate::chip::{self, Planar};
 use crate::ilbm::{self, Header, Picture};
 use crate::sys::Sys;
-use amiga_sys::asl::RequestType;
+use amiga_sys::asl::{FileTag, RequestType};
 use amiga_sys::datatypes::{self, DTObject, DataSource};
 use amiga_sys::dos::Access;
 use amiga_sys::intuition::Window;
@@ -148,51 +148,24 @@ pub fn load(sys: &Sys<'_>, path: &CStr) -> Result<Loaded, Error> {
     Ok(Loaded { picture, kind })
 }
 
-/// The text of a string the system owns.
-///
-/// # Safety
-/// `text` must be NULL or a NUL-terminated string valid during the call.
-unsafe fn copy(text: t::STRPTR) -> CString {
-    // SAFETY: the caller's.
-    if text.is_null() { CString::default() } else { unsafe { CStr::from_ptr(text.cast()) }.to_owned() }
-}
-
 /// Asks for a picture file with the ASL file requester: one to open, or
 /// with `save` one to write. The requester opens on the screen of `window`
 /// if there is one, and on the default public screen otherwise. `Ok(None)`
 /// when the user cancelled.
-pub fn ask_file(sys: &Sys<'_>, window: Option<&Window<'_>>, save: bool) -> Result<Option<CString>, &'static str> {
+pub fn ask_file(sys: &Sys<'_>, window: Option<&Window<'_>>, save: bool) -> Result<Option<CString>, String> {
     let asl = sys.asl.ok_or("no file name, and no asl.library to ask for one")?;
-    let request = asl.AllocAslRequest(RequestType::File).ok_or("no memory for a file requester")?;
-    // These two have the numbers of asl.library 37's `ASL_Hail` and `ASL_Window`.
-    let mut tags = Tags::new().tag(t::ASLFR_TitleText, if save { c"Save the picture as" } else { c"Select a picture" });
-    if let Some(window) = window {
-        tags = tags.tag(t::ASLFR_Window, window.as_raw());
-    }
-    // The others are asl.library 38's; version 37 has its defaults.
-    if asl.version() >= 38 {
-        tags = tags.tag(t::ASLFR_InitialPattern, c"#?.(iff|ilbm|lbm|pic)").tag(t::ASLFR_DoPatterns, true).tag(t::ASLFR_RejectIcons, true).tag(t::ASLFR_DoSaveMode, save);
-    }
-    // SAFETY: the program is a process; the requester is live and used by
-    // this call alone; the tags are file requester tags of this version,
-    // their strings are static, and the window, if any, is open and stays
-    // so through the call, which its borrow ensures.
-    if !unsafe { asl.AslRequest(request.as_raw().as_ptr(), Some(&tags)) } {
+    let mut request = asl.AllocAslRequest(RequestType::File).ok_or("no memory for a file requester")?;
+    let title = if save { c"Save the picture as" } else { c"Select a picture" };
+    let mut tags = vec![FileTag::TitleText(title), FileTag::InitialPattern(c"#?.(iff|ilbm|lbm|pic)"), FileTag::DoPatterns(true), FileTag::RejectIcons(true), FileTag::DoSaveMode(save)];
+    tags.extend(window.map(FileTag::Window));
+    if !asl.AslRequest(&mut request, &tags).map_err(|refused| refused.to_string())? {
         return Ok(None);
     }
-    // SAFETY: after a true result the requester is a `FileRequester` whose
-    // strings are valid until it is used again or freed; they are copied now.
-    let (drawer, file) = unsafe {
-        let chosen = request.as_raw().cast::<t::FileRequester>().as_ref();
-        (copy(chosen.fr_Drawer), copy(chosen.fr_File))
-    };
-    if file.is_empty() {
-        return Ok(None);
-    }
+    let Some(file) = request.fr_File().filter(|file| !file.is_empty()) else { return Ok(None) };
     let mut path = [0u8; 512];
-    let drawer = drawer.as_bytes();
-    if drawer.len() >= path.len() || { path[..drawer.len()].copy_from_slice(drawer); !sys.dos.AddPart(&mut path, &file) } {
-        return Err("the selected path is too long");
+    let drawer = request.fr_Drawer().unwrap_or(c"").to_bytes();
+    if drawer.len() >= path.len() || { path[..drawer.len()].copy_from_slice(drawer); !sys.dos.AddPart(&mut path, file) } {
+        return Err("the selected path is too long".to_string());
     }
     Ok(CStr::from_bytes_until_nul(&path).ok().map(CStr::to_owned))
 }

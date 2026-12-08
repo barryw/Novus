@@ -4,7 +4,7 @@
 
 // The development machine builds only what its unit tests use.
 #![cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
-// Unsafe code is allowed in the three modules that wrap what the system hands out raw.
+// Unsafe code is allowed in the two modules that wrap what the system hands out raw.
 #![deny(unsafe_code)]
 
 mod ilbm;
@@ -14,9 +14,6 @@ mod legible;
 #[cfg(target_os = "amigaos")]
 #[allow(unsafe_code)]
 mod chip;
-#[cfg(target_os = "amigaos")]
-#[allow(unsafe_code)]
-mod clip;
 #[cfg(target_os = "amigaos")]
 #[allow(unsafe_code)]
 mod datatype;

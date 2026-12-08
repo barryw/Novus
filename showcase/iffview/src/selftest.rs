@@ -5,13 +5,12 @@
 //! On every screen the menus are attached and each command is driven
 //! through the handler a menu selection reaches.
 
-use crate::clip::Clipboard;
 use crate::display::{self, Event, Shown};
 use crate::ilbm::{self, BMHD, BODY, CMAP, EXTRA_HALFBRITE, HAM, Header, ILBM, Masking, Picture};
 use crate::menu::Command;
 use crate::session::{self, Context, Ended, Flow, Opened, Ui};
 use crate::sys::Sys;
-use crate::{chip, datatype, iff, legible};
+use crate::{datatype, iff, legible};
 use amiga_sys::Iffparse;
 use amiga_sys::dos::OpenMode;
 use amiga_sys::intuition::FULLMENUNUM;
@@ -348,7 +347,7 @@ fn title_bar_pixels(shown: &Shown<'_>) -> Step<String> {
 fn menus(test: &mut Test<'_>, case: &Case, opened: &Opened, grabbed: &Picture, shown: &mut Shown<'_>) -> Step {
     let (sys, picture, pens) = (test.sys, &opened.picture, shown.pens);
     let (limit, centre) = (shown.layout.limit(), shown.layout.centre());
-    let (files, copies) = (sys.asl.is_some(), sys.iffparse.is_some_and(|iffparse| Clipboard::open(iffparse).is_some()));
+    let (files, copies) = (sys.asl.is_some(), sys.iffparse.is_some_and(|iffparse| iffparse.OpenClipboard(t::PRIMARY_CLIP as u8).is_some()));
     // What is not ghosted, worked out here from what the system has.
     let expected = |command: Command, origin: (i32, i32)| match command {
         Command::Open => files,
@@ -373,7 +372,7 @@ fn menus(test: &mut Test<'_>, case: &Case, opened: &Opened, grabbed: &Picture, s
         let item = shown.item(command.number()).ok_or_else(|| format!("the menu number of {command:?} reaches no item"))?;
         ensure!(Command::from_user_data(item.user_data()) == Some(command), "the menu number of {command:?} reaches another item");
         if let Some(pen) = pens.text {
-            let written = chip::item_text_pen(&item);
+            let written = item.text_pen();
             ensure!(written == Some(pen), "{command:?} is written in pen {written:?}, not the pen {pen} asked for");
         }
     }
@@ -387,7 +386,8 @@ fn menus(test: &mut Test<'_>, case: &Case, opened: &Opened, grabbed: &Picture, s
     // A picture's screen has the pens this program chose, and its items are written in the pen of the bar's titles.
     ensure!(pens.text.is_some_and(|pen| pen as usize == pens.bar_text), "the items are in pen {:?}, the bar's titles in pen {}", pens.text, pens.bar_text);
     let look = menu_pens(shown)?;
-    test.ok(case.name, format_args!("menu strip attached: 9 items at their menu numbers, {ghosted} ghosted; items and {look}; requesters on {}", if pens.readable { "this screen" } else { "the public screen" }));
+    let information = if shown.fit(&session::information(&sys, opened)).is_some() { "this screen" } else { "the public screen, too long for this one" };
+    test.ok(case.name, format_args!("menu strip attached: 9 items at their menu numbers, {ghosted} ghosted; items and {look}; requesters on {}, Information... on {information}", if pens.readable { "this screen" } else { "the public screen" }));
 
     // Each command, as a menu selection of its item.
     let before = told(context.ui).len();
