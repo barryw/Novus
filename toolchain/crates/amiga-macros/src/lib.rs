@@ -124,3 +124,35 @@ pub fn amiga_device(args: TokenStream, input: TokenStream) -> TokenStream {
         Err(error) => error.to_compile_error().into(),
     }
 }
+
+mod class;
+
+/// Defines a BOOPSI class in safe Rust from an inline module.
+///
+/// Arguments: `name` (`NAME.class`, `NAME.image`, or `NAME.gadget`, the file
+/// the build writes), `version`, `revision`, `superclass` (an Intuition class
+/// such as `"imageclass"` or a public class file such as `"bevel.image"`), and
+/// `public` to register the class ID `name`. The module holds one
+/// `#[instance]` struct whose fields may carry `#[attr(TAG, isgu)]`, an
+/// `impl Class`, optional `impl Image` or `impl Gadget` handlers, and
+/// `#[method(ID)]` functions taking a `#[message]` struct.
+#[proc_macro_attribute]
+pub fn amiga_class(args: TokenStream, input: TokenStream) -> TokenStream {
+    match class::expand_class(args.into(), input.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Defines a picture datatype from its decoder function.
+///
+/// Arguments: `name` (`NAME.datatype`), `version`, `revision`, `magic` (the
+/// bytes its files start with), and an optional AmigaDOS `pattern` for file
+/// names. The function is `fn(&mut File, &mut Picture) -> Result<(), Error>`.
+#[proc_macro_attribute]
+pub fn amiga_datatype(args: TokenStream, input: TokenStream) -> TokenStream {
+    match class::expand_datatype(args.into(), input.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}

@@ -14,7 +14,8 @@ alloc = []
 std = ["alloc"]
 # Global allocator, panic handler, and exit cleanup for compact no_std programs.
 runtime = ["alloc"]
-# Resident library, device, class, and ROM support, with its panic handler.
+# Resident library, device, class, and ROM support, with its panic handler;
+# with `alloc`, also an Exec global allocator.
 resident = []
 
 # Pure modules build and test on the host; OS modules are m68k only.

@@ -11,7 +11,7 @@ timeout_seconds=${FSUAE_TIMEOUT:-180}
 binaries=${CARGO_TARGET_DIR:-target}/m68020-unknown-amigaos/release
 library_artifact=${RESIDENT_LIBRARY_ARTIFACT:-$binaries/library-stub.library}
 device_artifact=${RESIDENT_DEVICE_ARTIFACT:-$binaries/device-stub.device}
-boopsi_artifact=${BOOPSI_ARTIFACT:-$binaries/boopsi-stub.class}
+boopsi_artifact=${BOOPSI_ARTIFACT:-$binaries/boopsi-stub.image}
 rom_artifact=${ROM_ARTIFACT:-$binaries/rom-stub.rommod}
 cli_artifact=${CLI_ARTIFACT:-$binaries/cli-stub}
 workbench_artifact=${WORKBENCH_ARTIFACT:-$binaries/first-app}
@@ -62,7 +62,7 @@ cp "$rom_artifact" "$work/dh0/"
 cp "$binaries/launchapp" "$binaries/launchapp.info" "$binaries/crashapp" "$work/dh0/launch/tool/"
 printf 'beside data' > "$work/dh0/launch/tool/beside.txt"
 printf 'project data' > "$work/dh0/launch/project/my note.txt"
-printf '%s >SYS:cli-result.txt\nresidentprobe SYS:Libs/%s SYS:Devs/%s %s >SYS:resident-result.txt\nclassprobe SYS:Libs/%s object >SYS:class-result.txt\nromprobe SYS:%s %s >SYS:rom-result.txt\nhandlerprobe SYS:L/%s >SYS:handler-result.txt\nRun >NIL: %s\nfsprobe\nstdcheck --novus-env-shadow-check >SYS:env-shadow-result.txt\nstdcheck one "two words" >SYS:std-out.txt\nthreadcheck SYS:thread-result.txt\nlaunchprobe SYS:launch SYS:launch-result.txt\n' "$cli_name" "$library_name" "$device_name" "$resident_extra" "$boopsi_name" "$rom_name" "$rom_resource" "$handler_name" "$workbench_name" > "$work/dh0/S/Startup-Sequence"
+printf '%s >SYS:cli-result.txt\nresidentprobe SYS:Libs/%s SYS:Devs/%s %s >SYS:resident-result.txt\nclassprobe SYS:Libs/%s %s >SYS:class-result.txt\nromprobe SYS:%s %s >SYS:rom-result.txt\nhandlerprobe SYS:L/%s >SYS:handler-result.txt\nRun >NIL: %s\nfsprobe\nstdcheck --novus-env-shadow-check >SYS:env-shadow-result.txt\nstdcheck one "two words" >SYS:std-out.txt\nthreadcheck SYS:thread-result.txt\nlaunchprobe SYS:launch SYS:launch-result.txt\n' "$cli_name" "$library_name" "$device_name" "$resident_extra" "$boopsi_name" "$boopsi_name" "$rom_name" "$rom_resource" "$handler_name" "$workbench_name" > "$work/dh0/S/Startup-Sequence"
 cat > "$work/test.fs-uae" <<EOF
 [fs-uae]
 base_dir = $work/base

@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copy2(artifact, drive / destination / artifact.name)
     source = Path(__file__).with_name(f"resident-{'device' if kind == 'device' else 'class'}-client.s")
     client_source = directory / "client.s"
-    default_name = "device-stub.device" if kind == "device" else "boopsi-stub.class"
+    default_name = "device-stub.device" if kind == "device" else "boopsi-stub.image"
     client_source.write_text(source.read_text().replace(default_name, artifact.name))
     object_file = directory / "client.o"
     elf = directory / "client.elf"

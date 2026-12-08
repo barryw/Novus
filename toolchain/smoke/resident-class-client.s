@@ -80,7 +80,7 @@ done:
     movem.l (%sp)+,%d2-%d6/%a2-%a3/%a6
     rts
 classname:
-    .asciz "SYS:Libs/boopsi-stub.class"
+    .asciz "SYS:Libs/boopsi-stub.image"
 intuitionname:
     .asciz "intuition.library"
 dosname:
@@ -93,4 +93,4 @@ failmsg:
 tags:
     .long 0,0
 method:
-    .long 0x80004d47
+    .long 0x85500101,42             ; boopsi-stub ADD 42 to a new object: 42

@@ -22,7 +22,10 @@ class ProjectScaffoldTests(unittest.TestCase):
                 self.assertIn(f'name = "{name}"', (project / "Cargo.toml").read_text())
                 self.assertIn(name, (project / "README.md").read_text())
                 self.assertTrue((project / "src/main.rs").exists() or (project / "src/lib.rs").exists())
-            self.assertTrue((root / "crates/projects/example-datatype/descriptor.toml").exists())
+            datatype_source = (root / "crates/projects/example-datatype/src/lib.rs").read_text()
+            self.assertIn('name = "example-datatype.datatype"', datatype_source)
+            boopsi_source = (root / "crates/projects/example-boopsi/src/lib.rs").read_text()
+            self.assertIn('name = "example-boopsi.image"', boopsi_source)
             device_source = (root / "crates/projects/example-device/src/lib.rs").read_text()
             self.assertIn('name = "example-device.device"', device_source)
             for args in (("cli", "example-cli"), ("cli", "../escape"), ("unknown", "example")):

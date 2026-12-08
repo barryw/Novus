@@ -6,7 +6,7 @@
 //! This crate contains no unsafe code; the native implementations live in
 //! `amiga-core`. The portable parts, such as [`layout`] and [`FileOps`], also
 //! build on the host for unit tests.
-#![cfg_attr(target_arch = "m68k", doc = include_str!("guide.md"))]
+#![cfg_attr(all(target_arch = "m68k", any(feature = "std", feature = "compact")), doc = include_str!("guide.md"))]
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_docs)]
@@ -94,6 +94,30 @@ pub mod device {
         DeviceDefinition, DeviceHandle, Outcome, Request, RequestHandle, device_abort_io, device_begin_io,
         device_close, device_open,
     };
+}
+/// Declarative BOOPSI classes (feature `resident`).
+#[cfg(all(target_arch = "m68k", feature = "resident"))]
+pub mod class {
+    /// Imports for defining a BOOPSI class.
+    pub mod prelude {
+        pub use amiga_macros::amiga_class;
+        pub use amiga_core::resident::class::{
+            Active, AttrValue, Class, Draw, Event, Gadget, HitTest, Image, Inactive, Input, Message, Pen,
+        };
+    }
+    #[doc(hidden)]
+    pub use amiga_core::resident::class as __private;
+}
+/// Declarative picture datatypes (feature `resident`).
+#[cfg(all(target_arch = "m68k", feature = "resident"))]
+pub mod datatype {
+    /// Imports for defining a picture datatype.
+    pub mod prelude {
+        pub use amiga_macros::amiga_datatype;
+        pub use amiga_core::resident::datatype::{Error, File, Format, Picture};
+    }
+    #[doc(hidden)]
+    pub use amiga_core::resident::datatype as __private;
 }
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench};

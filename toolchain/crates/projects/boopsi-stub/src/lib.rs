@@ -1,59 +1,57 @@
-//! Private imageclass subclass returned by a resident class library.
+//! Public image class: fills its box with a pen and outlines it.
 #![no_std]
+#![forbid(unsafe_code)]
 
-use amiga_core::resident::ClassHooks;
-use amiga_sys::types as t;
+use amiga::class::prelude::*;
 
-struct Example;
+/// Tag of the fill pen attribute (OM_NEW, OM_SET, OM_GET).
+pub const FILL_PEN: u32 = 0x8550_0001;
+/// Tag of the draw counter attribute (OM_GET).
+pub const DRAWS: u32 = 0x8550_0002;
+/// Method that adds its `amount` to the draw counter and returns the sum.
+pub const ADD: u32 = 0x8550_0101;
 
-impl ClassHooks for Example {
-    const SUPERCLASS: &'static core::ffi::CStr = c"imageclass";
+#[amiga_class(name = "boopsi-stub.image", version = 1, revision = 0, superclass = "imageclass", public)]
+mod stub {
+    use super::*;
 
-    // Set CLASS_ID for a public class. Intuition registers it on load.
-    // const CLASS_ID: Option<&'static core::ffi::CStr> = Some(c"myimage.class");
-    // Open this library before MakeClass when subclass comes from it.
-    // const DEPENDENCY: Option<&'static core::ffi::CStr> = Some(c"other.library");
-
-    unsafe fn dispatch(class: *mut t::IClass, object: t::APTR, message: t::Msg) -> u32 {
-        if message.is_null() {
-            return 0;
-        }
-        if unsafe { (*message).MethodID } == 0x8000_4d47 {
-            return 42;
-        }
-        unsafe { amiga_core::resident::super_method(class, object, message) }
+    /// Instance data of each object.
+    #[instance]
+    pub struct Stub {
+        #[attr(FILL_PEN, isg)]
+        pen: u8,
+        #[attr(DRAWS, g)]
+        draws: u32,
     }
 
-    // Optional: called before each successful OpenLibrary and each CloseLibrary.
-    // fn open(_class: *mut t::IClass) -> bool { true }
-    // fn close(_class: *mut t::IClass) {}
-
-    // Optional example: hold graphics.library for the life of an image class.
-    // Remove /* and */ to enable. Shared code creates and frees the class.
-    /*
-    fn initialize(class: *mut t::IClass) -> bool {
-        let graphics = unsafe {
-            amiga_sys::exec::OpenLibrary(
-                amiga_sys::exec_base(), c"graphics.library".as_ptr().cast(), 37)
-        };
-        if graphics.is_null() { return false; }
-        unsafe { (*class).cl_UserData = graphics as u32 };
-        true
-    }
-
-    fn open(class: *mut t::IClass) -> bool {
-        unsafe { (*class).cl_UserData != 0 }
-    }
-
-    fn expunge(user_data: u32) {
-        if user_data != 0 {
-            unsafe {
-                amiga_sys::exec::CloseLibrary(
-                    amiga_sys::exec_base(), user_data as *mut t::Library)
-            };
+    impl Class for Stub {
+        fn new() -> Option<Self> {
+            Some(Stub { pen: 1, draws: 0 })
         }
     }
-    */
+
+    impl Image for Stub {
+        fn draw(&mut self, draw: &mut Draw<'_>) {
+            let (width, height) = (draw.width(), draw.height());
+            draw.fill(self.pen, 0, 0, width, height);
+            let outline = draw.pen(if draw.selected() { Pen::Shadow } else { Pen::Shine });
+            draw.frame(outline, 0, 0, width, height);
+            self.draws = self.draws.wrapping_add(1);
+        }
+    }
+
+    /// Message of [`ADD`].
+    #[message]
+    pub struct Add {
+        /// Value added to the draw counter.
+        pub amount: u32,
+    }
+
+    impl Stub {
+        #[method(ADD)]
+        fn add(&mut self, message: &Add) -> u32 {
+            self.draws = self.draws.wrapping_add(message.amount);
+            self.draws
+        }
+    }
 }
-
-amiga_core::export_class!(Example);

@@ -13,7 +13,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers. Explicit `unsafe`. |
 | `amiga-core` | L2 | Native ownership and behavior; all FFI and unsafe code above L1. |
 | `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
-| `amiga-macros` | — | `#[amiga_library]` and `#[amiga_device]`; use them through `amiga::library::prelude` and `amiga::device::prelude`. |
+| `amiga-macros` | — | `#[amiga_library]`, `#[amiga_device]`, `#[amiga_class]`, and `#[amiga_datatype]`; use them through `amiga::library::prelude`, `amiga::device::prelude`, `amiga::class::prelude`, and `amiga::datatype::prelude`. |
 
 ## `amiga-core` modules
 
@@ -35,7 +35,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `fileops` | `FileOps` settings I/O; `DosFiles` on AmigaDOS | `FileOps` |
 | `qoi` | Streaming QOI decoder | yes |
 | `runtime` | Allocator, panic handler, exit cleanup for compact `no_std` programs (feature `runtime`) | no |
-| `resident` | Library, device, class, and ROM resident hooks and export macros (feature `resident`) | no |
+| `resident` | Library, device, class, and ROM resident hooks and export macros; the runtimes of `#[amiga_class]` (`resident::class`) and `#[amiga_datatype]` (`resident::datatype`) (feature `resident`) | no |
 
 `amiga-sys` is a dependency of `amiga-core` and `amiga` only when building for
 m68k. The host build of both crates is their pure code, so `cargo test
@@ -45,10 +45,12 @@ m68k. The host build of both crates is their pure code, so `cargo test
 
 - `amiga`: `std` (default) enables `amiga-core/std`; `compact` enables
   `amiga-core/runtime` for `no_std` programs; `resident` enables
-  `amiga-core/resident` for `#[amiga_library]` and `#[amiga_device]` crates.
+  `amiga-core/resident` for `#[amiga_library]`, `#[amiga_device]`, BOOPSI class,
+  and datatype crates (`amiga::class`, `amiga::datatype`).
 - `amiga-core`: `std`, `runtime`, `resident`. `runtime` and `resident` each
-  define the program's panic handler, and `runtime` its global allocator:
-  enable at most one of them, never with `std`. Build one package at a time
+  define the program's panic handler, and `runtime` its global allocator;
+  `resident` with `alloc` defines an Exec global allocator. Enable at most one
+  of `runtime` and `resident`, never with `std`. Build one package at a time
   (`cargo build -p NAME`); a whole-workspace build unifies these features.
 
 ## Rules

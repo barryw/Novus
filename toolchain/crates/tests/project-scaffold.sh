@@ -102,7 +102,7 @@ test -s "crates/target/m68020-unknown-amigaos/release/$library.library"
 grep -aq 'custom fixture' "crates/target/m68020-unknown-amigaos/release/$library.library"
 test -s "crates/target/m68020-unknown-amigaos/release/$device.device"
 test -s "crates/target/m68020-unknown-amigaos/release/$handler.handler"
-test -s "crates/target/m68020-unknown-amigaos/release/$boopsi.class"
+test -s "crates/target/m68020-unknown-amigaos/release/$boopsi.image"
 test -s "crates/target/m68020-unknown-amigaos/release/$datatype.datatype"
 test -s "crates/target/m68020-unknown-amigaos/release/$datatype.dtyp"
 test -s "crates/target/m68020-unknown-amigaos/release/$rom.rommod"
@@ -118,7 +118,7 @@ if [ "${PROJECT_SCAFFOLD_FS_UAE:-}" = 1 ]; then
     HANDLER_ARTIFACT="target/m68020-unknown-amigaos/release/$handler.handler" \
     RESIDENT_LIBRARY_ARTIFACT="target/m68020-unknown-amigaos/release/$library.library" \
     RESIDENT_DEVICE_ARTIFACT="target/m68020-unknown-amigaos/release/$device.device" \
-    BOOPSI_ARTIFACT="target/m68020-unknown-amigaos/release/$boopsi.class" \
+    BOOPSI_ARTIFACT="target/m68020-unknown-amigaos/release/$boopsi.image" \
     ROM_ARTIFACT="target/m68020-unknown-amigaos/release/$rom.rommod" \
     RESIDENT_EXTRA_VECTOR=1 sh crates/tests/run-fsuae.sh
     if [ -n "${AMIGA_OS_ROOT:-}" ]; then

@@ -8,7 +8,7 @@ description = "Safe, Rust-native AmigaOS API"
 default = ["std"]
 std = ["amiga-core/std"]
 compact = ["amiga-core/runtime"]
-# Exec libraries and devices from #[amiga_library] and #[amiga_device].
+# Resident code: libraries, devices, BOOPSI classes, and datatypes.
 resident = ["amiga-core/resident"]
 
 [dependencies]

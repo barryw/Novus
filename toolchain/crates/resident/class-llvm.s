@@ -151,6 +151,7 @@ abort:
 module_name:
     .asciz "@NAME@"
 id_string:
-    .ascii "@NAME@ 1.0 (Rust stub)"
+    .ascii "@NAME@ @VERSION@.@REVISION@ (Rust)"
     .byte 13,10,0
-    .p2align 1
+    ; Zero fill: llvm-mc m68k hangs filling one odd byte with NOPs.
+    .p2align 1,0

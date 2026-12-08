@@ -77,6 +77,7 @@ def build(kind: str, package: str) -> Path:
         elf = temporary / "resident.elf"
         hunk = temporary / "resident.hunk"
         version, revision = 1, 0
+        descriptor_config = None
         extra_objects = []
         glue = ""
         symbols = subprocess.run([LLVM / "llvm-nm", "-A", "--defined-only", archive],
@@ -89,7 +90,9 @@ def build(kind: str, package: str) -> Path:
                 if len(fields) == 3:
                     listed.append((parts[1], fields[2]))
         suffix = {"device": "__NOVUS_DEVICE_BEGIN_IO",
-                  "library": "__NOVUS_LIBRARY_MANIFEST"}.get(kind)
+                  "library": "__NOVUS_LIBRARY_MANIFEST",
+                  "boopsi": "__NOVUS_CLASS_ENTRY",
+                  "datatype": "__NOVUS_CLASS_ENTRY"}.get(kind)
         markers = ([(member, symbol) for member, symbol in listed if symbol.endswith(suffix)]
                    if suffix else [])
         if len(markers) > 1:
@@ -100,11 +103,19 @@ def build(kind: str, package: str) -> Path:
             member, symbol = markers[0]
             member_data = subprocess.run([LLVM / "llvm-ar", "p", archive, member],
                                          capture_output=True, check=True).stdout
-            marker = b"NOVUS_DEVICE_V2\0" if kind == "device" else b"NOVUS_LIBRARY_V2\0"
+            marker = {"device": b"NOVUS_DEVICE_V2\0", "library": b"NOVUS_LIBRARY_V2\0",
+                      "boopsi": b"NOVUS_CLASS_V1\0", "datatype": b"NOVUS_DATATYPE_V1\0"}[kind]
             offset = member_data.find(marker)
             if offset < 0:
                 raise ValueError(f"{kind} lacks a current manifest; rebuild with this toolchain's amiga-macros")
             fields = member_data[offset + len(marker):].split(b"\0")
+            if kind == "boopsi" and fields:
+                # The class names its file: NAME.class, NAME.image, or NAME.gadget.
+                stem, _, extension = fields[0].decode().rpartition(".")
+                if stem != package or extension not in ("class", "image", "gadget"):
+                    raise ValueError(f"class name {fields[0].decode()} must be {package}.class, .image, or .gadget")
+                output = output.with_name(fields[0].decode())
+                resident_name = output.name
             if len(fields) < 4 or fields[0] != output.name.encode():
                 raise ValueError(f"{kind} manifest name differs from artifact name")
             version, revision = int(fields[1]), int(fields[2])
@@ -115,7 +126,17 @@ def build(kind: str, package: str) -> Path:
                     raise ValueError(f"{kind} symbol missing: {name_suffix}")
                 return found[0]
 
-            if kind == "device":
+            if kind in ("boopsi", "datatype"):
+                promoted_symbols = [symbol]
+                glue = (CRATES / "resident/class-macro-glue.s").read_text()
+                glue = glue.replace("@ENTRY_SYMBOL@", symbol)
+                if kind == "datatype":
+                    if len(fields) < 6:
+                        raise ValueError("datatype manifest truncated")
+                    descriptor_config = {"name": package, "magic": bytes.fromhex(fields[3].decode()),
+                                         "pattern": fields[4].decode(), "group": "pict",
+                                         "kind": "binary", "id": package[:4]}
+            elif kind == "device":
                 entries = {key: member_symbol(f"__NOVUS_DEVICE_{key}")
                            for key in ("OPEN", "CLOSE", "BEGIN_IO", "ABORT_IO")}
                 promoted_symbols = list(entries.values())
@@ -203,11 +224,14 @@ def build(kind: str, package: str) -> Path:
     if os.name != "nt":
         output.chmod(output.stat().st_mode | 0o111)
     if kind == "datatype":
-        descriptor = project / "descriptor.toml"
-        if not descriptor.is_file():
-            raise FileNotFoundError(f"datatype descriptor missing: {descriptor}")
-        config = tomllib.loads(descriptor.read_text())
-        config["name"] = package
+        # #[amiga_datatype] supplies the descriptor; descriptor.toml serves export_class! datatypes.
+        config = descriptor_config
+        if config is None:
+            descriptor = project / "descriptor.toml"
+            if not descriptor.is_file():
+                raise FileNotFoundError(f"datatype descriptor missing: {descriptor}")
+            config = tomllib.loads(descriptor.read_text())
+            config["name"] = package
         descriptor_bytes = run_path(str(CRATES / "make-datatype-descriptor.py"))["build"](config)
         (output_dir / f"{package}.dtyp").write_bytes(descriptor_bytes)
     return output
