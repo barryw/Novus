@@ -13,7 +13,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers. Explicit `unsafe`. |
 | `amiga-core` | L2 | Native ownership and behavior; all FFI and unsafe code above L1. |
 | `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `args` (with the `ReadArgs` and `ToolTypes` derives), `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
-| `amiga-macros` | — | `#[amiga_library]`, `#[amiga_device]`, `#[amiga_class]`, `#[amiga_datatype]`, and the `ReadArgs` and `ToolTypes` derives; use them through `amiga::library::prelude`, `amiga::device::prelude`, `amiga::class::prelude`, `amiga::datatype::prelude`, and `amiga::args`. |
+| `amiga-macros` | — | `#[amiga_library]`, `#[amiga_device]`, `#[amiga_class]`, `#[amiga_datatype]`, `#[amiga_handler]`, `#[arexx_host]`, the `ReadArgs` and `ToolTypes` derives, and `sprite!`, `copper!`, and `include_ilbm!`; use them through the `prelude` of `amiga::library`, `amiga::device`, `amiga::class`, `amiga::datatype`, `amiga::handler`, and `amiga::arexx`, and through `amiga::args` and `amiga::game`. |
 
 ## `amiga-core` modules
 
@@ -26,7 +26,8 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `mem` | Chip/Fast memory allocator (feature `std`) | no |
 | `reaction` | ReAction class libraries, owned BOOPSI objects, section `Flow` | no |
 | `commodities` | Commodities broker and event loop | no |
-| `handler` | DOS handler startup and packet loop | no |
+| `handler` | DOS handlers: `FileSystem`, its packet loop, raw `serve` | paths and names |
+| `arexx` | ARexx host ports, ReadArgs-style command templates | parser and dispatch |
 | `bsdsocket` | TCP over `bsdsocket.library` | no |
 | `nfs` | NFSv3 export discovery codec; `discover` over `bsdsocket` | codec |
 | `blockdev` | Block devices, SCSI queries, disk discovery | pure helpers |

@@ -1,0 +1,11 @@
+[package]
+name = "amiga-typecheck-arexx"
+version = "0.1.0"
+edition = "2024"
+description = "ARexx hosts that must, or must not, compile; run by smoke/test-sdk-typecheck.py"
+publish = false
+
+[dependencies]
+amiga = { path = "../.." }
+
+[workspace]

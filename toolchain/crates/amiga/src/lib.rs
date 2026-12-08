@@ -182,6 +182,27 @@ pub mod datatype {
     #[doc(hidden)]
     pub use amiga_core::resident::datatype as __private;
 }
+/// DOS handlers: filesystems and stream devices as a [`handler::FileSystem`]
+/// impl marked `#[amiga_handler]`.
+pub mod handler {
+    pub use amiga_core::handler::*;
+    /// Imports for writing a DOS handler.
+    pub mod prelude {
+        pub use super::{Date, Entry, Error, FileSystem, Info, OpenMode};
+        pub use amiga_macros::amiga_handler;
+    }
+}
+/// ARexx host ports: commands as methods of an `impl` marked `#[arexx_host]`.
+pub mod arexx {
+    pub use amiga_core::arexx::*;
+    /// Imports for writing an ARexx host.
+    pub mod prelude {
+        #[cfg(target_arch = "m68k")]
+        pub use super::{Host, Rexx};
+        pub use super::RexxError;
+        pub use amiga_macros::arexx_host;
+    }
+}
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench};
 pub use amiga_core::{parse_command_line, parse_decimal_u32};

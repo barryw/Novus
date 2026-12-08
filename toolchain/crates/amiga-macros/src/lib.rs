@@ -161,6 +161,35 @@ pub fn amiga_device(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
+mod arexx;
+mod handler;
+
+/// Makes a program a DOS handler: marks `impl FileSystem for Type` and
+/// writes the process startup, packet loop, and `main`. The build also writes
+/// the `DEVS:DOSDrivers` mount file from `device` (no colon; default: the
+/// package name in capitals), `volume` (a filesystem; without it, a stream
+/// handler), `startup`, `stack`, and `priority`. Use through
+/// `amiga::handler::prelude`.
+#[proc_macro_attribute]
+pub fn amiga_handler(args: TokenStream, input: TokenStream) -> TokenStream {
+    let package = std::env::var("CARGO_PKG_NAME").ok();
+    match handler::expand(args.into(), input.into(), package) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Makes each method of an `impl` block an ARexx command of the public port
+/// `port`, with a ReadArgs template from its arguments or `#[arexx(template
+/// = "...")]`. Use through `amiga::arexx::prelude`.
+#[proc_macro_attribute]
+pub fn arexx_host(args: TokenStream, input: TokenStream) -> TokenStream {
+    match arexx::expand(args.into(), input.into()) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 mod class;
 mod copper;
 mod ilbm;

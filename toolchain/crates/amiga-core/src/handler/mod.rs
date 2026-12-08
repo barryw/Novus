@@ -1,11 +1,33 @@
 //! DOS handler startup and packet dispatch.
-#![doc = include_str!("guide.md")]
+#![cfg_attr(target_arch = "m68k", doc = include_str!("guide.md"))]
 
+mod fs;
+pub use fs::*;
+#[cfg(target_arch = "m68k")]
+mod packets;
+#[cfg(target_arch = "m68k")]
+pub use packets::run;
+
+#[cfg(target_arch = "m68k")]
 use crate::{Dos, baddr, is_ram};
+#[cfg(target_arch = "m68k")]
 use amiga_sys::{dos, exec, exec_base, types as t};
+#[cfg(target_arch = "m68k")]
 use core::ptr;
 
+/// Makes DOS load `dn_Handler` again for the next start of this device: a
+/// restart from this image would find its statics as this run left them.
+// ponytail: the image stays in memory until reboot, since a running process
+// cannot unload its own segments; free it from DOS's exit code if SHUTDOWN
+// cycles ever matter.
+#[cfg(target_arch = "m68k")]
+unsafe fn spend_image(node: *mut t::DeviceNode) {
+    // SAFETY: the caller checked that `node` is the live mount entry.
+    unsafe { (*node).dn_SegList = t::BPTR(0) };
+}
+
 /// Failure before a handler can enter its packet loop.
+#[cfg(target_arch = "m68k")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandlerError {
     /// AmigaDOS process startup did not supply an open DOS library.
@@ -14,12 +36,15 @@ pub enum HandlerError {
     NoStartupPacket,
     /// Startup packet did not identify a live DOS node or process port.
     InvalidStartup,
+    /// [`FileSystem::start`] or creating the volume failed; DOS was told so.
+    Start(Error),
 }
 
 /// Copy of a DOS packet's action and seven 32-bit arguments.
 ///
 /// Arguments may encode BCPL or machine pointers. Interpreting one requires
 /// the action-specific NDK contract and unsafe pointer validation.
+#[cfg(target_arch = "m68k")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     /// `ACTION_*` packet type.
@@ -34,6 +59,7 @@ pub struct Request {
 /// node points to this process's message port. Callback returns `(Res1, Res2)`
 /// for ordinary packets; unhandled actions should return
 /// `(0, ERROR_ACTION_NOT_KNOWN)`. `ACTION_DIE` is handled by this function.
+#[cfg(target_arch = "m68k")]
 pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), HandlerError> {
     let dos = Dos::startup().ok_or(HandlerError::DosUnavailable)?;
     // SAFETY: this function runs inside a DOS process, so WaitPkt uses its port.
@@ -48,6 +74,7 @@ pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), Handle
             dos::ReplyPkt(dos.raw(), startup, 0, t::ERROR_OBJECT_WRONG_TYPE as i32);
             return Err(HandlerError::InvalidStartup);
         }
+        spend_image(node.cast());
         (*node).dol_Task = &raw mut (*process).pr_MsgPort;
         dos::ReplyPkt(dos.raw(), startup, -1, 0);
     }

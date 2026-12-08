@@ -14,7 +14,7 @@ Both build paths work on macOS arm64 and Linux x86_64. `crates/build.sh` and
 | Commodity | `commodity-stub` | Hunk + icon on Mac/Linux | Pending full OS with `commodities.library` |
 | Shared library | `library-stub` | Resident Hunk + FD, SFD, C headers, LVO lock on Mac/Linux | Two libraries loaded, vectors called, and closed in vamos; per-opener state, register arguments from a clang C client, open counts, expunge, and memory pass in FS-UAE on Kickstart 2.04 and 3.2 |
 | Exec device | `device-stub` | Resident Hunk on Mac/Linux | `OpenDevice`, supported/unknown `BeginIO`, `CloseDevice` pass in FS-UAE; `deviceprobe` passes queued, aborted, flushed, and quick I/O, units, exclusive units, `NSCMD_DEVICEQUERY`, expunge, and memory on Kickstart 2.04 and 3.2 |
-| DOS handler | `handler-stub` | Handler Hunk on Mac/Linux | Startup, unsupported packet, and stop pass in FS-UAE |
+| DOS handler | `handler-stub` | Handler Hunk, `L:` file, and `DEVS:DOSDrivers` mount file + icon on Mac | FS-UAE KS 3.2: `ramfs-handler`, `upper-handler`, and `handler-stub` mount from their dropped files and pass Shell, `std::fs`, and `Mount SHUTDOWN` checks; KS 2.04 passes the same checks through a MountList |
 | BOOPSI class | `boopsi-stub` | `NAME.image`, `.gadget`, or `.class` Hunk on Mac/Linux | Image and gadget classes opened from `SYS:Classes`, objects made by class ID, attributes, drawing read back, methods, steady memory: FS-UAE Kickstart 3.2, 3.0, 2.04 |
 | Datatype | `datatype-stub` | Class Hunk + DTYP on Mac/Linux | Identification, decoding, pixels read back, truncated file refused, MultiView display: FS-UAE Kickstart 3.2 |
 | ROM resource | `rom-stub` | Resident Hunk on Mac/Linux | `InitResident`, `OpenResource`, value, removal, unload pass in FS-UAE |
