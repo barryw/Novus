@@ -126,6 +126,10 @@ fn copy_start(dos: &Dos) -> Result<usize, Error> {
 | a window's messages pass through GadTools while it has GadTools gadgets, and a refresh is bracketed | `GT_GetIMsg` takes the window and serves it with or without a list; `GT_BeginRefresh` borrows the window exclusively | holds a message across `RemoveGList`, `ClearMenuStrip` or `CloseWindow`, or calls anything but drawing during a refresh |
 | an I/O request is the device's from `SendIO` until `WaitIO`, its reply port must outlive it, and the device is closed before it is deleted | `CreateIORequest` moves the [`exec::MsgPort`] into the [`exec::IORequest`]; `OpenDevice` turns that into an [`exec::DeviceRequest`], which aborts and waits for a command in progress before it closes | starts a request that is not open, uses one after `CloseDevice`, deletes or reads the port under a request, writes a request's fields |
 | a device command and its fields fit the device and the unit | [`exec::Unit`] names device, unit and request type, and has the commands as values: [`timer::Unit`], [`timer::Command`] | opens `timer.device` with an `IOStdReq`, or gives `DoIO` a bare command number |
+| a commodity object is deleted once, with or after what it is attached to, and what it points to (port, events, signal, expression) outlives it | [`commodities::CxObj`] and [`commodities::Broker`] own their object, everything attached and what those point to; `AttachCxObj` moves the object into its head and returns a [`commodities::Attached`] handle that the owner checks | uses an object after attaching or deleting it, deletes it twice, attaches a broker, sends to a port that is no broker's |
+| a commodity message is replied, before its port goes | [`commodities::CxMsg`] replies when dropped and borrows the broker | deletes the broker while holding a message, or reads its event after the reply |
+| an ARexx message and each argument string is freed once, and not while it is on its way | [`rexxsyslib::RexxMsg`] owns its argument strings; [`rexxsyslib::Port::PutMsg`] takes it and [`rexxsyslib::Arrived::Reply`] gives it back | touches a message that was sent, or an argument string that was put in one |
+| an ARexx command is replied, once, before the port goes; a result string only if `RXFF_RESULT` asks for it | [`rexxsyslib::Command`] replies when dropped or by `reply`, and borrows its [`rexxsyslib::Port`], which waits for its own messages and drains the rest when dropped | reads a command after replying, or removes the port while holding one |
 | a font is closed only after every RastPort has stopped using it | [`intuition::Window::rport`] is a guard that gives the window its own font back when dropped; [`intuition::Window::set_font`] moves a font into the window, which closes it after itself | closes a font a window's RastPort guard still has, or uses a font the window took |
 | a public screen's display belongs to other programs | [`intuition::Screen::rport`] and [`intuition::Screen::bitmap`] of a locked public screen only read; the drawing methods refuse them when the program runs | closes or unlocks the screen while holding either |
 | a colour table names only registers the colour map has, and ends with a terminator | [`intuition::ScreenTag::Colors`] and [`intuition::ScreenTag::Colors32`] take slices, check them against the depth and build the table | gives 32-bit colours where `ColorSpec`s are wanted, or a table that is gone before the screen opens |
@@ -262,6 +266,18 @@ structures) go through the module functions of the same names, with
 `intuition.as_raw()` and `window.as_raw()`. A window that someone else closes,
 such as a window.class object's, gets a guard from the unsafe
 [`intuition::Window::borrow_raw`]; every window method then works on it.
+
+A C macro or amiga.lib function that is no vector of its library cannot be
+a method of the handle, so it is a module function that takes the handle
+first, under its C name: [`commodities::CxFilter`], [`commodities::CxSender`],
+[`commodities::CxTranslate`], [`commodities::CxSignal`],
+[`commodities::InvertString`], [`commodities::FreeIEvents`]. A custom
+commodity object runs its function in the input handler's task, which no
+signature can vouch for: [`commodities::CxCustom`] is `unsafe`. `ParseIX`
+answers 0 for a description that names no key (`"alt ,"`); the method
+returns [`commodities::IxError::NoKey`] for it. `IsRexxMsg` is true only for
+a message an ARexx program sent, not for every `RexxMsg`:
+[`rexxsyslib::Port::GetMsg`] goes by the message's length instead.
 
 ### The clipboard
 
