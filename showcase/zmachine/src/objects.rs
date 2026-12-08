@@ -14,7 +14,7 @@ struct Property {
     data: usize,
 }
 
-impl Machine {
+impl Machine<'_> {
     fn object(&self, object: u16) -> usize {
         let index = object as usize - 1;
         if self.version <= 3 {

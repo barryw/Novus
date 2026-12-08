@@ -1,8 +1,7 @@
 //! The Z-machine processor: memory, stack, routine calls and the
 //! instruction set of versions 3, 4, 5 and 8.
 
-use crate::console::{self, Key};
-use crate::screen::{Line, Screen};
+use crate::screen::{BLACK, Io, Key, Line, WHITE};
 use std::collections::VecDeque;
 
 /// Where a routine's result goes: a variable number, or one of these.
@@ -45,7 +44,7 @@ pub enum Halt {
     Fault(String),
 }
 
-pub struct Machine {
+pub struct Machine<'a> {
     pub memory: Vec<u8>,
     /// Dynamic memory as the story file had it, for restart and save files.
     pub original: Vec<u8>,
@@ -62,7 +61,7 @@ pub struct Machine {
     pub alphabets: [[u8; 26]; 3],
     pub extra_characters: Vec<char>,
     pub halt: Option<Halt>,
-    pub screen: Screen,
+    pub screen: Box<dyn Io + 'a>,
     /// Default name offered for save files.
     pub save_name: String,
     random: u32,
@@ -83,24 +82,37 @@ pub struct Machine {
     codes: Vec<u16>,
 }
 
-impl Machine {
-    /// Loads a story file. `seed`, if given, makes random numbers repeatable.
-    pub fn new(story: Vec<u8>, save_name: String, seed: Option<u32>) -> Result<Machine, String> {
-        if story.len() < 64 {
-            return Err("not a story file: shorter than a Z-machine header".into());
-        }
+/// Checks that `story` is a story file this interpreter plays.
+pub fn check(story: &[u8]) -> Result<(), String> {
+    if story.len() < 64 {
+        return Err("not a story file: shorter than a Z-machine header".into());
+    }
+    let version = story[0];
+    if !matches!(version, 3 | 4 | 5 | 8) {
+        return Err(format!(
+            "this is a version {version} story; versions 3, 4, 5 and 8 are supported"
+        ));
+    }
+    let static_base = u16::from_be_bytes([story[0x0e], story[0x0f]]) as usize;
+    if static_base < 64 || static_base > story.len() {
+        return Err("not a story file: static memory lies outside the file".into());
+    }
+    Ok(())
+}
+
+impl<'a> Machine<'a> {
+    /// Loads a story file that [`check`] accepted. `seed`, if given, makes
+    /// random numbers repeatable.
+    pub fn new(
+        story: Vec<u8>,
+        save_name: String,
+        seed: Option<u32>,
+        screen: Box<dyn Io + 'a>,
+    ) -> Machine<'a> {
         let version = story[0];
-        if !matches!(version, 3 | 4 | 5 | 8) {
-            return Err(format!(
-                "this is a version {version} story; versions 3, 4, 5 and 8 are supported"
-            ));
-        }
         let word =
             |address: usize| u16::from_be_bytes([story[address], story[address + 1]]) as usize;
         let static_base = word(0x0e);
-        if static_base < 64 || static_base > story.len() {
-            return Err("not a story file: static memory lies outside the file".into());
-        }
         let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let mut machine = Machine {
             original: story[..static_base].to_vec(),
@@ -116,7 +128,7 @@ impl Machine {
             alphabets: [[0; 26]; 3],
             extra_characters: Vec::new(),
             halt: None,
-            screen: Screen::new(),
+            screen,
             save_name,
             random: seed.unwrap_or_else(|| {
                 clock.map_or(1, |time| time.subsec_nanos() ^ time.as_secs() as u32)
@@ -134,7 +146,7 @@ impl Machine {
         };
         machine.load_text_tables();
         machine.start();
-        Ok(machine)
+        machine
     }
 
     /// Puts the processor at the story's first instruction.
@@ -157,20 +169,17 @@ impl Machine {
     /// Fills in the header fields that tell the story what this interpreter
     /// and its screen can do.
     fn describe_interpreter(&mut self) {
-        let Screen {
-            interactive,
-            rows,
-            columns,
-            ..
-        } = self.screen;
+        let (rows, columns) = self.screen.size();
+        let colours = self.screen.colours();
         let mut flags = self.memory[1];
         if self.version <= 3 {
             // Status line available (bit 4 clear) and the screen can split.
             flags = flags & !0x50 | 0x20;
         } else {
-            // Bold, italic and fixed-pitch text; no colour, pictures or sound.
-            flags = flags & !0x23 | 0x1c;
-            flags = if interactive && console::RAW_KEYS {
+            // Bold, italic and fixed-pitch text; colours if the screen has
+            // them (version 5 on); no pictures or sound.
+            flags = flags & !0x23 | 0x1c | (colours && self.version >= 5) as u8;
+            flags = if self.screen.timed() {
                 flags | 0x80
             } else {
                 flags & !0x80
@@ -179,11 +188,7 @@ impl Machine {
             // tells a story not to pause output that goes to a file.
             self.memory[0x1e] = 4;
             self.memory[0x1f] = b'N';
-            self.memory[0x20] = if interactive {
-                rows.min(254) as u8
-            } else {
-                255
-            };
+            self.memory[0x20] = rows.min(255) as u8;
             self.memory[0x21] = columns.min(255) as u8;
         }
         self.memory[1] = flags;
@@ -194,12 +199,12 @@ impl Machine {
             self.memory[0x26] = 1;
             self.memory[0x27] = 1;
             // Default colours: black background, white text.
-            self.memory[0x2c] = 2;
-            self.memory[0x2d] = 9;
+            self.memory[0x2c] = BLACK;
+            self.memory[0x2d] = WHITE;
         }
-        // No pictures, mouse, colours, sound or menus.
+        // No pictures, mouse, sound or menus; colours only if the screen has them.
         self.memory[0x10] &= !0x01;
-        self.memory[0x11] &= !0xe8;
+        self.memory[0x11] &= if colours { !0xa8 } else { !0xe8 };
         // Standard 1.0.
         self.memory[0x32] = 1;
         self.memory[0x33] = 0;
@@ -525,6 +530,9 @@ impl Machine {
         );
         let right = if self.memory[1] & 0x02 != 0 {
             format!("Time: {first}:{second:02}")
+        } else if self.screen.size().1 < 60 {
+            // Narrow screens leave room for long names: score/moves.
+            format!("{first}/{second}")
         } else {
             format!("Score: {first}  Moves: {second}")
         };
@@ -603,7 +611,8 @@ impl Machine {
         let result = self.fetch_byte();
         let code = loop {
             match self.screen.read_key(tenths) {
-                Key::Char(code @ (8 | 13 | 27 | 129..=132)) => break code,
+                // Delete, Return, Escape, the cursor keys and F1 to F12.
+                Key::Char(code @ (8 | 13 | 27 | 129..=144)) => break code,
                 Key::Char(code) => {
                     if let Some(character) = char::from_u32(code as u32).filter(|c| !c.is_control())
                     {
@@ -884,8 +893,7 @@ impl Machine {
             }
             25 if self.version >= 4 => self.call_instruction(a, true),
             26 if self.version >= 5 => self.call_instruction(a, false),
-            // set_colour: this screen has no colours.
-            27 if self.version >= 5 => {}
+            27 if self.version >= 5 => self.screen.set_colour(x, y),
             28 if self.version >= 5 => self.throw(x, y),
             _ => self.fault(format!("unknown two-operand instruction {number}")),
         }

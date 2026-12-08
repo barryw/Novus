@@ -1,0 +1,402 @@
+//! The `--screen` front end: a screen of the program's own, 40 or 80
+//! columns by 25 rows of the ROM's topaz 8 in the Z-machine's colours, keys
+//! from its window, and time limits from `timer.device`.
+
+use crate::console::encode;
+use crate::screen::{Attr, BLACK, BOLD, ITALIC, Key, REVERSE, Terminal, WHITE};
+use amiga_sys::exec::DeviceRequest;
+use amiga_sys::intuition::{ScreenTag, Window, WindowTag};
+use amiga_sys::timer::{Command, Unit};
+use amiga_sys::types as t;
+use amiga_sys::{Exec, Graphics, Intuition};
+
+/// Rows of text: 200 lines of an 8-line font.
+const ROWS: usize = 25;
+
+/// The Z-machine's colours 2 (black) to 12 (dark grey) as the standard
+/// gives them: five bits each of red (lowest), green and blue. Pen `n - 2`
+/// shows colour `n`.
+const COLOURS: [u16; 11] = [
+    0x0000, 0x001D, 0x0340, 0x03BD, 0x59A0, 0x7C1F, 0x77A0, 0x7FFF, 0x5AD6, 0x4631, 0x2D6B,
+];
+
+/// Red, green and blue of a colour, eight bits each.
+fn rgb(colour: u16) -> [u8; 3] {
+    [0, 5, 10].map(|shift| ((colour >> shift & 31) * 255 / 31) as u8)
+}
+
+/// The pen that shows a Z-machine colour.
+fn pen(colour: u8) -> u8 {
+    colour.clamp(2, 12) - 2
+}
+
+pub struct Display<'a> {
+    exec: &'a Exec,
+    gfx: &'a Graphics,
+    window: Window<'a>,
+    timer: DeviceRequest<'a, Unit>,
+    columns: usize,
+    /// The first line of text. A display taller than 200 lines has a
+    /// border above and below.
+    top: i16,
+    /// Lines from the top of a row to the font's baseline.
+    baseline: i16,
+    colours: bool,
+    cursor: (usize, usize),
+    attr: Attr,
+    /// What each cell shows once `flush` has drawn it.
+    cells: Vec<Vec<(u8, Attr)>>,
+    /// Rows changed since `flush` last drew them.
+    dirty: Vec<bool>,
+    /// The first row of the scrolling region, and how many rows it has
+    /// scrolled since `flush`. A scroll moves most of the screen through
+    /// the blitter, so a burst of output is drawn with one, not one a line.
+    scrolled: (usize, usize),
+}
+
+/// Opens a screen `columns` (40 or 80) wide, in the Z-machine's colours or
+/// in white on black, and runs `body` with it; all is closed again when
+/// `body` returns. The error says what could not be opened.
+pub fn run<R>(
+    columns: usize,
+    colours: bool,
+    body: impl FnOnce(Display<'_>) -> R,
+) -> Result<R, String> {
+    let exec = Exec::open(37).map_err(|error| error.to_string())?;
+    let gfx = Graphics::open(37).map_err(|error| error.to_string())?;
+    let intuition = Intuition::open(37).map_err(|error| error.to_string())?;
+    // The ROM's topaz 8, whatever the user's font preferences.
+    let font = gfx
+        .OpenFont(c"topaz.font", 8, 0, t::FPF_ROMFONT as u8)
+        .ok_or("cannot open topaz 8")?;
+    // White on black needs one bitplane, which draws and scrolls four
+    // times as fast as four. Its pen 1 is white: pen 7 on one plane.
+    let (palette, depth) = if colours {
+        (&COLOURS[..], 4)
+    } else {
+        (&[COLOURS[0], COLOURS[7]][..], 1)
+    };
+    // Four bits a component before Intuition 39, eight from it.
+    let colours4: Vec<t::ColorSpec> = (0..)
+        .zip(palette)
+        .map(|(index, &colour)| {
+            let [red, green, blue] = rgb(colour).map(|part| u16::from(part >> 4));
+            t::ColorSpec {
+                ColorIndex: index,
+                Red: red,
+                Green: green,
+                Blue: blue,
+            }
+        })
+        .collect();
+    let colours32: Vec<[u32; 3]> = palette
+        .iter()
+        .map(|&colour| rgb(colour).map(|part| u32::from_be_bytes([part; 4])))
+        .collect();
+    let width = columns as i16 * 8;
+    let screen = intuition
+        .OpenScreenTagList(&[
+            ScreenTag::DisplayID(if columns == 40 {
+                t::LORES_KEY
+            } else {
+                t::HIRES_KEY
+            }),
+            ScreenTag::Width(width),
+            // The display's full height, so that no other screen shows below.
+            ScreenTag::Height(t::STDSCREENHEIGHT as i16),
+            ScreenTag::Depth(depth),
+            ScreenTag::ShowTitle(false),
+            ScreenTag::Quiet(true),
+            ScreenTag::Colors(&colours4),
+            ScreenTag::Colors32(&colours32),
+        ])
+        .map_err(|code| {
+            let why = match code {
+                t::OSERR_NOMEM => "not enough memory",
+                t::OSERR_NOCHIPMEM => "not enough chip memory",
+                t::OSERR_NOMONITOR | t::OSERR_UNKNOWNMODE => "the display mode is not available",
+                t::OSERR_NOCHIPS => "it needs newer custom chips",
+                t::OSERR_TOODEEP => "the display cannot show 16 colours",
+                _ => "Intuition gave no reason",
+            };
+            format!("cannot open a screen {columns} columns wide: {why}")
+        })?;
+    let height = screen.height();
+    if height < 200 {
+        return Err(format!("the screen is {height} lines high; 200 are needed"));
+    }
+    let mut window = intuition
+        .OpenWindowTagList(&[
+            WindowTag::Screen(&screen),
+            WindowTag::Left(0),
+            WindowTag::Top(0),
+            WindowTag::Width(width as u16),
+            WindowTag::Height(height as u16),
+            WindowTag::Backdrop(true),
+            WindowTag::Borderless(true),
+            WindowTag::Activate(true),
+            WindowTag::RMBTrap(true),
+            WindowTag::NoCareRefresh(true),
+            WindowTag::IDCMP(t::IDCMP_VANILLAKEY | t::IDCMP_RAWKEY),
+        ])
+        .ok_or("cannot open a window on the screen")?;
+    // ponytail: the mouse pointer stays, and DOS requesters open on the
+    // Workbench screen. amiga-sys has no SetPointer and no way to set
+    // pr_WindowPtr; with them, blank the pointer and point requesters here.
+    window.set_font(font);
+    let extent = gfx
+        .TextExtent(&window.rport(&gfx), b"M")
+        .filter(|extent| (extent.te_Width, extent.te_Height) == (8, 8))
+        .ok_or("topaz 8 is not 8 by 8 pixels")?;
+    let timer = exec
+        .CreateMsgPort()
+        .and_then(|port| exec.CreateIORequest(port))
+        .and_then(|request| exec.OpenDevice(Unit::MicroHz, request).ok())
+        .ok_or("cannot open timer.device")?;
+    let attr = Attr {
+        style: 0,
+        foreground: WHITE,
+        background: BLACK,
+    };
+    Ok(body(Display {
+        exec: &exec,
+        gfx: &gfx,
+        window,
+        timer,
+        columns,
+        colours,
+        top: (height - 200) / 2,
+        baseline: -extent.te_Extent.MinY,
+        cursor: (0, 0),
+        attr,
+        cells: vec![vec![(b' ', attr); columns]; ROWS],
+        dirty: vec![false; ROWS],
+        scrolled: (0, 0),
+    }))
+}
+
+impl Display<'_> {
+    /// The top left pixel of a cell.
+    fn position(&self, row: usize, column: usize) -> (i16, i16) {
+        (column as i16 * 8, self.top + row as i16 * 8)
+    }
+
+    /// An empty cell in the current colours.
+    fn blank(&self) -> (u8, Attr) {
+        (
+            b' ',
+            Attr {
+                style: 0,
+                ..self.attr
+            },
+        )
+    }
+
+    /// Draws a row from its cells, a run of one look at a time.
+    fn draw(&self, row: usize) {
+        let rp = self.window.rport(self.gfx);
+        let mut column = 0;
+        for run in self.cells[row].chunk_by(|a, b| a.1 == b.1) {
+            let Attr {
+                style,
+                foreground,
+                background,
+            } = run[0].1;
+            let bytes: Vec<u8> = run.iter().map(|cell| cell.0).collect();
+            let (front, back) = if style & REVERSE != 0 {
+                (background, foreground)
+            } else {
+                (foreground, background)
+            };
+            self.gfx.SetAPen(&rp, pen(front));
+            self.gfx.SetBPen(&rp, pen(back));
+            self.gfx.SetDrMd(&rp, t::JAM2 as u8);
+            // ponytail: italic is underlined, as a slant would reach into
+            // the next cell; an italic font would need its own cell maths.
+            let underlined = if style & ITALIC != 0 {
+                t::FSF_UNDERLINED
+            } else {
+                0
+            };
+            self.gfx.SetSoftStyle(&rp, underlined, t::FSF_UNDERLINED);
+            let (x, y) = self.position(row, column);
+            self.gfx.Move(&rp, x, y + self.baseline);
+            self.gfx.Text(&rp, &bytes);
+            if style & BOLD != 0 {
+                // The text again, one pixel to the right: bold that keeps
+                // each character in its cell.
+                self.gfx.SetDrMd(&rp, t::JAM1 as u8);
+                self.gfx.Move(&rp, x + 1, y + self.baseline);
+                self.gfx.Text(&rp, &bytes);
+            }
+            column += run.len();
+        }
+    }
+
+    /// The next key the window reports, if one is waiting.
+    fn next_key(&self) -> Option<Key> {
+        while let Some(message) = self.window.get_msg() {
+            let (class, code) = (message.class(), message.code());
+            drop(message);
+            match class {
+                t::IDCMP_VANILLAKEY => {
+                    return Some(match code {
+                        // Ctrl-C ends the input, which quits.
+                        3 => Key::Eof,
+                        127 => Key::Char(8),
+                        _ => Key::Char(code),
+                    });
+                }
+                // The cursor keys and F1 to F10. Help, and keys let go of,
+                // mean nothing to a story.
+                t::IDCMP_RAWKEY => match code {
+                    0x4c => return Some(Key::Char(129)),
+                    0x4d => return Some(Key::Char(130)),
+                    0x4f => return Some(Key::Char(131)),
+                    0x4e => return Some(Key::Char(132)),
+                    0x50..=0x59 => return Some(Key::Char(133 + code - 0x50)),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn wait_key(&mut self, tenths: u16) -> Key {
+        let mut timing = false;
+        let key = loop {
+            if let Some(key) = self.next_key() {
+                break key;
+            }
+            if tenths != 0 && !timing {
+                let tenths = u32::from(tenths);
+                let time = t::timeval {
+                    tv_secs: tenths / 10,
+                    tv_micro: tenths % 10 * 100_000,
+                };
+                timing = self.exec.SendIO(&mut self.timer, Command::AddRequest(time));
+            }
+            let signals = self
+                .exec
+                .Wait(self.window.signal_mask() | self.timer.signal_mask() | t::SIGBREAKF_CTRL_C);
+            // A break from the Shell ends the input too.
+            if signals & t::SIGBREAKF_CTRL_C != 0 {
+                break Key::Eof;
+            }
+            if self.exec.CheckIO(&self.timer) {
+                break Key::Timeout;
+            }
+        };
+        // Takes the timer request back, done or not.
+        self.exec.AbortIO(&self.timer);
+        self.exec.WaitIO(&mut self.timer);
+        key
+    }
+}
+
+impl Terminal for Display<'_> {
+    fn size(&self) -> (usize, usize) {
+        (ROWS, self.columns)
+    }
+
+    fn timed(&self) -> bool {
+        true
+    }
+
+    fn colours(&self) -> bool {
+        self.colours
+    }
+
+    fn set_attr(&mut self, attr: Attr) {
+        self.attr = attr;
+    }
+
+    fn write(&mut self, text: &str) {
+        let (row, column) = self.cursor;
+        let mut bytes = Vec::new();
+        for character in text.chars() {
+            encode(character, &mut bytes);
+        }
+        if let Some(cells) = self.cells.get_mut(row) {
+            for (cell, byte) in cells.iter_mut().skip(column).zip(&bytes) {
+                *cell = (*byte, self.attr);
+            }
+            self.dirty[row] = true;
+        }
+        self.cursor.1 += bytes.len();
+    }
+
+    fn goto(&mut self, row: usize, column: usize) {
+        self.cursor = (row, column);
+    }
+
+    fn new_line(&mut self, top: usize) {
+        let top = top.min(ROWS - 1);
+        if self.scrolled.1 > 0 && self.scrolled.0 != top {
+            self.flush();
+        }
+        let blank = self.blank();
+        self.cells[top..].rotate_left(1);
+        self.dirty[top..].rotate_left(1);
+        self.cells[ROWS - 1].fill(blank);
+        self.dirty[ROWS - 1] = true;
+        self.scrolled = (top, self.scrolled.1 + 1);
+        self.cursor = (ROWS - 1, 0);
+    }
+
+    fn erase_line(&mut self) {
+        let ((row, column), blank) = (self.cursor, self.blank());
+        if let Some(cells) = self.cells.get_mut(row) {
+            cells[column.min(self.columns)..].fill(blank);
+            self.dirty[row] = true;
+        }
+    }
+
+    fn clear(&mut self) {
+        let blank = self.blank();
+        for cells in &mut self.cells {
+            cells.fill(blank);
+        }
+        self.dirty.fill(true);
+        self.scrolled = (0, 0);
+    }
+
+    fn read_key(&mut self, tenths: u16) -> Key {
+        self.flush();
+        // A block shows where the next character goes.
+        let (row, column) = self.cursor;
+        let shown = row < ROWS && column < self.columns;
+        if shown {
+            let rp = self.window.rport(self.gfx);
+            let (x, y) = self.position(row, column);
+            self.gfx.SetAPen(&rp, pen(self.attr.foreground));
+            self.gfx.RectFill(&rp, x, y, x + 7, y + 7);
+        }
+        let key = self.wait_key(tenths);
+        if shown {
+            self.dirty[row] = true;
+            self.flush();
+        }
+        key
+    }
+
+    fn flush(&mut self) {
+        let (top, count) = std::mem::take(&mut self.scrolled);
+        // Rows that scrolled in are redrawn below; a region that scrolled
+        // by all its height is redrawn whole.
+        if count > 0 && count < ROWS - top {
+            let rp = self.window.rport(self.gfx);
+            let (_, from) = self.position(top, 0);
+            let (_, to) = self.position(ROWS, 0);
+            let right = self.columns as i16 * 8 - 1;
+            self.gfx
+                .ScrollRaster(&rp, 0, count as i16 * 8, 0, from, right, to - 1);
+        }
+        for row in 0..ROWS {
+            if std::mem::take(&mut self.dirty[row]) {
+                self.draw(row);
+            }
+        }
+    }
+}

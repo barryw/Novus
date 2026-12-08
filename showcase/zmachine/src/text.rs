@@ -15,7 +15,7 @@ const ALPHABETS: [&[u8; 26]; 3] = [
 const EXTRA_CHARACTERS: &str =
     "äöüÄÖÜß»«ëïÿËÏáéíóúýÁÉÍÓÚÝàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛåÅøØãñõÃÑÕæÆçÇþðÞÐ£œŒ¡¿";
 
-impl Machine {
+impl Machine<'_> {
     /// Reads the alphabet and extra-character tables a version 5 story may
     /// supply in place of the standard ones.
     pub fn load_text_tables(&mut self) {
