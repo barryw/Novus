@@ -1,6 +1,7 @@
 //! What can be read on a screen that shows a picture's colours: which pen
-//! stands out against another, and a text made fit for a requester. No
-//! operating system here.
+//! stands out against another, the pens for the menus and requesters of
+//! such a screen, and a text made fit for a requester. No operating system
+//! here.
 
 use crate::ilbm::Rgb;
 use std::ffi::CString;
@@ -34,6 +35,55 @@ pub fn contrast(palette: &[Rgb], a: usize, b: usize) -> u32 {
 pub fn text_pen(palette: &[Rgb], ground: usize) -> Option<(u8, u32)> {
     let pens = palette.len().min(256);
     (0..pens).map(|pen| (pen as u8, contrast(palette, pen, ground))).max_by_key(|(pen, contrast)| (*contrast, core::cmp::Reverse(*pen)))
+}
+
+/// The pens a screen is given so that its menus and requesters can be read
+/// in a picture's colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    /// The darker pen of the pair that the menus are drawn in: their text.
+    pub dark: u8,
+    /// The lighter pen of the pair: the menus' bar and panels.
+    pub light: u8,
+    /// A pen apart from both, for what is selected: the title bar of the
+    /// active window. `dark` where the palette has no third colour.
+    pub fill: u8,
+    /// The pen of the pair that stands out more against `fill`.
+    pub fill_text: u8,
+    /// The pen that stands out most against pen 0, which is the ground of
+    /// every window: a requester's text.
+    pub text: u8,
+}
+
+/// Chooses a screen's pens among the first `pens` of `palette`. `None` with
+/// fewer than two.
+///
+/// The menus' pair is the two pens furthest apart in brightness. Intuition
+/// marks the menu item under the pointer by complementing it, so where
+/// `complemented` says that `palette` has the colour of every pen value of
+/// the screen (the last pen is then the complement of the first), a pair
+/// whose complements are far apart as well is preferred, as long as the
+/// pair itself stays readable: of the pairs [`READABLE`] apart, if there
+/// are any, the one whose nearer of the two contrasts is greatest.
+pub fn choose(palette: &[Rgb], pens: usize, complemented: bool) -> Option<Choice> {
+    let bright: Vec<u32> = palette.iter().map(|colour| brightness(*colour)).collect();
+    let pens = pens.min(bright.len()).min(256);
+    let apart = |a: usize, b: usize| bright[a].abs_diff(bright[b]);
+    let last = bright.len().saturating_sub(1);
+    // ponytail: every pair is tried, 32,640 for 256 pens; a sort by brightness if that is ever slow.
+    let (a, b) = (0..pens).flat_map(|a| (a + 1..pens).map(move |b| (a, b))).max_by_key(|&(a, b)| {
+        let plain = apart(a, b);
+        let marked = if complemented { plain.min(apart(last - a, last - b)) } else { plain };
+        (plain.min(READABLE), marked, plain, core::cmp::Reverse((a, b)))
+    })?;
+    let (dark, light) = if bright[a] <= bright[b] { (a, b) } else { (b, a) };
+    // A third pen at least half of `READABLE` from both, on which one of the two stands out most.
+    let nearer = |pen: usize| apart(pen, dark).min(apart(pen, light));
+    let further = |pen: usize| apart(pen, dark).max(apart(pen, light));
+    let fill = (0..pens).filter(|pen| nearer(*pen) >= READABLE / 2).max_by_key(|pen| (further(*pen), core::cmp::Reverse(*pen))).unwrap_or(dark);
+    let fill_text = if apart(fill, light) >= apart(fill, dark) { light } else { dark };
+    let text = text_pen(&palette[..pens], 0)?.0;
+    Some(Choice { dark: dark as u8, light: light as u8, fill: fill as u8, fill_text: fill_text as u8, text })
 }
 
 /// The longest line and the most lines Intuition's requester is given here.
@@ -93,6 +143,29 @@ mod tests {
         assert_eq!(contrast(&[], 0, 1), 0);
         assert!(contrast(&[BLACK, GREY], 0, 1) >= READABLE);
         assert!(contrast(&[[0, 0, 255], BLACK], 0, 1) < READABLE);
+    }
+
+    #[test]
+    fn a_screens_pens_are_chosen_from_its_palette() {
+        // The picture the menus were first looked at with: 32 colours from blue to yellow.
+        let ramp: Vec<Rgb> = (0..32u8).map(|i| [8 * i, 40 + 5 * i, 255 - 8 * i]).collect();
+        let chosen = choose(&ramp, 32, true).unwrap();
+        assert_eq!(chosen, Choice { dark: 0, light: 31, fill: 9, fill_text: 31, text: 31 });
+        assert!(contrast(&ramp, 0, 31) >= READABLE && contrast(&ramp, 9, 31) >= READABLE);
+        // Two colours: the fill is one of them, written in the other.
+        assert_eq!(choose(&[WHITE, BLACK], 2, true), Some(Choice { dark: 1, light: 0, fill: 1, fill_text: 0, text: 1 }));
+        let palette = [BLACK, [100, 100, 100], [110, 110, 110], WHITE, GREY, GREY, GREY, GREY];
+        assert_eq!(choose(&palette, 4, false).map(|chosen| (chosen.dark, chosen.light)), Some((0, 3)));
+        // A pair that is its own complement; then one whose complements look more alike than another's.
+        let palette = [BLACK, [20, 20, 20], GREY, GREY, GREY, GREY, [230, 230, 230], WHITE];
+        assert_eq!(choose(&palette, 8, true).map(|chosen| (chosen.dark, chosen.light)), Some((0, 7)));
+        let palette = [BLACK, WHITE, GREY, GREY, GREY, GREY, [200, 200, 200], [10, 10, 10]];
+        assert_eq!(choose(&palette, 8, false).map(|chosen| (chosen.dark, chosen.light)), Some((0, 1)));
+        assert_eq!(choose(&palette, 8, true).map(|chosen| (chosen.dark, chosen.light)), Some((7, 1)));
+        // Only the first pens are candidates, and one pen is no pair.
+        assert_eq!(choose(&[BLACK, GREY, WHITE, WHITE], 2, false).map(|chosen| (chosen.dark, chosen.light, chosen.fill)), Some((0, 1, 0)));
+        assert_eq!(choose(&[BLACK], 1, false), None);
+        assert_eq!(choose(&[], 0, true), None);
     }
 
     #[test]

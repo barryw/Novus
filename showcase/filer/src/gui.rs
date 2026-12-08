@@ -2,22 +2,20 @@
 //! and click does. The same handlers serve the user and the unattended test,
 //! which answers the requesters from a [`Script`].
 //!
-//! The window, its menus and what its gadgets show belong to a [`Stage`].
-//! The gadgets themselves and the menu strip are guards of `amiga-sys` that
-//! borrow the window, so they live in [`Stage::session`], shaped like the C
-//! event loop: a gadget list for each size of the window, a strip for each
-//! change of a checkmark, and inside both a [`Gui`] that handles events.
+//! A [`Gui`] owns the window, which owns its gadgets and its menu strip, the
+//! way a C program's globals do: its methods make the gadgets again for a new
+//! size, change a checkmark and handle events.
 
 use crate::engine::{Engine, OpError};
 use crate::entry::{Entry, SortKey};
-use crate::gt::{self, Env, Event, Faces, Fonts, Gadget, Kind, Panel, Spec, View};
+use crate::gt::{self, Env, Event, Faces, Fonts, Gadget, Kind, NO_MEMORY, Spec, View};
 use crate::layout::{self, BUTTONS, Command, ID_BUTTON, ID_CANCEL, ID_DETAIL, ID_FIELD, ID_LINE, ID_LIST, ID_OK, ID_PATH, ID_STATUS, ID_VOLUME, MAX_VOLUMES, Measure};
 use crate::sys::{self, AppWindow, Libs, Notify};
 use crate::text::{self, fit, join, parse_protection, protection_text, size_text, status_text, to_cstring};
 use amiga_layout::Size;
 use amiga_sys::exec::MsgPort;
 use amiga_sys::gadtools::{MenuTag, Menus, NewMenu};
-use amiga_sys::intuition::{FULLMENUNUM, MenuStrip, Window};
+use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::types as t;
 use std::collections::VecDeque;
 use std::ffi::CStr;
@@ -25,7 +23,6 @@ use std::ffi::CStr;
 const ITEM: u8 = t::NM_ITEM as u8;
 const CHECKED: u16 = t::CHECKED as u16;
 const ENABLED: u16 = t::ITEMENABLED as u16;
-const NO_MEMORY: &str = "there is no memory for the gadgets";
 
 const fn title(label: &'static CStr) -> NewMenu<'static> {
     NewMenu::new(t::NM_TITLE as u8, label, None, 0, 0, 0)
@@ -41,7 +38,7 @@ const BAR: NewMenu<'static> = NewMenu::barlabel(ITEM);
 /// The menus, in the order of the Amiga User Interface Style Guide: Project
 /// first, Settings last, the program's own between. The guide's letters
 /// (N O S A P Q X C V Z) are used for nothing but what it gives them to.
-pub const MENU: [NewMenu<'static>; 33] = [
+static MENU: [NewMenu<'static>; 33] = [
     title(c"Project"),
     item(c"About...", c"?", Command::About),
     BAR,
@@ -129,8 +126,8 @@ pub struct Pane<'a> {
 }
 
 /// The window that shows an operation's progress and can cancel it.
-struct Progress<'p, 's, 'a> {
-    form: Option<&'p mut View<'s, 'a>>,
+struct Progress<'a> {
+    form: Option<View<'a>>,
     fonts: &'a dyn Measure,
     engine: Engine<'a>,
     steps: usize,
@@ -138,7 +135,7 @@ struct Progress<'p, 's, 'a> {
     interrupted: bool,
 }
 
-impl Progress<'_, '_, '_> {
+impl Progress<'_> {
     /// Shows the object being worked on; false once the user cancelled.
     fn step(&mut self, path: &str) -> bool {
         self.steps += 1;
@@ -158,8 +155,12 @@ impl Progress<'_, '_, '_> {
     }
 }
 
-/// What the program knows and shows, whatever gadgets are in the window.
-pub struct State<'a> {
+/// The program's window with its gadgets and menus, and what it shows.
+pub struct Gui<'a> {
+    /// Workbench's AppWindow, if it took the window. It is declared before
+    /// the window, so it is removed before the window closes.
+    app: Option<AppWindow<'a>>,
+    pub view: View<'a>,
     engine: Engine<'a>,
     env: Env<'a>,
     ports: &'a Ports<'a>,
@@ -172,8 +173,6 @@ pub struct State<'a> {
     pub panes: [Pane<'a>; 2],
     pub active: usize,
     pub volumes: Vec<String>,
-    /// True if Workbench took the window as an AppWindow.
-    pub app_window: bool,
     pub script: Option<Script>,
     /// True if the lists show `.info` files: the checkmark of "Show Icons?".
     pub show_icons: bool,
@@ -183,24 +182,9 @@ pub struct State<'a> {
     pub rebuilds: u32,
     /// True while a requester or an operation has the program.
     busy: bool,
-    /// True once the window has another size than its gadgets were made for.
-    resized: bool,
     quit: bool,
-}
-
-impl State<'_> {
-    pub fn number(&self, command: Command) -> Option<u16> {
-        self.numbers.iter().find(|entry| entry.0 == command).map(|entry| entry.1)
-    }
-
-    /// Gives the toggle item the checkmark the program's state asks for:
-    /// what C does between `ClearMenuStrip` and `ResetMenuStrip`.
-    fn mark(&self, menus: &mut Menus<'_>) {
-        if let Some(mut item) = self.number(Command::Icons).and_then(|number| menus.item_mut(number)) {
-            let flags = item.flags();
-            item.set_flags(if self.show_icons { flags | CHECKED } else { flags & !CHECKED });
-        }
-    }
+    /// Why the window cannot go on, if it cannot.
+    failed: Option<&'static str>,
 }
 
 /// What decides which commands can be used now.
@@ -233,28 +217,9 @@ impl Facts {
     }
 }
 
-/// What ends a turn of [`Stage::session`].
-pub enum Flow<R> {
-    /// The session is over, with this result.
-    Done(R),
-    /// The window has a new size: the gadgets are to be made again.
-    Rebuild,
-    /// A checkmark no longer says what the program does: the strip is to be
-    /// cleared, the item changed and the strip put back.
-    Remenu,
-}
-
-/// The window with its gadgets and its menu strip in place.
-pub struct Gui<'g, 's, 'a> {
-    pub state: &'g mut State<'a>,
-    pub view: &'g mut View<'s, 'a>,
-    pub menus: &'g Menus<'a>,
-    strip: &'g MenuStrip<'g>,
-}
-
 /// Shows `text` in a text line, cut to the room the line has: at its end,
 /// or with `keep_end` at its start.
-fn put(form: &mut View<'_, '_>, fonts: &dyn Measure, id: u16, text: &str, keep_end: bool) {
+fn put(form: &mut View<'_>, fonts: &dyn Measure, id: u16, text: &str, keep_end: bool) {
     let room = form.rect(id).map_or(0, layout::room);
     form.set_text(id, &fit(text, room, keep_end, |text| fonts.width(text)));
 }
@@ -267,14 +232,55 @@ fn button(id: u16, text: &str) -> Gadget {
     gadget(id, Kind::Button { keyed: true }, text)
 }
 
-impl<'a> Gui<'_, '_, 'a> {
+impl<'a> Gui<'a> {
+    pub fn number(&self, command: Command) -> Option<u16> {
+        self.numbers.iter().find(|entry| entry.0 == command).map(|entry| entry.1)
+    }
+
+    /// True if Workbench took the window as an AppWindow.
+    pub fn app_window(&self) -> bool {
+        self.app.is_some()
+    }
+
+    /// Ends the event loop with an error.
+    fn fail(&mut self, why: &'static str) {
+        (self.failed, self.quit) = (Some(why), true);
+    }
+
+    /// Gives "Show Icons?" the checkmark the program's state asks for, the
+    /// way C does: `ClearMenuStrip`, the flag, `ResetMenuStrip`.
+    fn mark(&mut self) {
+        let (intuition, Some(number)) = (&self.libs().intuition, self.number(Command::Icons)) else { return };
+        if self.flags(Command::Icons).is_none_or(|flags| (flags & CHECKED != 0) == self.show_icons) {
+            return;
+        }
+        let Some(mut menus) = intuition.ClearMenuStrip(&mut self.view.window) else { return };
+        if let Some(mut item) = menus.item_mut(number) {
+            item.set_checked(self.show_icons);
+        }
+        if intuition.ResetMenuStrip(&mut self.view.window, menus).is_err() {
+            self.fail("the menus cannot be attached to the window");
+        }
+    }
+
+    /// The window has a new size: the gadgets are made again for it, with
+    /// what they showed. False, to quit, if there is no memory for them.
+    fn rebuild(&mut self) -> bool {
+        if self.view.build().is_none() {
+            self.fail(NO_MEMORY);
+            return false;
+        }
+        self.rebuilds += 1;
+        self.arrive();
+        true
+    }
+
     /// New gadgets are in the window: the first ones get the start
     /// directories, later ones the list rows and text lines for their widths.
     fn arrive(&mut self) {
-        self.state.resized = false;
-        let name_width = self.view.rect(ID_LIST).map_or(0, |list| layout::name_width(list, self.state.env.fonts.cell()));
-        let changed = std::mem::replace(&mut self.state.name_width, name_width) != name_width;
-        if let Some(dirs) = self.state.start.take() {
+        let name_width = self.view.rect(ID_LIST).map_or(0, |list| layout::name_width(list, self.env.fonts.cell()));
+        let changed = std::mem::replace(&mut self.name_width, name_width) != name_width;
+        if let Some(dirs) = self.start.take() {
             for (pane, dir) in dirs.iter().enumerate() {
                 // A start directory that cannot be read is reported; RAM: always can.
                 if !self.set_dir(pane, dir) {
@@ -293,31 +299,30 @@ impl<'a> Gui<'_, '_, 'a> {
     }
 
     fn put(&mut self, id: u16, text: &str) {
-        put(self.view, self.state.env.fonts, id, text, false);
+        put(&mut self.view, self.env.fonts, id, text, false);
     }
 
     fn rows(&self, pane: usize) -> Vec<String> {
-        self.state.panes[pane].entries.iter().map(|entry| entry.row(self.state.name_width, &self.state.engine.date_text(entry.stamp)[2..10])).collect()
+        self.panes[pane].entries.iter().map(|entry| entry.row(self.name_width, &self.engine.date_text(entry.stamp)[2..10])).collect()
     }
 
     fn facts(&self) -> Facts {
-        let (state, libs) = (&*self.state, self.libs());
-        let pane = &state.panes[state.active];
+        let (pane, libs) = (&self.panes[self.active], self.libs());
         Facts {
-            busy: state.busy,
+            busy: self.busy,
             entries: !pane.entries.is_empty(),
             marked: pane.entries.iter().any(|entry| entry.selected),
             chosen: !self.selection().is_empty(),
             below_root: text::parent(&pane.dir).is_some(),
             asl: libs.asl.is_some(),
-            icon: libs.icon.is_some() && state.icon.is_some(),
+            icon: libs.icon.is_some() && self.icon.is_some(),
         }
     }
 
     /// The `Flags` of a command's menu item: `ITEMENABLED`, `CHECKED`.
     pub fn flags(&self, command: Command) -> Option<u16> {
-        let number = self.state.number(command)?;
-        self.libs().intuition.ItemAddress(self.menus, number).map(|item| item.flags())
+        let number = self.number(command)?;
+        self.libs().intuition.ItemAddress(self.view.window.menu_strip()?, number).map(|item| item.flags())
     }
 
     /// Ghosts the menu items that cannot be used now and brings back those
@@ -325,10 +330,10 @@ impl<'a> Gui<'_, '_, 'a> {
     /// changed; only the items whose state did change are touched.
     fn ghost(&self) {
         let (intuition, facts) = (&self.libs().intuition, self.facts());
-        for &(command, number) in &self.state.numbers {
+        for &(command, number) in &self.numbers {
             match (self.flags(command).is_some_and(|flags| flags & ENABLED != 0), facts.allows(command)) {
-                (false, true) => drop(intuition.OnMenu(self.strip, number)),
-                (true, false) => drop(intuition.OffMenu(self.strip, number)),
+                (false, true) => drop(intuition.OnMenu(&self.view.window, number)),
+                (true, false) => drop(intuition.OffMenu(&self.view.window, number)),
                 _ => {}
             }
         }
@@ -337,53 +342,39 @@ impl<'a> Gui<'_, '_, 'a> {
     /// Runs something that keeps the program from its window, with every
     /// menu item ghosted meanwhile.
     fn busy<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
-        let was = std::mem::replace(&mut self.state.busy, true);
+        let was = std::mem::replace(&mut self.busy, true);
         self.ghost();
         let ghosted = self.flags(Command::MakeDir).is_some_and(|flags| flags & ENABLED == 0);
-        if let Some(script) = &mut self.state.script {
+        if let Some(script) = &mut self.script {
             script.ghosted.push(ghosted);
         }
         let result = work(self);
-        self.state.busy = was;
+        self.busy = was;
         self.ghost();
         result
     }
 
-    /// What the session has to do before more events are handled, if anything.
-    pub fn turn<R>(&self) -> Option<Flow<R>> {
-        if self.state.resized {
-            return Some(Flow::Rebuild);
-        }
-        let checked = self.flags(Command::Icons).is_some_and(|flags| flags & CHECKED != 0);
-        (checked != self.state.show_icons).then_some(Flow::Remenu)
+    /// Handles events until the user quits or presses Ctrl-C. Says why if
+    /// the window could not go on.
+    pub fn run(&mut self) -> Result<(), String> {
+        while self.step() {}
+        self.failed.map_or(Ok(()), |why| Err(why.to_string()))
     }
 
-    /// Handles events until the user quits or presses Ctrl-C, or the
-    /// session has to make the gadgets or the strip again.
-    pub fn run(&mut self) -> Flow<()> {
-        let exec = &self.libs().exec;
-        let signals = self.view.signal_mask() | self.state.ports.notify.signal_mask() | self.state.ports.app.signal_mask() | t::SIGBREAKF_CTRL_C;
-        while exec.Wait(signals) & t::SIGBREAKF_CTRL_C == 0 && self.pump() {
-            if let Some(turn) = self.turn() {
-                return turn;
-            }
-        }
-        Flow::Done(())
+    /// Waits for something to happen and handles it; false once it is time
+    /// to quit or Ctrl-C was pressed.
+    pub fn step(&mut self) -> bool {
+        let signals = self.view.window.signal_mask() | self.ports.notify.signal_mask() | self.ports.app.signal_mask() | t::SIGBREAKF_CTRL_C;
+        self.libs().exec.Wait(signals) & t::SIGBREAKF_CTRL_C == 0 && self.pump()
     }
 
     /// Handles everything that is waiting: window events, notifications
     /// from the filing systems, icons dropped. False once it is time to quit.
     pub fn pump(&mut self) -> bool {
-        let (libs, ports) = (self.libs(), self.state.ports);
+        let (libs, ports) = (self.libs(), self.ports);
         while let Some(event) = self.view.poll() {
             if !self.handle(event) {
                 return false;
-            }
-            if self.state.resized {
-                // The gadgets are of another size: the rest waits for the
-                // new ones, and the next `Wait` must not wait for it.
-                libs.exec.SetSignal(self.view.signal_mask(), self.view.signal_mask());
-                return true;
             }
         }
         let mut changed = sys::notifications(&libs.exec, &ports.notify);
@@ -395,12 +386,12 @@ impl<'a> Gui<'_, '_, 'a> {
         for dropped in sys::drops(&libs.exec, &libs.dos, &ports.app) {
             let pane = usize::from(self.view.rect(ID_PATH + 1).is_some_and(|right| dropped.x >= right.x));
             // A file's icon shows the directory the file is in.
-            let is_dir = self.state.engine.stat(&dropped.path).is_ok_and(|entry| entry.dir);
+            let is_dir = self.engine.stat(&dropped.path).is_ok_and(|entry| entry.dir);
             let dir = if is_dir { &dropped.path } else { text::parent(&dropped.path).unwrap_or(&dropped.path) };
             self.set_dir(pane, dir);
         }
         self.ghost();
-        !self.state.quit
+        !self.quit
     }
 
     /// Acts on one event and brings the menus up to date; false to quit.
@@ -413,15 +404,16 @@ impl<'a> Gui<'_, '_, 'a> {
     fn act(&mut self, event: Event) -> bool {
         match event {
             Event::Close => return false,
-            Event::Resized => self.state.resized = !self.view.settled(),
+            // What is still queued is delivered with the new gadgets in place.
+            Event::Resized if !self.view.settled() => return self.rebuild(),
+            Event::Resized => {}
             Event::Key(key) => return layout::for_key(key).is_none_or(|command| self.command(command)),
             Event::Menu(first) => {
                 // Every item the user picked before letting go of the menu
                 // button, in the order picked: each names the next.
-                let intuition = &self.libs().intuition;
                 let (mut picked, mut number) = (Vec::new(), first);
                 // ponytail: 64 picks at most, in case a chain ever runs in a ring.
-                while let Some(item) = intuition.ItemAddress(self.menus, number).filter(|_| picked.len() < 64) {
+                while let Some(item) = self.view.window.menu_strip().and_then(|menus| self.libs().intuition.ItemAddress(menus, number)).filter(|_| picked.len() < 64) {
                     picked.push(item.user_data());
                     number = item.next_select();
                 }
@@ -431,13 +423,13 @@ impl<'a> Gui<'_, '_, 'a> {
                 ID_PATH | 2 => {
                     self.activate(usize::from(id - ID_PATH));
                     let path = self.view.string(id);
-                    self.set_dir(self.state.active, &path);
+                    self.set_dir(self.active, &path);
                 }
                 ID_LIST | 4 => self.click(usize::from(id - ID_LIST), usize::from(code), time),
                 id if id >= ID_BUTTON => return BUTTONS.get(usize::from(id - ID_BUTTON)).is_none_or(|entry| self.command(entry.0)),
                 id if id >= ID_VOLUME => {
-                    if let Some(volume) = self.state.volumes.get(usize::from(id - ID_VOLUME)).cloned() {
-                        self.set_dir(self.state.active, &volume);
+                    if let Some(volume) = self.volumes.get(usize::from(id - ID_VOLUME)).cloned() {
+                        self.set_dir(self.active, &volume);
                     }
                 }
                 _ => {}
@@ -452,11 +444,11 @@ impl<'a> Gui<'_, '_, 'a> {
         if !self.facts().allows(command) {
             return true;
         }
-        let engine = self.state.engine;
-        let active = self.state.active;
-        let dir = self.state.panes[active].dir.clone();
+        let engine = self.engine;
+        let active = self.active;
+        let dir = self.panes[active].dir.clone();
         let chosen = self.selection();
-        let first = chosen.first().and_then(|name| self.state.panes[active].entries.iter().find(|entry| &entry.name == name)).cloned();
+        let first = chosen.first().and_then(|name| self.panes[active].entries.iter().find(|entry| &entry.name == name)).cloned();
         let mut result = Ok(());
         match command {
             Command::Quit => return self.confirm("Quit Filer?", c"Quit|Cancel") != 1,
@@ -473,16 +465,19 @@ impl<'a> Gui<'_, '_, 'a> {
             }
             Command::Refresh => {}
             // The lists are read again below, with or without the icons.
-            Command::Icons => self.state.show_icons = !self.state.show_icons,
+            Command::Icons => {
+                self.show_icons = !self.show_icons;
+                self.mark();
+            }
             Command::Save => result = self.save(),
             Command::All | Command::Clear => {
-                self.state.panes[active].entries.iter_mut().for_each(|entry| entry.selected = command == Command::All);
+                self.panes[active].entries.iter_mut().for_each(|entry| entry.selected = command == Command::All);
                 self.show(active, true);
                 return true;
             }
             Command::Select => {
                 let Some(pattern) = self.ask("Select by pattern", "#?") else { return true };
-                let pane = &mut self.state.panes[active];
+                let pane = &mut self.panes[active];
                 let names: Vec<&str> = pane.entries.iter().map(|entry| entry.name.as_str()).collect();
                 match engine.matches(&pattern, &names) {
                     Ok(matched) => pane.entries.iter_mut().zip(matched).for_each(|(entry, matched)| entry.selected = matched),
@@ -508,7 +503,7 @@ impl<'a> Gui<'_, '_, 'a> {
                 let now = protection_text(entry.protection).replace('-', "");
                 let Some(bits) = self.ask("Protection: hsparwed, or +s-d to change", &now) else { return true };
                 for name in &chosen {
-                    let Some(old) = self.state.panes[active].entries.iter().find(|entry| &entry.name == name).map(|entry| entry.protection) else { continue };
+                    let Some(old) = self.panes[active].entries.iter().find(|entry| &entry.name == name).map(|entry| entry.protection) else { continue };
                     result = match parse_protection(&bits, old) {
                         Some(new) => result.and(engine.protect(&join(&dir, name), new)),
                         None => Err(OpError::Invalid(format!("{bits} is not a set of protection bits"))),
@@ -535,9 +530,9 @@ impl<'a> Gui<'_, '_, 'a> {
                 result = self.with_progress(c"Deleting", |_, progress| names.iter().try_for_each(|name| engine.delete(&join(&dir, name), true, false, &mut |path| progress.step(path)).map(drop)));
             }
             Command::Choose => {
-                let picked = match (&engine.libs.asl, &mut self.state.script) {
+                let picked = match (&engine.libs.asl, &mut self.script) {
                     (_, Some(script)) => script.answers.pop_front(),
-                    (Some(asl), None) => self.busy(|gui| sys::choose_dir(asl, gui.view.window(), &dir)),
+                    (Some(asl), None) => self.busy(|gui| sys::choose_dir(asl, &gui.view.window, &dir)),
                     (None, None) => None,
                 };
                 if let Some(picked) = picked {
@@ -557,8 +552,8 @@ impl<'a> Gui<'_, '_, 'a> {
     /// are listed into the tool types of the program's icon; its other tool
     /// types stay.
     fn save(&mut self) -> Result<(), OpError> {
-        let (Some(icon), Some(program)) = (&self.libs().icon, self.state.icon.clone()) else { return Ok(()) };
-        let (window, state) = (self.view.window(), &*self.state);
+        let (Some(icon), Some(program)) = (&self.libs().icon, self.icon.clone()) else { return Ok(()) };
+        let (window, state) = (&self.view.window, &*self);
         let old = sys::icon_info(icon, &program).map_or(Vec::new(), |info| info.tool_types);
         let set = [
             ("LEFT", window.left_edge().to_string()),
@@ -575,7 +570,7 @@ impl<'a> Gui<'_, '_, 'a> {
     /// Shows an error to the user. Returns true: an error does not quit.
     fn report(&mut self, result: Result<(), OpError>) -> bool {
         if let Err(error) = result {
-            let message = self.state.engine.describe(&error);
+            let message = self.engine.describe(&error);
             self.alert(&message);
         }
         true
@@ -583,8 +578,8 @@ impl<'a> Gui<'_, '_, 'a> {
 
     /// Copies or moves the chosen entries of `dir` to the other pane's directory.
     fn transfer(&mut self, dir: &str, chosen: Vec<String>, moving: bool) -> Result<(), OpError> {
-        let engine = self.state.engine;
-        let target = self.state.panes[1 - self.state.active].dir.clone();
+        let engine = self.engine;
+        let target = self.panes[1 - self.active].dir.clone();
         if target.eq_ignore_ascii_case(dir) {
             self.alert("Both panes show the same directory.");
             return Ok(());
@@ -616,14 +611,14 @@ impl<'a> Gui<'_, '_, 'a> {
     /// The names the next command works on: the selected entries, or the
     /// one clicked last if none is selected.
     fn selection(&self) -> Vec<String> {
-        let pane = &self.state.panes[self.state.active];
+        let pane = &self.panes[self.active];
         let selected: Vec<String> = pane.entries.iter().filter(|entry| entry.selected).map(|entry| entry.name.clone()).collect();
         if selected.is_empty() { pane.cursor.and_then(|cursor| pane.entries.get(cursor)).map(|entry| entry.name.clone()).into_iter().collect() } else { selected }
     }
 
     fn activate(&mut self, pane: usize) {
-        if self.state.active != pane {
-            self.state.active = pane;
+        if self.active != pane {
+            self.active = pane;
             self.show_status();
         }
     }
@@ -632,10 +627,10 @@ impl<'a> Gui<'_, '_, 'a> {
     /// a directory or shows a file's information.
     fn click(&mut self, pane: usize, index: usize, time: (u32, u32)) {
         self.activate(pane);
-        let Some(entry) = self.state.panes[pane].entries.get(index).cloned() else { return };
-        let double = self.state.panes[pane].clicked.take().is_some_and(|(last, at)| last == index && self.libs().intuition.DoubleClick(at.0, at.1, time.0, time.1));
+        let Some(entry) = self.panes[pane].entries.get(index).cloned() else { return };
+        let double = self.panes[pane].clicked.take().is_some_and(|(last, at)| last == index && self.libs().intuition.DoubleClick(at.0, at.1, time.0, time.1));
         if double {
-            let path = join(&self.state.panes[pane].dir, &entry.name);
+            let path = join(&self.panes[pane].dir, &entry.name);
             if entry.dir {
                 self.set_dir(pane, &path);
             } else {
@@ -644,7 +639,7 @@ impl<'a> Gui<'_, '_, 'a> {
             }
             return;
         }
-        let state = &mut self.state.panes[pane];
+        let state = &mut self.panes[pane];
         state.entries[index].selected = !entry.selected;
         state.cursor = Some(index);
         state.clicked = Some((index, time));
@@ -654,26 +649,26 @@ impl<'a> Gui<'_, '_, 'a> {
     /// Reads a directory for a pane: without the `.info` files if they are
     /// not to be shown.
     fn read(&self, dir: &str) -> Result<Vec<Entry>, OpError> {
-        let mut entries = self.state.engine.read_dir(dir, SortKey::Name)?;
-        entries.retain(|entry| self.state.show_icons || !text::is_icon(&entry.name));
+        let mut entries = self.engine.read_dir(dir, SortKey::Name)?;
+        entries.retain(|entry| self.show_icons || !text::is_icon(&entry.name));
         Ok(entries)
     }
 
     /// Makes `path` the directory of a pane, if it can be read; otherwise
     /// says why and leaves the pane as it was.
     pub fn set_dir(&mut self, pane: usize, path: &str) -> bool {
-        let (engine, ports) = (self.state.engine, self.state.ports);
+        let (engine, ports) = (self.engine, self.ports);
         match engine.full_path(path).and_then(|full| self.read(&full).map(|entries| (full, entries))) {
             Ok((full, entries)) => {
                 // The old request is ended before the new one starts.
-                self.state.panes[pane].notify = None;
+                self.panes[pane].notify = None;
                 let notify = Notify::start(&engine.libs.dos, &ports.notify, &full, pane as u32);
-                self.state.panes[pane] = Pane { dir: full, entries, notify, reloads: self.state.panes[pane].reloads, ..Pane::default() };
+                self.panes[pane] = Pane { dir: full, entries, notify, reloads: self.panes[pane].reloads, ..Pane::default() };
                 self.show(pane, false);
                 true
             }
             Err(error) => {
-                self.view.set_string(ID_PATH + pane as u16, &self.state.panes[pane].dir);
+                self.view.set_string(ID_PATH + pane as u16, &self.panes[pane].dir);
                 self.report(Err(error));
                 false
             }
@@ -683,11 +678,11 @@ impl<'a> Gui<'_, '_, 'a> {
     /// Reads a pane's directory again, keeping the selection by name. A
     /// directory that is gone is replaced by its nearest surviving parent.
     pub fn reload(&mut self, pane: usize) {
-        self.state.panes[pane].reloads += 1;
-        let mut dir = self.state.panes[pane].dir.clone();
+        self.panes[pane].reloads += 1;
+        let mut dir = self.panes[pane].dir.clone();
         match self.read(&dir) {
             Ok(mut entries) => {
-                let state = &mut self.state.panes[pane];
+                let state = &mut self.panes[pane];
                 let cursor = state.cursor.and_then(|cursor| state.entries.get(cursor)).map(|entry| entry.name.clone());
                 for entry in &mut entries {
                     entry.selected = state.entries.iter().any(|old| old.selected && old.name == entry.name);
@@ -699,11 +694,11 @@ impl<'a> Gui<'_, '_, 'a> {
             Err(_) => {
                 while let Some(parent) = text::parent(&dir).map(str::to_string) {
                     dir = parent;
-                    if self.state.engine.exists(&dir) {
+                    if self.engine.exists(&dir) {
                         break;
                     }
                 }
-                self.state.panes[pane].dir.clear();
+                self.panes[pane].dir.clear();
                 if !self.set_dir(pane, &dir) {
                     self.set_dir(pane, "RAM:");
                 }
@@ -716,73 +711,73 @@ impl<'a> Gui<'_, '_, 'a> {
     fn volumes_changed(&mut self) {
         let mut now = sys::volumes(&self.libs().dos);
         now.truncate(MAX_VOLUMES);
-        if now != self.state.volumes {
+        if now != self.volumes {
             self.put(ID_DETAIL, layout::VOLUMES_CHANGED);
         }
     }
 
     fn show(&mut self, pane: usize, keep_place: bool) {
-        self.view.set_string(ID_PATH + pane as u16, &self.state.panes[pane].dir);
+        self.view.set_string(ID_PATH + pane as u16, &self.panes[pane].dir);
         let rows = self.rows(pane);
         self.view.set_list(ID_LIST + pane as u16, &rows, keep_place);
         self.show_status();
     }
 
     fn show_status(&mut self) {
-        let fonts = self.state.env.fonts;
+        let fonts = self.env.fonts;
         for pane in 0..2 {
-            let state = &self.state.panes[pane];
+            let state = &self.panes[pane];
             let selected = state.entries.iter().filter(|entry| entry.selected).count();
-            let free = self.state.engine.space(&state.dir).ok().map(|(free, _)| free);
+            let free = self.engine.space(&state.dir).ok().map(|(free, _)| free);
             // In full if the line is wide enough, or else in short.
-            let [full, short] = status_text(pane == self.state.active, selected, state.entries.len(), free);
+            let [full, short] = status_text(pane == self.active, selected, state.entries.len(), free);
             let room = self.view.rect(ID_STATUS + pane as u16).map_or(0, layout::room);
             self.put(ID_STATUS + pane as u16, if fonts.width(&full) <= room { &full } else { &short });
         }
-        let state = &self.state.panes[self.state.active];
+        let state = &self.panes[self.active];
         let detail = state.cursor.and_then(|cursor| state.entries.get(cursor)).map_or(String::new(), |entry| {
             let size = if entry.dir { "<dir>".to_string() } else { size_text(entry.size) };
-            format!("{}  {size}  {}  {}  {}", entry.name, self.state.engine.date_text(entry.stamp), protection_text(entry.protection), entry.comment)
+            format!("{}  {size}  {}  {}  {}", entry.name, self.engine.date_text(entry.stamp), protection_text(entry.protection), entry.comment)
         });
         self.put(ID_DETAIL, &detail);
     }
 
     pub fn fonts(&self) -> &'a dyn Measure {
-        self.state.env.fonts
+        self.env.fonts
     }
 
     pub fn screen_size(&self) -> Size {
-        let screen = self.state.env.screen;
+        let screen = self.env.screen;
         Size { w: screen.width(), h: screen.height() }
     }
 
     pub fn libs(&self) -> &'a Libs {
-        self.state.engine.libs
+        self.engine.libs
     }
 
     /// True while a pane's directory is watched with `StartNotify`.
     pub fn watching(&self, pane: usize) -> bool {
-        self.state.panes[pane].notify.is_some()
+        self.panes[pane].notify.is_some()
     }
 
     /// The port AppMessages arrive at.
     pub fn app_port(&self) -> &'a MsgPort<'a> {
-        &self.state.ports.app
+        &self.ports.app
     }
 
     /// A small window of the same screen, placed over the main one, as
     /// large as its layout needs.
     fn dialog_spec<'t>(&self, title: &'t CStr) -> Spec<'t> {
-        let window = self.view.window();
+        let window = &self.view.window;
         Spec { title, left: window.left_edge() + 40, top: window.top_edge() + 24, size: None, menus: false }
     }
 
     /// Waits on a dialog until `done` returns something for an event; `None`
     /// if the dialog is closed or Ctrl-C pressed, which also quits the program.
-    fn modal<R>(&mut self, form: &mut View<'_, 'a>, mut done: impl FnMut(&View<'_, 'a>, Event) -> Option<R>) -> Option<R> {
+    fn modal<R>(&mut self, form: &mut View<'a>, mut done: impl FnMut(&View<'a>, Event) -> Option<R>) -> Option<R> {
         loop {
-            if self.libs().exec.Wait(form.signal_mask() | t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 {
-                self.state.quit = true;
+            if self.libs().exec.Wait(form.window.signal_mask() | t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 {
+                self.quit = true;
                 return None;
             }
             while let Some(event) = form.poll() {
@@ -799,39 +794,37 @@ impl<'a> Gui<'_, '_, 'a> {
     /// Asks for a line of text in a requester window. `None` if cancelled.
     fn ask(&mut self, title: &str, initial: &str) -> Option<String> {
         let gadgets = vec![gadget(ID_FIELD, Kind::Entry(255), initial), button(ID_OK, "_OK"), button(ID_CANCEL, "_Cancel")];
-        let (env, title) = (self.state.env, to_cstring(title));
+        let (env, title) = (self.env, to_cstring(title));
         let spec = self.dialog_spec(&title);
         self.busy(|gui| {
-            gt::dialog(env, &spec, gadgets, layout::ask(env.fonts), |form| {
-                let form = form?;
-                if let Some(script) = &mut gui.state.script {
-                    // The answer goes through the real gadget.
-                    let answer = script.answers.pop_front()?;
-                    form.set_string(ID_FIELD, &answer);
-                    while form.poll().is_some() {}
-                    return Some(form.string(ID_FIELD));
-                }
-                gui.modal(form, |form, event| match event {
-                    Event::Gadget { id: ID_FIELD | ID_OK, .. } | Event::Key(b'o' | b'\r') => Some(Some(form.string(ID_FIELD))),
-                    Event::Gadget { id: ID_CANCEL, .. } | Event::Key(b'c' | 0x1B) => Some(None),
-                    _ => None,
-                })?
-            })
+            let mut form = View::open(env, &spec, gadgets, layout::ask(env.fonts)).ok()?;
+            if let Some(script) = &mut gui.script {
+                // The answer goes through the real gadget.
+                let answer = script.answers.pop_front()?;
+                form.set_string(ID_FIELD, &answer);
+                while form.poll().is_some() {}
+                return Some(form.string(ID_FIELD));
+            }
+            gui.modal(&mut form, |form, event| match event {
+                Event::Gadget { id: ID_FIELD | ID_OK, .. } | Event::Key(b'o' | b'\r') => Some(Some(form.string(ID_FIELD))),
+                Event::Gadget { id: ID_CANCEL, .. } | Event::Key(b'c' | 0x1B) => Some(None),
+                _ => None,
+            })?
         })
     }
 
     /// Shows a requester and returns the gadget chosen, 0 for the rightmost.
     fn confirm(&mut self, message: &str, gadgets: &CStr) -> i32 {
-        let scripted = self.state.script.as_mut().map(|script| {
+        let scripted = self.script.as_mut().map(|script| {
             script.shown.push(message.to_string());
             script.answers.pop_front().and_then(|answer| answer.parse().ok()).unwrap_or(0)
         });
-        self.busy(|gui| gt::request(&gui.libs().intuition, Some(gui.view.window()), c"Filer", message, gadgets, scripted))
+        self.busy(|gui| gt::request(&gui.libs().intuition, Some(&gui.view.window), c"Filer", message, gadgets, scripted))
     }
 
     fn alert(&mut self, message: &str) {
         // The scripted answer queue is for questions; an alert takes none.
-        if let Some(script) = &mut self.state.script {
+        if let Some(script) = &mut self.script {
             script.answers.push_front("0".to_string());
         }
         self.confirm(message, c"OK");
@@ -839,23 +832,22 @@ impl<'a> Gui<'_, '_, 'a> {
 
     /// Runs an operation with its progress window open, which can cancel
     /// it. An operation still runs if the window could not be opened.
-    fn with_progress<R>(&mut self, title: &CStr, work: impl FnOnce(&mut Self, &mut Progress<'_, '_, 'a>) -> R) -> R {
+    fn with_progress<R>(&mut self, title: &CStr, work: impl FnOnce(&mut Self, &mut Progress<'a>) -> R) -> R {
         let gadgets = vec![gadget(ID_FIELD, Kind::Text, ""), button(ID_CANCEL, "_Cancel")];
-        let (env, spec) = (self.state.env, self.dialog_spec(title));
+        let (env, spec) = (self.env, self.dialog_spec(title));
         self.busy(|gui| {
-            gt::dialog(env, &spec, gadgets, layout::progress(env.fonts), |form| {
-                let cancel_after = gui.state.script.as_ref().and_then(|script| script.cancel_after);
-                let mut progress = Progress { form, fonts: env.fonts, engine: gui.state.engine, steps: 0, cancel_after, interrupted: false };
-                let result = work(gui, &mut progress);
-                gui.state.quit |= progress.interrupted;
-                result
-            })
+            let form = View::open(env, &spec, gadgets, layout::progress(env.fonts)).ok();
+            let cancel_after = gui.script.as_ref().and_then(|script| script.cancel_after);
+            let mut progress = Progress { form, fonts: env.fonts, engine: gui.engine, steps: 0, cancel_after, interrupted: false };
+            let result = work(gui, &mut progress);
+            gui.quit |= progress.interrupted;
+            result
         })
     }
 
     /// The Info window: what DOS says about an object and what its icon holds.
     fn info(&mut self, path: &str) -> Result<(), OpError> {
-        let info = self.state.engine.info(path)?;
+        let info = self.engine.info(path)?;
         let entry = &info.entry;
         let size = if entry.dir { "directory".to_string() } else { format!("{} bytes", entry.size) };
         let mut lines = vec![info.path.clone(), format!("{size}, {}", protection_text(entry.protection)), info.date.clone(), format!("Comment: {}", entry.comment)];
@@ -871,85 +863,21 @@ impl<'a> Gui<'_, '_, 'a> {
         };
         let mut gadgets: Vec<Gadget> = (0..lines.len() as u16).map(|index| gadget(ID_LINE + index, Kind::Text, "")).collect();
         gadgets.extend([gadget(ID_FIELD, Kind::List, ""), button(ID_OK, "_OK")]);
-        let (env, spec) = (self.state.env, self.dialog_spec(c"Information"));
+        let (env, spec) = (self.env, self.dialog_spec(c"Information"));
         self.busy(|gui| {
-            gt::dialog(env, &spec, gadgets, layout::info(env.fonts, lines.len() as u16), |form| {
-                let Some(form) = form else { return };
-                for (index, line) in lines.iter().enumerate() {
-                    put(form, env.fonts, ID_LINE + index as u16, line, false);
-                }
-                form.set_list(ID_FIELD, &tool_types, false);
-                if let Some(script) = &mut gui.state.script {
-                    script.shown.extend(lines.into_iter().chain(tool_types));
-                    while form.poll().is_some() {}
-                    return;
-                }
-                gui.modal(form, |_, event| matches!(event, Event::Gadget { id: ID_OK, .. } | Event::Key(b'o' | b'\r' | 0x1B)).then_some(()));
-            })
+            let Ok(mut form) = View::open(env, &spec, gadgets, layout::info(env.fonts, lines.len() as u16)) else { return };
+            for (index, line) in lines.iter().enumerate() {
+                put(&mut form, env.fonts, ID_LINE + index as u16, line, false);
+            }
+            form.set_list(ID_FIELD, &tool_types, false);
+            if let Some(script) = &mut gui.script {
+                script.shown.extend(lines.into_iter().chain(tool_types));
+                while form.poll().is_some() {}
+                return;
+            }
+            gui.modal(&mut form, |_, event| matches!(event, Event::Gadget { id: ID_OK, .. } | Event::Key(b'o' | b'\r' | 0x1B)).then_some(()));
         });
         Ok(())
-    }
-}
-
-/// The main window, its menus and everything that outlives the gadgets in
-/// it; [`Stage::session`] puts gadgets and menu strip in place.
-pub struct Stage<'a> {
-    env: Env<'a>,
-    window: &'a Window<'a>,
-    menus: Menus<'a>,
-    panel: Panel,
-    state: State<'a>,
-    /// True once `SetMenuStrip` took the menus: `ResetMenuStrip` does from then on.
-    strip_set: bool,
-}
-
-impl<'a> Stage<'a> {
-    /// Runs the program's window the way a C event loop does, with the
-    /// guards of `amiga-sys` as its local variables: a gadget list made for
-    /// the size the window has and added to it, the menu strip attached,
-    /// and then `body`, which handles events. When `body` returns
-    /// [`Flow::Remenu`] the strip is cleared, the checkmark changed and the
-    /// strip put back (`ClearMenuStrip`, `ResetMenuStrip`); for
-    /// [`Flow::Rebuild`] the gadgets leave the window and are freed, the
-    /// window is cleared, and a new list is made for the new size
-    /// (`RemoveGList`, `FreeGadgets`, `CreateGadgetA`, `AddGList`). `body`
-    /// is then called again. Its result ends the session.
-    pub fn session<R>(&mut self, mut body: impl FnMut(&mut Gui<'_, '_, 'a>) -> Flow<R>) -> Result<R, String> {
-        let Stage { env, window, menus, panel, state, strip_set } = self;
-        let (env, window, intuition) = (*env, *window, env.intuition);
-        loop {
-            if panel.builds() > 0 {
-                gt::erase(env, window);
-            }
-            let list = env.gadtools.CreateContext().ok_or(NO_MEMORY)?;
-            let mut view = View::attach(env, window, &list, panel).ok_or(NO_MEMORY)?;
-            let mut fresh = true;
-            let flow = loop {
-                state.mark(menus);
-                let strip = if *strip_set { intuition.ResetMenuStrip(window, menus) } else { intuition.SetMenuStrip(window, menus) }.ok_or("the menus cannot be attached to the window")?;
-                *strip_set = true;
-                let mut gui = Gui { state: &mut *state, view: &mut view, menus: &*menus, strip: &strip };
-                if std::mem::take(&mut fresh) {
-                    gui.arrive();
-                }
-                gui.ghost();
-                match body(&mut gui) {
-                    Flow::Remenu => continue,
-                    flow => break flow,
-                }
-            };
-            drop(view);
-            match flow {
-                Flow::Done(result) => return Ok(result),
-                _ => state.rebuilds += 1,
-            }
-        }
-    }
-
-    /// A session for something done once.
-    pub fn with<R>(&mut self, once: impl FnOnce(&mut Gui<'_, '_, 'a>) -> R) -> Result<R, String> {
-        let mut once = Some(once);
-        self.session(|gui| Flow::Done(once.take().map(|once| once(gui))))?.ok_or_else(|| "the session ended twice".to_string())
     }
 }
 
@@ -969,7 +897,7 @@ fn numbers(libs: &Libs, menus: &Menus<'_>) -> Vec<(Command, u16)> {
 /// Opens the window on the default public screen with its menus, runs
 /// `body` with it and closes everything again, in the reverse order of
 /// opening.
-pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, body: impl FnOnce(&mut Stage<'_>) -> R) -> Result<R, String> {
+pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, body: impl FnOnce(&mut Gui<'_>) -> R) -> Result<R, String> {
     let screen = libs.intuition.LockPubScreen(None).ok_or("there is no public screen to open on")?;
     let visual = libs.gadtools.GetVisualInfoA(&screen).ok_or(NO_MEMORY)?;
     let port = || libs.exec.CreateMsgPort().ok_or("no free signal for a message port");
@@ -988,41 +916,48 @@ pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, bod
     gadgets.push(gadget(ID_DETAIL, Kind::Text, ""));
     gadgets.extend(volumes.iter().enumerate().map(|(index, volume)| gadget(ID_VOLUME + index as u16, Kind::Button { keyed: false }, volume.trim_end_matches(':'))));
     gadgets.extend(BUTTONS.iter().enumerate().map(|(index, entry)| button(ID_BUTTON + index as u16, entry.1)));
-    let panel = Panel::new(gadgets, layout::main(&fonts, volumes.len()));
     // As large as the screen leaves room for below and right of the
     // window's corner; the user sizes it from there.
     let size = Size { w: screen.width() - settings.left, h: screen.height() - settings.top };
-    let window = gt::open(env, &Spec { title: c"Filer", left: settings.left, top: settings.top, size: Some(size), menus: true }, panel.min())?;
-    let app = libs.workbench.as_ref().and_then(|workbench| AppWindow::add(workbench, &libs.exec, &libs.dos, &window, &ports.app));
+    let mut view = View::open(env, &Spec { title: c"Filer", left: settings.left, top: settings.top, size: Some(size), menus: true }, gadgets, layout::main(&fonts, volumes.len()))?;
+    // SAFETY: the AppWindow becomes the field of `Gui` declared before the
+    // window's, and until then is the local declared after it: either way
+    // it is dropped first, with the window still open.
+    let app = libs.workbench.as_ref().and_then(|workbench| unsafe { AppWindow::add(workbench, &libs.exec, &libs.dos, &view.window, &ports.app) });
 
-    // The menus, the C way: a NewMenu array, CreateMenusA, LayoutMenusA;
-    // the session attaches them with SetMenuStrip.
-    let array = MENU;
-    let mut menus = libs.gadtools.CreateMenusA(&array, &[]).map_err(|code| format!("the menus cannot be made (GadTools error {code})"))?;
+    // The menus, the C way: a NewMenu array, CreateMenusA, LayoutMenusA, SetMenuStrip.
+    let mut menus = libs.gadtools.CreateMenusA(&MENU, &[]).map_err(|code| format!("the menus cannot be made (GadTools error {code})"))?;
     if !libs.gadtools.LayoutMenusA(&mut menus, &visual, &[MenuTag::GTMN_NewLookMenus(true)]) {
         return Err("the menus cannot be laid out".to_string());
     }
-    let state = State {
+    let numbers = numbers(libs, &menus);
+    if let Some(mut item) = numbers.iter().find(|entry| entry.0 == Command::Icons).and_then(|entry| menus.item_mut(entry.1)) {
+        item.set_checked(settings.icons);
+    }
+    libs.intuition.SetMenuStrip(&mut view.window, menus).map_err(|_| "the menus cannot be attached to the window")?;
+    let mut gui = Gui {
+        app,
+        view,
         engine: Engine { libs },
         env,
         ports: &ports,
-        numbers: numbers(libs, &menus),
+        numbers,
         start: Some(settings.dirs.clone()),
         name_width: 0,
         panes: Default::default(),
         active: 0,
         volumes,
-        app_window: app.is_some(),
         script,
         show_icons: settings.icons,
         icon: settings.icon.clone(),
         rebuilds: 0,
         busy: false,
-        resized: false,
         quit: false,
+        failed: None,
     };
-    let mut stage = Stage { env, window: &window, menus, panel, state, strip_set: false };
-    Ok(body(&mut stage))
+    gui.arrive();
+    gui.ghost();
+    Ok(body(&mut gui))
 }
 
 /// The settings in the tool types of the icon of `program`: `LEFT` and `TOP`

@@ -40,7 +40,7 @@ The menus change while the program runs. Items are ghosted and brought back
 in the attached strip with `OffMenu` and `OnMenu` as the page changes. A
 checkmark the user did not move himself (the cycle gadget chose the page)
 is moved the way Intuition asks: `ClearMenuStrip`, the `CHECKED` flags
-through `MenuItemMut::set_flags`, `ResetMenuStrip`. The strip itself is read
+through `MenuItemMut::set_checked`, `ResetMenuStrip`. The strip itself is read
 after every event (`ItemAddress`, `MenuItem::flags`) and only touched where
 it differs from the program's state. An `IDCMP_MENUPICK` is followed along
 its `NextSelect` chain, so every item picked in one go is done; the item's
@@ -107,15 +107,18 @@ size it refused; nothing is rebuilt then.
 ## How the safe GadTools API shapes the program
 
 `amiga-sys` gives GadTools and Intuition's gadget and menu vectors as safe
-methods with guards: `VisualInfo`, `GadgetList`, `WindowGadgets` (the list
-in the window), `Menus`, `MenuStrip` (the menus as the window's strip). A
-guard borrows what it was made from, so these cannot be fields of one
-structure. `app::run` and the self-test declare them as locals in the order
-C makes them: `Stage` (window, `VisualInfo`, fonts, timer), `Menus`, `Bar`
-(strip), the slot of the `GadgetList`, `Gadgets`. Replacing the gadgets or
-changing a checkmark means dropping a guard, changing what it borrowed and
-making the guard again, which only the function owning both can do; the
-`dispatch!` macro of `src/app.rs` is those few lines, used by both.
+methods. The `Window` owns what is attached to it: `AddGList` moves the
+`GadgetList` in and `RemoveGList` gives it back, `SetMenuStrip` moves the
+`Menus` in and `ClearMenuStrip` gives them back. Only the screen and its
+`VisualInfo` must outlive the window, so `app::run` gets those two first and
+everything else is one value: `App` owns the `Stage` (window, fonts, timer),
+and `App::handle` is the whole of an event: it acts, makes the gadgets again
+where the size or the page asks for it (`Stage::dress`) and brings the menus
+in step (`Stage::sync_menus`). A gadget is found by its id when it is needed
+(`window.gadgets()?.gadget(id)`); no handle is kept. The window's RastPort
+is `Window::rport`, a guard made for each piece of drawing; the fixed-width
+font is set into it for text and the window has its own font back when the
+guard goes. The self-test drives the same `App` through plain functions.
 
 **Minimum system:** AmigaOS 2.04 (V37), 68020. With `locale.library` (V38,
 on disk) numbers are grouped as the locale says; without it they are plain.
@@ -178,7 +181,7 @@ done), Update Now, Clear Graph on Memory (one sample left) and on Tasks
 and deleted), Save As where it is ghosted (nothing happens), Quit (quits).
 A pick staged this way does not move the checkmark as Intuition would for a
 user, so each page or rate picked also takes the program through
-`ClearMenuStrip`, `set_flags`, `ResetMenuStrip`. About, and Save As where
+`ClearMenuStrip`, `set_checked`, `ResetMenuStrip`. About, and Save As where
 `asl.library` is there, open requesters that wait for a user and are not
 picked.
 
@@ -186,7 +189,7 @@ Results seen in FS-UAE (emulated; not run on real hardware):
 
 | System | `--selftest` | `--report` | Notes |
 | --- | --- | --- | --- |
-| A1200 68020, Kickstart 3.2 (47.x) with disk libraries | PASS, rc 0, 34 lines | rc 0, 8554 bytes | locale grouping; ASL requester allocates, Save As enabled; new-look menus asked for |
+| A1200 68020, Kickstart 3.2 (47.x) with disk libraries | PASS, rc 0, 34 lines | rc 0, 8361 bytes | locale grouping; ASL requester allocates, Save As enabled; new-look menus asked for |
 | A1200 68020, Kickstart 3.0 (39.x), ROM only | PASS, rc 0, 34 lines | rc 0, 8286 bytes | no locale, no asl: plain numbers, Save As ghosted |
 | A3000 68030/68882, Kickstart 2.04 (37.x), ROM only | PASS, rc 0, 34 lines | rc 0, 8136 bytes | as 3.0; `AttnFlags` decoded as 68030 with 68882; cycle page and list row not readable (V37), so not checked after a resize or a pick |
 
@@ -203,7 +206,11 @@ on every system; each run makes and frees the menus once, makes the gadgets
 anew more than a dozen times (seven resizes, every change to or from the
 Memory page) and detaches and attaches the strip more than twenty times.
 
-Also seen on 3.2: an unknown argument prints the usage and returns 20;
+The `--selftest` column is from the build with the window owning its gadgets
+and menus; `--report` was run again on 3.2 only, the other two figures are
+from the build before it (that path did not change).
+
+Seen on 3.2 with the earlier build: an unknown argument prints the usage and returns 20;
 `--report SYS:nodir/x` prints `cannot write SYS:nodir/x: AmigaDOS error 205`
 and returns 20.
 
@@ -226,39 +233,38 @@ the host tests.
 | `src/layout.rs` | 467 | the `amiga-layout` tree, its measured sizes and the check of a placement; the menu table, where each item is, what a state checks and ghosts; tests |
 | `src/graph.rs` | 95 | graph history and scaling; tests |
 | `src/sys.rs` | 733 | **unsafe**: reads Exec lists, the DOS list, hardware; clocks and dates |
-| `src/ui.rs` | 836 | **unsafe**: measuring, the window, gadgets and their re-creation, menus, timer request, drawing, requesters |
-| `src/app.rs` | 441 | which page, when to update, the graph, saving, what the menus must show; the event loop |
-| `src/selftest.rs` | 403 | `--selftest` |
+| `src/ui.rs` | 833 | **unsafe**: measuring, the window, gadgets and their re-creation, menus, timer request, drawing, requesters |
+| `src/app.rs` | 410 | which page, when to update, the graph, saving, what the menus must show; the event loop |
+| `src/selftest.rs` | 388 | `--selftest` |
 
-4,116 lines in all (3,222 without blank and comment lines; 369 are tests).
-All `unsafe` is in `sys.rs` (27 blocks, 5 `unsafe fn`) and `ui.rs` (10
+4,067 lines in all (3,180 without blank and comment lines; 369 are tests).
+All `unsafe` is in `sys.rs` (27 blocks, 5 `unsafe fn`) and `ui.rs` (8
 blocks, down from 28); the other seven files have none. `amiga-layout` is
 the one crate used besides `amiga-sys`; it makes no system call.
 
 No GadTools vector and no gadget-list or menu vector of Intuition is called
 through `unsafe` any more, and no field of a `Window`, `Screen`, `Gadget`,
-`Menu` or `IntuiMessage` is read through a raw pointer. The ten blocks left
+`Menu` or `IntuiMessage` is read through a raw pointer. The eight blocks left
 in `ui.rs`:
 
 | Blocks | What | Why `amiga-sys` needs it |
 | --- | --- | --- |
 | 5 | `timer.device` request: `CreateIORequest`, `OpenDevice`, `SendIO`, `AbortIO`/`WaitIO`, `CloseDevice`/`DeleteIORequest` | no safe device I/O |
 | 1 | `GfxBase->DefaultFont` read under `Forbid` | no accessor for the system default font |
-| 2 | `RastPort::from_raw` on the window's RastPort, raw `SetFont` on it | a window gives its RastPort as a pointer; the safe `SetFont` refuses a borrowed RastPort |
 | 1 | `AslRequest` and reading the `FileRequester` | `unsafe` in `amiga-sys` |
 | 1 | writing `NextSelect` of menu items, for the self-test's chained pick | only Intuition sets it; nothing safe writes it |
 
 ## Libraries and vectors
 
-81 vectors are called through safe `amiga-sys` methods, 13 through `unsafe`
+81 vectors are called through safe `amiga-sys` methods, 12 through `unsafe`
 (before the move to the safe GadTools API: 56 and 35).
 
 | Library | Safe | Unsafe |
 | --- | --- | --- |
 | exec | `AvailMem` `CreateMsgPort` `FindTask` `Forbid` `GetMsg` `SetSignal` `Wait` | `Disable` `CreateIORequest` `DeleteIORequest` `OpenDevice` `CloseDevice` `SendIO` `AbortIO` `WaitIO`; reading `ExecBase` and its lists |
 | dos | `Open` `Read` `Write` `Close` `DeleteFile` `Lock` `Info` `NameFromLock` `AddPart` `FilePart` `GetProgramName` `DateStamp` `DateToStr` | `LockDosList` `NextDosEntry` `UnLockDosList`; `pr_WindowPtr` |
-| graphics | `OpenFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `Text` `Move` `Draw` `RectFill` `EraseRect` `ScrollRaster` `SetAPen` `SetBPen` `SetDrMd` `ReadPixel` `NextDisplayInfo` `ModeNotAvailable` `GetDisplayInfoData` | raw `SetFont` on the window's RastPort; reading `GfxBase` |
-| intuition | `LockPubScreen` `GetScreenDrawInfo` `OpenWindowTagList` `WindowLimits` `SizeWindow` `RefreshWindowFrame` `EasyRequestArgs` `DisplayBeep` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress`; accessors `Window::border_*`, `inner_width`, `inner_height`, `Screen::font` | none |
+| graphics | `OpenFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `Text` `Move` `Draw` `RectFill` `EraseRect` `ScrollRaster` `SetAPen` `SetBPen` `SetDrMd` `ReadPixel` `NextDisplayInfo` `ModeNotAvailable` `GetDisplayInfoData` | reading `GfxBase` |
+| intuition | `LockPubScreen` `GetScreenDrawInfo` `OpenWindowTagList` `WindowLimits` `SizeWindow` `RefreshWindowFrame` `EasyRequestArgs` `DisplayBeep` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress`; accessors `Window::border_*`, `inner_width`, `inner_height`, `Screen::font`, `Window::rport`, `gadgets`, `menu_strip` | none |
 | gadtools | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_SetGadgetAttrsA` `GT_GetGadgetAttrsA` (V39) `CreateMenusA` `LayoutMenusA` `FreeMenus` `GT_GetIMsg` `GT_ReplyIMsg` `GT_RefreshWindow` `GT_BeginRefresh` `GT_EndRefresh` `DrawBevelBoxA` | none (one field write, `NextSelect`, for the self-test) |
 | timer | `ReadEClock` `GetSysTime` `SubTime` `CmpTime` | (the request itself is exec I/O) |
 | utility | `Amiga2Date` | |
@@ -267,9 +273,9 @@ in `ui.rs`:
 | battclock | `ReadBattClock` | |
 | asl | `AllocAslRequest` | `AslRequest`; reading the `FileRequester` |
 
-`RemoveGList`, `ClearMenuStrip`, `FreeGadgets`, `FreeMenus`,
-`FreeVisualInfo`, `GT_ReplyIMsg` and `GT_EndRefresh` happen when their guard
-is dropped.
+`FreeGadgets`, `FreeVisualInfo` and `GT_EndRefresh` happen when their guard
+is dropped; the last `RemoveGList` and `ClearMenuStrip`, and `FreeMenus`,
+when the window is.
 
 layers.library is not called: the window is smart refresh and Intuition does
 the clipping.
@@ -288,3 +294,7 @@ the clipping.
 - The chip set is `ChipRevBits0` as found. The emulated A1200 reported ECS on
   every boot; none of them ran `SetPatch`, which may be why (not verified).
 - The listview uses the system default fixed font; the gadgets use the screen font.
+
+## Menus on screen
+
+![Each menu pulled down under FS-UAE on AmigaOS 3.2](menus.png)

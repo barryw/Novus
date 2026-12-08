@@ -7,7 +7,7 @@ use crate::ilbm::{Rgb, row_bytes};
 use amiga_sys::{Graphics, Intuition};
 use amiga_sys::gadtools::{MenuItem, Menus};
 use amiga_sys::graphics::{self, BitMap, ColorMap, RastPort, V39};
-use amiga_sys::intuition::{Screen, Window};
+use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
 use core::ptr::NonNull;
 
@@ -128,33 +128,6 @@ pub fn screen_bitmap<'s>(gfx: &'s Graphics, screen: &'s Screen<'_>) -> Option<Bi
     unsafe { standard(gfx, NonNull::new((*screen.rast_port().as_ptr()).BitMap)?) }
 }
 
-/// A window together with the one RastPort guard that draws into it.
-pub struct Canvas<'a> {
-    // Dropped first: the guard must not outlive the window.
-    port: RastPort<'a>,
-    window: Window<'a>,
-}
-
-impl<'a> Canvas<'a> {
-    pub fn new(gfx: &'a Graphics, window: Window<'a>) -> Canvas<'a> {
-        // SAFETY: the RastPort of an open window, which this value keeps open
-        // for as long as the guard lives. It has the window's live layer and
-        // the screen's bitmap, the font Intuition opened for the window, and
-        // no area pattern, TmpRas, AreaInfo or GelsInfo, since nothing has set
-        // any. This is the only guard for it: the window is owned here.
-        let port = unsafe { RastPort::from_raw(gfx, window.rast_port()) };
-        Canvas { port, window }
-    }
-
-    pub fn port(&self) -> &RastPort<'a> {
-        &self.port
-    }
-
-    pub fn window(&self) -> &Window<'a> {
-        &self.window
-    }
-}
-
 /// How many colour registers a screen has.
 fn registers(screen: &Screen<'_>) -> Option<(NonNull<t::ColorMap>, usize)> {
     // SAFETY: the screen is open, so its ViewPort and the colour map
@@ -247,14 +220,4 @@ pub fn chain_items(intuition: &Intuition, menus: &mut Menus<'_>, item: u16, next
     // the item is one of theirs, and one word of it is written.
     unsafe { (*item.as_raw().as_ptr()).NextSelect = next };
     true
-}
-
-/// Makes a window the active one again (`ActivateWindow`), after a
-/// requester elsewhere took the user's input: menus belong to the active
-/// window. Intuition does it a moment later.
-pub fn activate(intuition: &Intuition, window: &Window<'_>) {
-    // L1 gap: no safe `ActivateWindow`, though a window guard is all it needs.
-    // SAFETY: the window is open, which its guard says; this is called once
-    // for each requester the user has answered, not in a loop.
-    unsafe { intuition.ActivateWindow(window.as_raw().as_ptr()) };
 }

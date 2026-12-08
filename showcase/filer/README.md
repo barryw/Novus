@@ -5,8 +5,8 @@ directory utilities, with a batch mode for the shell. It is written in Rust
 with the Novus toolchain and talks to AmigaOS only through the `amiga-sys`
 crate (the NDK 3.2 as typed Rust).
 
-It is a Novus showcase: an ordinary `std` Rust program of about 4,180 lines
-(280 of them unit tests, 770 the unattended test) that builds to a 444 KB
+It is a Novus showcase: an ordinary `std` Rust program of about 4,010 lines
+(280 of them unit tests, 740 the unattended test) that builds to a 444 KB
 executable for a 68020 or better. Its windows are laid out by the
 `amiga-layout` crate. It needs AmigaOS 2.04 (V37) and uses what
 later versions add when it is there. So far it has run only under emulation,
@@ -154,19 +154,18 @@ cargo test --target aarch64-apple-darwin
 | `src/entry.rs` | A directory entry, sort order, list row (unit-tested) | 0 |
 | `src/layout.rs` | Commands, keys, the layout tree of each window with measured leaves (unit-tested) | 0 |
 | `src/engine.rs` | Read, copy, move, rename, delete, protect, comment, info | 0 |
-| `src/gui.rs` | The window: the `NewMenu` array, panes, commands, ghosting, requesters, progress, events, and the session that holds gadgets and strip | 0 |
+| `src/gui.rs` | The window: the `NewMenu` array, panes, commands, ghosting, requesters, progress, events; one `Gui` that owns the window with its gadgets and strip | 1 |
 | `src/cli.rs` | `COPY`, `LIST`, `DELETE` and their `ReadArgs` templates | 0 |
 | `src/selftest.rs` | The unattended test | 0 |
-| `src/gt.rs` | The fonts; a GadTools window's gadgets placed by a layout tree, with what they show kept from one gadget list to the next; requesters | 3 |
+| `src/gt.rs` | The fonts; a GadTools window's gadgets placed by a layout tree, with what they show kept from one gadget list to the next; requesters | 1 |
 | `src/sys.rs` | The libraries; DOS list, `ExAll`, notification, AppWindow and AppMessages, icons, ASL | 19 |
 
 ## What it shows of the SDK
 
 Each library is a handle (`amiga_sys::Dos`, `Intuition`, ...) and each vector
 a method under its NDK name. 91 vectors are called through safe methods and
-guards, 14 through `unsafe` methods. All 22 `unsafe` blocks are in `gt.rs`
-and `sys.rs`, each with the reason it is sound; the other 3,180 lines are
-safe Rust. No GadTools, gadget-list or menu call is `unsafe`: before the
+guards, 14 through `unsafe` methods. The 21 `unsafe` blocks are in `sys.rs`
+(19), `gt.rs` (1) and `gui.rs` (1), each with the reason it is sound. No GadTools, gadget-list or menu call is `unsafe`: before the
 crate had its safe GadTools there were 35 blocks, 19 of them in `gt.rs`.
 
 | Library | Safe methods and guards | `unsafe` methods |
@@ -174,7 +173,7 @@ crate had its safe GadTools there were 35 blocks, 19 of them in `gt.rs`.
 | dos | `Lock` `UnLock` `Examine` `ExNext` `Info` `Open` `Close` `Read` `Write` `CreateDir` `DeleteFile` `Rename` `SetComment` `SetProtection` `SetFileDate` `NameFromLock` `SameLock` `ParentDir` `ParsePatternNoCase` `MatchPatternNoCase` `ReadArgs` `FreeArgs` `Input` `FGetC` `UnGetC` `Fault` `DateToStr` `GetCurrentDirName` `CheckSignal` `IoErr` `Delay` `AllocDosObject` `FreeDosObject` | `ExAll` `LockDosList` `NextDosEntry` `UnLockDosList` `StartNotify` `EndNotify` |
 | exec | `Wait` `SetSignal` `CreateMsgPort` `DeleteMsgPort` `GetMsg` `AvailMem` | `ReplyMsg` `PutMsg` |
 | intuition | `LockPubScreen` `UnlockPubScreen` `OpenWindowTagList` `CloseWindow` `WindowLimits` `RefreshWindowFrame` `ChangeWindowBox` `SizeWindow` (both in the test) `EasyRequestArgs` `DoubleClick` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress` | `BuildEasyRequestArgs` `SysReqHandler` `FreeSysRequest` |
-| graphics | `OpenFont` `CloseFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `EraseRect` | none; reading the font of the screen's RastPort and borrowing the window's RastPort is `unsafe` |
+| graphics | `OpenFont` `CloseFont` `FontExtent` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `EraseRect` (on `Window::rport`) | none |
 | gadtools | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_RefreshWindow` `GT_SetGadgetAttrsA` `GT_GetGadgetAttrsA` (V39) `GT_GetIMsg` `GT_ReplyIMsg` `GT_BeginRefresh` `GT_EndRefresh` `CreateMenusA` `LayoutMenusA` `FreeMenus` | none |
 | icon | `GetDiskObject` `GetDefDiskObject` `PutDiskObject` `FindToolType` `FreeDiskObject` | none; reading and filling in a `DiskObject`'s fields is `unsafe` |
 | workbench | `UpdateWorkbench` | `AddAppWindowA` `RemoveAppWindow` |
@@ -187,21 +186,23 @@ How the safe side is used:
   windows and message ports are guards. The engine has no cleanup code: an
   error returns with `?` and nothing stays locked, which the test checks by
   deleting its whole tree at the end.
-- GadTools and the menus are guards too, and each borrows what it needs:
-  the visual info the screen, a gadget the list it was made in, the list in
-  the window (`AddGList`) the window, the strip the window and the menus.
-  So no struct can own a window together with its gadgets; they are local
-  variables of `Stage::session` in `gui.rs`, as in a C event loop: an
-  outer loop that makes a gadget list for the window's size, an inner one
-  that attaches the strip, and inside both the `Gui` that handles events.
-  Leaving a loop drops the guards in the order the Autodocs ask for. What
-  the gadgets show lives in a `Panel` that outlasts them.
-- What is left `unsafe` in `gt.rs`: the font of the screen's RastPort (the
-  crate has `Screen::font()` for the text font only), a `RastPort` for the
-  window to clear it before new gadgets are made (`Window::rast_port()` is
-  a raw pointer), and the requester that is answered from a script
-  (`BuildEasyRequestArgs`). In `sys.rs` one block is for the test alone: it
-  writes a menu item's `NextSelect` to make a pick of two items.
+- GadTools and the menus are guards too, and the window owns what is
+  attached to it: `AddGList` moves the gadget list into the window and
+  `SetMenuStrip` the menus; `RemoveGList` and `ClearMenuStrip` give them
+  back. So one struct holds everything, as a C program's globals do: a
+  `View` in `gt.rs` owns a window and makes its gadgets again for a new
+  size, and the `Gui` in `gui.rs` owns the main `View` and has `&mut self`
+  methods that handle events, rebuild the gadgets and change a checkmark
+  (`ClearMenuStrip`, `set_checked`, `ResetMenuStrip`). A gadget is found
+  by its id (`window.gadgets()?.gadget(id)`), the strip by
+  `window.menu_strip()`. Closing the window frees both.
+- What is left `unsafe` outside `sys.rs`: in `gt.rs` the requester that is
+  answered from a script (`BuildEasyRequestArgs`); in `gui.rs` the call of
+  `sys::AppWindow::add`, which no longer borrows the window (its owner
+  must be able to change it) and so asks the caller to keep the window
+  open: the `Gui` drops the AppWindow first. In `sys.rs` one block is for
+  the test alone: it writes a menu item's `NextSelect` to make a pick of
+  two items.
 - Layout: `layout.rs` builds one `amiga-layout` tree of rows and columns for
   each window. Every leaf is as large as its text measures (`TextLength` in
   the font the gadget is drawn with, plus the frame GadTools draws around
@@ -210,7 +211,7 @@ How the safe side is used:
   the tree for its leaves' smallest sizes (`leaves`) and compare its
   rectangles with `contains` and `intersects`. The tree's `min()` plus the
   borders is the window's `WindowLimits` minimum, set once the window is
-  open and its borders are known. On `IDCMP_NEWSIZE` the session places the
+  open and its borders are known. On `IDCMP_NEWSIZE` `View::build` places the
   tree in the new inner area and does what the GadTools Autodocs ask for:
   `RemoveGList`, `FreeGadgets`, `EraseRect`, `RefreshWindowFrame`,
   `CreateGadgetA` for each leaf's new rectangle, `AddGList`,
@@ -240,7 +241,7 @@ row with `SizeWindow` and to the whole screen and shrinks again, and the
 panes must share the width, the lists take the height, and a typed path, the
 list's rows and its scroll position survive; a size below the minimum must
 be refused; four more rounds of growing and shrinking follow, and the
-program's own event loop is made to leave for a new size and come back, so
+program's own event loop is made to handle a new size and go on, so
 each pass makes the gadgets 13 times for a new size. After every resize the
 menus are checked again. Twelve steps are about the menus: the window has
 its strip (a second `SetMenuStrip` is refused) and each of the 20 items and
@@ -323,3 +324,7 @@ fonts, at the minimum size and larger.
   commands still take an object's icon along.
 - If memory runs out inside the Rust allocator the program aborts, as any
   `std` program does.
+
+## Menus on screen
+
+![Each menu pulled down under FS-UAE on AmigaOS 3.2](menus.png)

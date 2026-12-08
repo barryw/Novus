@@ -8,8 +8,9 @@ use crate::graph::{self, History, Sample};
 use crate::layout::{Command, DEFAULT_RATE, MenuState, Part};
 use crate::model::{self, MemTotals, Page};
 use crate::sys::System;
-use crate::ui::{Event, Gadgets, LEGENDS, Pen, Stage, UiLibs};
+use crate::ui::{Event, LEGENDS, Pen, Stage, UiLibs};
 use amiga_sys::dos::OpenMode;
+use amiga_sys::gadtools::VisualInfo;
 use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
 use std::ffi::{CStr, CString};
@@ -71,60 +72,23 @@ pub fn read_file(system: &System, path: &CStr) -> Result<String, String> {
 /// Where Save writes until Save As has chosen another file.
 const SAVE_NAME: &CStr = c"RAM:sysmon.txt";
 
-/// Handles one event, then brings the gadgets and the menus in step with
-/// what it changed, and gives the `Flow`. A `Gadgets` and a `Bar` borrow the
-/// gadget list and the menus they attach, so only the function that owns all
-/// four can take one out of the window, change what it borrowed and put it
-/// back: this is a macro for that function, which must return a
-/// `Result<_, String>`, and not a method.
-///
-/// The gadgets are made again when the window's size or the page's layout
-/// changed. The menus are detached and attached again when a checkmark is
-/// not where the state has it (the cycle gadget chose the page, or a pick
-/// was refused); items are ghosted and brought back in the attached strip.
-macro_rules! dispatch {
-    ($app:ident, $stage:ident, $menus:ident, $bar:ident, $slot:ident, $gadgets:ident, $event:expr) => {{
-        let flow = $app.handle($event, &mut $gadgets);
-        if let Some(keep_place) = $app.take_layout_due() {
-            let top = $stage.list_top(&$gadgets).filter(|_| keep_place);
-            // RemoveGList, then FreeGadgets and new gadgets in the same slot.
-            drop($gadgets);
-            $gadgets = $stage.dress(&mut $slot, $app.has_graph(), $app.page_index()).ok_or("cannot create the gadgets again")?;
-            $app.placed(&mut $gadgets, keep_place, top);
-        }
-        let state = $app.menu_state();
-        if !$stage.checks_match(&$bar, &state) {
-            // ClearMenuStrip, then the flags and ResetMenuStrip.
-            drop($bar);
-            $bar = $stage.attach(&mut $menus, &state).ok_or("cannot attach the menus again")?;
-        }
-        $stage.ghost(&$bar, &state);
-        flow
-    }};
-}
-pub(crate) use dispatch;
-
 /// Opens the monitor's window on `screen` and runs it until the user quits.
 pub fn run(system: &System, libs: &UiLibs, screen: &Screen<'_>) -> Result<(), String> {
-    let stage = Stage::open(system, libs, screen)?;
-    let mut app = App::new(system, &stage, libs.has_requester());
-    let mut menus = stage.menus()?;
-    let mut bar = stage.attach(&mut menus, &app.menu_state()).ok_or("cannot attach the menus")?;
-    let mut slot = None;
-    let mut gadgets = stage.dress(&mut slot, app.has_graph(), app.page_index()).ok_or("cannot create the gadgets")?;
-    app.start(&mut gadgets);
+    let visual = libs.visual(screen)?;
+    let mut app = App::open(system, libs, screen, &visual)?;
     loop {
-        for event in stage.wait(&bar, &mut gadgets) {
-            if dispatch!(app, stage, menus, bar, slot, gadgets, event) == Flow::Quit {
+        for event in app.stage.wait() {
+            if app.handle(event)? == Flow::Quit {
                 return Ok(());
             }
         }
     }
 }
 
-pub struct App<'s, 'a> {
+pub struct App<'a> {
     system: &'a System,
-    stage: &'s Stage<'a>,
+    /// The window, with its menus and gadgets.
+    pub stage: Stage<'a>,
     page: Page,
     /// Seconds between updates; zero when paused.
     rate: u8,
@@ -144,17 +108,15 @@ pub struct App<'s, 'a> {
     has_requester: bool,
     /// The file Save writes to.
     save_name: CString,
-    /// Set when the gadgets must be made again for a new size or page; true
-    /// if the list is to keep its place. The caller, who owns them, does it.
-    layout_due: Option<bool>,
 }
 
-impl<'s, 'a> App<'s, 'a> {
-    /// The monitor on its first page; nothing is shown before `start`.
-    pub fn new(system: &'a System, stage: &'s Stage<'a>, has_requester: bool) -> App<'s, 'a> {
-        App {
+impl<'a> App<'a> {
+    /// Opens the window with its menus and gadgets, shows the first page
+    /// and starts the updates.
+    pub fn open(system: &'a System, libs: &'a UiLibs, screen: &'a Screen<'a>, visual: &'a VisualInfo<'a>) -> Result<App<'a>, String> {
+        let mut app = App {
             system,
-            stage,
+            stage: Stage::open(system, libs, screen, visual)?,
             page: Page::Tasks,
             rate: DEFAULT_RATE,
             interval: None,
@@ -165,38 +127,44 @@ impl<'s, 'a> App<'s, 'a> {
             change: String::new(),
             message: String::new(),
             graph_current: false,
-            has_requester,
+            has_requester: libs.has_requester(),
             save_name: SAVE_NAME.to_owned(),
-            layout_due: None,
-        }
+        };
+        app.stage.set_menus(&app.menu_state())?;
+        app.stage.dress(app.has_graph(), app.page_index()).ok_or("cannot create the gadgets")?;
+        app.sample();
+        app.refresh(false);
+        app.arm();
+        Ok(app)
     }
 
-    /// Shows the first page in the new gadgets and starts the updates.
-    pub fn start(&mut self, view: &mut Gadgets<'_>) {
-        self.sample(view);
-        self.refresh(false, view);
-        self.arm();
+    /// Handles one event, then brings the menus in step with what it
+    /// changed: a checkmark moves, items are ghosted and brought back.
+    pub fn handle(&mut self, event: Event) -> Result<Flow, String> {
+        let flow = self.act(event)?;
+        self.stage.sync_menus(&self.menu_state()).ok_or("cannot attach the menus again")?;
+        Ok(flow)
     }
 
-    pub fn handle(&mut self, event: Event, view: &mut Gadgets<'_>) -> Flow {
+    fn act(&mut self, event: Event) -> Result<Flow, String> {
         match event {
-            Event::Close | Event::Break | Event::Command(Command::Quit) => return Flow::Quit,
+            Event::Close | Event::Break | Event::Command(Command::Quit) => return Ok(Flow::Quit),
             Event::Resized => {
-                if self.stage.outgrown(view) {
-                    self.layout_due = Some(true);
+                if self.stage.outgrown() {
+                    self.relayout(true)?;
                 }
             }
-            Event::Redraw => self.draw(view),
-            Event::Page(index) => self.show(index, view),
-            Event::Command(Command::Page(index)) => self.show(index.into(), view),
+            Event::Redraw => self.draw(),
+            Event::Page(index) => self.show(index)?,
+            Event::Command(Command::Page(index)) => self.show(index.into())?,
             Event::Update | Event::Command(Command::UpdateNow) => {
-                self.sample(view);
-                self.refresh(true, view);
+                self.sample();
+                self.refresh(true);
             }
             Event::Tick => {
                 self.message.clear();
-                self.sample(view);
-                self.refresh(true, view);
+                self.sample();
+                self.refresh(true);
                 self.arm();
             }
             Event::Command(Command::ClearGraph) => {
@@ -204,22 +172,22 @@ impl<'s, 'a> App<'s, 'a> {
                 if self.has_graph() {
                     self.history.clear();
                     self.graph_current = false;
-                    self.sample(view);
+                    self.sample();
                 }
             }
             Event::Command(Command::Rate(rate)) => {
                 self.rate = rate;
                 self.arm();
-                self.draw_status(view);
+                self.draw_status();
             }
             Event::Command(Command::Save) => {
                 let path = self.save_name.clone();
-                self.save_or_tell(&path, view);
+                self.save_or_tell(&path);
             }
             Event::Command(Command::SaveAs) => {
                 // The item is ghosted without asl.library.
                 let asked = if self.has_requester { self.stage.ask_save_name(c"RAM:", c"sysmon.txt") } else { None };
-                if let Some(path) = asked.filter(|path| self.save_or_tell(path, view)) {
+                if let Some(path) = asked.filter(|path| self.save_or_tell(path)) {
                     self.save_name = path;
                 }
             }
@@ -231,7 +199,7 @@ impl<'s, 'a> App<'s, 'a> {
                 self.stage.inform(c"About sysmon", &CString::new(text).unwrap_or_default());
             }
         }
-        Flow::Continue
+        Ok(Flow::Continue)
     }
 
     // ---- State ----
@@ -263,12 +231,6 @@ impl<'s, 'a> App<'s, 'a> {
         MenuState { page: self.page_index() as u8, rate: self.rate, requester: self.has_requester, graph: self.has_graph() }
     }
 
-    /// Whether the gadgets must be made again, and if so whether the list
-    /// keeps its place; asked once for each time it became due.
-    pub fn take_layout_due(&mut self) -> Option<bool> {
-        self.layout_due.take()
-    }
-
     /// The page's rows and column titles, whole.
     pub fn rows(&self) -> Vec<String> {
         self.table.lines()
@@ -279,8 +241,8 @@ impl<'s, 'a> App<'s, 'a> {
     }
 
     /// The column titles as the window shows them.
-    pub fn shown_header(&self, view: &Gadgets<'_>) -> String {
-        self.table.header_within(self.stage.columns(view))
+    pub fn shown_header(&self) -> String {
+        self.table.header_within(self.stage.columns())
     }
 
     pub fn samples(&self) -> usize {
@@ -299,35 +261,40 @@ impl<'s, 'a> App<'s, 'a> {
 
     /// Shows the page with this index, whether the cycle gadget or the
     /// menu chose it: the other of the two follows.
-    fn show(&mut self, index: usize, view: &mut Gadgets<'_>) {
-        let Some(&page) = Page::ALL.get(index) else { return };
+    fn show(&mut self, index: usize) -> Result<(), String> {
+        let Some(&page) = Page::ALL.get(index) else { return Ok(()) };
         let had_graph = self.has_graph();
         self.page = page;
         if had_graph != self.has_graph() {
             // The list makes room for the graph, or takes it back: new gadgets, which
-            // show the page, and then `placed`.
-            self.layout_due = Some(false);
-        } else {
-            self.stage.set_page(view, index);
-            self.refresh(false, view);
+            // show the page.
+            return self.relayout(false);
         }
+        self.stage.set_page(index);
+        self.refresh(false);
+        Ok(())
     }
 
-    /// Fills the gadgets that were made anew where the layout puts them:
-    /// the list gets its rows, the page's as they are now unless it keeps
-    /// its place at row `top`, and the rest is drawn.
-    pub fn placed(&mut self, view: &mut Gadgets<'_>, keep_place: bool, top: Option<u32>) {
+    /// Makes the gadgets again for the window's size and the page's layout
+    /// (`RemoveGList`, `FreeGadgets`, then new ones), and fills them: the
+    /// list gets its rows, the page's as they are now unless it keeps its
+    /// place, and the rest is drawn.
+    fn relayout(&mut self, keep_place: bool) -> Result<(), String> {
+        let top = self.stage.list_top().filter(|_| keep_place);
+        self.stage.dress(self.has_graph(), self.page_index()).ok_or("cannot create the gadgets again")?;
         if !keep_place {
             self.table = self.system.gather(self.page).table(&self.system.grouping);
         }
-        self.stage.set_rows(view, &self.table.lines_within(self.stage.columns(view)), top);
-        self.draw(view);
+        let lines = self.table.lines_within(self.stage.columns());
+        self.stage.set_rows(&lines, top);
+        self.draw();
+        Ok(())
     }
 
     // ---- Reading the system ----
 
     /// Notes how much memory is free now, for the status line and the graph.
-    fn sample(&mut self, view: &Gadgets<'_>) {
+    fn sample(&mut self) {
         self.totals = self.system.mem_totals();
         let free = self.totals.chip_free as u64 + self.totals.fast_free as u64;
         let now = self.system.clock().now;
@@ -340,8 +307,8 @@ impl<'s, 'a> App<'s, 'a> {
             chip: graph::permille(self.totals.chip_free, self.totals.chip_total),
             fast: graph::permille(self.totals.fast_free, self.totals.fast_total),
         });
-        if self.has_graph() && self.layout_due.is_none() {
-            self.draw_graph(!self.graph_current, view);
+        if self.has_graph() {
+            self.draw_graph(!self.graph_current);
         } else {
             self.graph_current = false;
         }
@@ -350,51 +317,53 @@ impl<'s, 'a> App<'s, 'a> {
     /// Reads the page's data again and shows what changed. The list keeps
     /// its place when `same_view` says it shows the same page as before
     /// (GadTools V39 can say where it is; before that it goes to the top).
-    fn refresh(&mut self, same_view: bool, view: &mut Gadgets<'_>) {
+    fn refresh(&mut self, same_view: bool) {
         let table = self.system.gather(self.page).table(&self.system.grouping);
         if table != self.table || !same_view {
-            let top = self.stage.list_top(view).filter(|_| same_view);
+            let top = self.stage.list_top().filter(|_| same_view);
             self.table = table;
-            self.draw_header(view);
-            self.stage.set_rows(view, &self.table.lines_within(self.stage.columns(view)), top);
+            self.draw_header();
+            let lines = self.table.lines_within(self.stage.columns());
+            self.stage.set_rows(&lines, top);
         }
-        self.draw_status(view);
+        self.draw_status();
     }
 
     // ---- Drawing ----
 
     /// Draws everything that is not a gadget.
-    fn draw(&mut self, view: &Gadgets<'_>) {
-        self.draw_header(view);
-        self.draw_status(view);
+    fn draw(&mut self) {
+        self.draw_header();
+        self.draw_status();
         if self.has_graph() {
-            self.draw_graph(true, view);
+            self.draw_graph(true);
         }
     }
 
-    fn draw_header(&self, view: &Gadgets<'_>) {
-        self.stage.text(view.layout().rect(Part::Header), &self.shown_header(view), Pen::Highlight);
+    fn draw_header(&self) {
+        self.stage.text(self.stage.layout().rect(Part::Header), &self.shown_header(), Pen::Highlight);
     }
 
     /// The status line as the window shows it: a message, or as many of
     /// the status fields as fit.
-    pub fn status(&self, view: &Gadgets<'_>) -> String {
+    pub fn status(&self) -> String {
         if !self.message.is_empty() {
             return self.message.clone();
         }
         let fields = model::status_fields(&self.system.grouping, self.system.clock().uptime, &self.totals, &self.change, self.rate);
-        join_within(&fields, self.stage.status_columns(view))
+        join_within(&fields, self.stage.status_columns())
     }
 
-    fn draw_status(&self, view: &Gadgets<'_>) {
-        self.stage.text(view.layout().rect(Part::Status), &self.status(view), Pen::Text);
+    fn draw_status(&self) {
+        self.stage.text(self.stage.layout().rect(Part::Status), &self.status(), Pen::Text);
     }
 
     /// Draws the history graph: all of it, or, when what is on screen ends
     /// with the sample before the newest, scrolled left by one step with
     /// the newest piece added.
-    fn draw_graph(&mut self, all: bool, view: &Gadgets<'_>) {
-        let (layout, ui) = (view.layout(), self.stage);
+    fn draw_graph(&mut self, all: bool) {
+        let ui = &self.stage;
+        let layout = ui.layout();
         let (Some(frame), Some(plot)) = (layout.get(Part::Graph), layout.get(Part::Plot)) else { return };
         let shown = if all {
             ui.frame(frame);
@@ -421,16 +390,16 @@ impl<'s, 'a> App<'s, 'a> {
     // ---- Saving ----
 
     /// Writes the report to `path` and says so in the status line.
-    pub fn save(&mut self, path: &CStr, view: &Gadgets<'_>) -> Result<usize, String> {
+    pub fn save(&mut self, path: &CStr) -> Result<usize, String> {
         let written = write_file(self.system, path, &report(self.system))?;
         self.message = format!("Saved {} bytes to {}", self.system.grouping.number(written as u64), latin1(path.to_bytes()));
-        self.draw_status(view);
+        self.draw_status();
         Ok(written)
     }
 
     /// Saves, and tells the user in a requester if that failed. True if saved.
-    fn save_or_tell(&mut self, path: &CStr, view: &Gadgets<'_>) -> bool {
-        let saved = self.save(path, view);
+    fn save_or_tell(&mut self, path: &CStr) -> bool {
+        let saved = self.save(path);
         if let Err(error) = &saved {
             // The requester's text is a format string: a percent sign is written twice.
             let text = CString::new(to_latin1(&error.replace('%', "%%"))).unwrap_or_default();

@@ -5,7 +5,7 @@
 
 use crate::app::{self, App, BROKER_NAME, Flow, Libs, PORT_NAME, Script, StartError, VERSION};
 use crate::config::{self, Action, c_string, from_latin1};
-use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelEvent, Shell, menu_number};
+use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelEvent, menu_number};
 use crate::keys::{self, Stroke};
 use crate::layout::{self, CONTROLS, Slot};
 use crate::options::Options;
@@ -26,6 +26,7 @@ const OTHER_CONFIG: &str = "RAM:hotkeys-selftest-2.cfg";
 const ENABLED: u16 = t::ITEMENABLED as u16;
 const CHECKED: u16 = t::CHECKED as u16;
 const TYPED: &str = "Hi, Amiga!\n";
+const RAWKEY_RETURN: u16 = 0x44;
 const BINDINGS: &str = "# hotkeys selftest
 \"ctrl alt t\" run Echo >RAM:hotkeys-selftest.out fired
 \"ctrl alt i\" insert Hi, Amiga!\\n
@@ -199,50 +200,23 @@ fn texts(libs: &Libs, strings: &Strings<'_>) -> Step {
     ))
 }
 
-type View<'a, 'e, 'g, 'v> = &'a mut Panel<'e, 'g, 'v>;
-
 /// Opens the settings window alone and runs `script` with it.
-fn window<R>(libs: &Libs, strings: &Strings<'_>, face: Option<(&std::ffi::CStr, u16)>, items: &[String], script: impl FnOnce(&mut Shell<'_>) -> Result<R, String>) -> Result<R, String> {
-    gadgets::with_shell(&libs.intuition, &libs.gadtools, &libs.graphics, &app::panel_text(strings), face, items, script).map_err(|error| format!("{error:?}"))?
-}
-
-/// Runs `script` once with the window's gadgets and menu strip attached.
-fn once<R>(shell: &mut Shell<'_>, mut script: impl FnMut(View<'_, '_, '_, '_>) -> Result<R, String>) -> Result<R, String> {
-    shell.drive(|panel| Some(script(panel))).map_err(|error| format!("{error:?}"))?
-}
-
-/// Runs `script` with the window's gadgets and menu strip attached, turn
-/// after turn, counted from 1, until it says it is done. Between two turns
-/// the window does what it put off: a checkmark changes, the gadgets are
-/// made again.
-fn turns(shell: &mut Shell<'_>, mut script: impl FnMut(usize, View<'_, '_, '_, '_>) -> Result<bool, String>) -> Result<(), String> {
-    let mut turn = 0;
-    shell
-        .drive(|panel| {
-            turn += 1;
-            match script(turn, panel) {
-                Ok(false) => None,
-                Ok(true) => Some(Ok(())),
-                Err(why) => Some(Err(why)),
-            }
-        })
-        .map_err(|error| format!("{error:?}"))?
+fn window<R>(libs: &Libs, strings: &Strings<'_>, face: Option<(&std::ffi::CStr, u16)>, items: &[String], script: impl FnOnce(&mut Panel<'_>) -> Result<R, String>) -> Result<R, String> {
+    gadgets::with_panel(&libs.intuition, &libs.gadtools, &libs.graphics, &app::panel_text(strings), face, items, script).map_err(|error| format!("{error:?}"))?
 }
 
 /// The settings window on its own: opens, fills, reads back, closes.
 fn bare_window(libs: &Libs, strings: &Strings<'_>) -> Step {
-    window(libs, strings, None, &["one".to_string()], |shell| {
-        once(shell, |panel| {
-            panel.set_rows(&["first".into(), "second".into(), "third".into()], Some(1));
-            panel.set_text(Control::Hotkey, "ctrl alt x");
-            panel.set_text(Control::Action, "insert Gr\u{fc}\u{df}e");
-            panel.set_status("selftest");
-            ensure(panel.text(Control::Hotkey) == "ctrl alt x" && panel.text(Control::Action) == "insert Gr\u{fc}\u{df}e", || "a string gadget does not hold what was put in it".into())?;
-            let active = wait_for(libs, 50, || panel.frame().is_active());
-            panel.set_rows(&[], None);
-            ensure(panel.next_event().is_none(), || "an event nobody caused".into())?;
-            Ok(format!("opened on the default public screen, {}, filled and closed", if active { "active" } else { "not active" }))
-        })
+    window(libs, strings, None, &["one".to_string()], |panel| {
+        panel.set_rows(&["first".into(), "second".into(), "third".into()], Some(1));
+        panel.set_text(Control::Hotkey, "ctrl alt x");
+        panel.set_text(Control::Action, "insert Gr\u{fc}\u{df}e");
+        panel.set_status("selftest");
+        ensure(panel.text(Control::Hotkey) == "ctrl alt x" && panel.text(Control::Action) == "insert Gr\u{fc}\u{df}e", || "a string gadget does not hold what was put in it".into())?;
+        let active = wait_for(libs, 50, || panel.is_active());
+        panel.set_rows(&[], None);
+        ensure(panel.next_event().is_none(), || "an event nobody caused".into())?;
+        Ok(format!("opened on the default public screen, {}, filled and closed", if active { "active" } else { "not active" }))
     })
 }
 
@@ -250,22 +224,19 @@ fn bare_window(libs: &Libs, strings: &Strings<'_>) -> Step {
 
 /// The settings window alone, with three lines, a selected line, two
 /// strings and a status line to keep.
-fn bare<R>(libs: &Libs, strings: &Strings<'_>, face: Option<(&std::ffi::CStr, u16)>, script: impl FnOnce(&mut Shell<'_>) -> Result<R, String>) -> Result<R, String> {
-    window(libs, strings, face, &[], |shell| {
-        once(shell, |panel| {
-            panel.set_rows(&["first".into(), "second".into(), "third".into()], Some(1));
-            panel.set_text(Control::Hotkey, "ctrl alt x");
-            panel.set_text(Control::Action, "insert Gr\u{fc}\u{df}e");
-            panel.set_status("selftest");
-            Ok(())
-        })?;
-        script(shell)
+fn bare<R>(libs: &Libs, strings: &Strings<'_>, face: Option<(&std::ffi::CStr, u16)>, script: impl FnOnce(&mut Panel<'_>) -> Result<R, String>) -> Result<R, String> {
+    window(libs, strings, face, &[], |panel| {
+        panel.set_rows(&["first".into(), "second".into(), "third".into()], Some(1));
+        panel.set_text(Control::Hotkey, "ctrl alt x");
+        panel.set_text(Control::Action, "insert Gr\u{fc}\u{df}e");
+        panel.set_status("selftest");
+        script(panel)
     })
 }
 
 /// What `bare` put in the gadgets is still there. From V39 the list gadget
 /// itself is asked; before, only the panel's own record can be.
-fn kept(panel: View<'_, '_, '_, '_>) -> Result<&'static str, String> {
+fn kept(panel: &Panel<'_>) -> Result<&'static str, String> {
     ensure(panel.text(Control::Hotkey) == "ctrl alt x" && panel.text(Control::Action) == "insert Gr\u{fc}\u{df}e", || format!("the strings are \"{}\" and \"{}\"", panel.text(Control::Hotkey), panel.text(Control::Action)))?;
     ensure(panel.status_shown() == "selftest", || format!("the status line shows \"{}\"", panel.status_shown()))?;
     ensure(panel.selected() == Some(1), || format!("line {:?} is selected", panel.selected()))?;
@@ -275,46 +246,38 @@ fn kept(panel: View<'_, '_, '_, '_>) -> Result<&'static str, String> {
     }
 }
 
-/// Serves the window for `ticks`, making its gadgets again whenever it has
-/// another size, or until `done`. Nobody is at the mouse, so an event is a
-/// failure.
-fn serve(libs: &Libs, shell: &mut Shell<'_>, ticks: u32, mut done: impl FnMut(View<'_, '_, '_, '_>) -> bool) -> Result<bool, String> {
-    let (mut turns, mut event) = (ticks / 2, None);
-    let reached = shell
-        .drive(|panel| {
-            loop {
-                event = event.or(panel.next_event());
-                if panel.stopping() {
-                    return None;
-                }
-                if done(panel) || turns == 0 {
-                    return Some(done(panel));
-                }
-                turns -= 1;
-                libs.dos.Delay(2);
-            }
-        })
-        .map_err(|error| format!("{error:?}"))?;
-    ensure(event.is_none(), || format!("an event nobody caused: {event:?}"))?;
-    Ok(reached)
+/// Serves the window for `ticks`, or until `done`; its gadgets are made
+/// again whenever it has another size. Nobody is at the mouse, so an event
+/// is a failure.
+fn serve(libs: &Libs, panel: &mut Panel<'_>, ticks: u32, mut done: impl FnMut(&Panel<'_>) -> bool) -> Result<bool, String> {
+    for _ in 0..=ticks / 2 {
+        if let Some(event) = panel.next_event() {
+            return Err(format!("an event nobody caused: {event:?}"));
+        }
+        if done(panel) {
+            return Ok(true);
+        }
+        libs.dos.Delay(2);
+    }
+    Ok(false)
 }
 
 /// Asks for an inner size and serves the window until Intuition has made
 /// it so and the gadgets are placed in it.
-fn size_to(libs: &Libs, shell: &mut Shell<'_>, inner: Size) -> Result<(), String> {
-    shell.resize(inner);
-    let done = serve(libs, shell, 150, |panel| {
-        let area = panel.frame().inner();
+fn size_to(libs: &Libs, panel: &mut Panel<'_>, inner: Size) -> Result<(), String> {
+    panel.resize(inner);
+    let done = serve(libs, panel, 150, |panel| {
+        let area = panel.inner();
         (area.w, area.h) == (inner.w, inner.h) && panel.built() == area
     })?;
-    ensure(done, || format!("asked for {}x{} inside; the window is {:?} inside and the gadgets are placed for {:?}", inner.w, inner.h, shell.inner(), shell.built()))
+    ensure(done, || format!("asked for {}x{} inside; the window is {:?} inside and the gadgets are placed for {:?}", inner.w, inner.h, panel.inner(), panel.built()))
 }
 
 /// The layout in the window as it is now: every leaf inside the borders,
 /// none overlapping, none below its measured size, and every gadget that
 /// GadTools made inside its leaf.
-fn follows(panel: View<'_, '_, '_, '_>) -> Result<Vec<(Slot, Rect)>, String> {
-    let rects = panel.frame().placed()?;
+fn follows(panel: &Panel<'_>) -> Result<Vec<(Slot, Rect)>, String> {
+    let rects = panel.placed()?;
     for control in CONTROLS {
         let leaf = layout::rect_of(&rects, Slot::Gadget(control)).ok_or("a leaf is missing")?;
         let actual = panel.gadget_box(control);
@@ -336,75 +299,69 @@ fn list_of(rects: &[(Slot, Rect)]) -> Result<Rect, String> {
 }
 
 fn layout_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
-    bare(libs, strings, None, |shell| {
-        let (least, opened) = (shell.min_size(), shell.inner());
-        once(shell, |panel| follows(panel).map(drop))?;
-        size_to(libs, shell, least)?;
-        once(shell, |panel| {
-            let rects = follows(panel)?;
-            let (list, list_gadget) = (list_of(&rects)?, panel.gadget_box(Control::List));
-            let (hotkey, action) = (layout::rect_of(&rects, Slot::Label(Control::Hotkey)).ok_or("no label")?, layout::rect_of(&rects, Slot::Label(Control::Action)).ok_or("no label")?);
-            ensure((hotkey.x, hotkey.w) == (action.x, action.w), || format!("the labels are at {hotkey:?} and {action:?}"))?;
-            // The status line shows each of its fixed messages whole, and of a
-            // longer text what fits.
-            for msg in [Msg::NoHelp, Msg::KeyHasNoName, Msg::PressKey] {
-                panel.set_status(&strings.text(msg));
-                ensure(panel.status_shown() == strings.text(msg), || format!("the status line shows \"{}\"", panel.status_shown()))?;
-            }
-            let long = "W".repeat(200);
-            panel.set_status(&long);
-            let cut = panel.status_shown().len();
-            ensure(cut > 0 && cut < long.len() && long.starts_with(&panel.status_shown()), || format!("{cut} of 200 W shown"))?;
-            Ok(format!(
-                "font {} high; opened {}x{} inside, minimum {}x{}; at the minimum 12 leaves inside the borders, none overlapping, none below its measured size, 10 gadgets in their leaves, the list {} high in a leaf of {}, labels one column {} wide, the longest status message whole and {cut} of 200 W",
-                panel.frame().font_height(), opened.w, opened.h, least.w, least.h, list_gadget.h, list.h, hotkey.w
-            ))
-        })
+    bare(libs, strings, None, |panel| {
+        let (least, opened) = (panel.min_size(), panel.inner());
+        follows(panel)?;
+        size_to(libs, panel, least)?;
+        let rects = follows(panel)?;
+        let (list, list_gadget) = (list_of(&rects)?, panel.gadget_box(Control::List));
+        let (hotkey, action) = (layout::rect_of(&rects, Slot::Label(Control::Hotkey)).ok_or("no label")?, layout::rect_of(&rects, Slot::Label(Control::Action)).ok_or("no label")?);
+        ensure((hotkey.x, hotkey.w) == (action.x, action.w), || format!("the labels are at {hotkey:?} and {action:?}"))?;
+        // The status line shows each of its fixed messages whole, and of a
+        // longer text what fits.
+        for msg in [Msg::NoHelp, Msg::KeyHasNoName, Msg::PressKey] {
+            panel.set_status(&strings.text(msg));
+            ensure(panel.status_shown() == strings.text(msg), || format!("the status line shows \"{}\"", panel.status_shown()))?;
+        }
+        let long = "W".repeat(200);
+        panel.set_status(&long);
+        let cut = panel.status_shown().len();
+        ensure(cut > 0 && cut < long.len() && long.starts_with(&panel.status_shown()), || format!("{cut} of 200 W shown"))?;
+        Ok(format!(
+            "font {} high; opened {}x{} inside, minimum {}x{}; at the minimum 12 leaves inside the borders, none overlapping, none below its measured size, 10 gadgets in their leaves, the list {} high in a leaf of {}, labels one column {} wide, the longest status message whole and {cut} of 200 W",
+            panel.font_height(), opened.w, opened.h, least.w, least.h, list_gadget.h, list.h, hotkey.w
+        ))
     })
 }
 
 /// The spare room the screen leaves the window beyond its minimum.
-fn spare(shell: &Shell<'_>) -> Result<Size, String> {
-    let (least, room) = (shell.min_size(), shell.room());
+fn spare(panel: &Panel<'_>) -> Result<Size, String> {
+    let (least, room) = (panel.min_size(), panel.room());
     let spare = Size { w: (room.w - least.w).min(120), h: (room.h - least.h).min(60) };
     ensure(spare.w >= 8 && spare.h >= 8, || format!("the screen leaves only {}x{} to resize in", spare.w, spare.h))?;
     Ok(spare)
 }
 
 fn resizing(libs: &Libs, strings: &Strings<'_>) -> Step {
-    bare(libs, strings, None, |shell| {
-        let (least, spare, line) = (shell.min_size(), spare(shell)?, shell.font_height());
-        size_to(libs, shell, least)?;
-        let (smallest, add) = once(shell, |panel| Ok((list_of(&follows(panel)?)?, (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status)))))?;
+    bare(libs, strings, None, |panel| {
+        let (least, spare, line) = (panel.min_size(), spare(panel)?, panel.font_height());
+        size_to(libs, panel, least)?;
+        let (smallest, add) = (list_of(&follows(panel)?)?, (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status)));
         let mut asked = "";
         for (wider, taller) in [(spare.w, spare.h), (0, 0), (spare.w / 2, spare.h / 3), (spare.w / 4, spare.h), (3, 0)] {
-            size_to(libs, shell, Size { w: least.w + wider, h: least.h + taller })?;
-            asked = once(shell, |panel| {
-                let list = list_of(&follows(panel)?)?;
-                // The list grows by whole lines.
-                let taller = taller - taller % line;
-                ensure((list.w, list.h) == (smallest.w + wider, smallest.h + taller), || format!("{wider} wider and {taller} taller, the list went from {smallest:?} to {list:?}"))?;
-                ensure((wider, taller) == (0, 0) || (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status)) != add, || "the gadgets did not move".into())?;
-                kept(panel)
-            })?;
+            size_to(libs, panel, Size { w: least.w + wider, h: least.h + taller })?;
+            let list = list_of(&follows(panel)?)?;
+            // The list grows by whole lines.
+            let taller = taller - taller % line;
+            ensure((list.w, list.h) == (smallest.w + wider, smallest.h + taller), || format!("{wider} wider and {taller} taller, the list went from {smallest:?} to {list:?}"))?;
+            ensure((wider, taller) == (0, 0) || (panel.gadget_box(Control::Add), panel.gadget_box(Control::Status)) != add, || "the gadgets did not move".into())?;
+            asked = kept(panel)?;
         }
         Ok(format!("5 sizes up to {}x{} more than the minimum: each time the gadgets were made again in the tree's rectangles, the list took all spare width and every whole line of spare height, and both strings, the status line and the selected line were kept; {asked}", spare.w, spare.h))
     })
 }
 
 fn below_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
-    bare(libs, strings, None, |shell| {
-        let (least, spare) = (shell.min_size(), spare(shell)?);
+    bare(libs, strings, None, |panel| {
+        let (least, spare) = (panel.min_size(), spare(panel)?);
         let start = Size { w: least.w + spare.w / 2, h: least.h + spare.h / 2 };
-        size_to(libs, shell, start)?;
-        shell.resize(Size { w: least.w - 30, h: least.h - 20 });
-        serve(libs, shell, 60, |_| false)?;
-        let area = shell.inner();
+        size_to(libs, panel, start)?;
+        panel.resize(Size { w: least.w - 30, h: least.h - 20 });
+        serve(libs, panel, 60, |_| false)?;
+        let area = panel.inner();
         ensure(area.w >= least.w && area.h >= least.h, || format!("the window is {}x{} inside, below the minimum {}x{}", area.w, area.h, least.w, least.h))?;
-        once(shell, |panel| {
-            follows(panel)?;
-            kept(panel)
-        })?;
+        follows(panel)?;
+        kept(panel)?;
         let outcome = if (area.w, area.h) == (start.w, start.h) { "the window stayed as it was".to_string() } else { format!("the window went to {}x{}", area.w, area.h) };
         Ok(format!("asked for 30 by 20 less than the minimum {}x{}: {outcome}", least.w, least.h))
     })
@@ -413,54 +370,52 @@ fn below_minimum(libs: &Libs, strings: &Strings<'_>) -> Step {
 /// The gadgets in a font that is not the screen's: nothing is laid out for
 /// one size of font.
 fn another_font(libs: &Libs, strings: &Strings<'_>) -> Step {
-    let (usual, usual_least) = bare(libs, strings, None, |shell| Ok((shell.font_height(), shell.min_size())))?;
+    let (usual, usual_least) = bare(libs, strings, None, |panel| Ok((panel.font_height(), panel.min_size())))?;
     // Both sizes of topaz are in the ROM; the one the screen does not use.
     let other = if usual == 9 { 8 } else { 9 };
-    bare(libs, strings, Some((c"topaz.font", other as u16)), |shell| {
-        let least = shell.min_size();
-        ensure(shell.font_height() == other, || format!("topaz {other} is {} high", shell.font_height()))?;
+    bare(libs, strings, Some((c"topaz.font", other as u16)), |panel| {
+        let least = panel.min_size();
+        ensure(panel.font_height() == other, || format!("topaz {other} is {} high", panel.font_height()))?;
         // Only the height follows the font's height: a proportional screen font may be taller and narrower.
         ensure((least.h > usual_least.h) == (other > usual) && least != usual_least, || format!("minimum {least:?} in topaz {other}, {usual_least:?} in the screen's font, {usual} high"))?;
-        once(shell, |panel| follows(panel).map(drop))?;
-        size_to(libs, shell, least)?;
-        once(shell, |panel| {
-            follows(panel)?;
-            kept(panel)
-        })?;
+        follows(panel)?;
+        size_to(libs, panel, least)?;
+        follows(panel)?;
+        kept(panel)?;
         Ok(format!("gadgets in topaz {other} on a screen whose font is {usual} high: minimum {}x{} against {}x{}, laid out and resized to it", least.w, least.h, usual_least.w, usual_least.h))
     })
 }
 
 /// Rounds of resizing, with the free memory compared.
 fn resize_memory(libs: &Libs, strings: &Strings<'_>) -> Step {
-    bare(libs, strings, None, |shell| {
-        let (least, spare) = (shell.min_size(), spare(shell)?);
-        let round = |shell: &mut Shell<'_>| -> Result<(), String> {
+    bare(libs, strings, None, |panel| {
+        let (least, spare) = (panel.min_size(), spare(panel)?);
+        let round = |panel: &mut Panel<'_>| -> Result<(), String> {
             for (wider, taller) in [(spare.w, spare.h), (0, 0), (spare.w / 2, spare.h / 2)] {
-                size_to(libs, shell, Size { w: least.w + wider, h: least.h + taller })?;
+                size_to(libs, panel, Size { w: least.w + wider, h: least.h + taller })?;
             }
             Ok(())
         };
         // The first round settles what the system keeps for itself.
-        round(shell)?;
+        round(panel)?;
         libs.dos.Delay(25);
-        let (before, built) = (libs.exec.AvailMem(t::MEMF_ANY), shell.builds());
+        let (before, built) = (libs.exec.AvailMem(t::MEMF_ANY), panel.builds());
         for _ in 0..4 {
-            round(shell)?;
+            round(panel)?;
         }
         libs.dos.Delay(25);
         let after = libs.exec.AvailMem(t::MEMF_ANY);
         let lost = i64::from(before) - i64::from(after);
-        once(shell, kept)?;
+        kept(panel)?;
         ensure(lost < 4096, || format!("{lost} bytes less free after 12 more resizes"))?;
-        Ok(format!("4 rounds of 3 sizes, the gadgets made anew {} times: {lost} bytes less free ({after} free)", shell.builds() - built - 1))
+        Ok(format!("4 rounds of 3 sizes, the gadgets made anew {} times: {lost} bytes less free ({after} free)", panel.builds() - built - 1))
     })
 }
 
 // -------------------------------------------------------- steps of the menus
 
 /// The real `Flags` of every command's item: which are available, which checked.
-fn flags_of(panel: View<'_, '_, '_, '_>) -> Result<MenuState, String> {
+fn flags_of(panel: &Panel<'_>) -> Result<MenuState, String> {
     let mut state = MenuState::default();
     for command in Menu::ALL {
         let flags = panel.item_flags(command).ok_or_else(|| format!("ItemAddress finds no item for {command:?}"))?;
@@ -470,13 +425,13 @@ fn flags_of(panel: View<'_, '_, '_, '_>) -> Result<MenuState, String> {
 }
 
 /// The items are what `state` says, by their real flags.
-fn shows(panel: View<'_, '_, '_, '_>, state: MenuState, when: &str) -> Result<(), String> {
+fn shows(panel: &Panel<'_>, state: MenuState, when: &str) -> Result<(), String> {
     let real = flags_of(panel)?;
     ensure(real == state, || format!("{when}: the items' flags say {real:?}, wanted {state:?}"))
 }
 
 /// Every command picked by its menu number arrives as that command.
-fn picks_all(panel: View<'_, '_, '_, '_>, ghosted: u16) -> Result<(), String> {
+fn picks_all(panel: &mut Panel<'_>, ghosted: u16) -> Result<(), String> {
     for command in Menu::ALL {
         panel.pick(menu_number(command));
         let (event, wanted) = (panel.next_event(), (ghosted & command.bit() == 0).then_some(PanelEvent::Menu(command)));
@@ -491,71 +446,57 @@ fn menus(libs: &Libs, strings: &Strings<'_>) -> Step {
     let nosub = t::NOSUB as u16;
     let ghosts = MenuState::default().ghost(Menu::Save, true).ghost(Menu::Remove, true).ghost(Menu::Test, true).ghost(Menu::Erase, true);
     let states = [ghosts.check(Menu::Enabled, true), ghosts.check(Menu::Popup, true), MenuState::default().check(Menu::Enabled, true).check(Menu::Popup, true), MenuState::default()];
-    window(libs, strings, None, &[], |shell| {
-        turns(shell, |turn, panel| {
-            {
-                {
-                    if turn == 1 {
-                        ensure(panel.strip_attached(), || "the window's MenuStrip is not the menus".into())?;
-                        for command in Menu::ALL {
-                            ensure(panel.command_at(menu_number(command)) == Some(command), || format!("ItemAddress: {command:?} is not at {:?}", command.place()))?;
-                        }
-                        // A bar is an item without a command; past the last item and menu there is nothing.
-                        ensure(panel.command_at(FULLMENUNUM(0, 1, nosub)).is_none() && panel.command_at(FULLMENUNUM(0, 10, nosub)).is_none() && panel.command_at(FULLMENUNUM(4, 0, nosub)).is_none(), || "an item where there is none".into())?;
-                        shows(panel, MenuState::default(), "as opened")?;
-                        picks_all(panel, 0)?;
-                        // Ghosting, there and back, with OffMenu and OnMenu.
-                        panel.set_menu(ghosts);
-                        shows(panel, ghosts, "ghosted")?;
-                        ensure(!panel.stopping(), || "ghosting an item took the strip off".into())?;
-                        picks_all(panel, ghosts.off)?;
-                        panel.set_menu(MenuState::default());
-                        shows(panel, MenuState::default(), "available again")?;
-                        // Several items picked in one go.
-                        panel.chain(Menu::Add, Some(Menu::Test));
-                        panel.chain(Menu::Test, Some(Menu::Enabled));
-                        panel.pick(menu_number(Menu::Add));
-                        let chained = [panel.next_event(), panel.next_event(), panel.next_event(), panel.next_event()];
-                        for command in [Menu::Add, Menu::Test, Menu::Enabled] {
-                            panel.chain(command, None);
-                        }
-                        ensure(chained == [Some(PanelEvent::Menu(Menu::Add)), Some(PanelEvent::Menu(Menu::Test)), Some(PanelEvent::Menu(Menu::Enabled)), None], || format!("three items picked in one go gave {chained:?}"))?;
-                    } else {
-                        // The checkmarks asked for in the turn before are there.
-                        ensure(panel.strip_attached(), || "the strip did not come back".into())?;
-                        shows(panel, states[turn - 2], "after ResetMenuStrip")?;
-                    }
-                    let Some(&next) = states.get(turn - 1) else { return Ok(true) };
-                    panel.set_menu(next);
-                    ensure(panel.stopping(), || "a checkmark to change did not stop the panel".into())?;
-                    // The ghosts change at once; the checkmarks only when the strip is off.
-                    let now = flags_of(panel)?;
-                    ensure(now.off == next.off && now.checked != next.checked, || format!("before the strip is reset the flags say {now:?}"))?;
-                    Ok(false)
-                }
-            }
-        })?;
-        Ok("strip attached; 15 items found by menu number with ItemAddress, none where a bar or nothing is; every item picked by FULLMENUNUM arrives as its command; 4 items ghosted (ITEMENABLED off, picks ignored) and back; 3 items chained by NextSelect all arrive; 2 checkmarks set and cleared in 4 turns of ClearMenuStrip, set_flags, ResetMenuStrip".into())
+    window(libs, strings, None, &[], |panel| {
+        ensure(panel.strip_attached(), || "the window has no menu strip".into())?;
+        for command in Menu::ALL {
+            ensure(panel.command_at(menu_number(command)) == Some(command), || format!("ItemAddress: {command:?} is not at {:?}", command.place()))?;
+        }
+        // A bar is an item without a command; past the last item and menu there is nothing.
+        ensure(panel.command_at(FULLMENUNUM(0, 1, nosub)).is_none() && panel.command_at(FULLMENUNUM(0, 10, nosub)).is_none() && panel.command_at(FULLMENUNUM(4, 0, nosub)).is_none(), || "an item where there is none".into())?;
+        shows(panel, MenuState::default(), "as opened")?;
+        picks_all(panel, 0)?;
+        // Ghosting, there and back, with OffMenu and OnMenu.
+        panel.set_menu(ghosts);
+        shows(panel, ghosts, "ghosted")?;
+        picks_all(panel, ghosts.off)?;
+        panel.set_menu(MenuState::default());
+        shows(panel, MenuState::default(), "available again")?;
+        // Several items picked in one go.
+        panel.chain(Menu::Add, Some(Menu::Test));
+        panel.chain(Menu::Test, Some(Menu::Enabled));
+        panel.pick(menu_number(Menu::Add));
+        let chained = [panel.next_event(), panel.next_event(), panel.next_event(), panel.next_event()];
+        for command in [Menu::Add, Menu::Test, Menu::Enabled] {
+            panel.chain(command, None);
+        }
+        ensure(chained == [Some(PanelEvent::Menu(Menu::Add)), Some(PanelEvent::Menu(Menu::Test)), Some(PanelEvent::Menu(Menu::Enabled)), None], || format!("three items picked in one go gave {chained:?}"))?;
+        // Checkmarks, with ghosts changing in the same go: the strip is
+        // taken off the window, changed and put back.
+        for state in states {
+            panel.set_menu(state);
+            ensure(panel.strip_attached(), || "the strip did not come back".into())?;
+            shows(panel, state, "after ResetMenuStrip")?;
+            picks_all(panel, state.off)?;
+        }
+        Ok("strip attached; 15 items found by menu number with ItemAddress, none where a bar or nothing is; every item picked by FULLMENUNUM arrives as its command; 4 items ghosted (ITEMENABLED off, picks ignored) and back; 3 items chained by NextSelect all arrive; 2 checkmarks set and cleared in 4 rounds of ClearMenuStrip, set_checked, ResetMenuStrip".into())
     })
 }
 
 /// The menus stay what they were when the gadgets are made anew.
 fn menus_resized(libs: &Libs, strings: &Strings<'_>) -> Step {
     let state = MenuState::default().ghost(Menu::Save, true).ghost(Menu::Undo, true).check(Menu::Popup, true);
-    bare(libs, strings, None, |shell| {
-        let (least, spare) = (shell.min_size(), spare(shell)?);
-        shell.set_menu(state);
-        let built = shell.builds();
+    bare(libs, strings, None, |panel| {
+        let (least, spare) = (panel.min_size(), spare(panel)?);
+        panel.set_menu(state);
+        let built = panel.builds();
         for (wider, taller) in [(spare.w, spare.h), (0, 0), (spare.w / 2, spare.h / 2)] {
-            size_to(libs, shell, Size { w: least.w + wider, h: least.h + taller })?;
-            once(shell, |panel| {
-                ensure(panel.strip_attached(), || "no strip after the resize".into())?;
-                shows(panel, state, "after a resize")?;
-                picks_all(panel, state.off)?;
-                kept(panel).map(drop)
-            })?;
+            size_to(libs, panel, Size { w: least.w + wider, h: least.h + taller })?;
+            ensure(panel.strip_attached(), || "no strip after the resize".into())?;
+            shows(panel, state, "after a resize")?;
+            picks_all(panel, state.off)?;
+            kept(panel)?;
         }
-        Ok(format!("3 sizes, the gadgets made anew {} times: each time the strip was attached again, Save and Undo still ghosted, Popup at Start? still checked, every other item picked", shell.builds() - built))
+        Ok(format!("3 sizes, the gadgets made anew {} times: each time the strip was still attached, Save and Undo still ghosted, Popup at Start? still checked, every other item picked", panel.builds() - built))
     })
 }
 
@@ -563,18 +504,17 @@ fn menus_resized(libs: &Libs, strings: &Strings<'_>) -> Step {
 /// the free memory compared.
 fn menu_memory(libs: &Libs, strings: &Strings<'_>) -> Step {
     let round = || {
-        bare(libs, strings, None, |shell| {
-            let least = shell.min_size();
+        bare(libs, strings, None, |panel| {
+            let least = panel.min_size();
             for (turn, more) in [16, 0, 8].into_iter().enumerate() {
                 // A checkmark and a ghost change, then the window's size.
-                shell.set_menu(MenuState::default().ghost(Menu::Save, turn % 2 == 0).check(Menu::Enabled, turn % 2 == 1));
-                size_to(libs, shell, Size { w: least.w + more, h: least.h + more / 2 })?;
-                turns(shell, |turn, panel| {
+                panel.set_menu(MenuState::default().ghost(Menu::Save, turn % 2 == 0).check(Menu::Enabled, turn % 2 == 1));
+                size_to(libs, panel, Size { w: least.w + more, h: least.h + more / 2 })?;
+                for turn in 1..=4 {
                     panel.set_menu(MenuState::default().check(Menu::Popup, turn % 2 == 1));
-                    Ok(turn == 4)
-                })?;
+                }
             }
-            Ok(())
+            ensure(panel.strip_attached() && panel.next_event().is_none(), || "the strip did not come back".into())
         })
     };
     // The first rounds settle what the system keeps for itself.
@@ -589,7 +529,7 @@ fn menu_memory(libs: &Libs, strings: &Strings<'_>) -> Step {
     let after = libs.exec.AvailMem(t::MEMF_ANY);
     let lost = i64::from(before) - i64::from(after);
     ensure(lost < 4096, || format!("{lost} bytes less free after 4 more windows"))?;
-    Ok(format!("4 windows, each with menus made by CreateMenusA, laid out, attached, 3 resizes and 9 turns of ClearMenuStrip and ResetMenuStrip, then freed: {lost} bytes less free ({after} free)"))
+    Ok(format!("4 windows, each with menus made by CreateMenusA, laid out, attached, 3 resizes and 14 checkmark changes by ClearMenuStrip and ResetMenuStrip, then freed: {lost} bytes less free ({after} free)"))
 }
 
 // ---------------------------------------------------- steps of the commodity
@@ -725,13 +665,13 @@ fn exchange(app: &mut App<'_>) -> Step {
 /// The settings window with the commodity behind it: every gadget's
 /// handler, the key capture, and the actions that need a window to find.
 fn settings(libs: &Libs, strings: &Strings<'_>, cx: &Commodities, app: &mut App<'_>) -> Step {
-    let typing = app.with_shell(|app, shell| once(shell, |panel| settings_script(libs, strings, cx, app, panel))).map_err(|error| format!("{error:?}"))??;
+    let typing = app.with_panel(|app, panel| settings_script(libs, strings, cx, app, panel)).map_err(|error| format!("{error:?}"))??;
     app.stop_capture();
     Ok(format!("add, remove, select, test, capture (3 keys named by keymap and commodities), {typing}, window and screen actions, save, close"))
 }
 
-fn settings_script(libs: &Libs, strings: &Strings<'_>, cx: &Commodities, app: &mut App<'_>, panel: View<'_, '_, '_, '_>) -> Result<&'static str, String> {
-    let used = |app: &mut App<'_>, panel: View<'_, '_, '_, '_>, control| app.panel_event(panel, PanelEvent::Used(control, 0));
+fn settings_script(libs: &Libs, strings: &Strings<'_>, cx: &Commodities, app: &mut App<'_>, panel: &mut Panel<'_>) -> Result<&'static str, String> {
+    let used = |app: &mut App<'_>, panel: &mut Panel<'_>, control| app.panel_event(panel, PanelEvent::Used(control, 0));
 
     panel.set_text(Control::Hotkey, "ctrl alt x");
     panel.set_text(Control::Action, "insert x");
@@ -772,7 +712,7 @@ fn settings_script(libs: &Libs, strings: &Strings<'_>, cx: &Commodities, app: &m
 
     // Typed text ends up where typing goes: in the active string gadget.
     panel.set_text(Control::Action, "");
-    let typing = if wait_for(libs, 100, || panel.frame().is_active()) && panel.activate(Control::Action) {
+    let typing = if wait_for(libs, 100, || panel.is_active()) && panel.activate(Control::Action) {
         app.perform(&Action::Insert("Typed by hotkeys".into()))?;
         ensure(wait_for(libs, 150, || panel.text(Control::Action) == "Typed by hotkeys"), || format!("the active string gadget holds \"{}\"", panel.text(Control::Action)))?;
         "text typed into the active string gadget"
@@ -795,7 +735,7 @@ fn settings_script(libs: &Libs, strings: &Strings<'_>, cx: &Commodities, app: &m
 
 /// Picks menu items by their menu numbers, as a MENUPICK message does, and
 /// lets the program deal with them.
-fn pick(app: &mut App<'_>, panel: View<'_, '_, '_, '_>, items: &[Menu]) -> Option<Flow> {
+fn pick(app: &mut App<'_>, panel: &mut Panel<'_>, items: &[Menu]) -> Option<Flow> {
     for &item in items {
         panel.pick(menu_number(item));
     }
@@ -803,7 +743,7 @@ fn pick(app: &mut App<'_>, panel: View<'_, '_, '_, '_>, items: &[Menu]) -> Optio
 }
 
 /// The items of `items` are all ghosted, or all available, by their real flags.
-fn ghosted(panel: View<'_, '_, '_, '_>, items: &[Menu], wanted: bool, when: &str) -> Result<(), String> {
+fn ghosted(panel: &Panel<'_>, items: &[Menu], wanted: bool, when: &str) -> Result<(), String> {
     let state = flags_of(panel)?;
     match items.iter().find(|item| (state.off & item.bit() != 0) != wanted) {
         Some(item) => Err(format!("{when}: {item:?} is {}", if wanted { "available" } else { "ghosted" })),
@@ -820,177 +760,170 @@ fn script<'a>(app: &'a mut App<'_>) -> &'a mut Script {
 fn menu_commands(libs: &Libs, cx: &Commodities, app: &mut App<'_>) -> Step {
     let icon = std::mem::replace(&mut app.icon, ICON.to_string_lossy().into_owned());
     app.script = Some(Script::default());
-    let result = app.with_shell(|app, shell| menu_script(libs, cx, app, shell)).map_err(|error| format!("{error:?}")).and_then(|result| result);
+    let result = app.with_panel(|app, panel| menu_script(libs, cx, app, panel)).map_err(|error| format!("{error:?}")).and_then(|result| result);
     app.stop_capture();
     (app.script, app.icon) = (None, icon);
     let _ = std::fs::remove_file(OTHER_CONFIG);
     result
 }
 
-fn menu_script(libs: &Libs, cx: &Commodities, app: &mut App<'_>, shell: &mut Shell<'_>) -> Step {
+fn menu_script(libs: &Libs, cx: &Commodities, app: &mut App<'_>, panel: &mut Panel<'_>) -> Step {
     let before = app.bindings.clone();
     let saved = |path: &str| std::fs::read(path).map(|bytes| config::parse(&from_latin1(&bytes)).0).map_err(|error| format!("read {path}: {error}"));
     let selection = [Menu::Remove, Menu::Test, Menu::Erase];
-    let (settings, shortcut) = once(shell, |panel| {
-        app.poll(Some(panel));
-        ghosted(panel, &selection, true, "nothing selected")?;
-        ghosted(panel, &[Menu::Save], true, "nothing to save")?;
-        ghosted(panel, &[Menu::Open, Menu::SaveAs, Menu::Hide, Menu::About, Menu::Quit, Menu::Add, Menu::Capture, Menu::Enabled, Menu::Popup], false, "at the start")?;
-        ensure(pick(app, panel, &[Menu::Remove, Menu::Erase, Menu::Test, Menu::Save]).is_none() && app.bindings == before && app.last_reply.is_none(), || "a ghosted item did something".into())?;
+    app.poll(Some(panel));
+    ghosted(panel, &selection, true, "nothing selected")?;
+    ghosted(panel, &[Menu::Save], true, "nothing to save")?;
+    ghosted(panel, &[Menu::Open, Menu::SaveAs, Menu::Hide, Menu::About, Menu::Quit, Menu::Add, Menu::Capture, Menu::Enabled, Menu::Popup], false, "at the start")?;
+    ensure(pick(app, panel, &[Menu::Remove, Menu::Erase, Menu::Test, Menu::Save]).is_none() && app.bindings == before && app.last_reply.is_none(), || "a ghosted item did something".into())?;
 
-        // A selected binding, then Add, Undo twice, Erase.
-        app.panel_event(panel, PanelEvent::Used(Control::List, 0));
-        app.poll(Some(panel));
-        ghosted(panel, &selection, false, "a binding selected")?;
-        panel.set_text(Control::Hotkey, "ctrl alt x");
-        panel.set_text(Control::Action, "insert x");
-        pick(app, panel, &[Menu::Add]);
-        ensure(app.bindings.len() == 6 && app.dirty, || format!("Add: {}", app.status))?;
-        ghosted(panel, &[Menu::Save, Menu::Undo], false, "after Add")?;
-        // A real key press: Right-Amiga S goes through Intuition's menus.
-        // No string gadget is active yet; one that is takes the key.
-        let shortcut = if wait_for(libs, 100, || panel.frame().is_active()) {
-            app.broker.inject(&[stroke_for(cx, "rcommand s")?]);
-            ensure(wait_for(libs, 150, || app.poll(Some(panel)).is_some() || !app.dirty), || format!("Right-Amiga S saved nothing; status: {}", app.status))?;
-            ensure(saved(CONFIG)?.len() == 6, || "Right-Amiga S did not write the file".into())?;
-            "Right-Amiga S pressed in the input stream came back as a MENUPICK and saved"
-        } else {
-            "the window is not active, so no real shortcut was pressed"
-        };
-        pick(app, panel, &[Menu::Undo]);
-        ensure(app.bindings == before, || format!("Undo left {} bindings", app.bindings.len()))?;
-        ghosted(panel, &selection, true, "after Undo")?;
-        pick(app, panel, &[Menu::Undo]);
-        ensure(app.bindings.len() == 6, || "Undo did not bring the binding back".into())?;
-        app.panel_event(panel, PanelEvent::Used(Control::List, 5));
-        app.poll(Some(panel));
-        ghosted(panel, &selection, false, "the new binding selected")?;
-        pick(app, panel, &[Menu::Erase]);
-        ensure(app.bindings == before, || format!("Erase: {}", app.status))?;
-        ghosted(panel, &selection, true, "after Erase")?;
+    // A selected binding, then Add, Undo twice, Erase.
+    app.panel_event(panel, PanelEvent::Used(Control::List, 0));
+    app.poll(Some(panel));
+    ghosted(panel, &selection, false, "a binding selected")?;
+    panel.set_text(Control::Hotkey, "ctrl alt x");
+    panel.set_text(Control::Action, "insert x");
+    pick(app, panel, &[Menu::Add]);
+    ensure(app.bindings.len() == 6 && app.dirty, || format!("Add: {}", app.status))?;
+    ghosted(panel, &[Menu::Save, Menu::Undo], false, "after Add")?;
+    // A real key press: Right-Amiga S goes through Intuition's menus,
+    // unless a string gadget is active, as Capture leaves the action
+    // gadget: that takes the key as a letter (seen on V47) and no MENUPICK
+    // comes. Return ends the gadget, and the key is the menus' again.
+    let shortcut = if wait_for(libs, 100, || panel.is_active()) {
+        let key = stroke_for(cx, "rcommand s")?;
+        ensure(panel.activate(Control::Action), || "the action gadget was not activated".into())?;
+        app.broker.inject(&[key]);
+        let typed = wait_for(libs, 150, || app.poll(Some(panel)).is_some() || panel.text(Control::Action) != "insert x");
+        ensure(typed && panel.text(Control::Action) == "sinsert x" && app.dirty && saved(CONFIG)? == before, || format!("Right-Amiga S with a string gadget active: the gadget holds \"{}\", unsaved changes: {}", panel.text(Control::Action), app.dirty))?;
+        app.broker.inject(&[Stroke::plain(RAWKEY_RETURN, 0)]);
+        let mut event = None;
+        wait_for(libs, 150, || {
+            event = panel.next_event();
+            event.is_some()
+        });
+        ensure(event == Some(PanelEvent::Used(Control::Action, 0)) && app.dirty, || format!("Return in the action gadget gave {event:?}"))?;
+        app.broker.inject(&[key]);
+        ensure(wait_for(libs, 150, || app.poll(Some(panel)).is_some() || !app.dirty), || format!("Right-Amiga S saved nothing; status: {}", app.status))?;
+        ensure(saved(CONFIG)?.len() == 6, || "Right-Amiga S did not write the file".into())?;
+        "Right-Amiga S pressed in the input stream was typed into the active string gadget and saved nothing; after Return it came back as a MENUPICK and saved"
+    } else {
+        "the window is not active, so no real shortcut was pressed"
+    };
+    pick(app, panel, &[Menu::Undo]);
+    ensure(app.bindings == before, || format!("Undo left {} bindings", app.bindings.len()))?;
+    ghosted(panel, &selection, true, "after Undo")?;
+    pick(app, panel, &[Menu::Undo]);
+    ensure(app.bindings.len() == 6, || "Undo did not bring the binding back".into())?;
+    app.panel_event(panel, PanelEvent::Used(Control::List, 5));
+    app.poll(Some(panel));
+    ghosted(panel, &selection, false, "the new binding selected")?;
+    pick(app, panel, &[Menu::Erase]);
+    ensure(app.bindings == before, || format!("Erase: {}", app.status))?;
+    ghosted(panel, &selection, true, "after Erase")?;
 
-        // Save, Save As, Open.
-        ghosted(panel, &[Menu::Save], false, "bindings changed")?;
-        pick(app, panel, &[Menu::Save]);
-        ensure(!app.dirty && saved(CONFIG)? == before, || format!("Save: {}", app.status))?;
-        ghosted(panel, &[Menu::Save], true, "after Save")?;
-        script(app).file = Some(OTHER_CONFIG.into());
-        pick(app, panel, &[Menu::SaveAs]);
-        ensure(app.options.config == OTHER_CONFIG && saved(OTHER_CONFIG)? == before, || format!("Save As: {}", app.status))?;
-        std::fs::write(CONFIG, "\"ctrl alt t\" run Echo one\n\"ctrl alt i\" insert two\n").map_err(|error| format!("write {CONFIG}: {error}"))?;
-        script(app).file = None;
-        pick(app, panel, &[Menu::Open]);
-        ensure(app.options.config == OTHER_CONFIG && app.bindings == before, || "a cancelled Open did something".into())?;
-        script(app).file = Some(CONFIG.into());
-        pick(app, panel, &[Menu::Open]);
-        ensure(app.options.config == CONFIG && app.bindings.len() == 2 && !app.dirty, || format!("Open: {}", app.status))?;
-        ghosted(panel, &[Menu::Save], true, "after Open")?;
-        pick(app, panel, &[Menu::Undo]);
-        ensure(app.bindings == before && app.dirty, || "Undo did not bring back the bindings from before Open".into())?;
-        pick(app, panel, &[Menu::Save]);
-        ensure(!app.dirty && saved(CONFIG)? == before, || format!("Save: {}", app.status))?;
+    // Save, Save As, Open.
+    ghosted(panel, &[Menu::Save], false, "bindings changed")?;
+    pick(app, panel, &[Menu::Save]);
+    ensure(!app.dirty && saved(CONFIG)? == before, || format!("Save: {}", app.status))?;
+    ghosted(panel, &[Menu::Save], true, "after Save")?;
+    script(app).file = Some(OTHER_CONFIG.into());
+    pick(app, panel, &[Menu::SaveAs]);
+    ensure(app.options.config == OTHER_CONFIG && saved(OTHER_CONFIG)? == before, || format!("Save As: {}", app.status))?;
+    std::fs::write(CONFIG, "\"ctrl alt t\" run Echo one\n\"ctrl alt i\" insert two\n").map_err(|error| format!("write {CONFIG}: {error}"))?;
+    script(app).file = None;
+    pick(app, panel, &[Menu::Open]);
+    ensure(app.options.config == OTHER_CONFIG && app.bindings == before, || "a cancelled Open did something".into())?;
+    script(app).file = Some(CONFIG.into());
+    pick(app, panel, &[Menu::Open]);
+    ensure(app.options.config == CONFIG && app.bindings.len() == 2 && !app.dirty, || format!("Open: {}", app.status))?;
+    ghosted(panel, &[Menu::Save], true, "after Open")?;
+    pick(app, panel, &[Menu::Undo]);
+    ensure(app.bindings == before && app.dirty, || "Undo did not bring back the bindings from before Open".into())?;
+    pick(app, panel, &[Menu::Save]);
+    ensure(!app.dirty && saved(CONFIG)? == before, || format!("Save: {}", app.status))?;
 
-        // Test sends the selected binding's ARexx command; Capture is an
-        // operation in progress until a key arrives.
-        app.panel_event(panel, PanelEvent::Used(Control::List, 4));
-        app.poll(Some(panel));
-        pick(app, panel, &[Menu::Test]);
-        ensure(wait_for(libs, 100, || app.poll(Some(panel)).is_some() || app.last_reply.is_some()), || format!("Test: no ARexx reply; status: {}", app.status))?;
-        let reply = app.last_reply.take();
-        ensure(reply.as_ref().is_some_and(|reply| reply.result.as_deref() == Some(VERSION.as_bytes())), || format!("Test: reply {reply:?}"))?;
-        panel.set_text(Control::Hotkey, "");
-        pick(app, panel, &[Menu::Capture]);
-        ghosted(panel, &[Menu::Capture], true, "capturing")?;
-        app.broker.inject(&[stroke_for(cx, "ctrl alt k")?]);
-        ensure(wait_for(libs, 100, || app.poll(Some(panel)).is_some() || panel.text(Control::Hotkey) == "ctrl alt k"), || format!("Capture: \"{}\"", panel.text(Control::Hotkey)))?;
-        ghosted(panel, &[Menu::Capture], false, "captured")?;
+    // Test sends the selected binding's ARexx command; Capture is an
+    // operation in progress until a key arrives.
+    app.panel_event(panel, PanelEvent::Used(Control::List, 4));
+    app.poll(Some(panel));
+    pick(app, panel, &[Menu::Test]);
+    ensure(wait_for(libs, 100, || app.poll(Some(panel)).is_some() || app.last_reply.is_some()), || format!("Test: no ARexx reply; status: {}", app.status))?;
+    let reply = app.last_reply.take();
+    ensure(reply.as_ref().is_some_and(|reply| reply.result.as_deref() == Some(VERSION.as_bytes())), || format!("Test: reply {reply:?}"))?;
+    panel.set_text(Control::Hotkey, "");
+    pick(app, panel, &[Menu::Capture]);
+    ghosted(panel, &[Menu::Capture], true, "capturing")?;
+    app.broker.inject(&[stroke_for(cx, "ctrl alt k")?]);
+    ensure(wait_for(libs, 100, || app.poll(Some(panel)).is_some() || panel.text(Control::Hotkey) == "ctrl alt k"), || format!("Capture: \"{}\"", panel.text(Control::Hotkey)))?;
+    ghosted(panel, &[Menu::Capture], false, "captured")?;
 
-        pick(app, panel, &[Menu::About]);
-        ensure(script(app).asked.last().is_some_and(|text| text.starts_with(VERSION)), || "About does not show the version".into())?;
+    pick(app, panel, &[Menu::About]);
+    ensure(script(app).asked.last().is_some_and(|text| text.starts_with(VERSION)), || "About does not show the version".into())?;
 
-        // Save Settings: the icon's own tool types stay, the settings are replaced.
-        let settings = match &libs.icon {
-            Some(icon) => {
-                let mut object = icon.GetDefDiskObject(IconType::Tool).ok_or("no default tool icon")?;
-                os::with_tool_types(&mut object, &[c"DONOTWAIT", c"cx_priority=99", c"CX_POPUP=YES"], |object| icon.PutDiskObject(ICON, object)).map_err(|error| format!("PutDiskObject: {error}"))?;
-                drop(object);
-                ghosted(panel, &[Menu::SaveSettings], false, "icon.library is there")?;
-                pick(app, panel, &[Menu::SaveSettings]);
-                let mut read = Options { popup: true, ..Options::default() };
-                let kept = {
-                    let object = icon.GetDiskObject(ICON).ok_or_else(|| format!("no icon was written: {}", app.status))?;
-                    read.apply_icon(icon, &object);
-                    icon.FindToolType(&object, c"DONOTWAIT").is_some()
-                };
-                icon.DeleteDiskObject(ICON).map_err(|error| format!("DeleteDiskObject: {error}"))?;
-                ensure(read == app.options && kept, || format!("Save Settings: the icon says {read:?}, DONOTWAIT kept: {kept}; status: {}", app.status))?;
-                "Save Settings wrote 4 tool types and kept the icon's own"
-            }
-            None => {
-                ghosted(panel, &[Menu::SaveSettings], true, "no icon.library")?;
-                "Save Settings ghosted without icon.library"
-            }
-        };
+    // Save Settings: the icon's own tool types stay, the settings are replaced.
+    let settings = match &libs.icon {
+        Some(icon) => {
+            let mut object = icon.GetDefDiskObject(IconType::Tool).ok_or("no default tool icon")?;
+            os::with_tool_types(&mut object, &[c"DONOTWAIT", c"cx_priority=99", c"CX_POPUP=YES"], |object| icon.PutDiskObject(ICON, object)).map_err(|error| format!("PutDiskObject: {error}"))?;
+            drop(object);
+            ghosted(panel, &[Menu::SaveSettings], false, "icon.library is there")?;
+            pick(app, panel, &[Menu::SaveSettings]);
+            let mut read = Options { popup: true, ..Options::default() };
+            let kept = {
+                let object = icon.GetDiskObject(ICON).ok_or_else(|| format!("no icon was written: {}", app.status))?;
+                read.apply_icon(icon, &object);
+                icon.FindToolType(&object, c"DONOTWAIT").is_some()
+            };
+            icon.DeleteDiskObject(ICON).map_err(|error| format!("DeleteDiskObject: {error}"))?;
+            ensure(read == app.options && kept, || format!("Save Settings: the icon says {read:?}, DONOTWAIT kept: {kept}; status: {}", app.status))?;
+            "Save Settings wrote 4 tool types and kept the icon's own"
+        }
+        None => {
+            ghosted(panel, &[Menu::SaveSettings], true, "no icon.library")?;
+            "Save Settings ghosted without icon.library"
+        }
+    };
 
-        // Quit asks only about bindings that were not saved.
-        ensure(pick(app, panel, &[Menu::Quit]) == Some(Flow::Quit) && script(app).asked.len() == 1, || "Quit with nothing to save asked, or did not quit".into())?;
-        app.add_binding("ctrl alt y", Action::Insert("y".into())).map_err(|_| "no binding for the test")?;
-        ensure(pick(app, panel, &[Menu::Quit]).is_none() && script(app).asked.len() == 2 && app.dirty, || "Quit, cancelled, quit or did not ask".into())?;
-        script(app).answer = 2;
-        ensure(pick(app, panel, &[Menu::Quit]) == Some(Flow::Quit) && app.dirty, || "Quit, discarding, did not quit or saved".into())?;
-        script(app).answer = 1;
-        ensure(pick(app, panel, &[Menu::Quit]) == Some(Flow::Quit) && !app.dirty && saved(CONFIG)?.len() == 6, || "Quit, saving, did not save and quit".into())?;
-        ensure(pick(app, panel, &[Menu::Hide]) == Some(Flow::Hide), || "Hide".into())?;
+    // Quit asks only about bindings that were not saved.
+    ensure(pick(app, panel, &[Menu::Quit]) == Some(Flow::Quit) && script(app).asked.len() == 1, || "Quit with nothing to save asked, or did not quit".into())?;
+    app.add_binding("ctrl alt y", Action::Insert("y".into())).map_err(|_| "no binding for the test")?;
+    ensure(pick(app, panel, &[Menu::Quit]).is_none() && script(app).asked.len() == 2 && app.dirty, || "Quit, cancelled, quit or did not ask".into())?;
+    script(app).answer = 2;
+    ensure(pick(app, panel, &[Menu::Quit]) == Some(Flow::Quit) && app.dirty, || "Quit, discarding, did not quit or saved".into())?;
+    script(app).answer = 1;
+    ensure(pick(app, panel, &[Menu::Quit]) == Some(Flow::Quit) && !app.dirty && saved(CONFIG)?.len() == 6, || "Quit, saving, did not save and quit".into())?;
+    ensure(pick(app, panel, &[Menu::Hide]) == Some(Flow::Hide), || "Hide".into())?;
 
-        app.remove_binding(5).map_err(|_| "the test's binding is gone")?;
-        app.poll(Some(panel));
-        pick(app, panel, &[Menu::Save]);
-        ensure(!app.dirty && saved(CONFIG)? == before, || "the bindings are not saved as they were".into())?;
-        Ok((settings, shortcut))
-    })?;
+    app.remove_binding(5).map_err(|_| "the test's binding is gone")?;
+    app.poll(Some(panel));
+    pick(app, panel, &[Menu::Save]);
+    ensure(!app.dirty && saved(CONFIG)? == before, || "the bindings are not saved as they were".into())?;
 
     // The toggles: two picked in one go, then changed by ARexx and by
-    // Exchange, and picked again. Each turn sees the checkmarks the turn
-    // before caused.
-    let checked = |panel: View<'_, '_, '_, '_>, wanted: &[Menu], when: &str| -> Result<(), String> {
+    // Exchange, and picked again.
+    let checked = |panel: &Panel<'_>, wanted: &[Menu], when: &str| -> Result<(), String> {
         ensure(panel.strip_attached(), || format!("{when}: no strip"))?;
         let (real, wanted) = (flags_of(panel)?.checked, wanted.iter().fold(0, |bits, item| bits | item.bit()));
         ensure(real == wanted, || format!("{when}: the checkmarks are {real:#x}, wanted {wanted:#x}"))
     };
-    turns(shell, |turn, panel| {
-        match turn {
-            1 => {
-                app.poll(Some(panel));
-                checked(panel, &[Menu::Enabled], "at the start")?;
-                panel.chain(Menu::Enabled, Some(Menu::Popup));
-                pick(app, panel, &[Menu::Enabled]);
-                panel.chain(Menu::Enabled, None);
-                ensure(!app.enabled && app.options.popup, || "Enabled? and Popup at Start?, picked in one go, did not both toggle".into())?;
-            }
-            2 => {
-                checked(panel, &[Menu::Popup], "after both were picked")?;
-                ensure(app.execute("ENABLE").0 == Ok(None), || "ENABLE".into())?;
-                app.poll(Some(panel));
-            }
-            3 => {
-                checked(panel, &[Menu::Enabled, Menu::Popup], "after ARexx ENABLE")?;
-                app.cx_event(CxEvent::Command(t::CXCMD_DISABLE), Some(panel));
-                app.poll(Some(panel));
-            }
-            4 => {
-                checked(panel, &[Menu::Popup], "after Exchange disabled the commodity")?;
-                pick(app, panel, &[Menu::Enabled]);
-                pick(app, panel, &[Menu::Popup]);
-                ensure(app.enabled && !app.options.popup, || "the toggles did not toggle back".into())?;
-            }
-            _ => {
-                checked(panel, &[Menu::Enabled], "at the end")?;
-                return Ok(true);
-            }
-        }
-        ensure(panel.stopping(), || format!("turn {turn}: a checkmark to change did not stop the panel"))?;
-        Ok(false)
-    })?;
+    app.poll(Some(panel));
+    checked(panel, &[Menu::Enabled], "at the start")?;
+    panel.chain(Menu::Enabled, Some(Menu::Popup));
+    pick(app, panel, &[Menu::Enabled]);
+    panel.chain(Menu::Enabled, None);
+    ensure(!app.enabled && app.options.popup, || "Enabled? and Popup at Start?, picked in one go, did not both toggle".into())?;
+    checked(panel, &[Menu::Popup], "after both were picked")?;
+    ensure(app.execute("ENABLE").0 == Ok(None), || "ENABLE".into())?;
+    app.poll(Some(panel));
+    checked(panel, &[Menu::Enabled, Menu::Popup], "after ARexx ENABLE")?;
+    app.cx_event(CxEvent::Command(t::CXCMD_DISABLE), Some(panel));
+    app.poll(Some(panel));
+    checked(panel, &[Menu::Popup], "after Exchange disabled the commodity")?;
+    pick(app, panel, &[Menu::Enabled]);
+    pick(app, panel, &[Menu::Popup]);
+    ensure(app.enabled && !app.options.popup, || "the toggles did not toggle back".into())?;
+    checked(panel, &[Menu::Enabled], "at the end")?;
     ensure(app.bindings == before && !app.dirty && app.options.config == CONFIG, || "the bindings are not as they were".into())?;
     Ok(format!(
         "items ghosted and back with the selection, the unsaved changes, Undo and Capture; Add, Undo twice, Erase, Save, Save As, Open (and cancelled), Test, Capture, About (name and version), Quit (clean, cancelled, discarded, saved), Hide; {settings}; {shortcut}; Enabled? and Popup at Start? picked in one go, then their checkmarks followed ARexx ENABLE, Exchange's disable and two more picks"
@@ -1113,34 +1046,31 @@ fn memory(libs: &Libs, strings: &Strings<'_>, options: &Options, cx: &Commoditie
         let options = Options { config: CONFIG.into(), popup: false, ..options.clone() };
         let mut app = App::start(libs, strings, options).map_err(|error| error.to_string())?;
         let client = RexxClient::new(rexx, &libs.exec).ok_or("no port")?;
-        app.with_shell(|app, shell| {
+        app.with_panel(|app, panel| {
             // The window is resized as well: its gadgets are freed and made again.
-            let least = shell.min_size();
+            let least = panel.min_size();
             for more in [24, 0, 12] {
-                size_to(libs, shell, Size { w: least.w + more, h: least.h + more / 2 })?;
+                size_to(libs, panel, Size { w: least.w + more, h: least.h + more / 2 })?;
             }
-            once(shell, |panel| {
-                app.panel_event(panel, PanelEvent::Used(Control::Capture, 0));
-                app.broker.inject(&[stroke_for(cx, "ctrl alt k")?]);
-                wait_for(libs, 100, || {
-                    app.poll(Some(panel));
-                    !panel.text(Control::Hotkey).is_empty()
-                });
-                // A menu command, and a checkmark by another route.
-                panel.pick(menu_number(Menu::Popup));
+            app.panel_event(panel, PanelEvent::Used(Control::Capture, 0));
+            app.broker.inject(&[stroke_for(cx, "ctrl alt k")?]);
+            wait_for(libs, 100, || {
                 app.poll(Some(panel));
-                result_of(app, &client, "ADD \"ctrl alt y\" \"insert yes\"")?;
-                result_of(app, &client, "TRIGGER 5")?;
-                wait_for(libs, 100, || app.poll(Some(panel)).is_some() || app.last_reply.is_some());
-                result_of(app, &client, "REMOVE 6")?;
-                result_of(app, &client, "DISABLE")?;
-                result_of(app, &client, "SAVE")?;
-                // The commands were answered without the window; now it is told.
-                app.poll(Some(panel));
-                Ok(())
-            })?;
-            // The strip is taken off and put back with the two checkmarks changed.
-            once(shell, |panel| ensure(flags_of(panel)?.checked == Menu::Popup.bit(), || "the checkmarks did not follow".into()))
+                !panel.text(Control::Hotkey).is_empty()
+            });
+            // A menu command, and a checkmark by another route.
+            panel.pick(menu_number(Menu::Popup));
+            app.poll(Some(panel));
+            result_of(app, &client, "ADD \"ctrl alt y\" \"insert yes\"")?;
+            result_of(app, &client, "TRIGGER 5")?;
+            wait_for(libs, 100, || app.poll(Some(panel)).is_some() || app.last_reply.is_some());
+            result_of(app, &client, "REMOVE 6")?;
+            result_of(app, &client, "DISABLE")?;
+            result_of(app, &client, "SAVE")?;
+            // The commands were answered without the window; now it is told,
+            // and the strip is taken off and put back with the checkmark changed.
+            app.poll(Some(panel));
+            ensure(flags_of(panel)?.checked == Menu::Popup.bit(), || "the checkmarks did not follow".into())
         })
         .map_err(|error| format!("{error:?}"))?
     };

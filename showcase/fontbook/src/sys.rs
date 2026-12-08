@@ -7,7 +7,7 @@
 
 use crate::fonts::{self, Entry, Metrics};
 use crate::ilbm::Picture;
-use amiga_sys::graphics::{BitMap, RastPort, TextFont};
+use amiga_sys::graphics::{BitMap, TextFont};
 use amiga_sys::intuition::Screen;
 use amiga_sys::types as t;
 use amiga_sys::{Bullet, Diskfont, Dos, Exec, Graphics, Icon, Iffparse, Intuition, OpenError, Tags, Utility, Workbench};
@@ -320,16 +320,6 @@ pub fn palette(libs: &Libs, screen: &Screen<'_>, count: usize) -> Vec<[u8; 3]> {
     (0..count).map(colour).collect()
 }
 
-/// Runs `draw` with a window's RastPort, which clips to the window.
-pub fn with_rast_port<R>(libs: &Libs, window: &amiga_sys::intuition::Window<'_>, draw: impl FnOnce(&RastPort<'_>) -> R) -> R {
-    // SAFETY: an open window's RPort is an initialised RastPort with the
-    // window's layer, its bitmap and an open font, all valid while the
-    // window's guard is borrowed; this is the only guard for it, it lasts
-    // for this call, and only this task draws into the window meanwhile.
-    let port = unsafe { RastPort::from_raw(&libs.gfx, window.rast_port()) };
-    draw(&port)
-}
-
 /// Links menu items as Intuition does when the user picks several in one
 /// go: each one's `NextSelect` names the next, the last one's `MENUNULL`.
 /// False, with nothing changed, if a number selects no item. For the
@@ -337,10 +327,11 @@ pub fn with_rast_port<R>(libs: &Libs, window: &amiga_sys::intuition::Window<'_>,
 pub fn chain_picks(libs: &Libs, menus: &mut amiga_sys::gadtools::Menus<'_>, picks: &[u16]) -> bool {
     let Some(items) = picks.iter().map(|&pick| libs.intuition.ItemAddress(menus, pick)).collect::<Option<Vec<_>>>() else { return false };
     for (index, item) in items.iter().enumerate() {
-        // L1 gap: no method writes `NextSelect`; only Intuition does, for a real pick.
+        // L1 has no method that writes `NextSelect`, by decision: only
+        // Intuition does, for a real pick.
         // SAFETY: the item lives as long as its menus, which are borrowed
-        // exclusively: no strip guard exists, so they are no window's strip
-        // and Intuition does not read or write them now. `NextSelect` is a
+        // exclusively: a window owns the menus that are its strip, so these
+        // are no window's and Intuition does not read or write them now. `NextSelect` is a
         // word any menu number or MENUNULL may be in.
         unsafe { (*item.as_raw().as_ptr()).NextSelect = picks.get(index + 1).copied().unwrap_or(t::MENUNULL as u16) };
     }
@@ -349,11 +340,14 @@ pub fn chain_picks(libs: &Libs, menus: &mut amiga_sys::gadtools::Menus<'_>, pick
 
 /// Sends a window the message Intuition sends when the user picks a menu
 /// item (`IDCMP_MENUPICK` with the first item's menu number), runs `handle`,
-/// which must take and reply everything at the window's port, and takes the
-/// message back. For the self-test, which has no user to hold the mouse
-/// button down. `None` if the window has no port or the message did not
-/// come back; it and its reply port are then never freed.
-pub fn with_menu_pick<R>(libs: &Libs, window: &amiga_sys::intuition::Window<'_>, code: u16, handle: impl FnOnce() -> R) -> Option<R> {
+/// which must take and reply everything at the window's port and leave the
+/// window open, and takes the message back. The window is the one `window`
+/// finds in `owner`, which `handle` then works on. For the self-test, which
+/// has no user to hold the mouse button down. `None` if there is no window,
+/// it has no port, or the message did not come back; it and its reply port
+/// are then never freed.
+pub fn with_menu_pick<'w, A, R>(libs: &Libs, owner: &mut A, window: impl FnOnce(&A) -> Option<&amiga_sys::intuition::Window<'w>>, code: u16, handle: impl FnOnce(&mut A) -> R) -> Option<R> {
+    let window = window(owner)?;
     let (port, reply) = (window.user_port()?, libs.exec.CreateMsgPort()?);
     // SAFETY: an ExtIntuiMessage is integers and pointers, for which all zeroes are valid.
     let mut message: Box<t::ExtIntuiMessage> = Box::new(unsafe { std::mem::zeroed() });
@@ -368,7 +362,7 @@ pub fn with_menu_pick<R>(libs: &Libs, window: &amiga_sys::intuition::Window<'_>,
     // ExtIntuiMessage in memory that stays allocated and untouched until it
     // has come back to the reply port, which lives until then too.
     unsafe { libs.exec.PutMsg(port, message.cast::<t::Message>()) };
-    let result = handle();
+    let result = handle(owner);
     if libs.exec.GetMsg(&reply).is_none() {
         std::mem::forget(reply);
         return None;

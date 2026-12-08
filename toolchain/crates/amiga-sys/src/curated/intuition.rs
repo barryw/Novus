@@ -617,10 +617,15 @@ impl<'a> Window<'a> {
     /// # Safety
     /// Until the guard is dropped, `window` must stay open on its screen and
     /// be used by this task only, and nothing but the guard's methods may
-    /// take messages from its `UserPort`, change its IDCMP flags, or attach
-    /// or clear a menu strip. No message from that port may be unreplied
-    /// when the guard is made, and the font its RastPort has then must stay
-    /// open while the guard lives.
+    /// attach or clear a menu strip or a GadTools gadget list. The owner may
+    /// take messages from the window's `UserPort` and change its IDCMP
+    /// flags itself, as window.class does in `WM_HANDLEINPUT`, if it replies
+    /// each message before a method of the guard is next called. No message
+    /// from that port may be unreplied when the guard is made, and the font
+    /// its RastPort has then must stay open while the guard lives.
+    ///
+    /// The guard must be dropped before the owner closes the window: in a
+    /// struct, put the guard in a field before the value that closes it.
     pub unsafe fn borrow_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Self {
         Self::new(intuition, window, false, core::ptr::null_mut(), core::ptr::null_mut())
     }

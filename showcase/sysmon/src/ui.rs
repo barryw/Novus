@@ -2,13 +2,11 @@
 //! the file requester, and drawing.
 //!
 //! GadTools, the window's gadget list and its menu strip are driven through
-//! the safe methods of `amiga-sys`, the way a C program does it, and their
-//! guards carry the order of teardown. A guard borrows what it was made
-//! from, so the pieces are separate values that the caller declares in the
-//! order they are made: the [`Stage`] (window, `VisualInfo`, fonts, timer),
-//! the `Menus` and the [`Bar`] that attaches them, the `GadgetList` and the
-//! [`Gadgets`] that put it in the window. The `unsafe` left here is for what
-//! `amiga-sys` has no safe method for: device I/O, the window's RastPort,
+//! the safe methods of `amiga-sys`, the way a C program does it. The window
+//! owns the gadget list and the menus attached to it, so the [`Stage`] is
+//! one value: the window, its fonts and its timer, with methods that make
+//! the gadgets again, move a checkmark and take events. The `unsafe` left
+//! here is for what `amiga-sys` has no safe method for: device I/O,
 //! `GfxBase`, the file requester, and one write the self-test needs.
 
 use crate::fmt::to_latin1;
@@ -17,9 +15,9 @@ use crate::model::{self, MemTotals, Page};
 use crate::sys::System;
 use amiga_layout::{Rect, Size};
 use amiga_sys::asl::RequestType;
-use amiga_sys::gadtools::{BevelTag, Gadget, GadgetList, GadgetTag, GetTag, Kind, MenuItem, MenuTag, Menus, NewGadget, NewMenu, VisualInfo};
+use amiga_sys::gadtools::{BevelTag, Gadget, GadgetTag, GetTag, Kind, MenuItem, MenuTag, Menus, NewGadget, NewMenu, VisualInfo};
 use amiga_sys::graphics::{RastPort, TextFont};
-use amiga_sys::intuition::{EasyStruct, FULLMENUNUM, MenuStrip, Screen, TextAttr, Window, WindowGadgets, WindowTag};
+use amiga_sys::intuition::{EasyStruct, FULLMENUNUM, Screen, TextAttr, Window, WindowTag};
 use amiga_sys::types as t;
 use amiga_sys::{Asl, Exec, Gadtools, Graphics, Intuition, Tags, exec};
 use std::cell::Cell;
@@ -82,6 +80,12 @@ impl UiLibs {
         Ok(UiLibs { intuition: Intuition::open(37)?, gadtools: Gadtools::open(37)?, asl: Asl::open(38).ok() })
     }
 
+    /// GadTools' drawing information for `screen`: got before the window is
+    /// opened, since the window's gadgets and menus borrow it.
+    pub fn visual<'s>(&'s self, screen: &'s Screen<'_>) -> Result<VisualInfo<'s>, String> {
+        self.gadtools.GetVisualInfoA(screen).ok_or_else(|| "no VisualInfo for the screen".to_string())
+    }
+
     pub fn has_requester(&self) -> bool {
         self.asl.is_some()
     }
@@ -113,30 +117,20 @@ fn new_menus() -> Vec<NewMenu<'static>> {
     layout::specs().map(entry).chain([NewMenu::END]).collect()
 }
 
-/// The menus as the window's strip, cleared from it when dropped.
-pub struct Bar<'w, 's> {
-    strip: MenuStrip<'w>,
-    menus: &'w Menus<'s>,
+/// The commands that have a menu item.
+fn commands() -> impl Iterator<Item = Command> {
+    layout::specs().filter_map(|spec| spec.entry.command())
 }
 
-/// The GadTools gadgets in the window, taken out of it when dropped, with
-/// the layout they were made for.
-pub struct Gadgets<'w> {
-    attached: WindowGadgets<'w>,
-    cycle: Gadget<'w>,
-    list: Gadget<'w>,
-    update: Gadget<'w>,
-    layout: Layout,
-    /// The inner area the layout was made for.
-    placed_in: Rect,
-    /// How many rows the list was last given.
-    rows: usize,
-}
-
-impl Gadgets<'_> {
-    pub fn layout(&self) -> &Layout {
-        &self.layout
+/// Gives every item the checkmark and the ghosting `state` asks for: what C
+/// does to menus that are no window's strip. `None` if an item is missing.
+fn mark(menus: &mut Menus<'_>, state: &MenuState) -> Option<()> {
+    for command in commands() {
+        let mut item = menus.item_mut(menu_number(command)?)?;
+        item.set_checked(state.checked(command) == Some(true));
+        item.set_enabled(state.enabled(command));
     }
+    Some(())
 }
 
 /// What the gadgets in the window are seen to be, for the self-test: their
@@ -300,32 +294,35 @@ fn inner_of(window: &Window<'_>) -> Rect {
     Rect { x: window.border_left().into(), y: window.border_top().into(), w: window.inner_width(), h: window.inner_height() }
 }
 
-/// The open window and what it is drawn with. Menus and gadgets are made
-/// from it and attached to it by the caller, who owns them.
+/// The open window with the menus and the gadgets it owns, what it is
+/// drawn with, and the layout its gadgets were made for.
 pub struct Stage<'a> {
     system: &'a System,
     libs: &'a UiLibs,
     screen: &'a Screen<'a>,
-    // Dropped in this order: the guard for the window's RastPort, the window, then what
-    // the window used.
-    rp: RastPort<'a>,
+    visual: &'a VisualInfo<'a>,
+    // Dropped before the font its drawing uses.
     window: Window<'a>,
-    visual: VisualInfo<'a>,
     ticker: Ticker<'a>,
-    new_menus: Vec<NewMenu<'static>>,
-    // The fonts of the gadgets' labels and of the rows; the second is the window's RastPort's.
+    // The fonts of the gadgets' labels and of the rows.
     label_font: FontSpec,
     fixed_spec: FontSpec,
-    _fixed_font: TextFont<'a>,
+    fixed_font: TextFont<'a>,
     fonts: String,
     pens: [u8; 5],
     metrics: Metrics,
     /// True if the window's smallest size shows every page's text whole.
     whole: bool,
+    layout: Layout,
+    /// The inner area the layout was made for.
+    placed_in: Rect,
+    /// How many rows the list was last given.
+    rows: usize,
 }
 
 impl<'a> Stage<'a> {
-    pub fn open(system: &'a System, libs: &'a UiLibs, screen: &'a Screen<'a>) -> Result<Stage<'a>, String> {
+    /// Opens the window, without menus or gadgets yet: see `set_menus` and `dress`.
+    pub fn open(system: &'a System, libs: &'a UiLibs, screen: &'a Screen<'a>, visual: &'a VisualInfo<'a>) -> Result<Stage<'a>, String> {
         let gfx = &system.gfx;
         let label_font = screen_font(screen);
         let mut fixed_spec = default_font(system);
@@ -391,7 +388,6 @@ impl<'a> Stage<'a> {
             let pen = |index: u32, fallback: u8| info.pen(index as usize).map_or(fallback, |pen| pen as u8);
             [pen(t::TEXTPEN, 1), pen(t::BACKGROUNDPEN, 0), pen(t::SHINEPEN, 2), pen(t::FILLPEN, 3), pen(t::HIGHLIGHTTEXTPEN, 2)]
         };
-        let visual = libs.gadtools.GetVisualInfoA(screen).ok_or("no VisualInfo for the screen")?;
         let ticker = Ticker::open(&system.exec).ok_or("cannot open timer.device")?;
 
         let wanted = whole.min_inner();
@@ -420,18 +416,10 @@ impl<'a> Stage<'a> {
                 ),
             ])
             .ok_or("cannot open the window")?;
-        // SAFETY: the window's RastPort is initialised and layered, belongs to the open window,
-        // and has this one guard, which is dropped before the window closes (see the order of
-        // the fields of `Stage`).
-        let rp = unsafe { RastPort::from_raw(gfx, window.rast_port()) };
-        // SAFETY: the RastPort is the open window's; the font stays open until after the
-        // window has closed (`_fixed_font` is dropped after `window`).
-        unsafe { amiga_sys::graphics::SetFont(gfx.as_raw(), rp.as_raw().as_ptr(), fixed_font.as_raw().as_ptr()) };
-
         let fonts = format!("labels in {} {}, rows in {} {}", label_font.name.to_string_lossy(), label_font.size, fixed_spec.name.to_string_lossy(), fixed_spec.size);
         let inner = inner_of(&window);
         let (metrics, whole) = if inner.w < wanted.w { (narrow, false) } else { (whole, true) };
-        let stage = Stage { system, libs, screen, rp, window, visual, ticker, new_menus: new_menus(), label_font, fixed_spec, _fixed_font: fixed_font, fonts, pens, metrics, whole };
+        let stage = Stage { system, libs, screen, visual, window, ticker, label_font, fixed_spec, fixed_font, fonts, pens, metrics, whole, layout: Layout::default(), placed_in: inner, rows: 0 };
         // From here on dropping `stage` releases everything, in order.
         let min = stage.metrics.min_inner();
         if inner.w < min.w || inner.h < min.h {
@@ -474,74 +462,67 @@ impl<'a> Stage<'a> {
 
     // ---- Menus ----
 
-    /// Makes the menus and lays them out for the screen, in its font. They
-    /// are not yet the window's: see `attach`.
-    pub fn menus(&self) -> Result<Menus<'_>, String> {
-        let gadtools = &self.libs.gadtools;
-        let mut menus = gadtools.CreateMenusA(&self.new_menus, &[]).map_err(|code| format!("cannot create the menus (GadTools error {code})"))?;
-        if !gadtools.LayoutMenusA(&mut menus, &self.visual, &[MenuTag::GTMN_NewLookMenus(true)]) {
+    /// Makes the menus from the `NewMenu` array, lays them out for the
+    /// screen in its font, gives them what `state` asks for and makes them
+    /// the window's strip, which owns them from then on.
+    pub fn set_menus(&mut self, state: &MenuState) -> Result<(), String> {
+        let libs = self.libs;
+        let mut menus = libs.gadtools.CreateMenusA(&new_menus(), &[]).map_err(|code| format!("cannot create the menus (GadTools error {code})"))?;
+        if !libs.gadtools.LayoutMenusA(&mut menus, self.visual, &[MenuTag::GTMN_NewLookMenus(true)]) {
             return Err("cannot lay out the menus".into());
         }
-        Ok(menus)
+        mark(&mut menus, state).ok_or("the menus lack an item")?;
+        libs.intuition.SetMenuStrip(&mut self.window, menus).map_err(|_| "cannot attach the menus".to_string())
     }
 
-    /// Gives every item the checkmark and the ghosting `state` asks for,
-    /// then makes the menus the window's strip: what C does between
-    /// `ClearMenuStrip` and `ResetMenuStrip`. The exclusive borrow says they
-    /// are no window's strip now; drop the `Bar` that attached them first.
-    pub fn attach<'w, 's: 'w>(&'s self, menus: &'w mut Menus<'s>, state: &MenuState) -> Option<Bar<'w, 's>> {
-        for spec in layout::specs() {
-            if let (Some(command), Some(number)) = (spec.entry.command(), spec.entry.command().and_then(menu_number)) {
-                let mut item = menus.item_mut(number)?;
-                let checked = if state.checked(command) == Some(true) { CHECKED } else { 0 };
-                let enabled = if state.enabled(command) { ENABLED } else { 0 };
-                item.set_flags(checked | enabled);
-            }
+    /// Brings the strip in step with `state`. A checkmark that is not where
+    /// the state has it (the cycle gadget chose the page, or a pick was
+    /// refused) is moved the C way: `ClearMenuStrip`, the flags,
+    /// `ResetMenuStrip`. Items that cannot be used now are ghosted and those
+    /// that can brought back in the attached strip (`OffMenu`, `OnMenu`).
+    /// `None` if the menus could not be attached again.
+    pub fn sync_menus(&mut self, state: &MenuState) -> Option<()> {
+        let intuition = &self.libs.intuition;
+        if !self.checks_match(state) {
+            let mut menus = intuition.ClearMenuStrip(&mut self.window)?;
+            mark(&mut menus, state)?;
+            intuition.ResetMenuStrip(&mut self.window, menus).ok()?;
         }
-        let (intuition, menus): (_, &'w Menus<'s>) = (&self.libs.intuition, menus);
-        // Menus that were never the window's are set; after that only flags changed.
-        let strip = intuition.ResetMenuStrip(&self.window, menus).or_else(|| intuition.SetMenuStrip(&self.window, menus))?;
-        Some(Bar { strip, menus })
+        for command in commands() {
+            let (Some(number), Some(flags)) = (menu_number(command), self.item_flags(command)) else { continue };
+            match (state.enabled(command), flags & ENABLED != 0) {
+                (true, false) => intuition.OnMenu(&self.window, number),
+                (false, true) => intuition.OffMenu(&self.window, number),
+                _ => continue,
+            };
+        }
+        Some(())
     }
 
     /// The item of the strip with this menu number.
-    pub fn item<'b>(&self, bar: &'b Bar<'_, '_>, number: u16) -> Option<MenuItem<'b>> {
-        self.libs.intuition.ItemAddress(bar.menus, number)
+    pub fn item(&self, number: u16) -> Option<MenuItem<'_>> {
+        self.libs.intuition.ItemAddress(self.window.menu_strip()?, number)
     }
 
-    fn item_flags(&self, bar: &Bar<'_, '_>, command: Command) -> Option<u16> {
-        Some(self.item(bar, menu_number(command)?)?.flags())
+    fn item_flags(&self, command: Command) -> Option<u16> {
+        Some(self.item(menu_number(command)?)?.flags())
     }
 
     /// True if the checkmarks in the strip are those `state` asks for. The
     /// user's picks move them too, so the strip itself is read.
-    pub fn checks_match(&self, bar: &Bar<'_, '_>, state: &MenuState) -> bool {
-        layout::specs().filter_map(|spec| spec.entry.command()).all(|command| match (state.checked(command), self.item_flags(bar, command)) {
+    fn checks_match(&self, state: &MenuState) -> bool {
+        commands().all(|command| match (state.checked(command), self.item_flags(command)) {
             (Some(wanted), Some(flags)) => wanted == (flags & CHECKED != 0),
             (Some(_), None) => false,
             (None, _) => true,
         })
     }
 
-    /// Ghosts the items `state` says cannot be used now and brings back
-    /// those that can (`OffMenu`, `OnMenu`), where the strip differs.
-    pub fn ghost(&self, bar: &Bar<'_, '_>, state: &MenuState) {
-        let intuition = &self.libs.intuition;
-        for command in layout::specs().filter_map(|spec| spec.entry.command()) {
-            let (Some(number), Some(flags)) = (menu_number(command), self.item_flags(bar, command)) else { continue };
-            match (state.enabled(command), flags & ENABLED != 0) {
-                (true, false) => intuition.OnMenu(&bar.strip, number),
-                (false, true) => intuition.OffMenu(&bar.strip, number),
-                _ => continue,
-            };
-        }
-    }
-
     /// The commands of a menu selection, which is a chain when the user
     /// picked several items in one go: `number` is the first, and each item
     /// names the next.
-    pub fn picks(&self, bar: &Bar<'_, '_>, mut number: u16, events: &mut Vec<Event>) {
-        while let Some(item) = self.item(bar, number) {
+    pub fn picks(&self, mut number: u16, events: &mut Vec<Event>) {
+        while let Some(item) = self.item(number) {
             events.extend(layout::command(item.user_data()).map(Event::Command));
             number = item.next_select();
         }
@@ -550,15 +531,15 @@ impl<'a> Stage<'a> {
     /// For the self-test: links the items with these menu numbers as
     /// Intuition links what the user picked in one go, and returns the
     /// number an `IDCMP_MENUPICK` would then carry. `None` if one is missing.
-    pub fn link_picks(&self, bar: &Bar<'_, '_>, numbers: &[u16]) -> Option<u16> {
+    pub fn link_picks(&self, numbers: &[u16]) -> Option<u16> {
         for (index, &number) in numbers.iter().enumerate() {
-            let item = self.item(bar, number)?;
+            let item = self.item(number)?;
             let next = numbers.get(index + 1).copied().unwrap_or(t::MENUNULL as u16);
             // L1 gap: nothing safe writes `NextSelect`; only Intuition sets it, when the user
             // picks items, so a chained pick cannot be staged without this write.
-            // SAFETY: the item belongs to the live menus `bar` borrows, and `NextSelect` is a
-            // UWORD of it. Intuition writes it only during a menu session, which needs a user
-            // at the menus; the self-test runs unattended.
+            // SAFETY: the item belongs to the window's live strip, which `item` borrows, and
+            // `NextSelect` is a UWORD of it. Intuition writes it only during a menu session,
+            // which needs a user at the menus; the self-test runs unattended.
             unsafe { (&raw mut (*item.as_raw().as_ptr()).NextSelect).write_volatile(next) };
         }
         numbers.first().copied()
@@ -569,77 +550,93 @@ impl<'a> Stage<'a> {
     /// Lays the window out for its present size, with or without the graph,
     /// and puts new gadgets in it where the layout has them: the C procedure
     /// of `CreateContext`, `CreateGadgetA`, `AddGList`, `RefreshGList` and
-    /// `GT_RefreshWindow`. The list lives in `slot`; the one that was there,
-    /// whose `Gadgets` the caller has dropped (the exclusive borrow says so),
-    /// is freed and the window's inner area cleared first. The cycle gadget
-    /// shows `page`; the list is empty and all drawing gone until the caller
-    /// gives the rows back with `set_rows`. `None` if GadTools could not;
-    /// the window is then of no use.
-    pub fn dress<'w, 's: 'w>(&'s self, slot: &'w mut Option<GadgetList<'s>>, graph: bool, page: usize) -> Option<Gadgets<'w>> {
-        let (gadtools, intuition) = (&self.libs.gadtools, &self.libs.intuition);
+    /// `GT_RefreshWindow`. The gadgets that were in the window are taken out
+    /// and freed and its inner area cleared first. The cycle gadget shows
+    /// `page`; the list is empty and all drawing gone until the caller gives
+    /// the rows back with `set_rows`. `None` if GadTools could not; the
+    /// window is then of no use.
+    pub fn dress(&mut self, graph: bool, page: usize) -> Option<()> {
+        let libs = self.libs;
         let inner = self.inner();
-        if slot.take().is_some() {
-            self.system.gfx.EraseRect(&self.rp, inner.x, inner.y, inner.right(), inner.bottom());
-            intuition.RefreshWindowFrame(&self.window);
+        // RemoveGList; dropping the list is FreeGadgets.
+        if libs.intuition.RemoveGList(&mut self.window).is_some() {
+            self.system.gfx.EraseRect(&self.rp(), inner.x, inner.y, inner.right(), inner.bottom());
+            libs.intuition.RefreshWindowFrame(&self.window);
         }
         let layout = Layout::new(&self.metrics, graph, inner);
-        let list: &'w GadgetList<'s> = slot.insert(gadtools.CreateContext()?);
-        let new_gadget = |part: Part, id: u16, text: Option<&'static CStr>, font: &'s FontSpec| {
-            let area = layout.rect(part);
-            NewGadget {
-                ng_LeftEdge: area.x,
-                ng_TopEdge: area.y,
-                ng_Width: area.w,
-                ng_Height: area.h,
-                ng_GadgetText: text,
-                ng_TextAttr: font.attr(),
-                ng_GadgetID: id,
-                ng_Flags: if text.is_some() { t::PLACETEXT_IN } else { 0 },
-                ng_VisualInfo: &self.visual,
-                ng_UserData: 0,
-            }
-        };
+        let mut list = libs.gadtools.CreateContext()?;
         let pages = Page::ALL.map(Page::label);
-        let cycle = gadtools.CreateGadgetA(Kind::Cycle, list, &new_gadget(Part::Cycle, ID_CYCLE, None, &self.label_font), &[GadgetTag::GTCY_Labels(&pages), GadgetTag::GTCY_Active(page as u16)])?;
-        let rows = gadtools.CreateGadgetA(
+        libs.gadtools.CreateGadgetA(Kind::Cycle, &mut list, &self.new_gadget(layout.rect(Part::Cycle), ID_CYCLE, None, &self.label_font), &[GadgetTag::GTCY_Labels(&pages), GadgetTag::GTCY_Active(page as u16)])?;
+        libs.gadtools.CreateGadgetA(
             Kind::ListView,
-            list,
-            &new_gadget(Part::List, ID_LIST, None, &self.fixed_spec),
+            &mut list,
+            &self.new_gadget(layout.rect(Part::List), ID_LIST, None, &self.fixed_spec),
             &[GadgetTag::GTLV_ReadOnly(true), GadgetTag::GTLV_ScrollWidth(layout::LIST_SCROLLER as u16)],
         )?;
-        let update = gadtools.CreateGadgetA(Kind::Button, list, &new_gadget(Part::Update, ID_UPDATE, Some(UPDATE_LABEL), &self.label_font), &[])?;
-        let attached = intuition.AddGList(&self.window, list, !0)?;
-        intuition.RefreshGList(&attached);
-        gadtools.GT_RefreshWindow(&attached);
-        Some(Gadgets { attached, cycle, list: rows, update, layout, placed_in: inner, rows: 0 })
+        libs.gadtools.CreateGadgetA(Kind::Button, &mut list, &self.new_gadget(layout.rect(Part::Update), ID_UPDATE, Some(UPDATE_LABEL), &self.label_font), &[])?;
+        libs.intuition.AddGList(&mut self.window, list, !0).ok()?;
+        libs.intuition.RefreshGList(&self.window);
+        libs.gadtools.GT_RefreshWindow(&self.window);
+        (self.layout, self.placed_in, self.rows) = (layout, inner, 0);
+        Some(())
+    }
+
+    fn new_gadget<'c>(&self, area: Rect, id: u16, text: Option<&'c CStr>, font: &'c FontSpec) -> NewGadget<'a, 'c> {
+        NewGadget {
+            ng_LeftEdge: area.x,
+            ng_TopEdge: area.y,
+            ng_Width: area.w,
+            ng_Height: area.h,
+            ng_GadgetText: text,
+            ng_TextAttr: font.attr(),
+            ng_GadgetID: id,
+            ng_Flags: if text.is_some() { t::PLACETEXT_IN } else { 0 },
+            ng_VisualInfo: self.visual,
+            ng_UserData: 0,
+        }
+    }
+
+    /// The gadget in the window that was made with this id.
+    fn gadget(&self, id: u16) -> Option<Gadget> {
+        self.window.gadgets()?.gadget(id)
+    }
+
+    /// Where the gadgets are; made for the window's size by `dress`.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// True if the window's inner area is no longer the one the gadgets
     /// were placed in. Intuition also sends a size event for a size it refused.
-    pub fn outgrown(&self, gadgets: &Gadgets<'_>) -> bool {
-        gadgets.placed_in != self.inner()
+    pub fn outgrown(&self) -> bool {
+        self.placed_in != self.inner()
     }
 
     /// How many characters the titles and the rows have room for.
-    pub fn columns(&self, gadgets: &Gadgets<'_>) -> usize {
-        gadgets.layout.columns(&self.metrics)
+    pub fn columns(&self) -> usize {
+        self.layout.columns(&self.metrics)
     }
 
     /// How many characters the status line has room for.
-    pub fn status_columns(&self, gadgets: &Gadgets<'_>) -> usize {
-        (gadgets.layout.rect(Part::Status).w / self.metrics.cell.w).max(0) as usize
+    pub fn status_columns(&self) -> usize {
+        (self.layout.rect(Part::Status).w / self.metrics.cell.w).max(0) as usize
     }
 
     /// The row at the top of the list view; `None` before V39.
-    pub fn list_top(&self, gadgets: &Gadgets<'_>) -> Option<u32> {
+    pub fn list_top(&self) -> Option<u32> {
         let mut top = 0;
-        (self.libs.gadtools.v39()?.GT_GetGadgetAttrsA(&gadgets.list, &gadgets.attached, &mut [GetTag::GTLV_Top(&mut top)]) == 1).then_some(top)
+        (self.libs.gadtools.v39()?.GT_GetGadgetAttrsA(&self.gadget(ID_LIST)?, &self.window, &mut [GetTag::GTLV_Top(&mut top)]) == 1).then_some(top)
+    }
+
+    /// Changes attributes of the gadget with this id; true if GadTools did.
+    fn set_attrs(&self, id: u16, tags: &[GadgetTag<'_>]) -> bool {
+        self.gadget(id).is_some_and(|gadget| self.libs.gadtools.GT_SetGadgetAttrsA(&gadget, &self.window, tags))
     }
 
     /// Shows `rows` in the list view, cut to the characters it has room
     /// for, with row `top` first, or the first row for `None`.
-    pub fn set_rows(&self, gadgets: &mut Gadgets<'_>, rows: &[String], top: Option<u32>) {
-        let columns = self.columns(gadgets);
+    pub fn set_rows(&mut self, rows: &[String], top: Option<u32>) {
+        let columns = self.columns();
         let texts: Vec<CString> = rows
             .iter()
             .map(|row| {
@@ -652,34 +649,27 @@ impl<'a> Stage<'a> {
         let labels: Vec<&CStr> = texts.iter().map(CString::as_c_str).collect();
         let top = top.unwrap_or(0).min(u16::MAX.into()) as u16;
         // The gadget list keeps its own copy of the rows.
-        if self.libs.gadtools.GT_SetGadgetAttrsA(&gadgets.list, &gadgets.attached, &[GadgetTag::GTLV_Labels(&labels), GadgetTag::GTLV_Top(top)]) {
-            gadgets.rows = rows.len();
+        if self.set_attrs(ID_LIST, &[GadgetTag::GTLV_Labels(&labels), GadgetTag::GTLV_Top(top)]) {
+            self.rows = rows.len();
         }
     }
 
     /// Scrolls the list view so that row `top` is its first.
-    pub fn scroll_list(&self, gadgets: &Gadgets<'_>, top: u16) {
-        self.libs.gadtools.GT_SetGadgetAttrsA(&gadgets.list, &gadgets.attached, &[GadgetTag::GTLV_Top(top)]);
+    pub fn scroll_list(&self, top: u16) {
+        self.set_attrs(ID_LIST, &[GadgetTag::GTLV_Top(top)]);
     }
 
-    /// What the gadgets are seen to be.
-    pub fn shown(&self, gadgets: &Gadgets<'_>) -> Shown {
-        let bounds = |gadget: &Gadget<'_>| Rect { x: gadget.left_edge(), y: gadget.top_edge(), w: gadget.width(), h: gadget.height() };
+    /// What the gadgets are seen to be; one that is missing has an empty box.
+    pub fn shown(&self) -> Shown {
+        let bounds = |id: u16| self.gadget(id).map_or_else(Rect::default, |gadget| Rect { x: gadget.left_edge(), y: gadget.top_edge(), w: gadget.width(), h: gadget.height() });
         let mut page = 0;
-        let read = self.libs.gadtools.v39().map(|v39| v39.GT_GetGadgetAttrsA(&gadgets.cycle, &gadgets.attached, &mut [GetTag::GTCY_Active(&mut page)]));
-        Shown {
-            cycle: bounds(&gadgets.cycle),
-            list: bounds(&gadgets.list),
-            update: bounds(&gadgets.update),
-            page: (read == Some(1)).then_some(page as usize),
-            top: self.list_top(gadgets),
-            rows: gadgets.rows,
-        }
+        let read = self.libs.gadtools.v39().zip(self.gadget(ID_CYCLE)).map(|(v39, cycle)| v39.GT_GetGadgetAttrsA(&cycle, &self.window, &mut [GetTag::GTCY_Active(&mut page)]));
+        Shown { cycle: bounds(ID_CYCLE), list: bounds(ID_LIST), update: bounds(ID_UPDATE), page: (read == Some(1)).then_some(page as usize), top: self.list_top(), rows: self.rows }
     }
 
     /// Makes the cycle gadget show the page with this index.
-    pub fn set_page(&self, gadgets: &Gadgets<'_>, index: usize) {
-        self.libs.gadtools.GT_SetGadgetAttrsA(&gadgets.cycle, &gadgets.attached, &[GadgetTag::GTCY_Active(index as u16)]);
+    pub fn set_page(&self, index: usize) {
+        self.set_attrs(ID_CYCLE, &[GadgetTag::GTCY_Active(index as u16)]);
     }
 
     // ---- Events ----
@@ -690,7 +680,7 @@ impl<'a> Stage<'a> {
     }
 
     /// Waits until something happens and returns all of it.
-    pub fn wait(&self, bar: &Bar<'_, '_>, gadgets: &mut Gadgets<'_>) -> Vec<Event> {
+    pub fn wait(&mut self) -> Vec<Event> {
         let signals = self.system.exec.Wait(self.window.signal_mask() | self.ticker.signal_mask() | t::SIGBREAKF_CTRL_C);
         let mut events = Vec::new();
         if signals & t::SIGBREAKF_CTRL_C != 0 {
@@ -699,15 +689,15 @@ impl<'a> Stage<'a> {
         if self.ticker.take() {
             events.push(Event::Tick);
         }
-        self.events(bar, gadgets, &mut events);
+        self.events(&mut events);
         events
     }
 
     /// Takes what Intuition has sent to the window, without waiting.
-    pub fn events(&self, bar: &Bar<'_, '_>, gadgets: &mut Gadgets<'_>, events: &mut Vec<Event>) {
+    fn events(&mut self, events: &mut Vec<Event>) {
         let gadtools = &self.libs.gadtools;
         loop {
-            let Some(message) = gadtools.GT_GetIMsg(&gadgets.attached) else { break };
+            let Some(message) = gadtools.GT_GetIMsg(&self.window) else { break };
             let (class, code, id) = (message.class(), message.code(), message.gadget().map(|gadget| gadget.gadget_id()));
             gadtools.GT_ReplyIMsg(message);
             let event = match (class, id) {
@@ -716,11 +706,11 @@ impl<'a> Stage<'a> {
                 (t::IDCMP_REFRESHWINDOW, _) => {
                     // The pair brackets nothing: GadTools redraws its gadgets itself, and the
                     // program draws when it handles the event.
-                    drop(gadtools.GT_BeginRefresh(&mut gadgets.attached));
+                    drop(gadtools.GT_BeginRefresh(&mut self.window));
                     Event::Redraw
                 }
                 (t::IDCMP_MENUPICK, _) => {
-                    self.picks(bar, code, events);
+                    self.picks(code, events);
                     continue;
                 }
                 (t::IDCMP_GADGETUP, Some(ID_CYCLE)) => Event::Page(code as usize),
@@ -782,52 +772,59 @@ impl<'a> Stage<'a> {
 
     // ---- Drawing, in window coordinates ----
 
+    /// The window's RastPort, to draw into.
+    fn rp(&self) -> RastPort<'_> {
+        self.window.rport(&self.system.gfx)
+    }
+
     fn pen(&self, pen: Pen) -> u8 {
         self.pens[pen as usize]
     }
 
     pub fn fill(&self, area: Rect, pen: Pen) {
-        let gfx = &self.system.gfx;
-        gfx.SetAPen(&self.rp, self.pen(pen));
-        gfx.SetDrMd(&self.rp, t::JAM1 as u8);
-        gfx.RectFill(&self.rp, area.x, area.y, area.right(), area.bottom());
+        let (gfx, rp) = (&self.system.gfx, self.rp());
+        gfx.SetAPen(&rp, self.pen(pen));
+        gfx.SetDrMd(&rp, t::JAM1 as u8);
+        gfx.RectFill(&rp, area.x, area.y, area.right(), area.bottom());
     }
 
     /// Replaces a line of text: clears `area`, then writes as much of
-    /// `text` as fits in it.
+    /// `text` as fits in it, in the fixed-width font.
     pub fn text(&self, area: Rect, text: &str, pen: Pen) {
-        let gfx = &self.system.gfx;
         self.fill(area, Pen::Background);
         let mut bytes = to_latin1(text);
         bytes.truncate((area.w / self.metrics.cell.w).max(0) as usize);
-        gfx.SetAPen(&self.rp, self.pen(pen));
-        gfx.Move(&self.rp, area.x, area.y + self.metrics.baseline);
-        gfx.Text(&self.rp, &bytes);
+        let (gfx, rp) = (&self.system.gfx, self.rp());
+        // The RastPort has the font for as long as this guard of it lasts.
+        gfx.SetFont(&rp, &self.fixed_font);
+        gfx.SetAPen(&rp, self.pen(pen));
+        gfx.Move(&rp, area.x, area.y + self.metrics.baseline);
+        gfx.Text(&rp, &bytes);
     }
 
     pub fn line(&self, from: (i16, i16), to: (i16, i16), pen: Pen) {
-        let gfx = &self.system.gfx;
-        gfx.SetAPen(&self.rp, self.pen(pen));
-        gfx.SetDrMd(&self.rp, t::JAM1 as u8);
-        gfx.Move(&self.rp, from.0, from.1);
-        gfx.Draw(&self.rp, to.0, to.1);
+        let (gfx, rp) = (&self.system.gfx, self.rp());
+        gfx.SetAPen(&rp, self.pen(pen));
+        gfx.SetDrMd(&rp, t::JAM1 as u8);
+        gfx.Move(&rp, from.0, from.1);
+        gfx.Draw(&rp, to.0, to.1);
     }
 
     /// Moves the pixels of `area` left by `dx` and clears what that vacates.
     pub fn scroll_left(&self, area: Rect, dx: i16) {
-        let gfx = &self.system.gfx;
-        gfx.SetBPen(&self.rp, self.pen(Pen::Background));
-        gfx.ScrollRaster(&self.rp, dx, 0, area.x, area.y, area.right(), area.bottom());
+        let (gfx, rp) = (&self.system.gfx, self.rp());
+        gfx.SetBPen(&rp, self.pen(Pen::Background));
+        gfx.ScrollRaster(&rp, dx, 0, area.x, area.y, area.right(), area.bottom());
     }
 
     /// Draws a recessed frame, as GadTools draws them, around `area`.
     pub fn frame(&self, area: Rect) {
-        self.libs.gadtools.DrawBevelBoxA(&self.window, area.x, area.y, area.w, area.h, &[BevelTag::GT_VisualInfo(&self.visual), BevelTag::GTBB_Recessed()]);
+        self.libs.gadtools.DrawBevelBoxA(&self.rp(), area.x, area.y, area.w, area.h, &[BevelTag::GT_VisualInfo(self.visual), BevelTag::GTBB_Recessed()]);
     }
 
     /// The pen number of a pixel, for the self-test.
     pub fn pixel(&self, x: i16, y: i16) -> Option<u32> {
-        self.system.gfx.ReadPixel(&self.rp, x, y)
+        self.system.gfx.ReadPixel(&self.rp(), x, y)
     }
 
     pub fn pen_number(&self, pen: Pen) -> u32 {

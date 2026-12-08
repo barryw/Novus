@@ -4,7 +4,7 @@
 
 use crate::command::{self, Command, Failure, Reply};
 use crate::config::{self, Action, Binding, c_string, from_latin1, to_latin1};
-use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelError, PanelEvent, PanelText, Shell};
+use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelError, PanelEvent, PanelText};
 use crate::keys::{self, Stroke};
 use crate::options::Options;
 use crate::os::{self, Broker, BrokerError, CxEvent, HostError, RexxClient, RexxHost, RexxOutcome, SendError};
@@ -527,27 +527,27 @@ impl<'l> App<'l> {
 
     /// Opens the settings window on the default public screen and calls
     /// `scope` with it.
-    pub fn with_shell<R>(&mut self, scope: impl FnOnce(&mut Self, &mut Shell<'_>) -> R) -> Result<R, PanelError> {
+    pub fn with_panel<R>(&mut self, scope: impl FnOnce(&mut Self, &mut Panel<'_>) -> R) -> Result<R, PanelError> {
         let (libs, text, rows) = (self.libs, panel_text(self.strings), self.rows());
-        gadgets::with_shell(&libs.intuition, &libs.gadtools, &libs.graphics, &text, None, &rows, |shell| {
-            shell.set_menu(self.menu_state());
-            scope(self, shell)
+        gadgets::with_panel(&libs.intuition, &libs.gadtools, &libs.graphics, &text, None, &rows, |panel| {
+            panel.set_menu(self.menu_state());
+            scope(self, panel)
         })
     }
 
     /// Asks the user for a file of bindings. `None` if there is nobody to
     /// ask, or the user gave none.
-    fn ask_file(&mut self, panel: &Panel<'_, '_, '_>, save: bool) -> Option<String> {
+    fn ask_file(&mut self, panel: &Panel<'_>, save: bool) -> Option<String> {
         if let Some(script) = &self.script {
             return script.file.clone();
         }
         let title = self.strings.get(if save { Msg::SaveTitle } else { Msg::OpenTitle });
-        os::ask_file(self.libs.asl.as_ref()?, panel.frame().window(), title, save, &c_string(&self.options.config))
+        os::ask_file(self.libs.asl.as_ref()?, panel.window(), title, save, &c_string(&self.options.config))
     }
 
     /// Shows a requester on the settings window and waits for the answer:
     /// the number of the gadget chosen, 0 for the last.
-    fn request(&mut self, panel: &Panel<'_, '_, '_>, text: &str, gadgets: &CStr) -> i32 {
+    fn request(&mut self, panel: &Panel<'_>, text: &str, gadgets: &CStr) -> i32 {
         if let Some(script) = &mut self.script {
             script.asked.push(text.to_string());
             return script.answer;
@@ -555,11 +555,11 @@ impl<'l> App<'l> {
         // ponytail: the commodity does not serve its ports while the
         // requester waits; BuildEasyRequestArgs if that ever matters.
         let request = EasyStruct { title: Some(self.strings.get(Msg::BrokerTitle)), text: &c_string(text), gadgets };
-        self.libs.intuition.EasyRequestArgs(panel.frame().window(), &request, None::<&mut u32>).unwrap_or(0)
+        self.libs.intuition.EasyRequestArgs(panel.window(), &request, None::<&mut u32>).unwrap_or(0)
     }
 
     /// What a menu item does.
-    fn menu(&mut self, panel: &mut Panel<'_, '_, '_>, item: Menu) -> Option<Flow> {
+    fn menu(&mut self, panel: &mut Panel<'_>, item: Menu) -> Option<Flow> {
         let strings = self.strings;
         match item {
             Menu::Save => return self.panel_event(panel, PanelEvent::Used(Control::Save, 0)),
@@ -663,10 +663,14 @@ impl<'l> App<'l> {
     }
 
     /// What the user did in the settings window.
-    pub fn panel_event(&mut self, panel: &mut Panel<'_, '_, '_>, event: PanelEvent) -> Option<Flow> {
+    pub fn panel_event(&mut self, panel: &mut Panel<'_>, event: PanelEvent) -> Option<Flow> {
         let strings = self.strings;
         match event {
             PanelEvent::Close => return Some(Flow::Hide),
+            PanelEvent::Failed(error) => {
+                eprintln!("hotkeys: cannot show the settings window ({error:?})");
+                return Some(Flow::Hide);
+            }
             PanelEvent::Menu(item) => return self.menu(panel, item),
             PanelEvent::Used(Control::List, line) => {
                 if let Some(binding) = self.bindings.get(usize::from(line)) {
@@ -707,10 +711,10 @@ impl<'l> App<'l> {
     }
 
     /// What arrived at the broker's port.
-    pub fn cx_event(&mut self, event: CxEvent, panel: Option<&mut Panel<'_, '_, '_>>) -> Option<Flow> {
+    pub fn cx_event(&mut self, event: CxEvent, panel: Option<&mut Panel<'_>>) -> Option<Flow> {
         match event {
             CxEvent::PopKey | CxEvent::Command(t::CXCMD_APPEAR | t::CXCMD_UNIQUE) => match panel {
-                Some(panel) => panel.frame().to_front(),
+                Some(panel) => panel.to_front(),
                 None => return Some(Flow::Show),
             },
             CxEvent::Command(t::CXCMD_DISAPPEAR) => return panel.map(|_| Flow::Hide),
@@ -741,7 +745,7 @@ impl<'l> App<'l> {
 
     /// Deals with everything that has arrived at the broker's port, the
     /// ARexx ports, the window and the help viewer, without waiting.
-    pub fn poll(&mut self, mut panel: Option<&mut Panel<'_, '_, '_>>) -> Option<Flow> {
+    pub fn poll(&mut self, mut panel: Option<&mut Panel<'_>>) -> Option<Flow> {
         let mut flow = None;
         let before = self.status.clone();
         while let Some(event) = self.broker.next_event() {
@@ -787,19 +791,15 @@ impl<'l> App<'l> {
     /// waits on the broker's port, both ARexx ports, the window, the help
     /// viewer and Ctrl-C. `Some` when there is a reason to stop or to open
     /// or close the window.
-    fn turn(&mut self, mut panel: Option<&mut Panel<'_, '_, '_>>) -> Option<Flow> {
+    fn turn(&mut self, mut panel: Option<&mut Panel<'_>>) -> Option<Flow> {
         if let Some(flow) = self.poll(panel.as_deref_mut()) {
             return Some(flow);
-        }
-        if panel.as_ref().is_some_and(|panel| panel.stopping()) {
-            // The window's gadgets or checkmarks are replaced first.
-            return None;
         }
         let help = match (&self.libs.guide, &self.guide) {
             (Some(library), Some(guide)) => library.AmigaGuideSignal(guide),
             _ => 0,
         };
-        let window = panel.as_ref().map_or(0, |panel| panel.frame().signal_mask());
+        let window = panel.as_ref().map_or(0, |panel| panel.signal_mask());
         let arexx = self.arexx.as_ref().map_or(0, |arexx| arexx.host.signal_mask() | arexx.client.signal_mask());
         let signals = self.broker.signal_mask() | arexx | window | help | t::SIGBREAKF_CTRL_C;
         (self.libs.exec.Wait(signals) & t::SIGBREAKF_CTRL_C != 0).then_some(Flow::Quit)
@@ -807,13 +807,17 @@ impl<'l> App<'l> {
 
     /// Serves with the settings window open.
     fn serve_shown(&mut self) -> Flow {
-        match self.with_shell(|app, shell| shell.drive(|panel| app.turn(Some(panel)))) {
-            Ok(Ok(flow)) => flow,
-            Err(error) | Ok(Err(error)) => {
-                eprintln!("hotkeys: cannot show the settings window ({error:?})");
-                Flow::Hide
+        let shown = self.with_panel(|app, panel| {
+            loop {
+                if let Some(flow) = app.turn(Some(panel)) {
+                    break flow;
+                }
             }
-        }
+        });
+        shown.unwrap_or_else(|error| {
+            eprintln!("hotkeys: cannot show the settings window ({error:?})");
+            Flow::Hide
+        })
     }
 
     /// Runs until told to quit.

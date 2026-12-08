@@ -7,7 +7,7 @@ use crate::fonts::{self, FSF_BOLD, FSF_ITALIC, FSF_UNDERLINED, Family, Snapshot}
 use crate::render::{self, Look, Tab, View};
 use crate::sys::{self, AppIcon, Libs};
 use amiga_sys::gadtools::{MenuItem, MenuTag, Menus, NewMenu, VisualInfo};
-use amiga_sys::intuition::{EasyStruct, FULLMENUNUM, MenuStrip, Screen, Window};
+use amiga_sys::intuition::{EasyStruct, FULLMENUNUM, Screen};
 use amiga_sys::types as t;
 use std::ffi::CStr;
 
@@ -55,7 +55,7 @@ const ONE_OF: u16 = t::CHECKIT as u16;
 const TOGGLE: u16 = (t::CHECKIT | t::MENUTOGGLE) as u16;
 
 /// The menus, in the Style Guide's order: Project, the program's own, Settings.
-const MENU: [NewMenu<'static>; 29] = [
+static MENU: [NewMenu<'static>; 29] = [
     NewMenu::new(TITLE, c"Project", None, 0, 0, 0),
     NewMenu::new(ITEM, c"Save As...", Some(c"A"), 0, 0, SAVE_AS),
     NewMenu::barlabel(ITEM),
@@ -140,110 +140,17 @@ pub fn with_gui<R>(libs: &Libs, families: &[Family], run: impl FnOnce(&mut App<'
     let gadtools = amiga_sys::Gadtools::open(39).map_err(|error| Unavailable::Failed(error.to_string()))?;
     let screen = libs.intuition.LockPubScreen(None).ok_or_else(|| failed("there is no public screen to open on"))?;
     let port = libs.exec.CreateMsgPort().ok_or_else(|| failed("no memory for a message port"))?;
-    // The menus are freed before the toolkit disposes of the window object.
     let toolkit = Toolkit::new(libs, &classes, &screen);
     let visual = gadtools.GetVisualInfoA(&screen).ok_or_else(|| failed("no memory for the menus"))?;
     let menus = gadtools.CreateMenusA(&MENU, &[]).map_err(|code| Unavailable::Failed(format!("cannot create the menus: GadTools error {code}")))?;
-    let gui = Gui::build(libs, &toolkit, &screen, &gadtools, &visual, &menus, families).ok_or_else(|| failed("cannot create the window's gadgets"))?;
-    let window = toolkit.window(c"Fontbook", saved_snapshot(libs), &port, gui.root).ok_or_else(|| failed("cannot create the window"))?;
-    Ok(run(&mut App { gui, window, menus }))
-}
-
-/// The program's three parts, apart so that each can be borrowed by itself:
-/// the open window ([`Shown`]) borrows `window`, the attached strip
-/// ([`Bar`]) borrows that and `menus`, and `gui` acts on both.
-pub struct App<'t> {
-    pub gui: Gui<'t>,
-    pub window: WindowObject<'t, 't>,
-    pub menus: Menus<'t>,
-}
-
-/// Brings the menus in step after the program's state has changed: ghosting
-/// through the attached strip, and if a checkmark is wrong the C sequence of
-/// `ClearMenuStrip`, new flags and `ResetMenuStrip`. The strip borrows the
-/// menus, so it is the caller's variable that is dropped and made again.
-macro_rules! settle {
-    ($gui:expr, $window:expr, $menus:expr, $bar:ident) => {
-        if $gui.follow(&$bar) {
-            drop($bar);
-            // The new strip may only ever be dropped, which clears it.
-            #[allow(unused_assignments)]
-            {
-                $bar = $gui.attach($window, $menus, true)?;
-            }
-        }
-    };
-}
-pub(crate) use settle;
-
-impl App<'_> {
-    /// Opens the window and waits for the user until Quit, the close gadget
-    /// or Ctrl-C. Iconify closes the window behind an icon on the Workbench
-    /// and opens it again when that is double-clicked.
-    pub fn run(&mut self) -> Result<(), String> {
-        let Self { gui, window, menus } = self;
-        loop {
-            let shown = window.open().ok_or(CANNOT_OPEN)?;
-            let mut bar = gui.attach(&shown, menus, false)?;
-            gui.refresh(&bar);
-            let icon = 'open: loop {
-                if gui.libs.exec.Wait(shown.signal_mask() | t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 {
-                    return Ok(());
-                }
-                while let Some(event) = shown.next_event() {
-                    let flow = gui.handle(event, &bar);
-                    settle!(gui, &shown, &mut *menus, bar);
-                    match flow {
-                        Flow::Stay => {}
-                        Flow::Quit => return Ok(()),
-                        Flow::Iconify => match AppIcon::add(gui.libs, "Fontbook") {
-                            Ok(icon) => break 'open icon,
-                            Err(fault) => gui.report(Err(fault)),
-                        },
-                    }
-                }
-            };
-            // The strip is cleared, then the window closed; the icon stands for it.
-            drop(bar);
-            drop(shown);
-            loop {
-                if gui.libs.exec.Wait(icon.signal_mask() | t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 {
-                    return Ok(());
-                }
-                if icon.activated() {
-                    break;
-                }
-            }
-        }
-    }
+    // The last made goes first: the window is closed and the menus are freed before the toolkit disposes of the window object.
+    let mut app = App::build(libs, &toolkit, &screen, &gadtools, &visual, &port, menus, families).ok_or_else(|| failed("cannot create the window and its gadgets"))?;
+    Ok(run(&mut app))
 }
 
 pub const CANNOT_OPEN: &str = "cannot open the window: the screen may be too small for it";
-
-/// The menu strip while it is attached to the open window. Dropping it
-/// clears the strip (`ClearMenuStrip`).
-pub struct Bar<'w, 't> {
-    intuition: &'w amiga_sys::Intuition,
-    window: &'w Window<'w>,
-    menus: &'w Menus<'t>,
-    strip: MenuStrip<'w>,
-}
-
-impl<'w> Bar<'w, '_> {
-    pub fn window(&self) -> &'w Window<'w> {
-        self.window
-    }
-
-    /// The item a menu number selects (`ItemAddress`).
-    pub fn item(&self, number: u16) -> Option<MenuItem<'_>> {
-        self.intuition.ItemAddress(self.menus, number)
-    }
-
-    /// Makes an item selectable (`OnMenu`) or ghosts it (`OffMenu`).
-    fn enable(&self, number: u16, on: bool) -> bool {
-        if on { self.intuition.OnMenu(&self.strip, number) } else { self.intuition.OffMenu(&self.strip, number) }
-    }
-}
+const NO_MENUS: &str = "the menus are gone";
+const CANNOT_ATTACH: &str = "cannot attach the menus to the window";
 
 /// What the event loop does after an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,16 +160,19 @@ pub enum Flow {
     Iconify,
 }
 
-/// The gadgets and what they show. All of it is ReAction objects from
-/// `boopsi.rs`; this type decides what they and the menu items do.
-pub struct Gui<'t> {
+/// The program: the window object, the gadgets in it, the menus and what
+/// they show. The gadgets are ReAction objects from `boopsi.rs`; this type
+/// decides what they and the menu items do. The menus are the open window's
+/// strip, which the window's guard owns; while the window is closed they
+/// wait in `menus`.
+pub struct App<'t> {
     libs: &'t Libs,
     toolkit: &'t Toolkit<'t>,
     screen: &'t Screen<'t>,
     gadtools: &'t amiga_sys::Gadtools,
     visual: &'t VisualInfo<'t>,
-    /// The layout group the window shows.
-    root: Obj<'t>,
+    pub window: WindowObject<'t>,
+    menus: Option<Menus<'t>>,
     list: Obj<'t>,
     tabs: Obj<'t>,
     sizes: Obj<'t>,
@@ -276,8 +186,6 @@ pub struct Gui<'t> {
     look: Look,
     /// Each command and the menu number of its item, read from the menus themselves.
     numbers: Vec<(u32, u16)>,
-    /// `LayoutMenusA` is done, for the kind of menus the window has.
-    laid_out: bool,
     /// The column the list is sorted by, and whether in reverse.
     sort: (u32, bool),
     pub view: View,
@@ -303,9 +211,19 @@ fn numbers(libs: &Libs, menus: &Menus<'_>) -> Vec<(u32, u16)> {
     found
 }
 
-impl<'t> Gui<'t> {
+/// Gives every item of detached menus the `ITEMENABLED` and `CHECKED` flags of `wanted`.
+fn mark(menus: &mut Menus<'_>, wanted: &[(u16, bool, bool)]) {
+    for &(number, enabled, checked) in wanted {
+        if let Some(mut item) = menus.item_mut(number) {
+            item.set_enabled(enabled);
+            item.set_checked(checked);
+        }
+    }
+}
+
+impl<'t> App<'t> {
     #[allow(clippy::too_many_arguments)]
-    fn build(libs: &'t Libs, toolkit: &'t Toolkit<'t>, screen: &'t Screen<'t>, gadtools: &'t amiga_sys::Gadtools, visual: &'t VisualInfo<'t>, menus: &Menus<'_>, families: &'t [Family]) -> Option<Self> {
+    fn build(libs: &'t Libs, toolkit: &'t Toolkit<'t>, screen: &'t Screen<'t>, gadtools: &'t amiga_sys::Gadtools, visual: &'t VisualInfo<'t>, port: &amiga_sys::exec::MsgPort<'_>, menus: Menus<'t>, families: &'t [Family]) -> Option<Self> {
         let view = View::new(families.first().cloned());
         let rows: Vec<Vec<String>> = families.iter().map(|family| vec![family.name.clone(), family.sizes_text(), family.kind_text().into(), fonts::style_text(family.style)]).collect();
         let list = toolkit.listbrowser(GID_LIST, &[(c"Family", 36), (c"Sizes", 34), (c"Kind", 12), (c"Style", 18)], &rows)?;
@@ -339,10 +257,100 @@ impl<'t> Gui<'t> {
             Child::of(output).weight(100, 0),
             Child::of(preview).weight(100, 100),
         ])?;
-        let (look, numbers) = (Look::of(libs, screen), numbers(libs, menus));
-        let mut gui = Self { libs, toolkit, screen, gadtools, visual, root, list, tabs, sizes, size, slider, styles, text, preview, file, families, look, numbers, laid_out: false, sort: (0, false), view, fault: None, unattended: false };
-        gui.select_family(0, None);
-        Some(gui)
+        let window = toolkit.window(c"Fontbook", saved_snapshot(libs), port, root)?;
+        let (look, numbers) = (Look::of(libs, screen), numbers(libs, &menus));
+        let mut app = Self { libs, toolkit, screen, gadtools, visual, window, menus: Some(menus), list, tabs, sizes, size, slider, styles, text, preview, file, families, look, numbers, sort: (0, false), view, fault: None, unattended: false };
+        app.select_family(0);
+        Some(app)
+    }
+
+    /// Opens the window and waits for the user until Quit, the close gadget
+    /// or Ctrl-C. Iconify closes the window behind an icon on the Workbench
+    /// and opens it again when that is double-clicked.
+    pub fn run(&mut self) -> Result<(), String> {
+        loop {
+            self.open()?;
+            self.refresh();
+            let icon = self.events();
+            // The strip is cleared, then the window closed; the icon stands for it.
+            self.close();
+            let Some(icon) = icon? else { return Ok(()) };
+            loop {
+                if self.libs.exec.Wait(icon.signal_mask() | t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 {
+                    return Ok(());
+                }
+                if icon.activated() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Handles what the user does in the open window until it is to close:
+    /// for good, or behind the icon this gives.
+    fn events(&mut self) -> Result<Option<AppIcon<'t>>, String> {
+        loop {
+            if self.libs.exec.Wait(self.window.signal_mask() | t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 {
+                return Ok(None);
+            }
+            while let Some(event) = self.window.next_event() {
+                let flow = self.handle(event);
+                self.settle()?;
+                match flow {
+                    Flow::Stay => {}
+                    Flow::Quit => return Ok(None),
+                    Flow::Iconify => match AppIcon::add(self.libs, "Fontbook") {
+                        Ok(icon) => return Ok(Some(icon)),
+                        Err(fault) => self.report(Err(fault)),
+                    },
+                }
+            }
+        }
+    }
+
+    /// Opens the window and makes the menus its strip (`SetMenuStrip`), with
+    /// every item's flags as the program's state wants them.
+    pub fn open(&mut self) -> Result<(), String> {
+        let wanted = self.wanted();
+        let window = self.window.open().ok_or(CANNOT_OPEN)?;
+        let mut menus = self.menus.take().ok_or(NO_MENUS)?;
+        // window.class decides what the window is opened with: lay out for the menus it has.
+        let new_look = window.flags() & t::WFLG_NEWLOOKMENUS != 0;
+        let laid_out = self.gadtools.LayoutMenusA(&mut menus, self.visual, &[MenuTag::GTMN_NewLookMenus(new_look)]);
+        mark(&mut menus, &wanted);
+        let attached = if laid_out { self.libs.intuition.SetMenuStrip(window, menus) } else { Err(menus) };
+        attached.map_err(|menus| {
+            self.menus = Some(menus);
+            if laid_out { CANNOT_ATTACH } else { "cannot lay out the menus" }.into()
+        })
+    }
+
+    /// Takes the menus back from the window (`ClearMenuStrip`) and closes
+    /// it; the gadgets stay for the next time it opens.
+    pub fn close(&mut self) {
+        let libs = self.libs;
+        if let Some(menus) = self.window.shown_mut().and_then(|window| libs.intuition.ClearMenuStrip(window)) {
+            self.menus = Some(menus);
+        }
+        self.window.close();
+    }
+
+    /// Changes the menus while they are no window's strip, the C way:
+    /// `ClearMenuStrip`, the change, `ResetMenuStrip`.
+    pub fn with_menus<R>(&mut self, change: impl FnOnce(&mut Menus<'t>) -> R) -> Result<R, String> {
+        let libs = self.libs;
+        let Some(window) = self.window.shown_mut() else { return self.menus.as_mut().map(change).ok_or_else(|| NO_MENUS.into()) };
+        let mut menus = libs.intuition.ClearMenuStrip(window).ok_or(NO_MENUS)?;
+        let result = change(&mut menus);
+        libs.intuition.ResetMenuStrip(window, menus).map(|()| result).map_err(|menus| {
+            self.menus = Some(menus);
+            CANNOT_ATTACH.into()
+        })
+    }
+
+    /// The item a menu number selects in the window's strip (`ItemAddress`).
+    pub fn item(&self, number: u16) -> Option<MenuItem<'_>> {
+        self.libs.intuition.ItemAddress(self.window.shown()?.menu_strip()?, number)
     }
 
     /// The menu number of a command's item.
@@ -365,68 +373,57 @@ impl<'t> Gui<'t> {
         }
     }
 
-    /// The `ITEMENABLED` and `CHECKED` flags a command's item should have now.
-    pub fn flags(&self, command: u32) -> u16 {
-        let checked = match command {
+    /// True if a command's item is to have its checkmark now.
+    fn checked(&self, command: u32) -> bool {
+        match command {
             TAB..=12 => self.view.tab as u32 == command - TAB,
             STYLE..=22 => self.view.style & self.styles[(command - STYLE) as usize].1 != 0,
             SORT..=33 => self.sort.0 == command - SORT,
             REVERSED => self.sort.1,
             _ => false,
-        };
-        (if self.enabled(command) { ENABLED } else { 0 }) | if checked { CHECKED } else { 0 }
+        }
     }
 
-    /// Makes the menus the strip of the open window, with every item's
-    /// flags as the program's state wants them: `SetMenuStrip` for a window
-    /// that has just opened, `ResetMenuStrip` with `again` for the same
-    /// window after its strip was cleared to change checkmarks.
-    pub fn attach<'w>(&mut self, window: &'w Window<'_>, menus: &'w mut Menus<'t>, again: bool) -> Result<Bar<'w, 't>, String> {
-        if !self.laid_out {
-            // window.class decides what the window is opened with: lay out for the menus it has.
-            let new_look = window.flags() & t::WFLG_NEWLOOKMENUS != 0;
-            if !self.gadtools.LayoutMenusA(menus, self.visual, &[MenuTag::GTMN_NewLookMenus(new_look)]) {
-                return Err("cannot lay out the menus".into());
-            }
-            self.laid_out = true;
-        }
-        for &(command, number) in &self.numbers {
-            if let Some(mut item) = menus.item_mut(number) {
-                item.set_flags(self.flags(command));
-            }
-        }
-        let (intuition, menus): (&'t amiga_sys::Intuition, &'w Menus<'t>) = (&self.libs.intuition, menus);
-        let strip = if again { intuition.ResetMenuStrip(window, menus) } else { intuition.SetMenuStrip(window, menus) };
-        Ok(Bar { intuition, window, menus, strip: strip.ok_or("cannot attach the menus to the window")? })
+    /// Every item's menu number, and whether the program's state wants it
+    /// selectable and checked.
+    fn wanted(&self) -> Vec<(u16, bool, bool)> {
+        self.numbers.iter().map(|&(command, number)| (number, self.enabled(command), self.checked(command))).collect()
     }
 
-    /// Ghosts and unghosts the items of the attached strip as the state
-    /// wants (`OffMenu`, `OnMenu`). True if a checkmark is wrong too: that
-    /// needs the strip cleared, which [`settle`] does.
-    pub fn follow(&self, bar: &Bar<'_, '_>) -> bool {
+    /// True if every item of the window's strip has the `ITEMENABLED` and
+    /// `CHECKED` flags the program's state wants.
+    pub fn in_step(&self) -> bool {
+        self.wanted().into_iter().all(|(number, enabled, checked)| self.item(number).is_some_and(|item| (item.flags() & ENABLED != 0, item.flags() & CHECKED != 0) == (enabled, checked)))
+    }
+
+    /// Brings the strip in step after the program's state has changed:
+    /// items are ghosted and unghosted where they are (`OffMenu`, `OnMenu`),
+    /// and if a checkmark is wrong the strip is cleared, marked and reset.
+    pub fn settle(&mut self) -> Result<(), String> {
+        let (intuition, wanted) = (&self.libs.intuition, self.wanted());
+        let Some(window) = self.window.shown() else { return Ok(()) };
         let mut stale = false;
-        for &(command, number) in &self.numbers {
-            let Some(item) = bar.item(number) else { continue };
-            let differs = item.flags() ^ self.flags(command);
-            if differs & ENABLED != 0 {
-                bar.enable(number, self.enabled(command));
+        for &(number, enabled, checked) in &wanted {
+            let Some(flags) = window.menu_strip().and_then(|menus| intuition.ItemAddress(menus, number)).map(|item| item.flags()) else { continue };
+            if (flags & ENABLED != 0) != enabled {
+                if enabled { intuition.OnMenu(window, number) } else { intuition.OffMenu(window, number) };
             }
-            stale |= differs & CHECKED != 0;
+            stale |= (flags & CHECKED != 0) != checked;
         }
-        stale
+        if stale { self.with_menus(|menus| mark(menus, &wanted)) } else { Ok(()) }
     }
 
     /// Acts on one event and says what the event loop is to do next.
-    pub fn handle(&mut self, event: Event, bar: &Bar<'_, '_>) -> Flow {
+    pub fn handle(&mut self, event: Event) -> Flow {
         match event {
             Event::Close => return Flow::Quit,
             Event::Iconify => return Flow::Iconify,
-            Event::Menu(code) => return self.pick(code, bar),
+            Event::Menu(code) => return self.pick(code),
             Event::Gadget(id, _) => {
-                let done = self.gadget(id, bar);
+                let done = self.gadget(id);
                 self.report(done);
             }
-            Event::Resized => self.refresh(bar),
+            Event::Resized => self.refresh(),
             Event::Other => {}
         }
         Flow::Stay
@@ -443,13 +440,12 @@ impl<'t> Gui<'t> {
 
     /// A menu pick: runs the command of every item the user picked in one
     /// go, following `NextSelect` from the first. Quit ends the chain.
-    pub fn pick(&mut self, mut code: u16, bar: &Bar<'_, '_>) -> Flow {
+    pub fn pick(&mut self, mut code: u16) -> Flow {
         let mut flow = Flow::Stay;
-        while let Some(item) = bar.item(code) {
-            let command = item.user_data();
-            // Read before the command runs: a requester lets the user pick again.
-            code = item.next_select();
-            match self.command(command, bar) {
+        // Read before the command runs: a requester lets the user pick again.
+        while let Some((command, next)) = self.item(code).map(|item| (item.user_data(), item.next_select())) {
+            code = next;
+            match self.command(command) {
                 Flow::Stay => {}
                 Flow::Quit => return Flow::Quit,
                 Flow::Iconify => flow = Flow::Iconify,
@@ -459,30 +455,29 @@ impl<'t> Gui<'t> {
     }
 
     /// Runs one menu command, unless it cannot be used now.
-    fn command(&mut self, command: u32, bar: &Bar<'_, '_>) -> Flow {
+    fn command(&mut self, command: u32) -> Flow {
         if !self.enabled(command) {
             return Flow::Stay;
         }
-        let (toolkit, window) = (self.toolkit, Some(bar.window()));
         let done = match command {
-            SAVE_AS => self.save_as(bar),
+            SAVE_AS => self.save_as(),
             PRINT => self.print_list(),
-            ABOUT => self.about(bar),
+            ABOUT => self.about(),
             QUIT => return Flow::Quit,
             ICONIFY => return Flow::Iconify,
-            SAVE_SETTINGS => self.snapshot(bar),
+            SAVE_SETTINGS => self.snapshot(),
             // The gadget is set as the user would set it, and acted on the same way.
             TAB..=12 => {
-                toolkit.set_value(self.tabs, window, Value::Tab, command - TAB);
-                self.gadget(GID_TABS, bar)
+                self.set(self.tabs, Value::Tab, command - TAB);
+                self.gadget(GID_TABS)
             }
             STYLE..=22 => {
                 let (gadget, bit) = self.styles[(command - STYLE) as usize];
-                toolkit.set_value(gadget, window, Value::Checked, (self.view.style & bit == 0) as u32);
-                self.gadget(GID_BOLD, bar)
+                self.set(gadget, Value::Checked, (self.view.style & bit == 0) as u32);
+                self.gadget(GID_BOLD)
             }
-            SORT..=33 => self.sort_by(command - SORT, self.sort.1, bar),
-            REVERSED => self.sort_by(self.sort.0, !self.sort.1, bar),
+            SORT..=33 => self.sort_by(command - SORT, self.sort.1),
+            REVERSED => self.sort_by(self.sort.0, !self.sort.1),
             _ => Ok(()),
         };
         self.report(done);
@@ -502,12 +497,17 @@ impl<'t> Gui<'t> {
         }
     }
 
+    /// Sets what a gadget shows, in the window if that is open.
+    fn set(&self, gadget: Obj<'t>, which: Value, value: u32) {
+        self.toolkit.set_value(gadget, self.window.shown(), which, value);
+    }
+
     /// Sets a gadget as the user would and handles its release.
-    pub fn drive(&mut self, id: u16, value: u32, bar: &Bar<'_, '_>) {
+    pub fn drive(&mut self, id: u16, value: u32) {
         if let Some((gadget, which)) = self.target(id) {
-            self.toolkit.set_value(gadget, Some(bar.window()), which, value);
+            self.set(gadget, which, value);
         }
-        self.handle(Event::Gadget(id, value as u16), bar);
+        self.handle(Event::Gadget(id, value as u16));
     }
 
     /// The value a gadget shows now.
@@ -516,75 +516,76 @@ impl<'t> Gui<'t> {
     }
 
     /// A gadget was released: read it and act.
-    fn gadget(&mut self, id: u16, bar: &Bar<'_, '_>) -> Result<(), String> {
-        let (toolkit, window) = (self.toolkit, bar.window());
+    fn gadget(&mut self, id: u16) -> Result<(), String> {
+        let toolkit = self.toolkit;
         match id {
             // A click on a column title sorts by it, and again in reverse.
             GID_LIST if toolkit.title_clicked(self.list).is_some() => {
                 let column = toolkit.title_clicked(self.list).unwrap_or(0);
-                return self.sort_by(column, self.sort.0 == column && !self.sort.1, bar);
+                return self.sort_by(column, self.sort.0 == column && !self.sort.1);
             }
             GID_LIST => match toolkit.selected_row(self.list) {
-                Some(index) => self.select_family(index, Some(window)),
+                Some(index) => self.select_family(index),
                 None => self.view.family = None,
             },
             GID_TABS => self.view.tab = Tab::from_number(toolkit.value(self.tabs, Value::Tab)),
             GID_SIZES => {
                 let choice = toolkit.value(self.sizes, Value::Choice) as usize;
                 if let Some(size) = self.view.family.as_ref().and_then(|family| family.sizes.get(choice).copied()) {
-                    self.set_size(size, Some(window));
+                    self.set_size(size);
                 }
             }
-            GID_SIZE => self.set_size(toolkit.value(self.size, Value::Number) as u16, Some(window)),
-            GID_SLIDER => self.set_size(toolkit.value(self.slider, Value::Level) as u16, Some(window)),
+            GID_SIZE => self.set_size(toolkit.value(self.size, Value::Number) as u16),
+            GID_SLIDER => self.set_size(toolkit.value(self.slider, Value::Level) as u16),
             GID_BOLD | GID_ITALIC | GID_UNDERLINE => self.view.style = self.styles.iter().filter(|(gadget, _)| toolkit.value(*gadget, Value::Checked) != 0).fold(0, |style, (_, bit)| style | bit),
             GID_TEXT => self.view.text = toolkit.text(self.text),
             GID_PREVIEW => {
-                if let Some((left, top, ..)) = toolkit.area(self.preview) {
-                    self.click(window.mouse_x() - left, window.mouse_y() - top, bar);
+                if let (Some((left, top, ..)), Some(window)) = (toolkit.area(self.preview), self.window.shown()) {
+                    let (x, y) = (window.mouse_x() - left, window.mouse_y() - top);
+                    self.click(x, y);
                 }
                 return Ok(());
             }
             GID_FILE => {
-                toolkit.request_file(self.file, window);
+                self.request_file();
                 return Ok(());
             }
             GID_EXPORT => return self.export(),
             GID_PRINT => return self.print_list(),
             _ => return Ok(()),
         }
-        self.refresh(bar);
+        self.refresh();
         Ok(())
     }
 
     /// Shows a family: its sizes in the chooser, and its page.
-    fn select_family(&mut self, index: usize, window: Option<&Window<'_>>) {
+    fn select_family(&mut self, index: usize) {
         let Some(family) = self.families.get(index) else { return };
         // A bitmap font is shown at a size it has; an outline at the size chosen before.
         let size = if family.is_outline() { self.view.size } else { family.nearest_size(self.view.size) };
         let choices: Vec<String> = family.sizes.iter().map(u16::to_string).collect();
         self.view.family = Some(family.clone());
-        self.toolkit.set_choices(self.sizes, window, &choices, 0);
-        self.set_size(size, window);
+        self.toolkit.set_choices(self.sizes, self.window.shown(), &choices, 0);
+        self.set_size(size);
     }
 
     /// Makes `size` the size shown, in the view and in the three gadgets that show it.
-    fn set_size(&mut self, size: u16, window: Option<&Window<'_>>) {
+    fn set_size(&mut self, size: u16) {
         let size = size.clamp(4, sys::MAX_SIZE);
         self.view.size = size;
-        self.toolkit.set_value(self.size, window, Value::Number, size as u32);
-        self.toolkit.set_value(self.slider, window, Value::Level, size.min(100) as u32);
+        self.set(self.size, Value::Number, size as u32);
+        self.set(self.slider, Value::Level, size.min(100) as u32);
         if let Some(position) = self.view.family.as_ref().and_then(|family| family.sizes.iter().position(|&listed| listed == size)) {
-            self.toolkit.set_value(self.sizes, window, Value::Choice, position as u32);
+            self.set(self.sizes, Value::Choice, position as u32);
         }
     }
 
     /// A click at a point of the page: on the character map it picks a character.
-    pub fn click(&mut self, x: i16, y: i16, bar: &Bar<'_, '_>) {
+    pub fn click(&mut self, x: i16, y: i16) {
         let Some((_, _, width, height)) = self.toolkit.area(self.preview) else { return };
         if let (Tab::CharMap, Some(code)) = (self.view.tab, render::map_cell_at(width as u16, height as u16, x, y)) {
             self.view.glyph = code;
-            self.refresh(bar);
+            self.refresh();
         }
     }
 
@@ -596,7 +597,7 @@ impl<'t> Gui<'t> {
     }
 
     /// Draws the page for the view and copies it into the window.
-    pub fn refresh(&mut self, bar: &Bar<'_, '_>) {
+    pub fn refresh(&mut self) {
         let Some((left, top, width, height)) = self.toolkit.area(self.preview) else { return };
         let page = render::page(self.libs, &self.view, width as u16, height as u16, &self.look);
         self.fault = page.as_ref().err().cloned();
@@ -604,27 +605,27 @@ impl<'t> Gui<'t> {
             Ok(page) => Some(page),
             Err(fault) => render::message_page(self.libs, &fault, width as u16, height as u16, &self.look),
         };
-        if let Some(page) = page {
-            sys::with_rast_port(self.libs, bar.window(), |port| self.libs.gfx.BltBitMapRastPort(&page.bitmap, 0, 0, port, left, top, width, height, 0xC0));
+        if let (Some(page), Some(window)) = (page, self.window.shown()) {
+            self.libs.gfx.BltBitMapRastPort(&page.bitmap, 0, 0, &window.rport(&self.libs.gfx), left, top, width, height, 0xC0);
         }
     }
 
     /// How many of the page's pixels in the window, sampled every third each
     /// way, are not the background: what a user would see of it.
-    pub fn ink_in_window(&self, bar: &Bar<'_, '_>) -> usize {
-        let Some((left, top, width, height)) = self.toolkit.area(self.preview) else { return 0 };
-        let background = self.look.pens.background as u32;
-        let gfx = &self.libs.gfx;
-        sys::with_rast_port(self.libs, bar.window(), |port| (0..height).step_by(3).map(|y| (0..width).step_by(3).filter(|&x| gfx.ReadPixel(port, left + x, top + y).is_some_and(|pen| pen != background)).count()).sum())
+    pub fn ink_in_window(&self) -> usize {
+        let (Some((left, top, width, height)), Some(window)) = (self.toolkit.area(self.preview), self.window.shown()) else { return 0 };
+        let (gfx, background) = (&self.libs.gfx, self.look.pens.background as u32);
+        let port = window.rport(gfx);
+        (0..height).step_by(3).map(|y| (0..width).step_by(3).filter(|&x| gfx.ReadPixel(&port, left + x, top + y).is_some_and(|pen| pen != background)).count()).sum()
     }
 
-    pub fn set_text(&mut self, text: &str, bar: &Bar<'_, '_>) {
-        self.toolkit.set_text(self.text, Some(bar.window()), text);
-        self.handle(Event::Gadget(GID_TEXT, 0), bar);
+    pub fn set_text(&mut self, text: &str) {
+        self.toolkit.set_text(self.text, self.window.shown(), text);
+        self.handle(Event::Gadget(GID_TEXT, 0));
     }
 
-    pub fn set_export_path(&mut self, path: &str, bar: &Bar<'_, '_>) {
-        self.toolkit.set_path(self.file, Some(bar.window()), path);
+    pub fn set_export_path(&mut self, path: &str) {
+        self.toolkit.set_path(self.file, self.window.shown(), path);
     }
 
     /// The row a family has in the list as it is sorted now.
@@ -639,8 +640,8 @@ impl<'t> Gui<'t> {
 
     /// Sorts the list by a column (`LBM_SORT`), as the Sort By items and a
     /// click on a column title do.
-    fn sort_by(&mut self, column: u32, reverse: bool, bar: &Bar<'_, '_>) -> Result<(), String> {
-        self.toolkit.sort(self.list, Some(bar.window()), column, reverse);
+    fn sort_by(&mut self, column: u32, reverse: bool) -> Result<(), String> {
+        self.toolkit.sort(self.list, self.window.shown(), column, reverse);
         self.sort = (column, reverse);
         Ok(())
     }
@@ -649,9 +650,14 @@ impl<'t> Gui<'t> {
         self.look.depth
     }
 
+    /// Opens the File gadget's requester; true if the user chose a file.
+    fn request_file(&self) -> bool {
+        self.window.shown().is_some_and(|window| self.toolkit.request_file(self.file, window))
+    }
+
     /// Save As...: asks for a file name and exports the specimen to it.
-    fn save_as(&mut self, bar: &Bar<'_, '_>) -> Result<(), String> {
-        if !self.unattended && !self.toolkit.request_file(self.file, bar.window()) {
+    fn save_as(&mut self) -> Result<(), String> {
+        if !self.unattended && !self.request_file() {
             return Ok(());
         }
         self.export()
@@ -682,23 +688,23 @@ impl<'t> Gui<'t> {
     }
 
     /// About...: the program's name and version in a requester.
-    fn about(&mut self, bar: &Bar<'_, '_>) -> Result<(), String> {
+    fn about(&mut self) -> Result<(), String> {
         if self.unattended {
             println!("{}", ABOUT_TEXT.to_string_lossy());
             return Ok(());
         }
         let text = EasyStruct { title: Some(c"About Fontbook"), text: ABOUT_TEXT, gadgets: c"OK" };
-        self.libs.intuition.EasyRequestArgs(bar.window(), &text, None).map(drop).map_err(|error| error.to_string())
+        self.libs.intuition.EasyRequestArgs(self.window.shown(), &text, None).map(drop).map_err(|error| error.to_string())
     }
 
     /// Save Settings: saves where the window is now.
-    fn snapshot(&mut self, bar: &Bar<'_, '_>) -> Result<(), String> {
-        save_prefs(self.libs, Some(&self.window_box(bar).format()))
+    fn snapshot(&mut self) -> Result<(), String> {
+        save_prefs(self.libs, Some(&self.window_box().ok_or("the window is closed")?.format()))
     }
 
-    /// Where the window is now: its left and top edge and its inner size.
-    pub fn window_box(&self, bar: &Bar<'_, '_>) -> Snapshot {
-        let window = bar.window();
-        Snapshot { left: window.left_edge(), top: window.top_edge(), width: window.inner_width().max(0) as u16, height: window.inner_height().max(0) as u16 }
+    /// Where the open window is now: its left and top edge and its inner size.
+    pub fn window_box(&self) -> Option<Snapshot> {
+        let window = self.window.shown()?;
+        Some(Snapshot { left: window.left_edge(), top: window.top_edge(), width: window.inner_width().max(0) as u16, height: window.inner_height().max(0) as u16 })
     }
 }

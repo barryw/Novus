@@ -160,7 +160,7 @@ mod amiga {
 
         let ended = match save {
             Some((out, iffparse)) => display::show(sys, Some(&opened.picture), false, |shown| {
-                let grabbed = shown.stage.grab(&shown.view).map_err(|error| error.to_string())?;
+                let grabbed = shown.grab().map_err(|error| error.to_string())?;
                 let body = iff::save(&sys, iffparse, &out, &grabbed).map_err(|error| format!("{}: {error}", out.to_string_lossy()))?;
                 println!("{}: {} x {} pixels, {} planes, body {body} bytes", out.to_string_lossy(), grabbed.header.width, grabbed.header.height, grabbed.header.planes);
                 Ok::<_, String>(Ended::Quit)

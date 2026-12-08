@@ -1,7 +1,7 @@
 //! The libraries the program uses, and the DOS, Exec, icon and ASL calls that
-//! `amiga-sys` offers only as `unsafe` methods, each behind a safe function.
-//! The other module with `unsafe` blocks is `gt`: three, for a font, a
-//! window's RastPort and the requester that does not wait.
+//! `amiga-sys` offers only as `unsafe` methods, each behind a safe function
+//! (but `AppWindow::add`, whose caller keeps the window open). `gt` has one
+//! more `unsafe` block, for the requester that does not wait.
 
 use crate::entry::{Entry, Stamp};
 use crate::text::{join, latin1, to_cstring};
@@ -236,17 +236,20 @@ pub struct AppWindow<'w> {
     dos: &'w Dos,
     port: &'w MsgPort<'w>,
     app: NonNull<t::AppWindow>,
-    _window: PhantomData<&'w Window<'w>>,
 }
 
 impl<'w> AppWindow<'w> {
     /// `None` if Workbench is not running.
-    pub fn add(workbench: &'w Workbench, exec: &'w Exec, dos: &'w Dos, window: &'w Window<'_>, port: &'w MsgPort<'w>) -> Option<AppWindow<'w>> {
-        // SAFETY: the window's guard and the port are borrowed for as long
-        // as the result lives, and `drop` removes the AppWindow and replies
-        // every message that arrived; no tags.
+    ///
+    /// # Safety
+    /// The window must stay open until the result is dropped. Its guard is
+    /// not borrowed, so that its owner can still change its gadgets and menus.
+    pub unsafe fn add(workbench: &'w Workbench, exec: &'w Exec, dos: &'w Dos, window: &Window<'_>, port: &'w MsgPort<'w>) -> Option<AppWindow<'w>> {
+        // SAFETY: the window stays open as long as the result (the
+        // caller's), the port is borrowed as long, and `drop` removes the
+        // AppWindow and replies every message that arrived; no tags.
         let app = unsafe { workbench.AddAppWindowA(0, 0, window.as_raw(), port.as_raw(), None) }?;
-        Some(AppWindow { workbench, exec, dos, port, app, _window: PhantomData })
+        Some(AppWindow { workbench, exec, dos, port, app })
     }
 }
 

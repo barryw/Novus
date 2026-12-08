@@ -99,15 +99,32 @@ Where the Style Guide is followed, and where it is silent or was not applied:
 - The keys the program had are kept: none is a Right-Amiga shortcut.
 
 The menus are drawn in the picture's own colours, which nothing promises
-are readable. The pen GadTools writes the items in (`GTMN_FrontPen`) is the
-one of the picture's colour registers that is furthest in brightness from
-the pen of the menu bar, read from the screen's `DrawInfo`. The titles in
-the bar, the checkmark and the Amiga-key symbol are Intuition's and stay in
-the screen's own pens: `amiga-sys` has no safe way to give a screen a pen
-array (`SA_Pens`) or a window its `WA_DetailPen` and `WA_BlockPen`.
-Requesters go to the picture's screen when its text pen is at least 80 of
-255 apart from its background and the mode is not hold-and-modify;
-otherwise to the default public screen, which comes to the front for them.
+are readable, so the screen is opened with pens chosen from the palette
+(`src/legible.rs`, `ScreenTag::Pens`):
+
+- A dark and a light pen: the two registers furthest apart in brightness.
+  Intuition marks the item under the pointer by complementing it, so of the
+  pairs at least 80 of 255 apart the one whose complements (the pens with
+  every bit inverted) are furthest apart as well is taken; a pair of pens
+  that are each other's complement swaps exactly.
+- The bar and the panels are the light pen, the titles, the items
+  (`GTMN_FrontPen`), the bar's trim, the checkmark and the Amiga-key symbol
+  the dark one: `BARBLOCKPEN`, `BARDETAILPEN` and `BARTRIMPEN` from
+  Intuition 39, and for Intuition 37, which draws menus in the window's own
+  two pens, `SA_DetailPen`/`SA_BlockPen` and `WA_DetailPen`/`WA_BlockPen`.
+- `TEXTPEN` is the register furthest from colour 0, which every window is
+  cleared to; `SHINEPEN` and `SHADOWPEN` are the light and the dark pen;
+  `FILLPEN` is a third register at least 40 from both, with `FILLTEXTPEN`
+  the one of the two that stands out more on it.
+- In hold-and-modify only the 16 (or 64) base registers are candidates: a
+  pen shows its register as it is, whatever the pixels beside it hold. In
+  half-brite the 32 registers are, and the half-bright colours count as
+  their complements.
+
+Requesters open on the picture's screen when the text pen is at least 80 of
+255 apart from colour 0, in every mode; only for a palette without such a
+colour do they go to the default public screen, which comes to the front
+for them. The plain screen without a picture keeps the system's pens.
 
 A click of the left button still quits, the right button never does. The
 click that makes the window active again, after a visit to another screen,
@@ -137,14 +154,14 @@ cargo test --target aarch64-apple-darwin
 | --- | --- | --- |
 | `src/ilbm.rs` | `BMHD`, `CMAP`, `CAMG`, ByteRun1, a picture as bitplane rows; unit tests | none |
 | `src/layout.rs` | Centring and scrolling; unit tests | none |
-| `src/legible.rs` | The pen that stands out, requester texts; unit tests | none |
+| `src/legible.rs` | The pen that stands out, a screen's pens from its palette, requester texts; unit tests | none |
 | `src/iff.rs` | Reading and writing ILBM with iffparse.library, files and clipboard | none |
 | `src/menu.rs` | The `NewMenu` array, the commands and their menu numbers | none |
-| `src/display.rs` | Display mode, screen, window, menu strip, ghosting, events, grabbing the screen | none |
+| `src/display.rs` | Display mode, pens, screen, window and its menu strip, ghosting, events, grabbing the screen | none |
 | `src/session.rs` | Menu commands, requesters, the event loop, one picture after another | none |
 | `src/selftest.rs` | `--selftest` | none |
 | `src/sys.rs`, `src/main.rs` | The libraries; the command line | none |
-| `src/chip.rs` | Bitplane rows, the screen's bitmap and RastPort, colour registers, three menu helpers | 14 blocks |
+| `src/chip.rs` | Bitplane rows, the screen's bitmap, colour registers, two menu helpers for the self test | 12 blocks |
 | `src/datatype.rs` | datatypes.library pictures, the ASL requester | 10 blocks |
 | `src/clip.rs` | A guard for iffparse.library's clipboard handle | 3 blocks |
 
@@ -162,43 +179,43 @@ each vector a method under its NDK name. The vectors this program calls:
 | gadtools | `GetVisualInfoA`, `FreeVisualInfo` (drop), `CreateMenusA`, `LayoutMenusA`, `FreeMenus` (drop) | |
 | dos | `Open`, `Close`, `Write`, `ExamineFH`, `Lock`, `UnLock` (drop), `DeleteFile`, `IoErr`, `Fault`, `AddPart`, `CheckSignal`, `Delay` | |
 | graphics | `InitBitMap`, `AllocBitMap`, `FreeBitMap` (drop), `GetBitMapAttr`, `BltBitMap`, `BltBitMapRastPort`, `WaitBlit`, `ReadPixel`, `FindDisplayInfo`, `ModeNotAvailable`, `GetDisplayInfoData`, `BestModeIDA`, `GetRGB4`, `GetRGB32` | `LoadRGB4`, `LoadRGB32`, raw `GetBitMapAttr` |
-| intuition | `OpenScreenTagList`, `CloseScreen` (drop), `OpenWindowTagList`, `CloseWindow` (drop), `SetMenuStrip`, `ResetMenuStrip`, `ClearMenuStrip` (drop), `OnMenu`, `OffMenu`, `ItemAddress`, `ShowTitle`, `GetScreenDrawInfo`, `FreeScreenDrawInfo` (drop), `EasyRequestArgs`, `LockPubScreen`, `UnlockPubScreen` (drop), `ScreenToFront`; `Window::get_msg` for IDCMP | `ActivateWindow` |
+| intuition | `OpenScreenTagList`, `CloseScreen` (drop), `OpenWindowTagList`, `CloseWindow` (drop), `SetMenuStrip`, `ResetMenuStrip`, `ClearMenuStrip` (drop), `OnMenu`, `OffMenu`, `ItemAddress`, `ShowTitle`, `GetScreenDrawInfo`, `FreeScreenDrawInfo` (drop), `EasyRequestArgs`, `LockPubScreen`, `UnlockPubScreen` (drop), `ScreenToFront`, `ActivateWindow`; `Window::get_msg` for IDCMP, `Window::rport` for drawing | |
 | exec | `Wait`, `SetSignal`, `AvailMem` | |
 | asl | `AllocAslRequest`, `FreeAslRequest` (drop) | `AslRequest` |
 | datatypes | `ObtainDataTypeA`, `ReleaseDataType` (drop), `GetDTString`, `DisposeDTObject` (drop) | raw `NewDTObjectA`, `DoDTMethodA`, `GetDTAttrsA` |
 | utility | `Stricmp` | |
 
-That is 73 vectors through safe methods and 11 through `unsafe` ones. All
+That is 74 vectors through safe methods and 10 through `unsafe` ones. All
 of GadTools and all of Intuition's menu vectors are safe calls: the menus
 are made, laid out, attached, ghosted, read and freed without `unsafe`.
 
-The 27 `unsafe` blocks:
+The 25 `unsafe` blocks:
 
-- 21 are as before the menus: 7 calls (`LoadRGB4`, `LoadRGB32`, raw
+- 20 are as before the menus: 7 calls (`LoadRGB4`, `LoadRGB32`, raw
   `GetBitMapAttr`, `AslRequest`, raw `NewDTObjectA`, `DoDTMethodA`,
-  `GetDTAttrsA`), four guards made from pointers the system owns
+  `GetDTAttrsA`), three guards made from pointers the system owns
   (`BitMap::from_raw` for the screen's and the data type's bitmap,
-  `RastPort::from_raw` for the window's, `ColorMap::from_raw` for the
-  screen's, `DTObject::from_raw`), and reads of system structures: the rows
+  `ColorMap::from_raw` for the screen's, `DTObject::from_raw`), and reads of system structures: the rows
   of a bitmap's planes, `ViewPort.ColorMap`, the `FileRequester`'s strings
   and the picture class's colour table.
 - 3 make the clipboard guard of `src/clip.rs`: `OpenClipboard`,
   `InitIFFasClip` with `iff_Stream` set (and `Handle::from_raw`, since a
   handle from the safe `AllocIFF` cannot be given a clipboard), and
   `CloseClipboard`.
-- 1 calls `ActivateWindow`, which has no safe method, after a requester.
 - 2 serve the self test alone: reading the pen of an item's `IntuiText`, to
   see that GadTools took the pen asked for, and writing an item's
   `NextSelect`, which otherwise only a user's multiple selection sets.
 
-Each has a `// SAFETY:` comment that answers the method's contract; the six
-new ones are marked `// L1 gap:`.
+Each has a `// SAFETY:` comment that answers the method's contract; the two
+of the self test and the three of the clipboard are marked `// L1 gap:`. The window's RastPort
+(`Window::rport`) and `ActivateWindow` need none any more.
 
 What the types do here: the IFF handle borrows its file, so the file cannot
 be closed first; the window borrows its screen; the `VisualInfo` borrows the
 screen and the menus borrow the `VisualInfo` and the `NewMenu` array; the
-menu strip borrows the window and the menus, so the menus cannot be changed
-or freed while they are attached, and `OnMenu` and `OffMenu` take the strip;
+window owns its menu strip: `SetMenuStrip` moves the menus in and
+`ClearMenuStrip` hands them back, so they cannot be changed or freed while
+they are attached, and the program is one struct with `&mut self` methods;
 an IDCMP message is replied when it goes out of scope; `BestModeIDA`, `LoadRGB32` and `AllocBitMap`
 exist only on the value `gfx.v39()` returns, so calling them on Kickstart
 2.04 does not compile.
@@ -217,9 +234,12 @@ exist only on the value `gfx.v39()` returns, so calling them on Kickstart
 - `Copy` writes, nothing pastes. A clip that could not be written whole is
   left on the clipboard as far as it got.
 - On a hold-and-modify screen the menus are drawn in the 16 base colours,
-  but the picture to their right smears while they are open.
+  but the picture to their right smears while they are open, and an item
+  complemented by Intuition 37 shows no colour of the palette.
 - If every colour of a picture is about as bright as the next, no pen makes
   the menus readable.
+- The pens are chosen from the palette as the file has it; a chip set that
+  shows four bits of each component can bring two colours a little closer.
 - Only the first ILBM form of a file is read; `LIST` and `PROP` defaults,
   colour cycling (`CRNG`, `CCRT`) and the `GRAB`, `DEST` and `SPRT` chunks
   are ignored. PBM (`FORM PBM `) files go to the data types.
@@ -244,6 +264,14 @@ the real window and every command driven through the handler an
 - every item is found at its menu number by `ItemAddress`, carries its
   command, and is written in the pen that was asked for; bars and numbers
   beyond the menus give no command;
+- the pens of the bar and of its titles, read back from the screen's
+  `DrawInfo` (`BARBLOCKPEN` and `BARDETAILPEN` from Intuition 39, `BLOCKPEN`
+  and `DETAILPEN` before), differ, the items' pen is the titles', and the
+  colours the two show, read back from the colour map, are at least 80 of
+  255 apart, or as far as the screen's colours go where none are;
+- with the title bar on, which Intuition draws in the same pens, the left
+  half of the bar is read back from the screen's bitmap: most of it is the
+  bar's pen and the title is in the titles' pen;
 - the `ITEMENABLED` flag of every item is what the system and the picture
   call for, and for the scroll items follows the picture as it is scrolled
   by menu and by key, ghosted and woken again;
@@ -259,7 +287,8 @@ the real window and every command driven through the handler an
 - the window is the active one after its requesters, and the click that
   activates it does not quit.
 
-Then: the plain screen without a picture (six items ghosted and idle); six
+Then: the plain screen without a picture (six items ghosted and idle, its
+pens and title bar read back the same way); six
 screens opened and closed with menus made, attached, updated, reset and
 freed, with `AvailMem` equal before and after; and one picture after
 another through `Open...` (four screens, one of them the
@@ -271,16 +300,19 @@ that each damaged one is refused for the right reason. It prints a line for
 each step and `PASS selftest` or `FAIL selftest: why`.
 
 Results seen, all under emulation (FS-UAE), none on real hardware. Nobody
-has looked at the screen: that the menus and requesters are drawn, and how
-they look in a picture's colours, has not been seen, only what the system's
-structures say.
+has looked at the screen since the pens were chosen: the menu bar, its
+panels, the complemented item, the checkmark and the Amiga-key symbol have
+not been seen or read back, only the pens in the system's structures and
+the pixels of the screen's title bar. That Intuition 37 complements every
+plane of an item, and what Intuition 39 and 47 complement, is not measured.
 
 - A1200, Kickstart 3.2 with the AmigaOS 3.2 disk libraries (graphics 47,
   intuition 47, gadtools 47, iffparse 45, asl 47, datatypes 47): `PASS
   selftest (61 steps, 0 skipped)`. The test system has no
   `clipboard.device`, so `Copy` is ghosted there and tested as such; with
   `clipboard.device` 47.1 put beside the program, `PASS selftest (61 steps,
-  0 skipped)` with `Copy` writing and the clip read back on all six screens.
+  0 skipped)` with `Copy` writing and the clip read back on all six screens
+  (seen before the window owned its menus; not run again since).
 - A1200, Kickstart 3.0 from ROM alone (graphics 39, intuition 39, no disk
   libraries): `PASS selftest (35 steps, 12 skipped)`. Every display and menu
   step runs; `Open...`, `Save As...` and `Copy` are ghosted and tested as
@@ -294,10 +326,19 @@ structures say.
   database reports 5 planes at most, and the program refuses with that
   message, or after `Open...` shows the plain screen. Showing 8 planes has
   not been tested.
-- In all three the test pictures' first two colours are two dark greens, 55
-  of 255 apart, so every requester of a picture's screen went to the public
-  screen; the plain screen's requester opened on its own screen.
-- On the 3.2 system, with real files: two ILBMs of the AmigaOS 3.2
+- In all three the bar and title pens read back were the ones chosen, 104
+  to 216 of 255 apart, on the screens of 2, 4 and 5 planes, half-brite and
+  hold-and-modify, and the title bar's pixels were of those two pens; their
+  requesters opened on the picture's screen. The 1-plane picture has two
+  dark greens, 55 apart: its bar is in those, and its requesters went to
+  the public screen. The plain screen had the system's pens 0 on 1, 170
+  apart.
+- On the 3.2 system `iffview demo.iff --info --save RAM:out.iff` showed a
+  320 x 200 picture of 5 planes whose colours run from blue to yellow; for
+  that palette the unit test has the pens: dark 0, light 31 (137 apart, each
+  the other's complement), fill 9, text 31.
+- On the 3.2 system, with real files (before the window owned its menus;
+  not run again since): two ILBMs of the AmigaOS 3.2
   backdrops (64 x 64 in 1 plane with a transparent colour, 640 x 512 in 3
   planes, both `CAMG` 0x29004) were reported, shown, saved with `--save`
   and the copies read back; an 8-plane ILBM, a text file, a missing file
@@ -309,4 +350,8 @@ structures say.
   AmigaOS 2.04 or 3.0 with their own disk libraries, a picture through a
   data type other than ILBM's since the menus were added, and running out
   of memory.
-- `cargo test` on the development machine: 14 tests pass.
+- `cargo test` on the development machine: 15 tests pass.
+
+## Menus on screen
+
+![The Project menu on a 32-colour picture whose colour 0 is blue, under FS-UAE on AmigaOS 3.2: bar and item pens are chosen from the palette](menus.png)

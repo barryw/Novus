@@ -6,7 +6,7 @@ screens to bring forward, and ARexx commands. It has a GadTools settings
 window with Style Guide menus, an ARexx port called `HOTKEYS`, AmigaGuide
 help and locale strings.
 
-It is an ordinary `std` Rust program, about 4,800 lines (3,350 without the
+It is an ordinary `std` Rust program, about 4,550 lines (3,200 without the
 self-test and the unit tests), that builds to a 467 KB executable for a 68020
 or better. All AmigaOS access goes through `amiga-sys`; the settings window
 is laid out by `amiga-layout`.
@@ -87,7 +87,7 @@ toggles are on, and `Panel::set_menu` compares that with the items' real
 flags: an item that differs is ghosted with `OffMenu` or made available
 with `OnMenu`; a checkmark that differs (the hotkeys were switched off by
 ARexx or by Exchange) is changed between `ClearMenuStrip` and
-`ResetMenuStrip` with `MenuItemMut::set_flags`. A `MENUPICK` is followed
+`ResetMenuStrip` with `MenuItemMut::set_checked`, at once. A `MENUPICK` is followed
 along `NextSelect`, so every item picked in one go is done.
 
 Choices that are the guide's or this program's:
@@ -199,22 +199,25 @@ Intuition does not give; the same with the gadgets in the other ROM font,
 topaz 8 or 9; and 12 more resizes with the free memory compared.
 
 Four steps are about the menus. Three run on the real window on every
-system: the strip is the window's (`Window.MenuStrip`), each of the 15
+system: the window has its strip (`Window::menu_strip`), each of the 15
 items is found by its menu number with `ItemAddress` and nothing is found
 where a bar or no item is; each item, picked by its `FULLMENUNUM` through
 the function a `MENUPICK` goes to, arrives as its command, and a ghosted
 one does not; four items are ghosted and made available again and their
 real `ITEMENABLED` flags read each time; three items linked by `NextSelect`
-all arrive; two checkmarks are set and cleared in four turns of
-`ClearMenuStrip`, `set_flags`, `ResetMenuStrip`, the real `CHECKED` flags
+all arrive; two checkmarks are set and cleared in four rounds of
+`ClearMenuStrip`, `set_checked`, `ResetMenuStrip`, the real `CHECKED` flags
 read after each; after each of three resizes the strip is attached, ghosts
 and checkmark as before; and four windows are opened, used that way and
 closed with the free memory compared. The fourth step needs the commodity:
 every menu command through `App::poll`, with the items' flags read as the
 selection, the unsaved changes, Undo and Capture change, the checkmarks
 followed through ARexx `ENABLE` and Exchange's disable, and Right-Amiga S
-pressed in the input stream, which comes back from Intuition as a real
-`MENUPICK` and saves.
+pressed in the input stream twice: with the action string gadget active the
+gadget takes the key (an "s" is typed, no `MENUPICK` comes, nothing is
+saved); after Return has ended the gadget the same key comes back from
+Intuition as a real `MENUPICK` and saves. (Seen on 3.2 with the gadget
+inactive and Save ghosted: a `MENUPICK` with `MENUNULL`.)
 
 Results seen, under emulation (A1200, 68020):
 
@@ -255,30 +258,26 @@ has run below 3.2), real hardware.
 
 GadTools and the menus are used through the safe methods of `amiga-sys`,
 which have the shape of the C procedure and guards for its order:
-`VisualInfo`, `GadgetList`, `Gadget` handles, `WindowGadgets` (the list in
-the window), `IMsg`, `Refresh`, `Menus`, `MenuStrip`. A guard borrows what
-it is attached to, so the settings window is three layers (`src/gadgets.rs`):
-the caller's `Screen`, `VisualInfo` and `NewMenu` array; `Shell`, which owns
-the window, the `Menus` and what the gadgets hold; and `Shell::drive`, the
-outer half of the event loop, with the `GadgetList` and its `WindowGadgets`
-for one size of the window as locals of one loop and the `MenuStrip` as a
-local of a loop inside it. `drive` hands a `Panel` to the event loop proper
-and gets it back when the size or a checkmark has to change.
+`VisualInfo`, `GadgetList`, `Gadget` handles, `IMsg`, `Refresh`, `Menus`.
+The `Window` owns the gadget list and the menus attached to it, so the
+settings window is one value, `Panel` (`src/gadgets.rs`), made on the
+caller's `Screen` and `VisualInfo`. Its methods do what a C program does
+in its event loop: `rebuild` removes and frees the gadgets and makes them
+for the new size, `set_menu` ghosts items and changes checkmarks between
+`ClearMenuStrip` and `ResetMenuStrip`, `next_event` takes the messages with
+`GT_GetIMsg`, and a gadget is found by its `GadgetID` when it is needed.
 
 All `unsafe` is in two modules: `src/os.rs` (commodities objects, ARexx
 messages, public ports, `SystemTagList`, window search, the ASL requester,
-an icon's tool types) with 40 unsafe blocks, and `src/gadgets.rs` with 5,
-where there were 23. The other ten modules have none. The five:
+an icon's tool types) with 40 unsafe blocks, and `src/gadgets.rs` with 1,
+where there were 23 before the safe GadTools methods and 5 before the
+window owned its gadgets and menus. The other ten modules have none. The one:
 
 | Where | Why `amiga-sys` leaves it unsafe |
 | --- | --- |
-| `Frame::to_front` | `ActivateWindow` has no safe method that takes a `Window` |
-| `Frame::clear` | there is no safe `RastPort` of a `Window`, to erase with (`RastPort::from_raw`) |
-| `Panel::activate` | `ActivateGadget` has no safe method that takes a `Gadget` and its `WindowGadgets` |
-| `Panel::strip_attached` (self-test) | a `Window` does not say which menus are its strip; `Window.MenuStrip` is read |
 | `Panel::chain` (self-test) | only a user links menu items; the test writes `NextSelect` |
 
-About 74 vectors are called through safe methods and about 33 only in
+About 76 vectors are called through safe methods and about 31 only in
 unsafe blocks.
 
 | Library | Safe methods | In unsafe blocks |
@@ -288,8 +287,8 @@ unsafe blocks.
 | commodities | `ParseIX` | `CxBroker` `CreateCxObj` `AttachCxObj` `RemoveCxObj` `DeleteCxObj` `DeleteCxObjAll` `ActivateCxObj` `CxObjError` `SetFilterIX` `CxMsgType` `CxMsgID` `CxMsgData` `AddIEvents` `MatchIX` |
 | rexxsyslib | `CreateArgstring` | `CreateRexxMsg` `ClearRexxMsg` `DeleteRexxMsg` |
 | keymap | `MapRawKey` `MapANSI` | |
-| graphics | `OpenFont` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `TextExtent` `EraseRect` | (`RastPort::from_raw` for the window's RastPort) |
-| intuition | `LockPubScreen` `ScreenToFront` `OpenWindowTagList` `WindowToFront` `WindowLimits` `ChangeWindowBox` `RefreshWindowFrame` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress` `EasyRequestArgs`; borders, inner size and the screen's font by the guards' accessors | `LockIBase` `ActivateWindow` `ActivateGadget`, and `WindowToFront` / `ScreenToFront` / `ActivateWindow` on windows found in Intuition's lists |
+| graphics | `OpenFont` `InitBitMap` `InitRastPort` `SetFont` `TextLength` `TextExtent` `EraseRect` (in the window's RastPort from `Window::rport`) | |
+| intuition | `LockPubScreen` `ScreenToFront` `OpenWindowTagList` `WindowToFront` `WindowLimits` `ChangeWindowBox` `RefreshWindowFrame` `AddGList` `RemoveGList` `RefreshGList` `SetMenuStrip` `ClearMenuStrip` `ResetMenuStrip` `OnMenu` `OffMenu` `ItemAddress` `ActivateWindow` `ActivateGadget` `EasyRequestArgs`; borders, inner size, gadgets, menu strip and the screen's font by the guards' accessors | `LockIBase`, and `WindowToFront` / `ScreenToFront` / `ActivateWindow` on windows found in Intuition's lists |
 | gadtools | `GetVisualInfoA` `FreeVisualInfo` `CreateContext` `CreateGadgetA` `FreeGadgets` `GT_SetGadgetAttrsA` `GT_GetIMsg` `GT_ReplyIMsg` `GT_BeginRefresh` `GT_EndRefresh` `GT_RefreshWindow` `GT_GetGadgetAttrsA` (V39) `CreateMenusA` `LayoutMenusA` `FreeMenus` (the frees by dropping the guards) | |
 | asl | `AllocAslRequest` `FreeAslRequest` | `AslRequest` |
 | icon | `GetDiskObject` `GetDefDiskObject` `PutDiskObject` `DeleteDiskObject` `FindToolType` `MatchToolValue` | (tool types of a `DiskObject` are read and set by pointer) |
@@ -324,3 +323,7 @@ unsafe blocks.
 - Before V39 a list cannot be told to select no line, so after Remove on
   2.04 the list may still mark a line.
 - input.device and console.device are not used directly.
+
+## Menus on screen
+
+![Each menu pulled down under FS-UAE on AmigaOS 3.2](menus.png)

@@ -13,7 +13,6 @@ use amiga_sys::{OpenError, Tags};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_void};
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
 /// The class libraries, open while any object of theirs exists.
@@ -175,9 +174,10 @@ impl<'a> Toolkit<'a> {
         // SAFETY: `gadget` is a live gadget object of this toolkit, `window`
         // is the open window it is in or NULL, and the tags are attributes of
         // its class built in this module. A nonzero result asks for a refresh
-        // of this one gadget, which is in that window's list.
-        // L1 gap: the safe `RefreshGList` takes only a GadTools list
-        // (`WindowGadgets`), so one BOOPSI gadget is refreshed by the raw vector.
+        // of this one gadget, which is in that window's list. These are
+        // BOOPSI gadgets, foreign to GadTools: L1 serves foreign gadgets with
+        // the raw functions, and its safe `RefreshGList` refreshes the
+        // GadTools list a window guard owns.
         unsafe {
             if self.libs.intuition.SetGadgetAttrsA(gadget, window, None::<NonNull<t::Requester>>, tags) != 0 {
                 if let Some(window) = window {
@@ -404,8 +404,8 @@ impl<'a> Toolkit<'a> {
     /// A window on the toolkit's screen showing `root`, with a close, depth,
     /// size and iconify gadget, for new-look menus. `port` receives nothing
     /// from the window: window.class wants one before it shows the iconify
-    /// gadget. The menu strip is the program's own: see [`Shown`].
-    pub fn window<'o>(&'o self, title: &'static CStr, at: Option<Snapshot>, port: &'a amiga_sys::exec::MsgPort<'a>, root: Obj<'o>) -> Option<WindowObject<'o, 'a>> {
+    /// gadget. The menu strip is the program's own: see [`WindowObject::open`].
+    pub fn window<'o>(&'o self, title: &'static CStr, at: Option<Snapshot>, port: &amiga_sys::exec::MsgPort<'_>, root: Obj<'o>) -> Option<WindowObject<'o>> {
         let (screen_width, screen_height) = (self.screen.width().max(320) as u32, self.screen.height().max(200) as u32);
         let place = match at {
             Some(at) => Tags::new().tag(t::WA_Left, at.left).tag(t::WA_Top, at.top).tag(t::WA_InnerWidth, at.width).tag(t::WA_InnerHeight, at.height),
@@ -429,7 +429,7 @@ impl<'a> Toolkit<'a> {
             .tag(t::WINDOW_Layout, root.ptr)
             .more(&place);
         let object = self.create(self.classes.window.WINDOW_GetClass(), &tags, &[root])?;
-        Some(WindowObject { toolkit: self, object })
+        Some(WindowObject { toolkit: self, object, shown: None })
     }
 
     pub fn set_value(&self, gadget: Obj<'_>, window: Option<&IWindow<'_>>, which: Value, value: u32) {
@@ -597,64 +597,80 @@ pub enum Event {
     Other,
 }
 
-/// A window.class object.
-pub struct WindowObject<'o, 'a> {
-    toolkit: &'o Toolkit<'a>,
+/// A window.class object, and its window while that is open.
+pub struct WindowObject<'o> {
+    toolkit: &'o Toolkit<'o>,
+    object: Obj<'o>,
+    /// Intuition's window through `amiga-sys`'s guard, which takes the menu
+    /// strip attached through it out when dropped, and then what closes the
+    /// window: a tuple is dropped in that order.
+    shown: Option<(IWindow<'o>, Close<'o>)>,
+}
+
+/// Closes the window of a window.class object when dropped (`WM_CLOSE`,
+/// which keeps the gadgets).
+struct Close<'o> {
+    toolkit: &'o Toolkit<'o>,
     object: Obj<'o>,
 }
 
-impl<'a> WindowObject<'_, 'a> {
-    /// Opens the window (`WM_OPEN`); it closes when the result is dropped.
-    /// `None` if it cannot be opened.
-    pub fn open(&mut self) -> Option<Shown<'_, 'a>> {
-        if self.toolkit.method(self.object, &mut [t::WM_OPEN]) == 0 {
-            return None;
+impl Drop for Close<'_> {
+    fn drop(&mut self) {
+        self.toolkit.method(self.object, &mut [t::WM_CLOSE]);
+    }
+}
+
+impl<'o> WindowObject<'o> {
+    /// Opens the window (`WM_OPEN`) unless it is open, and gives it as the
+    /// guard the safe `SetMenuStrip` and the window accessors take. `None`
+    /// if it cannot be opened.
+    pub fn open(&mut self) -> Option<&mut IWindow<'o>> {
+        if self.shown.is_none() {
+            if self.toolkit.method(self.object, &mut [t::WM_OPEN]) == 0 {
+                return None;
+            }
+            let close = Close { toolkit: self.toolkit, object: self.object };
+            let window = NonNull::new(self.toolkit.get(self.object, t::WINDOW_Window) as *mut t::Window)?;
+            // SAFETY: WINDOW_Window is the window WM_OPEN opened for this task
+            // on the toolkit's screen. Only WM_CLOSE closes it, which `close`
+            // sends after the guard beside it has been dropped; the object is
+            // disposed of by the toolkit, which this value borrows. The
+            // object is given no WINDOW_MenuStrip or WINDOW_NewMenu, so the
+            // only strip is the one attached through the guard, and the
+            // program does not change the IDCMP flags. The font is the one
+            // the window opened with, which stays open as long as the window.
+            // Messages: window.class takes and replies the window's messages
+            // itself, inside WM_HANDLEINPUT, so none is held between calls;
+            // the guard's own `get_msg` is never called and no gadget list
+            // is attached through it, so nothing the guard does looks at the
+            // port.
+            let window = unsafe { IWindow::borrow_raw(&self.toolkit.libs.intuition, window) };
+            self.shown = Some((window, close));
         }
-        let window = NonNull::new(self.toolkit.get(self.object, t::WINDOW_Window) as *mut t::Window)?;
-        // L1 gap: `intuition::Window` is the only thing `SetMenuStrip` and
-        // the window accessors take, and it can only be made from a window
-        // the guard may close. window.class closes this one, so the guard is
-        // never dropped.
-        // SAFETY: WINDOW_Window is the window WM_OPEN opened for this task. It has
-        // no menu strip (the object is given no WINDOW_MenuStrip or
-        // WINDOW_NewMenu) and the port Intuition made for it (no
-        // WINDOW_SharedPort); its messages are taken and replied inside
-        // WM_HANDLEINPUT, so none is held between calls. The title is
-        // 'static and the screen stays locked longer than the toolkit. Only
-        // WM_CLOSE closes the window, in `Shown::drop`, after everything that
-        // borrowed the guard has gone; the object cannot be disposed of or
-        // opened again while `Shown` borrows it.
-        let window = ManuallyDrop::new(unsafe { IWindow::from_raw(&self.toolkit.libs.intuition, window) });
-        Some(Shown { toolkit: self.toolkit, object: self.object, window, object_borrowed: PhantomData })
+        self.shown_mut()
+    }
+
+    /// The open window, or `None` while it is closed.
+    pub fn shown(&self) -> Option<&IWindow<'o>> {
+        self.shown.as_ref().map(|(window, _)| window)
+    }
+
+    pub fn shown_mut(&mut self) -> Option<&mut IWindow<'o>> {
+        self.shown.as_mut().map(|(window, _)| window)
+    }
+
+    /// Closes the window if it is open: a strip still attached is cleared
+    /// and freed, then `WM_CLOSE` is sent.
+    pub fn close(&mut self) {
+        self.shown = None;
     }
 
     /// True while the object has a window open.
     pub fn is_open(&self) -> bool {
         self.toolkit.get(self.object, t::WINDOW_Window) != 0
     }
-}
 
-/// The open window of a [`WindowObject`], closed when dropped (`WM_CLOSE`,
-/// which keeps the gadgets). It is Intuition's window through `amiga-sys`'s
-/// guard, so the program's menu strip is attached to it with the safe
-/// `SetMenuStrip`; the strip borrows this value and so is cleared first.
-pub struct Shown<'s, 'a> {
-    toolkit: &'s Toolkit<'a>,
-    object: Obj<'s>,
-    window: ManuallyDrop<IWindow<'s>>,
-    object_borrowed: PhantomData<&'s mut ()>,
-}
-
-impl<'s> std::ops::Deref for Shown<'s, '_> {
-    type Target = IWindow<'s>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.window
-    }
-}
-
-impl Shown<'_, '_> {
-    /// The signals to wait for before calling [`Shown::next_event`].
+    /// The signals to wait for before calling [`WindowObject::next_event`].
     pub fn signal_mask(&self) -> u32 {
         self.toolkit.get(self.object, t::WINDOW_SigMask)
     }
@@ -676,11 +692,5 @@ impl Shown<'_, '_> {
             t::WMHI_ICONIFY => Event::Iconify,
             _ => Event::Other,
         })
-    }
-}
-
-impl Drop for Shown<'_, '_> {
-    fn drop(&mut self) {
-        self.toolkit.method(self.object, &mut [t::WM_CLOSE]);
     }
 }

@@ -49,8 +49,8 @@ volume" requester off.
 
 The menus follow the Amiga User Interface Style Guide: Project, the
 program's own View menu, Settings. They are new-look menus, built the C way
-from one `NewMenu` array with `CreateMenusA` and `LayoutMenusA`, and attached
-with `SetMenuStrip` each time the window opens.
+from one `NewMenu` array with `CreateMenusA`, and laid out with
+`LayoutMenusA` and attached with `SetMenuStrip` each time the window opens.
 
 | Menu | Item | Key | What it does | Ghosted when |
 | --- | --- | --- | --- | --- |
@@ -70,8 +70,8 @@ the item flags are compared with what the program's state asks for: an item
 that cannot be used is ghosted with `OffMenu` and brought back with `OnMenu`;
 if a checkmark is wrong (the tab was changed with the clicktab, a style with
 its checkbox, the sort by a click on a column title) the strip is cleared
-with `ClearMenuStrip`, the `CHECKED` flags are set and it is attached again
-with `ResetMenuStrip`. The other way round, a menu item sets its gadget.
+with `ClearMenuStrip`, the flags are set (`set_checked`) and it is attached
+again with `ResetMenuStrip`. The other way round, a menu item sets its gadget.
 When the user picks several items in one go, every one is run, following
 `NextSelect`.
 
@@ -156,7 +156,7 @@ and not in the others.
 | exec | `Wait`, `SetSignal`, `FindTask`, `Forbid`, `CreateMsgPort`, `GetMsg`, `AllocMem`, `AvailMem` | `AddTail`, `RemHead`, `ReplyMsg`, `Signal`, `PutMsg` (self-test) |
 | dos | `Open`, `Close`, `Write`, `Output`, `Lock`, `GetVar`, `SetVar`, `DeleteVar`, `Delay` (self-test) | |
 | graphics | `InitBitMap`, `InitRastPort`, `OpenFont`, `SetFont`, `SetAPen`, `SetBPen`, `SetDrMd`, `SetRast`, `Move`, `Text`, `TextExtent`, `FontExtent`, `AskSoftStyle`, `SetSoftStyle`, `RectFill`, `ReadPixel`, `BltBitMap`, `BltBitMapRastPort`, `ScalerDiv`, `GetBitMapAttr`, `GetRGB4`, `WaitBlit` | `BitMapScale` |
-| intuition | `LockPubScreen`, `GetScreenDrawInfo`, `DisplayBeep`, `SetMenuStrip`, `ResetMenuStrip`, `OnMenu`, `OffMenu`, `ItemAddress`, `EasyRequestArgs`, `SizeWindow` (self-test) | `NewObjectA`, `DisposeObject`, `SetAttrsA`, `GetAttr`, `SetGadgetAttrsA`, `RefreshGList` (raw vector, for one BOOPSI gadget), `DoGadgetMethodA` |
+| intuition | `LockPubScreen`, `GetScreenDrawInfo`, `DisplayBeep`, `SetMenuStrip`, `ClearMenuStrip`, `ResetMenuStrip`, `OnMenu`, `OffMenu`, `ItemAddress`, `EasyRequestArgs`, `SizeWindow` (self-test) | `NewObjectA`, `DisposeObject`, `SetAttrsA`, `GetAttr`, `SetGadgetAttrsA`, `RefreshGList` (raw vector, for one BOOPSI gadget), `DoGadgetMethodA` |
 | gadtools | `GetVisualInfoA`, `CreateMenusA`, `LayoutMenusA` | |
 | utility | | `CallHookPkt` (sends a method to an object) |
 | diskfont | `AvailFonts`, `OpenDiskFont`, `NewFontContents` | `OpenDiskFont` (for a scaled or outline size) |
@@ -169,24 +169,28 @@ and not in the others.
 | window, layout, button, string, integer, slider, checkbox, label, bevel, space, getfile | each one's `_GetClass` | |
 
 87 vectors are called through safe methods and 27 through `unsafe` ones.
-Closing, unlocking and freeing is done by the SDK's guards, `ClearMenuStrip`,
-`FreeMenus` and `FreeVisualInfo` among them. All 41 `unsafe` blocks are in
-two modules, each behind a safe interface, and each says why it is sound: 23
-in `sys.rs` and 18 in `boopsi.rs`. The other six modules have none. Before
-the menus moved to the SDK's menu API there were 39, and one `unsafe fn`.
+Closing, unlocking and freeing is done by the SDK's guards, `FreeMenus` and
+`FreeVisualInfo` among them. All 40 `unsafe` blocks are in two modules, each
+behind a safe interface, and each says why it is sound: 22 in `sys.rs` and
+18 in `boopsi.rs`. The other six modules have none.
 
 The menus need no `unsafe` of their own: every menu call above is a safe
-method. What they need is the window as `amiga_sys::intuition::Window`, and
-window.class opens the window. `boopsi::Shown` therefore makes that guard
-with `Window::from_raw` (one `unsafe` block) and never drops it, because
-window.class closes the window; the strip borrows `Shown`, so it is cleared
-before `WM_CLOSE`. window.class is given no `WINDOW_MenuStrip` or
-`WINDOW_NewMenu`: the strip is the program's, set after `WM_OPEN` and cleared
-before `WM_CLOSE`, and `WM_HANDLEINPUT` reports its picks all the same. The
-same guard gives the window's borders, inner size and mouse position through
-accessors, which took two raw reads away. Four of the blocks in `sys.rs` are
-for the self-test only: one writes `NextSelect` to chain two picks and three
-send the window an `IDCMP_MENUPICK` message, since only a user can do either.
+method. In `amiga-sys` the window guard owns the menus that are its strip:
+`SetMenuStrip` moves them in, `ClearMenuStrip` gives them back, and a guard
+that is dropped clears the strip first. So the program is one struct,
+`gui::App`, with the window object, the gadgets and the state, and plain
+`&mut self` methods open the window, flip a checkmark and handle an event.
+window.class opens the window, so `boopsi::WindowObject` makes the guard with
+`Window::borrow_raw` (one `unsafe` block), which never closes the window; it
+is dropped, clearing the strip, before `WM_CLOSE` is sent. window.class is
+given no `WINDOW_MenuStrip` or `WINDOW_NewMenu`: the strip is the program's,
+and `WM_HANDLEINPUT` reports its picks all the same. The same guard gives the
+window's borders, inner size and mouse position, and its RastPort for
+`BltBitMapRastPort` and `ReadPixel`, through safe accessors. The gadgets are
+BOOPSI objects, foreign to GadTools, so one of them is refreshed with the raw
+`RefreshGList` function. Four of the blocks in `sys.rs` are for the self-test
+only: one writes `NextSelect` to chain two picks and three send the window
+an `IDCMP_MENUPICK` message, since only a user can do either.
 
 ## Layout
 
@@ -194,10 +198,10 @@ send the window an `IDCMP_MENUPICK` message, since only a user can do either.
 | --- | --- |
 | `src/fonts.rs` | Font lists, families, metric tables, `.otag` files, the catalogue, window snapshots: plain data, tested on the development machine |
 | `src/ilbm.rs` | `BMHD`, ByteRun1 and planar pictures; writing and reading the file with iffparse |
-| `src/sys.rs` | The libraries, and the operations `amiga-sys` leaves `unsafe`: font tables, bitmap planes, scaling, the outline engine, the AppIcon, a window's RastPort, the self-test's menu picks |
-| `src/boopsi.rs` | A safe toolkit over the ReAction classes: objects, label lists, attributes, methods, the open window |
+| `src/sys.rs` | The libraries, and the operations `amiga-sys` leaves `unsafe`: font tables, bitmap planes, scaling, the outline engine, the AppIcon, the self-test's menu picks |
+| `src/boopsi.rs` | A safe toolkit over the ReAction classes: objects, label lists, attributes, methods, the window object and its open window |
 | `src/render.rs` | The three pages, drawn off screen; export and catalogue |
-| `src/gui.rs` | The gadgets and the menus, what they do, the event loop, settings and iconify |
+| `src/gui.rs` | `App`: the window, the gadgets and the menus, what they do, the event loop, settings and iconify |
 | `src/selftest.rs` | `--selftest` |
 
 ## Limits
@@ -225,3 +229,7 @@ send the window an `IDCMP_MENUPICK` message, since only a user can do either.
 - The file requester and the About requester are not covered by the
   self-test, nor is a double click on the AppIcon.
 - Without Workbench running, Iconify beeps and says why in the shell.
+
+## Menus on screen
+
+![Each menu pulled down under FS-UAE on AmigaOS 3.2](menus.png)
