@@ -1,5 +1,41 @@
 use proc_macro::TokenStream;
 
+mod readargs;
+mod tooltypes;
+
+/// Implements `amiga::args::ReadArgs` for a struct: an AmigaDOS `ReadArgs`
+/// template with an option per field.
+///
+/// | Field | Option |
+/// | --- | --- |
+/// | `String`, `i32` | `NAME/A`, `NAME/A/N`; with `default`, optional |
+/// | `Option<String>`, `Option<i32>` | `NAME`, `NAME/N` |
+/// | `bool` | `NAME/S`; with `toggle`, `NAME/T` |
+/// | `Vec<String>`, `Vec<i32>` | `NAME/M`, `NAME/M/N` (one per struct) |
+///
+/// The keyword is the field name in capitals. `#[arg(...)]` on a field takes
+/// `name = "TO"`, `alias = "T"` (`T=TO`), `required` (`/A`), `keyword`
+/// (`/K`), `rest` (`/F`), `toggle` (`/T`), and `default = literal`; on the
+/// struct, `help = "..."` is the text a second `?` shows. A template
+/// `ReadArgs` cannot take is a compile error.
+#[proc_macro_derive(ReadArgs, attributes(arg))]
+pub fn derive_read_args(input: TokenStream) -> TokenStream {
+    readargs::expand(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Implements `amiga::args::ToolTypes` for a struct: a tool type per field,
+/// with the same `#[arg(name = ..., default = ...)]` as `ReadArgs`.
+///
+/// Field types are those of `ReadArgs`. A `bool` is on for the name alone
+/// and for `YES`, off for `NO`; a `Vec` is a `|` list. The Workbench build
+/// writes each default, and `NAME=NO` for a `bool` without one, into the
+/// program's icon. A plain `String` or `i32` without a default must be
+/// there.
+#[proc_macro_derive(ToolTypes, attributes(arg))]
+pub fn derive_tool_types(input: TokenStream) -> TokenStream {
+    tooltypes::expand(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
 mod device;
 mod interface;
 mod library;

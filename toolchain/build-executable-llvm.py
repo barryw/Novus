@@ -76,7 +76,8 @@ def build(kind: str, package: str) -> Path:
     if os.name != "nt" and not os.access(output, os.X_OK):
         raise ValueError(f"linked Hunk is not executable: {output}")
     if kind in ("workbench", "commodity"):
-        subprocess.run([DRIVER, "icon", "tool", f"{output}.info"], check=True)
+        # The icon's tool types are the defaults of the program's #[derive(ToolTypes)] structs.
+        subprocess.run([DRIVER, "icon", "tool", f"{output}.info", output], check=True)
     if kind == "handler":
         shutil.copy2(output, output.with_suffix(".handler"))
         return output.with_suffix(".handler")

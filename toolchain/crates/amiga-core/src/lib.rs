@@ -1,9 +1,9 @@
 //! Small RAII wrappers over `amiga-sys`: libraries, DOS, ports, and device I/O.
 //!
 //! Layer 2 of the SDK: native ownership, subsystems, and the unsafe FFI that
-//! the safe `amiga` crate builds on. Subsystems are modules: [`reaction`],
-//! [`commodities`], [`handler`], [`bsdsocket`], [`nfs`], [`blockdev`],
-//! [`mount`], [`rdb`], [`hunk`], [`fileops`], and [`qoi`].
+//! the safe `amiga` crate builds on. Subsystems are modules: [`args`],
+//! [`reaction`], [`commodities`], [`handler`], [`bsdsocket`], [`nfs`],
+//! [`blockdev`], [`mount`], [`rdb`], [`hunk`], [`fileops`], and [`qoi`].
 //!
 //! Features: `alloc` (default) adds the modules that allocate and needs a
 //! global allocator, from `std` or `runtime`. `std` adds `mem`; `runtime` adds
@@ -27,7 +27,7 @@ extern crate alloc;
 extern crate std;
 
 #[cfg(feature = "alloc")]
-mod args;
+pub mod args;
 #[cfg(feature = "alloc")]
 pub use args::parse_command_line;
 

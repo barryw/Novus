@@ -55,6 +55,13 @@ impl Broker {
     /// Commodities copies all three strings. Text limits are from
     /// `libraries/commodities.h`; NUL terminators are not counted.
     pub fn open(name: &CStr, title: &CStr, description: &CStr) -> Result<Self, BrokerError> {
+        Self::with_priority(name, title, description, 0)
+    }
+
+    /// Registers and activates a uniquely named broker at `priority` in the
+    /// Commodities list, as a commodity's `CX_PRIORITY` tool type sets it;
+    /// 0 is normal. Commodities only places a broker when it registers.
+    pub fn with_priority(name: &CStr, title: &CStr, description: &CStr, priority: i8) -> Result<Self, BrokerError> {
         if name.to_bytes().len() >= t::CBD_NAMELEN as usize
             || title.to_bytes().len() >= t::CBD_TITLELEN as usize
             || description.to_bytes().len() >= t::CBD_DESCRLEN as usize
@@ -73,7 +80,7 @@ impl Broker {
             nb_Descr: description.as_ptr().cast_mut().cast(),
             nb_Unique: t::NBU_UNIQUE as i16,
             nb_Flags: 0,
-            nb_Pri: 0,
+            nb_Pri: priority,
             nb_Port: port,
             nb_ReservedChannel: 0,
         };

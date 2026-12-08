@@ -26,6 +26,36 @@ pub use amiga_core::mem;
 #[doc(inline)]
 pub use amiga_core::hardware;
 
+/// Shell arguments and icon tool types read into a struct.
+///
+/// `ReadArgs` and `ToolTypes` are each a derive and a trait: importing one
+/// brings both.
+///
+/// ```rust
+/// use amiga::args::{ReadArgs, ToolTypes};
+///
+/// #[derive(ReadArgs, ToolTypes)]
+/// #[arg(help = "Copies FROM to TO")]
+/// struct Options {
+///     #[arg(required)]
+///     from: Vec<String>,
+///     to: String,
+///     #[arg(alias = "BUF", keyword, default = 4096)]
+///     buffer: i32,
+///     quiet: bool,
+/// }
+///
+/// assert_eq!(Options::template(), "FROM/A/M,TO/A,BUF=BUFFER/N/K,QUIET/S");
+/// // What `--workbench` writes into the program's icon:
+/// assert_eq!(Options::default_tool_types(), ["BUFFER=4096", "QUIET=NO"]);
+/// // On the Amiga, `Copy a b RAM: QUIET` from a Shell, or the icon from Workbench:
+/// // let options: Options = amiga::args::from_shell_or_icon()?;
+/// ```
+pub mod args {
+    pub use amiga_core::args::*;
+    pub use amiga_macros::{ReadArgs, ToolTypes};
+}
+
 /// Declarative Exec shared libraries: see [`amiga_library`](prelude::amiga_library).
 ///
 /// Build with `default-features = false, features = ["resident"]`. The build
@@ -167,6 +197,7 @@ pub mod prelude {
     #[doc(no_inline)]
     pub use crate::mem::Memory;
     pub use crate::FileOps;
+    pub use crate::args::{ReadArgs, ToolTypes};
     #[cfg(target_arch = "m68k")]
     pub use crate::{Dos, DosWriter, Reaction};
     // Rustdoc shows these as links, as before they moved to amiga-core.
