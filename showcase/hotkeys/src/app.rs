@@ -7,16 +7,19 @@ use crate::config::{self, Action, Binding, c_string, from_latin1, to_latin1};
 use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelError, PanelEvent, PanelText};
 use crate::keys::{self, Stroke};
 use crate::options::Options;
-use crate::os::{self, Broker, BrokerError, CxEvent, HostError, RexxClient, RexxHost, RexxOutcome, SendError};
+use crate::os::{self, Broker, CxEvent, RexxOutcome, SendError};
 use crate::strings::{Msg, Strings};
 use amiga_sys::amigaguide::{AmigaGuide, NewAmigaGuide};
+use amiga_sys::commodities::BrokerError;
 use amiga_sys::dos::Access;
 use amiga_sys::icon::IconType;
 use amiga_sys::intuition::EasyStruct;
+use amiga_sys::rexxsyslib::{Arrived, Port, PortError};
 use amiga_sys::types as t;
 use amiga_sys::{Amigaguide, Asl, Commodities, Dos, Exec, Gadtools, Graphics, Icon, Intuition, Keymap, Locale, OpenError, Rexxsyslib, Utility};
 use std::ffi::{CStr, CString};
 use std::fmt;
+use std::rc::Rc;
 
 pub const BROKER_NAME: &CStr = c"hotkeys";
 pub const PORT_NAME: &CStr = c"HOTKEYS";
@@ -147,7 +150,7 @@ pub enum StartError {
     /// Something else owns the public port `HOTKEYS`.
     PortExists,
     NoMemory,
-    Commodities(i32),
+    Commodities(BrokerError),
 }
 
 impl fmt::Display for StartError {
@@ -157,7 +160,7 @@ impl fmt::Display for StartError {
             Self::Running => f.write_str("already running"),
             Self::PortExists => f.write_str("another program owns the message port HOTKEYS"),
             Self::NoMemory => f.write_str("not enough memory"),
-            Self::Commodities(code) => write!(f, "commodities.library refused the broker (error {code})"),
+            Self::Commodities(error) => write!(f, "commodities.library refused the broker: {error}"),
         }
     }
 }
@@ -172,11 +175,16 @@ pub enum Flow {
     Hide,
 }
 
-/// The ARexx side: the public port `HOTKEYS` and the port replies come
-/// back to. Dropped in this order: the reply port waits for what is owed.
+/// The ARexx side: the public port `HOTKEYS`, where commands arrive and
+/// where the replies to the commands this program sends come back.
+/// Dropping the port waits for what is owed.
 struct Arexx<'l> {
-    host: RexxHost<'l>,
-    client: RexxClient<'l>,
+    rexx: &'l Rexxsyslib,
+    /// Shared, so that a command taken off the port, which borrows it, can
+    /// be answered while the program changes.
+    port: Rc<Port<'l>>,
+    /// How many commands this program sent have not been replied to yet.
+    pending: usize,
 }
 
 /// What the self-test answers where the user would be asked: the program's
@@ -238,18 +246,18 @@ impl<'l> App<'l> {
     pub fn start_with(libs: &'l Libs, strings: &'l Strings<'l>, options: Options, rexx: Option<&'l Rexxsyslib>) -> Result<Self, StartError> {
         let cx = libs.commodities.as_ref().ok_or(StartError::Missing("commodities.library"))?;
         let broker = Broker::new(cx, &libs.exec, BROKER_NAME, strings.get(Msg::BrokerTitle), strings.get(Msg::BrokerDescription), options.priority).map_err(|error| match error {
-            BrokerError::Running => StartError::Running,
-            BrokerError::NoPort | BrokerError::NoMemory => StartError::NoMemory,
-            BrokerError::System(code) => StartError::Commodities(code),
+            BrokerError::Dup => StartError::Running,
+            BrokerError::SysErr => StartError::NoMemory,
+            error => StartError::Commodities(error),
         })?;
         let arexx = match rexx {
-            Some(rexx) => Some(Arexx {
-                host: RexxHost::new(rexx, &libs.exec, PORT_NAME).map_err(|error| match error {
-                    HostError::PortExists => StartError::PortExists,
-                    HostError::NoPort => StartError::NoMemory,
-                })?,
-                client: RexxClient::new(rexx, &libs.exec).ok_or(StartError::NoMemory)?,
-            }),
+            Some(rexx) => {
+                let port = Port::new(rexx, libs.exec.CreateMsgPort().ok_or(StartError::NoMemory)?, Some(PORT_NAME)).map_err(|error| match error {
+                    PortError::Exists => StartError::PortExists,
+                    PortError::NoMemory | PortError::Named => StartError::NoMemory,
+                })?;
+                Some(Arexx { rexx, port: Rc::new(port), pending: 0 })
+            }
             None => None,
         };
         let mut app = Self {
@@ -362,22 +370,21 @@ impl<'l> App<'l> {
         let options = &self.options;
         let settings = [("CX_PRIORITY", options.priority.to_string()), ("CX_POPKEY", options.popkey.clone()), ("CX_POPUP", if options.popup { "YES" } else { "NO" }.to_string()), ("CONFIG", options.config.clone())];
         let is_setting = |text: &CStr| settings.iter().any(|(name, _)| text.to_bytes().split(|&byte| byte == b'=').next().is_some_and(|known| known.eq_ignore_ascii_case(name.as_bytes())));
-        let mut types: Vec<CString> = os::tool_types(&object).into_iter().filter(|text| !is_setting(text)).collect();
+        let mut types: Vec<CString> = object.do_ToolTypes().filter(|text| !is_setting(text)).map(CStr::to_owned).collect();
         types.extend(settings.iter().map(|(name, value)| c_string(&format!("{name}={value}"))));
         let types: Vec<&CStr> = types.iter().map(CString::as_c_str).collect();
-        os::with_tool_types(&mut object, &types, |object| icon.PutDiskObject(&path, object)).map_err(|error| error.to_string())
+        if !object.set_do_ToolTypes(&types) {
+            return Err("not enough memory".into());
+        }
+        icon.PutDiskObject(&path, &object).map_err(|error| error.to_string())
     }
 
     /// Attaches a hotkey and adds its binding.
     fn attach(&mut self, keys: &str, action: Action) -> Result<(), Failure> {
         let keys = keys.trim();
-        let description = c_string(keys);
-        // ParseIX says whether the description can be read; the filter made
-        // from it must then report no error either.
-        let mut ix = os::blank_ix();
-        if keys.is_empty() || self.cx.ParseIX(&description, &mut ix).is_err() || self.broker.add_hotkey(&description).is_err() {
-            return Err(Failure::BadHotkey);
-        }
+        // The filter is given what ParseIX makes of the description, and
+        // reports an error for one that it refuses.
+        self.broker.add_hotkey(&c_string(keys)).map_err(|_| Failure::BadHotkey)?;
         self.bindings.push(Binding { keys: keys.to_string(), action });
         Ok(())
     }
@@ -475,11 +482,12 @@ impl<'l> App<'l> {
                 libs.intuition.ScreenToFront(&screen);
             }
             Action::Rexx { port, command } => {
-                let arexx = self.arexx.as_ref().ok_or(NO_AREXX)?;
-                arexx.client.send(&c_string(port), &to_latin1(command)).map_err(|error| match error {
+                let arexx = self.arexx.as_mut().ok_or(NO_AREXX)?;
+                os::send(arexx.rexx, &arexx.port, &c_string(port), &to_latin1(command)).map_err(|error| match error {
                     SendError::NoPort => format!("no ARexx port \"{port}\""),
                     SendError::NoMemory => "not enough memory".to_string(),
-                })?
+                })?;
+                arexx.pending += 1;
             }
         }
         Ok(format!("{}: {action}", self.strings.text(Msg::Done)))
@@ -744,30 +752,40 @@ impl<'l> App<'l> {
     }
 
     /// Deals with everything that has arrived at the broker's port, the
-    /// ARexx ports, the window and the help viewer, without waiting.
+    /// ARexx port, the window and the help viewer, without waiting.
     pub fn poll(&mut self, mut panel: Option<&mut Panel<'_>>) -> Option<Flow> {
         let mut flow = None;
         let before = self.status.clone();
         while let Some(event) = self.broker.next_event() {
             flow = flow.or(self.cx_event(event, panel.as_deref_mut()));
         }
-        while let Some(request) = self.arexx.as_ref().and_then(|arexx| arexx.host.next_request()) {
-            let (reply, next) = match request.command() {
-                Some(line) => self.execute(&from_latin1(&line)),
-                None => (Err(Failure::UnknownCommand), None),
-            };
-            match reply {
-                Ok(result) => request.reply(t::RC_OK as i32, 0, result.as_deref().map(to_latin1).as_deref()),
-                Err(failure) => request.reply(t::RC_ERROR as i32, failure as i32, None),
+        let port = self.arexx.as_ref().map(|arexx| Rc::clone(&arexx.port));
+        while let Some(arrived) = port.as_ref().and_then(|port| port.GetMsg()) {
+            match arrived {
+                Arrived::Command(command) => {
+                    let (reply, next) = match command.arg(0).filter(|_| command.action() & t::RXCODEMASK == t::RXCOMM) {
+                        Some(line) => self.execute(&from_latin1(line)),
+                        None => (Err(Failure::UnknownCommand), None),
+                    };
+                    // A result string there is no memory for is replied as a failure.
+                    let _ = match reply {
+                        Ok(result) => command.reply(t::RC_OK as i32, 0, result.as_deref().map(to_latin1).as_deref()),
+                        Err(failure) => command.reply(t::RC_ERROR as i32, failure as i32, None),
+                    };
+                    flow = flow.or(next);
+                }
+                Arrived::Reply(reply) => {
+                    let outcome = os::outcome(reply);
+                    self.status = match &outcome.result {
+                        Some(result) => format!("ARexx: {}", from_latin1(result)),
+                        None => format!("ARexx: rc {} ({})", outcome.rc, outcome.secondary),
+                    };
+                    self.last_reply = Some(outcome);
+                    if let Some(arexx) = &mut self.arexx {
+                        arexx.pending = arexx.pending.saturating_sub(1);
+                    }
+                }
             }
-            flow = flow.or(next);
-        }
-        while let Some(outcome) = self.arexx.as_ref().and_then(|arexx| arexx.client.next_reply()) {
-            self.status = match &outcome.result {
-                Some(result) => format!("ARexx: {}", from_latin1(result)),
-                None => format!("ARexx: rc {} ({})", outcome.rc, outcome.secondary),
-            };
-            self.last_reply = Some(outcome);
         }
         self.poll_help();
         if let Some(panel) = panel {
@@ -788,7 +806,7 @@ impl<'l> App<'l> {
     }
 
     /// One turn of the one event loop: deals with what has arrived, then
-    /// waits on the broker's port, both ARexx ports, the window, the help
+    /// waits on the broker's port, the ARexx port, the window, the help
     /// viewer and Ctrl-C. `Some` when there is a reason to stop or to open
     /// or close the window.
     fn turn(&mut self, mut panel: Option<&mut Panel<'_>>) -> Option<Flow> {
@@ -800,7 +818,7 @@ impl<'l> App<'l> {
             _ => 0,
         };
         let window = panel.as_ref().map_or(0, |panel| panel.signal_mask());
-        let arexx = self.arexx.as_ref().map_or(0, |arexx| arexx.host.signal_mask() | arexx.client.signal_mask());
+        let arexx = self.arexx.as_ref().map_or(0, |arexx| arexx.port.signal_mask());
         let signals = self.broker.signal_mask() | arexx | window | help | t::SIGBREAKF_CTRL_C;
         (self.libs.exec.Wait(signals) & t::SIGBREAKF_CTRL_C != 0).then_some(Flow::Quit)
     }
@@ -844,6 +862,6 @@ impl<'l> App<'l> {
 
     /// How many ARexx commands this program sent are still unanswered.
     pub fn pending_replies(&self) -> usize {
-        self.arexx.as_ref().map_or(0, |arexx| arexx.client.pending())
+        self.arexx.as_ref().map_or(0, |arexx| arexx.pending)
     }
 }

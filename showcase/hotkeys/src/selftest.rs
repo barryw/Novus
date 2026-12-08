@@ -9,12 +9,13 @@ use crate::gadgets::{self, Command as Menu, Control, MenuState, Panel, PanelEven
 use crate::keys::{self, Stroke};
 use crate::layout::{self, CONTROLS, Slot};
 use crate::options::Options;
-use crate::os::{self, Broker, CxEvent, RexxClient, RexxOutcome};
+use crate::os::{self, Broker, CxEvent, RexxOutcome};
 use crate::strings::{Msg, Strings};
 use amiga_sys::dos::Access;
 use amiga_layout::{Rect, Size};
 use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::icon::IconType;
+use amiga_sys::rexxsyslib::{Arrived, Port};
 use amiga_sys::types as t;
 use amiga_sys::{Commodities, Rexxsyslib};
 use std::process::ExitCode;
@@ -174,7 +175,8 @@ fn tool_types(libs: &Libs) -> Step {
     let icon = libs.icon.as_ref().ok_or("no icon.library")?;
     let mut object = icon.GetDefDiskObject(IconType::Tool).ok_or("no default tool icon")?;
     let types = [c"CX_PRIORITY=7", c"CX_POPKEY=ctrl alt p", c"CX_POPUP=yes", c"DONOTWAIT", c"CONFIG=RAM:other.cfg"];
-    os::with_tool_types(&mut object, &types, |object| icon.PutDiskObject(ICON, object)).map_err(|error| format!("PutDiskObject: {error}"))?;
+    ensure(object.set_do_ToolTypes(&types), || "no memory for the tool types".into())?;
+    icon.PutDiskObject(ICON, &object).map_err(|error| format!("PutDiskObject: {error}"))?;
     drop(object);
     let mut options = Options::default();
     {
@@ -555,7 +557,8 @@ fn commodity(libs: &Libs, strings: &Strings<'_>, options: &Options, cx: &Commodi
     report.step("exchange commands", exchange(&mut app));
     report.step("settings window", settings(libs, strings, cx, &mut app));
     report.step("menu commands", menu_commands(libs, cx, &mut app));
-    match RexxClient::new(rexx, &libs.exec) {
+    // A second ARexx port, with no name, that sends commands to HOTKEYS.
+    match libs.exec.CreateMsgPort().and_then(|port| Port::new(rexx, port, None).ok()) {
         Some(client) => {
             report.step("arexx commands", arexx(libs, &mut app, &client));
             report.step("arexx errors", arexx_errors(&mut app, &client));
@@ -865,7 +868,8 @@ fn menu_script(libs: &Libs, cx: &Commodities, app: &mut App<'_>, panel: &mut Pan
     let settings = match &libs.icon {
         Some(icon) => {
             let mut object = icon.GetDefDiskObject(IconType::Tool).ok_or("no default tool icon")?;
-            os::with_tool_types(&mut object, &[c"DONOTWAIT", c"cx_priority=99", c"CX_POPUP=YES"], |object| icon.PutDiskObject(ICON, object)).map_err(|error| format!("PutDiskObject: {error}"))?;
+            ensure(object.set_do_ToolTypes(&[c"DONOTWAIT", c"cx_priority=99", c"CX_POPUP=YES"]), || "no memory for the tool types".into())?;
+            icon.PutDiskObject(ICON, &object).map_err(|error| format!("PutDiskObject: {error}"))?;
             drop(object);
             ghosted(panel, &[Menu::SaveSettings], false, "icon.library is there")?;
             pick(app, panel, &[Menu::SaveSettings]);
@@ -932,20 +936,23 @@ fn menu_script(libs: &Libs, cx: &Commodities, app: &mut App<'_>, panel: &mut Pan
 
 /// Sends a command to the port HOTKEYS from the second port, lets the
 /// program answer, and takes the reply.
-fn ask(app: &mut App<'_>, client: &RexxClient<'_>, command: &str) -> Result<(RexxOutcome, Option<Flow>), String> {
-    client.send(PORT_NAME, &config::to_latin1(command)).map_err(|error| format!("{command}: not sent: {error:?}"))?;
+fn ask(app: &mut App<'_>, client: &Port<'_>, command: &str) -> Result<(RexxOutcome, Option<Flow>), String> {
+    let rexx = app.libs.rexx.as_ref().ok_or("no rexxsyslib.library")?;
+    os::send(rexx, client, PORT_NAME, &config::to_latin1(command)).map_err(|error| format!("{command}: not sent: {error:?}"))?;
     let flow = app.poll(None);
-    let outcome = client.next_reply().ok_or_else(|| format!("{command}: no reply"))?;
-    Ok((outcome, flow))
+    match client.GetMsg() {
+        Some(Arrived::Reply(reply)) => Ok((os::outcome(reply), flow)),
+        _ => Err(format!("{command}: no reply")),
+    }
 }
 
-fn result_of(app: &mut App<'_>, client: &RexxClient<'_>, command: &str) -> Result<String, String> {
+fn result_of(app: &mut App<'_>, client: &Port<'_>, command: &str) -> Result<String, String> {
     let (outcome, _) = ask(app, client, command)?;
     ensure(outcome.rc == 0, || format!("{command}: rc {} ({})", outcome.rc, outcome.secondary))?;
     Ok(from_latin1(&outcome.result.unwrap_or_default()))
 }
 
-fn arexx(libs: &Libs, app: &mut App<'_>, client: &RexxClient<'_>) -> Step {
+fn arexx(libs: &Libs, app: &mut App<'_>, client: &Port<'_>) -> Step {
     ensure(result_of(app, client, "VERSION")? == VERSION, || "VERSION".into())?;
     let list = result_of(app, client, "list")?;
     ensure(list.lines().count() == 5 && list.starts_with("1 \"ctrl alt t\" run Echo"), || format!("LIST: {list:?}"))?;
@@ -966,7 +973,7 @@ fn arexx(libs: &Libs, app: &mut App<'_>, client: &RexxClient<'_>) -> Step {
     Ok("VERSION, LIST, ADD, REMOVE, DISABLE, ENABLE and TRIGGER answered with rc 0 and result strings".into())
 }
 
-fn arexx_errors(app: &mut App<'_>, client: &RexxClient<'_>) -> Step {
+fn arexx_errors(app: &mut App<'_>, client: &Port<'_>) -> Step {
     let cases = [
         ("DANCE", 1),
         ("", 1),
@@ -989,7 +996,7 @@ fn arexx_errors(app: &mut App<'_>, client: &RexxClient<'_>) -> Step {
     Ok(format!("{} bad commands answered with rc 10 and the right secondary code", cases.len()))
 }
 
-fn reload(app: &mut App<'_>, client: &RexxClient<'_>) -> Step {
+fn reload(app: &mut App<'_>, client: &Port<'_>) -> Step {
     result_of(app, client, "ADD \"shift f10\" \"insert \\sGr\u{fc}\u{df}e\\n\"")?;
     result_of(app, client, "SAVE")?;
     let saved = std::fs::read(CONFIG).map_err(|error| format!("read {CONFIG}: {error}"))?;
@@ -1045,7 +1052,7 @@ fn memory(libs: &Libs, strings: &Strings<'_>, options: &Options, cx: &Commoditie
         std::fs::write(CONFIG, BINDINGS).map_err(|error| format!("write {CONFIG}: {error}"))?;
         let options = Options { config: CONFIG.into(), popup: false, ..options.clone() };
         let mut app = App::start(libs, strings, options).map_err(|error| error.to_string())?;
-        let client = RexxClient::new(rexx, &libs.exec).ok_or("no port")?;
+        let client = libs.exec.CreateMsgPort().and_then(|port| Port::new(rexx, port, None).ok()).ok_or("no port")?;
         app.with_panel(|app, panel| {
             // The window is resized as well: its gadgets are freed and made again.
             let least = panel.min_size();

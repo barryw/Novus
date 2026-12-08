@@ -118,8 +118,7 @@ const FIELD: &[u8] = b"ctrl alt shift f10";
 /// `None` if the font is not in memory or there is no memory.
 fn with_ruler<R>(graphics: &Graphics, font: TextAttr<'_>, measure: impl FnOnce(i16, &dyn Fn(&[u8]) -> i16) -> R) -> Option<R> {
     let font = graphics.OpenFont(font.ta_Name, font.ta_YSize, font.ta_Style, font.ta_Flags)?;
-    let bitmap = graphics.InitBitMap(1, 16, 1)?;
-    let port = graphics.InitRastPort(&bitmap)?;
+    let port = graphics.InitRastPort(None)?;
     if !graphics.SetFont(&port, &font) {
         return None;
     }
@@ -521,14 +520,14 @@ impl<'v> Panel<'v> {
     /// Makes `next` the item picked after `first` in the same go, as
     /// Intuition does when the user picks several; `None` ends the chain.
     /// For the self-test: only a user at the mouse makes a real one.
-    pub fn chain(&self, first: Command, next: Option<Command>) {
-        let Some(item) = self.window.menu_strip().and_then(|menus| self.intuition.ItemAddress(menus, menu_number(first))) else { return };
-        // L1 gap: nothing but the user links menu items.
-        // SAFETY: the item is alive: its menus are borrowed. Intuition
-        // writes this word only while the user picks from the menus, which
-        // nobody does while the self-test runs, and the program reads it
-        // only in `pick`, on this task.
-        unsafe { (*item.as_raw().as_ptr()).NextSelect = next.map_or(t::MENUNULL as u16, menu_number) };
+    pub fn chain(&mut self, first: Command, next: Option<Command>) {
+        let Some(mut menus) = self.intuition.ClearMenuStrip(&mut self.window) else { return };
+        if let Some(mut item) = menus.item_mut(menu_number(first)) {
+            item.set_next_select(next.map_or(t::MENUNULL as u16, menu_number));
+        }
+        if self.intuition.ResetMenuStrip(&mut self.window, menus).is_err() {
+            self.queue.push_back(PanelEvent::Failed(PanelError::NoMenus));
+        }
     }
 
     /// The `Flags` of a command's menu item as Intuition has them now.
