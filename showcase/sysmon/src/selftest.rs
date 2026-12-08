@@ -1,5 +1,6 @@
 //! `--selftest`: drives the real window without a user. Pages are chosen,
-//! updates forced, the layout checked at the smallest size, the window
+//! updates forced, the layout checked at the smallest size, the
+//! gadgets clicked with real input events (`input.device`), the window
 //! resized several times with the gadgets checked after each, every menu
 //! item found, picked, checked and ghosted as the state changes, a report
 //! saved and read back, and Ctrl-C sent, through the same handlers and the
@@ -11,7 +12,7 @@ use crate::fmt::latin1;
 use crate::layout::{self, Command, DEFAULT_RATE, Layout, Part};
 use crate::model::Page;
 use crate::sys::System;
-use crate::ui::{Event, Pen, Shown, UiLibs, menu_number};
+use crate::ui::{Event, Hand, Pen, Shown, UiLibs, menu_number};
 use amiga_layout::Rect;
 use amiga_sys::intuition::FULLMENUNUM;
 use amiga_sys::types as t;
@@ -253,6 +254,26 @@ fn cycle(system: &System, program: &str, say: bool) -> Result<(), String> {
     wait_for(app, Event::Tick)?;
     check(app.samples() >= before + 2, || "ticks did not update the page".to_string())?;
     step!("timer: two ticks of {} ms arrived and updated the page", INTERVAL / 1000);
+
+    // Real clicks: written into the input stream, so that Intuition works the gadgets and
+    // the messages come through the window's port, as from a user's mouse. The cycle gadget
+    // leaves the page with the graph, so its gadgets are made anew while its own message
+    // is handled; the button and a second click on the cycle gadget must still arrive.
+    let hand = Hand::open(&system.exec).ok_or("cannot open input.device")?;
+    libs.intuition.WindowToFront(app.stage.window());
+    check(app.page() == Page::Memory, || format!("the page before the clicks is {:?}", app.page()))?;
+    for (target, wanted) in [(Part::Cycle, Event::Page(2)), (Part::Update, Event::Update), (Part::Cycle, Event::Page(3))] {
+        let area = app.stage.layout().rect(target);
+        check(app.stage.click(&hand, area), || format!("the pointer did not reach {target:?} at {area:?}"))?;
+        wait_for(app, wanted).map_err(|error| format!("after a click on {target:?}: {error}"))?;
+        if let Event::Page(index) = wanted {
+            check(app.page() == Page::ALL[index], || format!("the page is {:?} after the click for page {index}", app.page()))?;
+        }
+        inspect(app)?;
+        inspect_menus(app)?;
+    }
+    drop(hand);
+    step!("clicks: real left clicks through input.device on the cycle gadget (Memory to Libraries, gadgets made anew), the Update button and the cycle gadget again (Devices): each arrived as IDCMP_GADGETUP");
 
     // Resizing, as the size gadget does it: the list scrolled, then smaller, larger and
     // between, on a page without the graph and on the one with it. The menus are looked

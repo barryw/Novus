@@ -5,24 +5,23 @@
 //! the safe methods of `amiga-sys`, the way a C program does it. The window
 //! owns the gadget list and the menus attached to it, so the [`Stage`] is
 //! one value: the window, its fonts and its timer, with methods that make
-//! the gadgets again, move a checkmark and take events. The `unsafe` left
-//! here is for what `amiga-sys` has no safe method for: device I/O,
-//! `GfxBase`, the file requester, and one write the self-test needs.
+//! the gadgets again, move a checkmark and take events. The only `unsafe`
+//! left is the self-test's [`Hand`]: `input.device` has no safe commands,
+//! since an event written into the input stream reaches every program.
 
 use crate::fmt::to_latin1;
 use crate::layout::{self, Command, Entry, Layout, MenuState, Metrics, Part};
 use crate::model::{self, MemTotals, Page};
 use crate::sys::System;
 use amiga_layout::{Rect, Size};
-use amiga_sys::asl::RequestType;
+use amiga_sys::asl::{FileTag, RequestType};
+use amiga_sys::exec::DeviceRequest;
 use amiga_sys::gadtools::{BevelTag, Gadget, GadgetTag, GetTag, Kind, MenuItem, MenuTag, Menus, NewGadget, NewMenu, VisualInfo};
-use amiga_sys::graphics::{RastPort, TextFont};
+use amiga_sys::graphics::{FontAttr, RastPort, TextFont};
 use amiga_sys::intuition::{EasyStruct, FULLMENUNUM, Screen, TextAttr, Window, WindowTag};
 use amiga_sys::types as t;
-use amiga_sys::{Asl, Exec, Gadtools, Graphics, Intuition, Tags, exec};
-use std::cell::Cell;
+use amiga_sys::{Asl, Exec, Gadtools, Graphics, Intuition, exec, timer};
 use std::ffi::{CStr, CString};
-use std::ptr::NonNull;
 
 const ID_CYCLE: u16 = 1;
 const ID_LIST: u16 = 2;
@@ -147,83 +146,71 @@ pub struct Shown {
     pub rows: usize,
 }
 
-// ---- The timer ----
+// ---- The user's hand, for the self-test ----
 
-/// A `timer.device` request that signals when the update interval is over.
-struct Ticker<'a> {
+/// `input.device`, opened to write events into the system's input stream
+/// (`IND_WRITEEVENT`). Intuition takes them as the user's own: a click made
+/// here travels the whole way a real one does, through Intuition's gadget
+/// handling and the window's port, which a handler called directly skips.
+///
+/// `amiga-sys` gives `input.device` no safe command set, by design: an
+/// event points outside the request and goes to every program. So the
+/// request's guard (which deletes it and its port) is opened, written and
+/// closed through the raw vectors.
+pub struct Hand<'a> {
     exec: &'a Exec,
-    request: NonNull<t::timerequest>,
-    pending: Cell<bool>,
-    // Dropped after `Drop::drop` has deleted the request that replies to it.
-    port: exec::MsgPort<'a>,
+    request: exec::IORequest<'a, t::IOStdReq>,
 }
 
-impl<'a> Ticker<'a> {
-    fn open(exec: &'a Exec) -> Option<Ticker<'a>> {
-        let port = exec.CreateMsgPort()?;
-        // SAFETY: the port lives as long as the request (see the field order), and the size
-        // is that of timer.device's request.
-        let request = unsafe { exec.CreateIORequest(port.as_raw(), size_of::<t::timerequest>() as u32) }?.cast::<t::timerequest>();
+impl<'a> Hand<'a> {
+    pub fn open(exec: &'a Exec) -> Option<Hand<'a>> {
+        let request = exec.CreateIORequest::<t::IOStdReq>(exec.CreateMsgPort()?)?;
         // SAFETY: the name has the device's own letter case, and the request is new, unused
-        // and of the device's size. A failed open leaves it to be deleted only.
+        // and of the device's size. A failed open leaves it to its guard to delete.
+        let opened = unsafe { exec::OpenDevice(exec.as_raw(), c"input.device".as_ptr().cast(), 0, request.as_raw().as_ptr().cast(), 0) } == 0;
+        opened.then_some(Hand { exec, request })
+    }
+
+    /// Writes one event into the input stream; true if the device took it.
+    fn write(&self, class: u32, subclass: u32, code: u32, qualifier: u32, address: t::APTR) -> bool {
+        let mut event = t::InputEvent {
+            ie_NextEvent: core::ptr::null_mut(),
+            ie_Class: class as u8,
+            ie_SubClass: subclass as u8,
+            ie_Code: code as u16,
+            ie_Qualifier: qualifier as u16,
+            // Also the position of a mouse event: no movement.
+            ie_position: t::InputEvent__bindgen_ty_1 { ie_addr: address },
+            // The device stamps what it is given to write.
+            ie_TimeStamp: t::timeval { tv_secs: 0, tv_micro: 0 },
+        };
+        // SAFETY: the device is open and the request idle: DoIO returns when the event, one
+        // InputEvent that lives until then as does what it points to, has passed the
+        // handlers, Intuition's among them.
         unsafe {
-            if exec.OpenDevice(c"timer.device", t::UNIT_VBLANK, request.cast::<t::IORequest>(), 0) != 0 {
-                exec.DeleteIORequest(request.as_ptr().cast());
-                return None;
-            }
-        }
-        Some(Ticker { exec, request, pending: Cell::new(false), port })
-    }
-
-    fn signal_mask(&self) -> u32 {
-        self.port.signal_mask()
-    }
-
-    /// Asks for one signal `micros` microseconds from now, in place of any
-    /// still on its way.
-    fn start(&self, micros: u32) {
-        self.stop();
-        // SAFETY: the device is open and the request is idle, `stop` saw to that; it stays
-        // allocated and untouched until `take` or `stop` has it back.
-        unsafe {
-            let request = self.request.as_ptr();
-            (*request).tr_node.io_Command = t::TR_ADDREQUEST as u16;
-            (*request).tr_time = t::timeval { tv_secs: micros / 1_000_000, tv_micro: micros % 1_000_000 };
-            self.exec.SendIO(request.cast::<t::IORequest>());
-        }
-        self.pending.set(true);
-    }
-
-    fn stop(&self) {
-        if self.pending.get() {
-            // SAFETY: the request was started and not taken back; WaitIO takes it off the port,
-            // which signals this task, whether the device aborted it or it had completed.
-            unsafe {
-                self.exec.AbortIO(self.request.cast::<t::IORequest>());
-                self.exec.WaitIO(self.request.cast::<t::IORequest>());
-            }
-            self.pending.set(false);
+            let request = self.request.as_raw().as_ptr();
+            (*request).io_Command = t::IND_WRITEEVENT as u16;
+            (*request).io_Data = (&raw mut event).cast();
+            (*request).io_Length = size_of::<t::InputEvent>() as u32;
+            exec::DoIO(self.exec.as_raw(), request.cast()) == 0
         }
     }
 
-    /// True once when the interval is over.
-    fn take(&self) -> bool {
-        // Only the request is ever sent to this port: a message is the request, come back.
-        let arrived = self.pending.get() && self.exec.GetMsg(&self.port).is_some();
-        self.pending.set(self.pending.get() && !arrived);
-        arrived
+    /// Puts the pointer on the pixel (`x`, `y`) of `screen` and clicks the
+    /// left button there; true if the device took the three events.
+    pub fn click(&self, screen: &Screen<'_>, x: i16, y: i16) -> bool {
+        let mut place = t::IEPointerPixel { iepp_Screen: screen.as_raw().as_ptr(), iepp_Position: t::IEPointerPixel__bindgen_ty_1 { X: x, Y: y } };
+        self.write(t::IECLASS_NEWPOINTERPOS, t::IESUBCLASS_PIXEL, t::IECODE_NOBUTTON, 0, (&raw mut place).cast())
+            && self.write(t::IECLASS_RAWMOUSE, 0, t::IECODE_LBUTTON, t::IEQUALIFIER_RELATIVEMOUSE | t::IEQUALIFIER_LEFTBUTTON, core::ptr::null_mut())
+            && self.write(t::IECLASS_RAWMOUSE, 0, t::IECODE_LBUTTON | t::IECODE_UP_PREFIX, t::IEQUALIFIER_RELATIVEMOUSE, core::ptr::null_mut())
     }
 }
 
-impl Drop for Ticker<'_> {
+impl Drop for Hand<'_> {
     fn drop(&mut self) {
-        self.stop();
-        // SAFETY: OpenDevice succeeded on this request, it is not in progress, and it is
-        // deleted once, before its reply port.
-        unsafe {
-            self.exec.CloseDevice(self.request.cast::<t::IORequest>());
-            self.exec.DeleteIORequest(self.request.as_ptr().cast());
-        }
+        // SAFETY: OpenDevice succeeded on this request and DoIO left it idle. The device is
+        // closed once, before the request's guard deletes it and its port.
+        unsafe { exec::CloseDevice(self.exec.as_raw(), self.request.as_raw().as_ptr().cast()) };
     }
 }
 
@@ -253,35 +240,17 @@ fn screen_font(screen: &Screen<'_>) -> FontSpec {
 }
 
 /// The system's default font, which is fixed-width: the rows are columns.
-fn default_font(system: &System) -> FontSpec {
-    let mut name = [0u8; 64];
-    let mut size = 0;
-    {
-        let _forbidden = system.exec.Forbid();
-        // SAFETY: graphics.library is open; `DefaultFont` is an open font whose node name is a
-        // C string, and neither can be replaced while task switching is forbidden.
-        unsafe {
-            let font = (*system.gfx.as_raw()).DefaultFont;
-            if !font.is_null() && !(*font).tf_Message.mn_Node.ln_Name.is_null() {
-                let text = CStr::from_ptr((*font).tf_Message.mn_Node.ln_Name).to_bytes();
-                if text.len() < name.len() {
-                    name[..text.len()].copy_from_slice(text);
-                    size = (*font).tf_YSize;
-                }
-            }
-        }
-    }
-    match CStr::from_bytes_until_nul(&name) {
-        Ok(text) if size > 0 => FontSpec { name: text.to_owned(), size, style: 0, flags: 0 },
+fn default_font(gfx: &Graphics) -> FontSpec {
+    match FontAttr::default_font(gfx) {
+        Some(font) if font.ta_YSize > 0 => FontSpec { name: font.ta_Name().to_owned(), size: font.ta_YSize, style: 0, flags: 0 },
         _ => FontSpec::topaz(),
     }
 }
 
 /// The widest of `texts` in `font`, in pixels, measured in a RastPort of
-/// the program's own.
+/// the program's own that has no bitmap.
 fn text_width(gfx: &Graphics, font: &TextFont<'_>, texts: &[&[u8]]) -> Option<i16> {
-    let bitmap = gfx.InitBitMap(1, 16, 16)?;
-    let rp = gfx.InitRastPort(&bitmap)?;
+    let rp = gfx.InitRastPort(None)?;
     if !gfx.SetFont(&rp, font) {
         return None;
     }
@@ -301,13 +270,13 @@ pub struct Stage<'a> {
     libs: &'a UiLibs,
     screen: &'a Screen<'a>,
     visual: &'a VisualInfo<'a>,
-    // Dropped before the font its drawing uses.
+    /// Keeps the fixed-width font, which its text is drawn in.
     window: Window<'a>,
-    ticker: Ticker<'a>,
+    /// Signals when the update interval is over.
+    timer: DeviceRequest<'a, timer::Unit>,
     // The fonts of the gadgets' labels and of the rows.
     label_font: FontSpec,
     fixed_spec: FontSpec,
-    fixed_font: TextFont<'a>,
     fonts: String,
     pens: [u8; 5],
     metrics: Metrics,
@@ -325,7 +294,7 @@ impl<'a> Stage<'a> {
     pub fn open(system: &'a System, libs: &'a UiLibs, screen: &'a Screen<'a>, visual: &'a VisualInfo<'a>) -> Result<Stage<'a>, String> {
         let gfx = &system.gfx;
         let label_font = screen_font(screen);
-        let mut fixed_spec = default_font(system);
+        let mut fixed_spec = default_font(gfx);
         let fixed_width = |font: &TextFont<'_>| {
             let narrow = text_width(gfx, font, &[b"iiii"]);
             narrow.is_some() && narrow == text_width(gfx, font, &[b"WWWW"])
@@ -388,10 +357,11 @@ impl<'a> Stage<'a> {
             let pen = |index: u32, fallback: u8| info.pen(index as usize).map_or(fallback, |pen| pen as u8);
             [pen(t::TEXTPEN, 1), pen(t::BACKGROUNDPEN, 0), pen(t::SHINEPEN, 2), pen(t::FILLPEN, 3), pen(t::HIGHLIGHTTEXTPEN, 2)]
         };
-        let ticker = Ticker::open(&system.exec).ok_or("cannot open timer.device")?;
+        let exec = &system.exec;
+        let timer = exec.CreateMsgPort().and_then(|port| exec.CreateIORequest(port)).and_then(|request| exec.OpenDevice(timer::Unit::VBlank, request).ok()).ok_or("cannot open timer.device")?;
 
         let wanted = whole.min_inner();
-        let window = libs
+        let mut window = libs
             .intuition
             .OpenWindowTagList(&[
                 WindowTag::Screen(screen),
@@ -416,17 +386,18 @@ impl<'a> Stage<'a> {
                 ),
             ])
             .ok_or("cannot open the window")?;
+        window.set_font(fixed_font);
         let fonts = format!("labels in {} {}, rows in {} {}", label_font.name.to_string_lossy(), label_font.size, fixed_spec.name.to_string_lossy(), fixed_spec.size);
         let inner = inner_of(&window);
         let (metrics, whole) = if inner.w < wanted.w { (narrow, false) } else { (whole, true) };
-        let stage = Stage { system, libs, screen, visual, window, ticker, label_font, fixed_spec, fixed_font, fonts, pens, metrics, whole, layout: Layout::default(), placed_in: inner, rows: 0 };
+        let stage = Stage { system, libs, screen, visual, window, timer, label_font, fixed_spec, fonts, pens, metrics, whole, layout: Layout::default(), placed_in: inner, rows: 0 };
         // From here on dropping `stage` releases everything, in order.
         let min = stage.metrics.min_inner();
         if inner.w < min.w || inner.h < min.h {
             return Err(format!("the screen is too small: the window needs {} by {} pixels inside its border", min.w, min.h));
         }
         let min = stage.min_size();
-        libs.intuition.WindowLimits(&stage.window, min.w as u16, min.h as u16, !0, !0);
+        libs.intuition.WindowLimits(&stage.window, min.w as u16, min.h as u16, WindowTag::NO_LIMIT, WindowTag::NO_LIMIT);
         Ok(stage)
     }
 
@@ -531,18 +502,16 @@ impl<'a> Stage<'a> {
     /// For the self-test: links the items with these menu numbers as
     /// Intuition links what the user picked in one go, and returns the
     /// number an `IDCMP_MENUPICK` would then carry. `None` if one is missing.
-    pub fn link_picks(&self, numbers: &[u16]) -> Option<u16> {
-        for (index, &number) in numbers.iter().enumerate() {
-            let item = self.item(number)?;
+    /// The strip is taken off the window meanwhile, as for any change to it.
+    pub fn link_picks(&mut self, numbers: &[u16]) -> Option<u16> {
+        let intuition = &self.libs.intuition;
+        let mut menus = intuition.ClearMenuStrip(&mut self.window)?;
+        let linked = numbers.iter().enumerate().all(|(index, &number)| {
             let next = numbers.get(index + 1).copied().unwrap_or(t::MENUNULL as u16);
-            // L1 gap: nothing safe writes `NextSelect`; only Intuition sets it, when the user
-            // picks items, so a chained pick cannot be staged without this write.
-            // SAFETY: the item belongs to the window's live strip, which `item` borrows, and
-            // `NextSelect` is a UWORD of it. Intuition writes it only during a menu session,
-            // which needs a user at the menus; the self-test runs unattended.
-            unsafe { (&raw mut (*item.as_raw().as_ptr()).NextSelect).write_volatile(next) };
-        }
-        numbers.first().copied()
+            menus.item_mut(number).map(|mut item| item.set_next_select(next)).is_some()
+        });
+        intuition.ResetMenuStrip(&mut self.window, menus).ok()?;
+        numbers.first().copied().filter(|_| linked)
     }
 
     // ---- Gadgets ----
@@ -667,6 +636,17 @@ impl<'a> Stage<'a> {
         Shown { cycle: bounds(ID_CYCLE), list: bounds(ID_LIST), update: bounds(ID_UPDATE), page: (read == Some(1)).then_some(page as usize), top: self.list_top(), rows: self.rows }
     }
 
+    /// For the self-test: a real click of the left button in the middle of
+    /// `area` of the window, through the input stream. True if the device took
+    /// the events and the pointer is in the area afterwards.
+    pub fn click(&self, hand: &Hand<'_>, area: Rect) -> bool {
+        let window = &self.window;
+        let (x, y) = (area.x + area.w / 2, area.y + area.h / 2);
+        hand.click(self.screen, window.left_edge() + x, window.top_edge() + y)
+            && (area.x..=area.right()).contains(&window.mouse_x())
+            && (area.y..=area.bottom()).contains(&window.mouse_y())
+    }
+
     /// Makes the cycle gadget show the page with this index.
     pub fn set_page(&self, index: usize) {
         self.set_attrs(ID_CYCLE, &[GadgetTag::GTCY_Active(index as u16)]);
@@ -674,19 +654,26 @@ impl<'a> Stage<'a> {
 
     // ---- Events ----
 
-    /// Asks for an `Event::Tick` after `micros` microseconds; zero for none.
-    pub fn set_interval(&self, micros: u32) {
-        if micros == 0 { self.ticker.stop() } else { self.ticker.start(micros) }
+    /// Asks for an `Event::Tick` after `micros` microseconds, in place of
+    /// any still on its way; zero for none.
+    pub fn set_interval(&mut self, micros: u32) {
+        let exec = &self.system.exec;
+        exec.AbortIO(&self.timer);
+        exec.WaitIO(&mut self.timer);
+        if micros != 0 {
+            exec.SendIO(&mut self.timer, timer::Command::AddRequest(t::timeval { tv_secs: micros / 1_000_000, tv_micro: micros % 1_000_000 }));
+        }
     }
 
     /// Waits until something happens and returns all of it.
     pub fn wait(&mut self) -> Vec<Event> {
-        let signals = self.system.exec.Wait(self.window.signal_mask() | self.ticker.signal_mask() | t::SIGBREAKF_CTRL_C);
+        let exec = &self.system.exec;
+        let signals = exec.Wait(self.window.signal_mask() | self.timer.signal_mask() | t::SIGBREAKF_CTRL_C);
         let mut events = Vec::new();
         if signals & t::SIGBREAKF_CTRL_C != 0 {
             events.push(Event::Break);
         }
-        if self.ticker.take() {
+        if exec.CheckIO(&self.timer) && exec.WaitIO(&mut self.timer).is_some() {
             events.push(Event::Tick);
         }
         self.events(&mut events);
@@ -729,36 +716,26 @@ impl<'a> Stage<'a> {
     /// or there is no `asl.library`.
     pub fn ask_save_name(&self, drawer: &CStr, file: &CStr) -> Option<CString> {
         let asl = self.libs.asl.as_ref()?;
-        let request = asl.AllocAslRequest(RequestType::File)?;
-        let tags = Tags::new()
-            .tag(t::ASLFR_Window, self.window.as_raw())
-            .tag(t::ASLFR_PrivateIDCMP, true)
-            .tag(t::ASLFR_SleepWindow, true)
-            .tag(t::ASLFR_TitleText, c"Save snapshot as text")
-            .tag(t::ASLFR_InitialDrawer, drawer)
-            .tag(t::ASLFR_InitialFile, file)
-            .tag(t::ASLFR_DoSaveMode, true);
-        let mut path = [0u8; 512];
-        // SAFETY: the program is a process; the requester is live and used by this call alone;
-        // the tags are file requester tags of asl V38, which `UiLibs` asked for; the window
-        // stays open; the strings outlive the requester, which is freed when this function
-        // returns. On success `fr_Drawer` and `fr_File` are C strings valid until then.
-        unsafe {
-            if !asl.AslRequest(request.as_raw().as_ptr(), &tags) {
-                return None;
-            }
-            let chosen = request.as_raw().cast::<t::FileRequester>().as_ref();
-            if chosen.fr_Drawer.is_null() || chosen.fr_File.is_null() {
-                return None;
-            }
-            let drawer = CStr::from_ptr(chosen.fr_Drawer.cast()).to_bytes();
-            let file = CStr::from_ptr(chosen.fr_File.cast());
-            if file.is_empty() || drawer.len() >= path.len() {
-                return None;
-            }
-            path[..drawer.len()].copy_from_slice(drawer);
-            self.system.dos.AddPart(&mut path, file).then_some(())?;
+        let mut request = asl.AllocAslRequest(RequestType::File)?;
+        let tags = [
+            FileTag::Window(&self.window),
+            FileTag::PrivateIDCMP(true),
+            FileTag::SleepWindow(true),
+            FileTag::TitleText(c"Save snapshot as text"),
+            FileTag::InitialDrawer(drawer),
+            FileTag::InitialFile(file),
+            FileTag::DoSaveMode(true),
+        ];
+        if !asl.AslRequest(&mut request, &tags).ok()? {
+            return None;
         }
+        let (drawer, file) = (request.fr_Drawer()?.to_bytes(), request.fr_File()?);
+        let mut path = [0u8; 512];
+        if file.is_empty() || drawer.len() >= path.len() {
+            return None;
+        }
+        path[..drawer.len()].copy_from_slice(drawer);
+        self.system.dos.AddPart(&mut path, file).then_some(())?;
         Some(CStr::from_bytes_until_nul(&path).ok()?.to_owned())
     }
 
@@ -795,8 +772,6 @@ impl<'a> Stage<'a> {
         let mut bytes = to_latin1(text);
         bytes.truncate((area.w / self.metrics.cell.w).max(0) as usize);
         let (gfx, rp) = (&self.system.gfx, self.rp());
-        // The RastPort has the font for as long as this guard of it lasts.
-        gfx.SetFont(&rp, &self.fixed_font);
         gfx.SetAPen(&rp, self.pen(pen));
         gfx.Move(&rp, area.x, area.y + self.metrics.baseline);
         gfx.Text(&rp, &bytes);

@@ -1,19 +1,20 @@
 //! Reading the system: Exec's lists, the DOS list, the hardware.
 //!
 //! This is one of the program's two modules with `unsafe` code (the other
-//! is `ui`). `amiga-sys` has no vector that walks a system list, so the
-//! structures are read directly. Every list is read while the lock its
-//! owner prescribes is held, into records of fixed size prepared before
-//! the lock is taken: nothing is allocated and nothing can wait while task
-//! switching is forbidden. The records become the `model` types after it
-//! is permitted again.
+//! is `ui`). `amiga-sys` has no safe way to walk Exec's lists, so those
+//! structures are read directly; the DOS list is read through its safe
+//! lock guard. Every list is read while the lock its owner prescribes is
+//! held, into records of fixed size prepared before the lock is taken:
+//! nothing is allocated and nothing can wait while task switching is
+//! forbidden. The records become the `model` types after it is permitted
+//! again.
 
 use crate::fmt::{Grouping, latin1};
 use crate::model::{
     self, AssignKind, Board, DisplayMode, DosEntry, Hardware, LibInfo, MemRegion, MemTotals, Page, PageData, PortInfo,
     ResourceInfo, SemInfo, TaskInfo, Usage,
 };
-use amiga_sys::dos::{Access, DateFormat};
+use amiga_sys::dos::{self, Access, DateFormat, DosEntryType};
 use amiga_sys::exec::Forbidden;
 use amiga_sys::types as t;
 use amiga_sys::{Battclock, Dos, Exec, Expansion, Graphics, Locale, OpenError, Timer, Utility, exec};
@@ -167,7 +168,7 @@ struct RawTask {
 }
 
 struct RawDos {
-    kind: i32,
+    kind: Option<DosEntryType>,
     name: Name,
     started: bool,
     created: t::DateStamp,
@@ -457,19 +458,9 @@ impl System {
     fn dos_entries(&self) -> Vec<DosEntry> {
         const KINDS: u32 = t::LDF_VOLUMES | t::LDF_ASSIGNS | t::LDF_DEVICES;
         let mut raw: Vec<RawDos> = Vec::with_capacity(CAPACITY);
-        // SAFETY: the list is locked for reading for all three kinds and unlocked with the same
-        // flags; entries are reached only through NextDosEntry, with kinds that are locked, and
-        // none is used after the unlock. Nothing between allocates or waits (the lock may be
-        // a Forbid). A NULL result of LockDosList ends the loop at once.
-        unsafe {
-            let mut entry = self.dos.LockDosList(KINDS | t::LDF_READ);
-            while let Some(current) = entry.and_then(|entry| self.dos.NextDosEntry(entry, KINDS)) {
-                if raw.len() < CAPACITY {
-                    raw.push(read_dos_entry(current.as_ptr()));
-                }
-                entry = Some(current);
-            }
-            self.dos.UnLockDosList(KINDS | t::LDF_READ);
+        // Nothing is allocated or waited for while the list is locked (the lock may be a Forbid).
+        if let Some(list) = self.dos.LockDosList(KINDS | t::LDF_READ) {
+            raw.extend(list.entries(KINDS).take(CAPACITY).map(|entry| read_dos_entry(&entry)));
         }
 
         let _quiet = NoRequesters::new(&self.exec);
@@ -478,8 +469,8 @@ impl System {
                 let name = raw.name.text();
                 let path = CString::new([raw.name.as_bytes(), b":"].concat()).ok();
                 let lock = || self.dos.Lock(path.as_deref()?, Access::Read).ok();
-                Some(match raw.kind as u32 {
-                    t::DLT_VOLUME => DosEntry::Volume {
+                Some(match raw.kind? {
+                    DosEntryType::Volume => DosEntry::Volume {
                         name,
                         created: self.date(&raw.created, false),
                         // A volume without a handler is not in any drive: asking would only fail.
@@ -491,15 +482,14 @@ impl System {
                             disk_type: info.id_DiskType as u32,
                         }),
                     },
-                    t::DLT_DIRECTORY => {
+                    DosEntryType::Directory => {
                         let mut buffer = [0u8; 256];
                         let target = lock().and_then(|lock| self.dos.NameFromLock(&lock, &mut buffer).ok().map(|path| latin1(path.to_bytes())));
                         DosEntry::Assign { name, kind: AssignKind::Locked, target: target.unwrap_or_else(|| "(not available)".into()), more: raw.more }
                     }
-                    t::DLT_LATE => DosEntry::Assign { name, kind: AssignKind::Late, target: raw.target.text(), more: 0 },
-                    t::DLT_NONBINDING => DosEntry::Assign { name, kind: AssignKind::NonBinding, target: raw.target.text(), more: 0 },
-                    t::DLT_DEVICE => DosEntry::Device { name, started: raw.started },
-                    _ => return None,
+                    DosEntryType::Late => DosEntry::Assign { name, kind: AssignKind::Late, target: raw.target.text(), more: 0 },
+                    DosEntryType::NonBinding => DosEntry::Assign { name, kind: AssignKind::NonBinding, target: raw.target.text(), more: 0 },
+                    DosEntryType::Device => DosEntry::Device { name, started: raw.started },
                 })
             })
             .collect()
@@ -676,37 +666,20 @@ unsafe fn read_task(task: *mut t::Task, current: bool) -> RawTask {
     }
 }
 
-/// Copies what the Volumes page shows of one entry of the DOS list.
-///
-/// # Safety
-/// `entry` must be an entry of the DOS list, and the list must be locked.
-unsafe fn read_dos_entry(entry: *mut t::DosList) -> RawDos {
-    // SAFETY: the entry is valid while the list is locked. Which member of `dol_misc` is in use
-    // follows from `dol_Type` (dos/dosextens.h); an assign's list of further locks ends with NULL.
-    unsafe {
-        let copy = entry.read();
-        let mut raw = RawDos {
-            kind: copy.dol_Type,
-            name: Name::from_bstr(copy.dol_Name),
-            started: !copy.dol_Task.is_null(),
-            created: t::DateStamp { ds_Days: 0, ds_Minute: 0, ds_Tick: 0 },
-            target: Name::EMPTY,
-            more: 0,
-        };
-        match copy.dol_Type as u32 {
-            t::DLT_VOLUME => raw.created = copy.dol_misc.dol_volume.dol_VolumeDate,
-            t::DLT_LATE | t::DLT_NONBINDING => raw.target = Name::from_c(copy.dol_misc.dol_assign.dol_AssignName.cast()),
-            t::DLT_DIRECTORY => {
-                let mut next = copy.dol_misc.dol_assign.dol_List;
-                while !next.is_null() {
-                    raw.more += 1;
-                    next = (*next).al_Next;
-                }
-            }
-            _ => {}
-        }
-        raw
-    }
+/// Copies what the Volumes page shows of one entry of the locked DOS list.
+fn read_dos_entry(entry: &dos::DosEntry<'_>) -> RawDos {
+    let mut raw = RawDos {
+        kind: entry.entry_type(),
+        name: Name::EMPTY,
+        started: entry.task().is_some(),
+        created: entry.volume_date().unwrap_or(t::DateStamp { ds_Days: 0, ds_Minute: 0, ds_Tick: 0 }),
+        target: Name::EMPTY,
+        // The locks after the first: what a multi-directory assign adds.
+        more: (entry.locks(&mut []) as u32).saturating_sub(1),
+    };
+    raw.name.len = entry.name(&mut raw.name.bytes).len() as u8;
+    raw.target.len = entry.assign_name(&mut raw.target.bytes).map_or(0, |path| path.len() as u8);
+    raw
 }
 
 /// How the user's locale groups digits; no grouping when `locale.library`
