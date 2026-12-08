@@ -789,6 +789,9 @@ impl Profile {
             name: "release".into(),
             root: ProfileRoot::Release,
             opt_level: "3".into(),
+            // Novus: RFC 3127's release default. Programs carry no paths
+            // of the build machine; diagnostics keep the real ones.
+            trim_paths: TomlTrimPaths::Object,
             ..Profile::default()
         }
     }

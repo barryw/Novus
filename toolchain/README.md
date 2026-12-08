@@ -30,6 +30,7 @@ the linker retains one contiguous Hunk and startup copies and relocates the
 image into aligned Exec memory before running Rust. This preserves Rust's
 alignment contract for over-aligned constants and statics.
 Running the Rust build again replaces the previous host output after a complete staged copy. The packaged Rust tree includes its own `library/` source for `-Z build-std`; it does not depend on an absolute link back to this checkout. Rebuild the Rust component after editing forked stdlib sources. Project builders reject a packaged source copy that differs from the fork.
+The forked Cargo trims paths in release builds by default (RFC 3127 `trim-paths = "object"`): programs name std's sources `/rustc/...`, dependencies outside the workspace `/cargo/deps/...` and workspace sources by relative path, never the build machine's directories. Compiler diagnostics keep real paths. Set `trim-paths = "none"` in a profile to keep them.
 
 Validate LLVM assembler, M68k linker, and Hunk writer on a host build:
 
