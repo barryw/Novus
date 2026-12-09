@@ -456,9 +456,10 @@ impl Surface for Display<'_> {
         );
     }
 
-    fn scroll(&mut self, area: Area, distance: usize) -> bool {
+    fn scroll(&mut self, area: Area, distance: usize, pen: u8) -> bool {
         let rp = self.window.rport(self.gfx);
-        self.gfx.SetBPen(&rp, 0);
+        // ScrollRaster fills what it leaves behind with the background pen.
+        self.gfx.SetBPen(&rp, pen);
         let (left, top) = (area.x as i16, self.top + area.y as i16);
         self.gfx.ScrollRaster(
             &rp,

@@ -563,7 +563,7 @@ impl<'s> V6<'s> {
             }
         };
         let paper = self.pen(self.current, 8);
-        if distance > 0 && shift < area.height && self.surface.scroll(area, shift) {
+        if distance > 0 && shift < area.height && self.surface.scroll(area, shift, paper) {
             self.fill(vacated, paper);
         } else {
             self.fill(vacated, paper);
@@ -1163,7 +1163,8 @@ mod tests {
                 shown.pixels[row.clone()].copy_from_slice(&frame[row]);
             }
         }
-        fn scroll(&mut self, area: Area, distance: usize) -> bool {
+        /// As `ScrollRaster` does it.
+        fn scroll(&mut self, area: Area, distance: usize, pen: u8) -> bool {
             let mut shown = self.0.borrow_mut();
             let width = shown.width;
             for y in area.y..area.y + area.height - distance {
@@ -1171,6 +1172,9 @@ mod tests {
                 shown
                     .pixels
                     .copy_within(from..from + area.width, y * width + area.x);
+            }
+            for y in area.y + area.height - distance..area.y + area.height {
+                shown.pixels[y * width + area.x..][..area.width].fill(pen);
             }
             true
         }
@@ -1289,6 +1293,30 @@ mod tests {
         let shown = shown.borrow();
         assert_eq!(shown.stale, 0, "waits with the frame not all shown");
         Some((result, shown.waits))
+    }
+
+    /// The line a scroll leaves shows the window's background, not pen 0,
+    /// before the text on it is shown: Zork Zero's is white in pen 1.
+    #[test]
+    fn scrolling_shows_the_background() {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let font = font();
+        let mut model = V6::new(
+            Box::new(Fake(shown.clone())),
+            320,
+            200,
+            1,
+            font,
+            None,
+            Story::Other,
+        );
+        model.set_colour(2, 9);
+        model.erase(-1);
+        for character in "x\n".repeat(30).chars() {
+            model.print(character);
+        }
+        let shown = shown.borrow();
+        assert!(shown.pixels[192 * 320..].iter().all(|&pen| pen == 1));
     }
 
     /// Zork Zero's opening, a click on the compass's E (to the Kitchen) and

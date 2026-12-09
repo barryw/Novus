@@ -104,9 +104,10 @@ pub trait Surface: Input {
     fn font(&self) -> Result<Vec<[u8; 8]>, String>;
     /// Shows an area of the frame, which is `width` pixels a row.
     fn show(&mut self, frame: &[u8], width: usize, area: Area);
-    /// Moves what an area shows up by `distance` lines, if it can; the
-    /// lines left at the bottom are shown again afterwards.
-    fn scroll(&mut self, area: Area, distance: usize) -> bool;
+    /// Moves what an area shows up by `distance` lines, if it can, and
+    /// fills the lines left at the bottom with `pen` until they are shown
+    /// again.
+    fn scroll(&mut self, area: Area, distance: usize, pen: u8) -> bool;
     /// Sets the 16 pens' colours, as 0x0RGB.
     fn palette(&mut self, colours: &[u16; 16]);
 }
