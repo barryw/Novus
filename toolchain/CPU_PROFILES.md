@@ -55,6 +55,17 @@ passes under `vamos` 68040, which executes this instruction subset. The linked
 M68060 `stdcheck` Hunk passes focused core and full suites on FS-UAE 68060.
 Native 68060 timing and hardware execution remain unqualified.
 
+`amiga-link` replaces compiler-builtins' `__divdi3` and `__udivdi3` in executables
+with `amiga-link/src/int-divide.s`. When the divisor fits 32 bits and the quotient's
+magnitude is below 2^32, it uses the 64/32 `divu.l`; a `Fixed` (I16F16) divide is
+3.0x faster at 14 MHz with chip RAM and 3.6x at 28 MHz with fast RAM on the
+Miggy1200. Every other case, and every call on a 68060 (startup records
+`AttnFlags` `AFF_68060`; the 68060 lacks the instruction), goes to compiler-builtins. Signed division never
+uses the 64/32 `divs.l`: the Miggy1200's TG68K core leaves V clear on some
+overflows (dividends near -2^63). `tests/divcheck` compares both routines with
+compiler-builtins on 500,986 cases (passed on the Miggy1200 at both speeds).
+Resident links keep compiler-builtins' divides.
+
 All five profiles currently use `GenericM68kModel`. In the small
 `cpu-profile.c` fixture, 68020 and 68080 output is identical. CPU acceptance
 does **not** establish optimal code or instruction legality for every program.

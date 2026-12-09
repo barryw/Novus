@@ -13,6 +13,7 @@
     .globl    __amiga_register_exit_handlers
     .globl    __amiga_crash_hook
     .globl    __amiga_stack_base
+    .globl    __amiga_no_divide64
     .globl    __amiga_trap_handler
     .globl    __amiga_abort_hook
     .globl    __amiga_thread_entry
@@ -30,6 +31,7 @@
     .set LIB_VERSION, 20
     .set ATTN_FLAGS, 296
     .set AFB_68020, 1
+    .set AFB_68060, 7
     .set PR_MSG_PORT, 92
     .set PR_CLI, 172
     .set SM_NUM_ARGS, 28
@@ -206,6 +208,10 @@ _start:
 .check_system:
     btst    #AFB_68020,(ATTN_FLAGS+1,%a6)
     beq     return_to_dos
+    ; The 68060 lacks the 64/32 divide that int-divide.s uses.
+    btst    #AFB_68060,(ATTN_FLAGS+1,%a6)
+    sne     %d0
+    move.b  %d0,__amiga_no_divide64
     cmpi.w #MIN_KICKSTART,(LIB_VERSION,%a6)
     bcs     return_to_dos
 
@@ -597,6 +603,8 @@ exit_handlers:
 stack_swap:
     .space 4*    3
 __amiga_stack_base:
+    .space 4*    1
+__amiga_no_divide64:
     .space 4*    1
 stack_top:
     .space 4*    1

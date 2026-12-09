@@ -16,6 +16,8 @@ const CRT0: &str = include_str!("crt0-llvm.s");
 const ALIB: &str = include_str!("alib-llvm.s");
 const TLS: &str = include_str!("tls.c");
 const FPU_FLOAT: &str = include_str!("float-fpu.s");
+/// Hardware 64-bit divides; assembled with `FPU_FLOAT` as one object.
+const INT_DIVIDE: &str = include_str!("int-divide.s");
 const LINKER_SCRIPT: &str = include_str!("../amiga.ld");
 /// Main thread stack in bytes unless the link passes `--stack=BYTES`.
 const DEFAULT_STACK_SIZE: u32 = 256 * 1024;
@@ -111,7 +113,7 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     fs::write(&source, CRT0).map_err(|error| format!("{}: {error}", source.display()))?;
     fs::write(&alib_source, ALIB).map_err(|error| format!("{}: {error}", alib_source.display()))?;
     fs::write(&tls_source, TLS).map_err(|error| format!("{}: {error}", tls_source.display()))?;
-    fs::write(&fpu_source, FPU_FLOAT).map_err(|error| format!("{}: {error}", fpu_source.display()))?;
+    fs::write(&fpu_source, format!("{FPU_FLOAT}\n{INT_DIVIDE}")).map_err(|error| format!("{}: {error}", fpu_source.display()))?;
     fs::write(&script, LINKER_SCRIPT).map_err(|error| format!("{}: {error}", script.display()))?;
 
     let stack_size = format!("-defsym=STACK_SIZE={}", request.stack_size.unwrap_or(DEFAULT_STACK_SIZE));
@@ -263,5 +265,16 @@ mod tests {
     fn handler_link_arg_selects_handler_startup() {
         let request = parse_arguments(arguments(&["--handler", "-o", "handler"])).unwrap();
         assert!(request.handler);
+    }
+
+    #[test]
+    fn hardware_divides_skip_the_68060() {
+        // The 68060 traps the 64/32 divide: startup records AFF_68060, and
+        // each routine checks that record before its first divu.l.
+        assert!(CRT0.contains("move.b  %d0,__amiga_no_divide64"));
+        for routine in INT_DIVIDE.split(".globl").skip(1) {
+            let check = routine.find("move.b __amiga_no_divide64,%d0").expect("no 68060 check");
+            assert!(check < routine.find("divu.l").expect("no divide"), "{routine}");
+        }
     }
 }
