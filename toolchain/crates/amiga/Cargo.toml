@@ -12,6 +12,8 @@ compact = ["amiga-core/runtime"]
 resident = ["amiga-core/resident"]
 
 [dependencies]
+# Fixed-point numbers for positions, speeds and angles: the 68020 has no FPU.
+fixed = { version = "1.31", default-features = false }
 amiga-macros = { path = "../amiga-macros" }
 amiga-core = { path = "../amiga-core" }
 

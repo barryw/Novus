@@ -16,6 +16,7 @@
 compile_error!("amiga without std requires the compact or resident feature");
 
 pub mod layout;
+pub mod math;
 
 #[cfg(target_arch = "m68k")]
 pub use amiga_sys as sys;
