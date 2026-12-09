@@ -28,7 +28,8 @@ zmachine --seed 7 STORY
 
 `STORY` is a story file of version 3, 4, 5, 6 or 8 (`.z3`, `.z4`, `.z5`,
 `.z6`, `.z8`). `--screen` plays on a screen of its own (below); a version 6
-story needs it. `--seed` makes the story's random numbers repeatable.
+story always does, at 80 columns unless told 40. `--seed` makes the story's
+random numbers repeatable.
 
 In a console window the interpreter draws the status line and upper window
 over the top rows, wraps text to the window's width, pauses with `[MORE]`
@@ -79,10 +80,12 @@ zmachine --screen 80 zork1.z3 <commands >transcript
 ### Graphical stories (version 6)
 
 ```
-zmachine --screen 80 zork0.z6
+zmachine zork0.z6
 ```
 
-A version 6 story draws pictures, text and its own windows in pixels. The
+A version 6 story draws pictures, text and its own windows in pixels, so it
+always plays on a screen of its own, 80 columns wide unless `--screen 40`
+asks for 40. The
 pictures come from the Blorb file with the story's name and `.blb` in place
 of its extension (`zork0.blb` beside `zork0.z6`); the program reads Blorb
 and PNG itself. The screen is 640 by 200 pixels at 80 columns, each picture

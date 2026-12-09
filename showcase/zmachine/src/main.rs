@@ -27,9 +27,9 @@ Plays a Z-machine story file of version 3, 4, 5, 6 or 8, with the
 pictures (version 6) and sounds of the Blorb file of the story's name
 ending .blb.
 --seed makes the story's random numbers repeatable.
---screen plays on a screen of its own, 40 or 80 columns wide: 320 or 640
-by 200 pixels for version 6, whose pictures come from the Blorb file of
-the story's name ending .blb.";
+--screen plays on a screen of its own, 40 or 80 columns wide. Version 6
+always does, 80 columns (640 by 200 pixels) unless --screen 40 (320 by
+200), with pictures from the Blorb file of the story's name ending .blb.";
 
 /// `name` with its extension, if its file name has one, replaced by
 /// `extension`. A dot that starts a file name does not begin an extension.
@@ -91,10 +91,9 @@ fn main() -> ExitCode {
     // Saved games default to the story's name with a different extension.
     let save_name = with_extension(&story, "sav");
     let version = bytes[0];
-    if version == 6 && columns.is_none() {
-        eprintln!("zmachine: {story}: a version 6 story needs --screen 40 or 80");
-        return ExitCode::FAILURE;
-    }
+    // A version 6 story draws in pixels, so it always has a screen of its
+    // own: 80 columns, as the stories were made for, unless asked for 40.
+    let columns = columns.or((version == 6).then_some(80));
     // Pictures (version 6) and sounds from the Blorb file of the story's
     // name, if it is there.
     let blorb_name = with_extension(&story, "blb");
