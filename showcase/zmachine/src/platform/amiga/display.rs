@@ -8,6 +8,7 @@ use super::encode;
 use crate::host::{
     Area, Attr, BLACK, BOLD, Device, ITALIC, Input, Key, REVERSE, Surface, Terminal, WHITE,
 };
+use crate::view::v6::planar;
 use amiga_sys::exec::DeviceRequest;
 use amiga_sys::graphics::BitMap;
 use amiga_sys::intuition::{Screen, ScreenTag, Window, WindowTag};
@@ -429,16 +430,19 @@ impl Surface for Display<'_> {
         };
         let (first, last) = (area.x / 8, (area.x + area.width).div_ceil(8));
         for y in area.y..area.y + area.height {
-            for byte in first..last {
-                let (mut bits0, mut bits1, mut bits2, mut bits3) = (0u8, 0u8, 0u8, 0u8);
-                for &pen in &frame[y * width + byte * 8..][..8] {
-                    bits0 = bits0 << 1 | pen & 1;
-                    bits1 = bits1 << 1 | pen >> 1 & 1;
-                    bits2 = bits2 << 1 | pen >> 2 & 1;
-                    bits3 = bits3 << 1 | pen >> 3 & 1;
-                }
-                let at = y * stride + byte;
-                (plane0[at], plane1[at], plane2[at], plane3[at]) = (bits0, bits1, bits2, bits3);
+            let pens = &frame[y * width + first * 8..y * width + last * 8];
+            let at = y * stride + first..y * stride + last;
+            for ((((eight, byte0), byte1), byte2), byte3) in pens
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(&mut plane0[at.clone()])
+                .zip(&mut plane1[at.clone()])
+                .zip(&mut plane2[at.clone()])
+                .zip(&mut plane3[at])
+            {
+                let bytes = planar(eight).to_le_bytes();
+                (*byte0, *byte1, *byte2, *byte3) = (bytes[0], bytes[1], bytes[2], bytes[3]);
             }
         }
         let (x, size) = (first as i16 * 8, (last - first) as i16 * 8);

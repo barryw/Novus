@@ -263,61 +263,92 @@ pub fn png(data: &[u8]) -> Option<Picture> {
     }
     let stride = (width * depth as usize).div_ceil(8);
     // Two bytes of zlib header; the Adler checksum at the end is not checked.
-    let raw = inflate(packed.get(2..)?, (stride + 1) * height)?;
-    let mut rows = vec![0u8; stride * height];
+    // Each row is its filter type and `stride` bytes.
+    let mut raw = inflate(packed.get(2..)?, (stride + 1) * height)?;
+    if raw.len() != (stride + 1) * height {
+        return None;
+    }
+    // Unfiltered in place, a row at a time: a pixel is at most a byte, so
+    // the byte to the left (a), above (b) and above left (c) are used.
+    let zeros = vec![0u8; stride];
     for row in 0..height {
-        let line = raw.get(row * (stride + 1)..(row + 1) * (stride + 1))?;
-        let (above, current) = rows.split_at_mut(row * stride);
+        let (done, rest) = raw.split_at_mut(row * (stride + 1));
         let previous = if row > 0 {
-            &above[(row - 1) * stride..]
+            &done[done.len() - stride..]
         } else {
-            &[][..]
+            &zeros[..]
         };
-        let current = &mut current[..stride];
-        for x in 0..stride {
-            let (a, b) = (
-                if x > 0 { current[x - 1] } else { 0 },
-                previous.get(x).copied().unwrap_or(0),
-            );
-            let c = if x > 0 {
-                previous.get(x - 1).copied().unwrap_or(0)
-            } else {
-                0
-            };
-            let value = line[1 + x];
-            current[x] = match line[0] {
-                0 => value,
-                1 => value.wrapping_add(a),
-                2 => value.wrapping_add(b),
-                3 => value.wrapping_add(((a as u16 + b as u16) / 2) as u8),
-                4 => {
+        let (&mut filter, current) = rest[..stride + 1].split_first_mut()?;
+        match filter {
+            0 => {}
+            1 => {
+                for x in 1..stride {
+                    current[x] = current[x].wrapping_add(current[x - 1]);
+                }
+            }
+            2 => {
+                for (value, &b) in current.iter_mut().zip(previous) {
+                    *value = value.wrapping_add(b);
+                }
+            }
+            3 => {
+                let mut a = 0u8;
+                for (value, &b) in current.iter_mut().zip(previous) {
+                    *value = value.wrapping_add(((a as u16 + b as u16) / 2) as u8);
+                    a = *value;
+                }
+            }
+            4 => {
+                let (mut a, mut c) = (0u8, 0u8);
+                for (value, &b) in current.iter_mut().zip(previous) {
                     let p = a as i16 + b as i16 - c as i16;
                     let (pa, pb, pc) = (
                         (p - a as i16).abs(),
                         (p - b as i16).abs(),
                         (p - c as i16).abs(),
                     );
-                    value.wrapping_add(if pa <= pb && pa <= pc {
+                    *value = value.wrapping_add(if pa <= pb && pa <= pc {
                         a
                     } else if pb <= pc {
                         b
                     } else {
                         c
-                    })
+                    });
+                    (a, c) = (*value, b);
                 }
-                _ => return None,
-            };
+            }
+            _ => return None,
         }
     }
-    let per_byte = 8 / depth as usize;
-    let mask = ((1u16 << depth) - 1) as u8;
-    let pixels = (0..width * height)
-        .map(|index| {
-            let (row, x) = (index / width, index % width);
-            let byte = rows[row * stride + x / per_byte];
-            byte >> (8 - depth as usize * (x % per_byte + 1)) & mask
-        })
-        .collect();
+    // Each byte holds `8 / depth` pixels, the leftmost in its top bits.
+    let (per_byte, mask) = (8 / depth, ((1u16 << depth) - 1) as u8);
+    let mut pixels = vec![0u8; width * height];
+    for (out, line) in pixels
+        .chunks_exact_mut(width)
+        .zip(raw.chunks_exact(stride + 1))
+    {
+        let line = &line[1..];
+        if depth == 4 {
+            // A byte at a time, as Infocom's pictures nearly all are.
+            let (pairs, odd) = out.as_chunks_mut::<2>();
+            for (pair, &byte) in pairs.iter_mut().zip(line) {
+                *pair = [byte >> 4, byte & 15];
+            }
+            if let ([pixel], Some(&byte)) = (odd, line.last()) {
+                *pixel = byte >> 4;
+            }
+            continue;
+        }
+        let (mut bytes, mut byte, mut left) = (line.iter(), 0u8, 0);
+        for pixel in out {
+            if left == 0 {
+                (byte, left) = (*bytes.next()?, per_byte);
+            }
+            byte = byte.rotate_left(depth as u32);
+            *pixel = byte & mask;
+            left -= 1;
+        }
+    }
     Some(Picture {
         width,
         height,
@@ -330,23 +361,31 @@ pub fn png(data: &[u8]) -> Option<Picture> {
 /// Reads bits least significant first, as deflate packs them.
 struct Bits<'a> {
     data: &'a [u8],
+    /// The next byte to read into `buffer`.
     at: usize,
-    bit: u32,
+    /// Bits read ahead, the next in the lowest place, and how many.
+    buffer: u32,
+    count: u32,
 }
 
 impl Bits<'_> {
+    /// The next `count` bits, at most 16.
     fn bits(&mut self, count: u32) -> Option<u32> {
-        let mut value = 0;
-        for index in 0..count {
-            let byte = *self.data.get(self.at)?;
-            value |= (byte as u32 >> self.bit & 1) << index;
-            self.bit += 1;
-            if self.bit == 8 {
-                self.bit = 0;
-                self.at += 1;
-            }
+        while self.count < count {
+            self.buffer |= (*self.data.get(self.at)? as u32) << self.count;
+            self.at += 1;
+            self.count += 8;
         }
+        let value = self.buffer & ((1 << count) - 1);
+        self.buffer >>= count;
+        self.count -= count;
         Some(value)
+    }
+
+    /// Drops the bits up to the next byte; the byte after them is `at`.
+    fn align(&mut self) {
+        self.at -= (self.count / 8) as usize;
+        (self.buffer, self.count) = (0, 0);
     }
 
     /// One symbol of a canonical Huffman code, bit by bit.
@@ -380,12 +419,22 @@ impl Huffman {
             counts[length as usize] += 1;
         }
         counts[0] = 0;
-        let mut symbols = Vec::with_capacity(lengths.len());
-        for length in 1..16 {
-            symbols.extend(
-                (0..lengths.len() as u16).filter(|&symbol| lengths[symbol as usize] == length),
-            );
+        // Where each length's symbols start: shorter codes come first, and
+        // symbols of one length in their order.
+        let mut offsets = [0u16; 16];
+        for length in 1..15 {
+            offsets[length + 1] = offsets[length] + counts[length];
         }
+        let mut symbols = vec![0u16; lengths.len()];
+        for (symbol, &length) in (0u16..).zip(lengths) {
+            if length != 0 {
+                let offset = &mut offsets[length as usize];
+                symbols[*offset as usize] = symbol;
+                *offset += 1;
+            }
+        }
+        // Only codes' symbols, as `decode` reads no further.
+        symbols.truncate(counts.iter().map(|&count| count as usize).sum());
         Huffman { counts, symbols }
     }
 }
@@ -413,16 +462,14 @@ pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut bits = Bits {
         data,
         at: 0,
-        bit: 0,
+        buffer: 0,
+        count: 0,
     };
     loop {
         let last = bits.bits(1)? == 1;
         match bits.bits(2)? {
             0 => {
-                if bits.bit != 0 {
-                    bits.bit = 0;
-                    bits.at += 1;
-                }
+                bits.align();
                 let length =
                     u16::from_le_bytes(data.get(bits.at..bits.at + 2)?.try_into().ok()?) as usize;
                 bits.at += 4;
@@ -485,11 +532,15 @@ pub fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
                         let distance = *DISTANCE_BASE.get(index)? as usize
                             + bits.bits(*DISTANCE_EXTRA.get(index)? as u32)? as usize;
                         let start = out.len().checked_sub(distance)?;
-                        if out.len() + length > limit {
+                        let end = out.len() + length;
+                        if end > limit {
                             return None;
                         }
-                        for offset in 0..length {
-                            out.push(out[start + offset]);
+                        // A copy longer than its distance repeats what it
+                        // copies: each pass copies twice what the last did.
+                        while out.len() < end {
+                            let count = (end - out.len()).min(out.len() - start);
+                            out.extend_from_within(start..start + count);
                         }
                     }
                 }

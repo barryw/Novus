@@ -214,23 +214,17 @@ impl<'s> V6<'s> {
             self.surface.palette(&self.colours);
         }
         let (left, top) = (x.saturating_sub(1), y.saturating_sub(1));
-        for row in 0..picture.height {
-            let y = top + row;
-            if y >= self.height {
+        // 256 is no index: the picture has no transparent colour.
+        let transparent = picture.transparent.map_or(256, u16::from);
+        let rows = picture.pixels.chunks_exact(picture.width);
+        for (y, pixels) in (top..self.height).zip(rows) {
+            let Some(line) = self.frame[y * self.width..][..self.width].get_mut(left..) else {
                 break;
-            }
-            for (column, &pen) in picture.pixels[row * picture.width..][..picture.width]
-                .iter()
-                .enumerate()
-            {
-                if Some(pen) == picture.transparent {
-                    continue;
-                }
-                let x = left + column * self.scale;
-                let end = (x + self.scale).min(self.width);
-                if x < end {
-                    self.frame[y * self.width + x..y * self.width + end].fill(pen);
-                }
+            };
+            // The scale is 1 or 2: 40 or 80 columns.
+            match self.scale {
+                1 => paint::<1>(line, pixels, transparent),
+                _ => paint::<2>(line, pixels, transparent),
             }
         }
         let area = self.clip(
@@ -1122,6 +1116,40 @@ impl Io for V6<'_> {
     }
 }
 
+/// A row of a picture into a row of the frame, each pixel `N` wide and the
+/// last cut at the frame's edge; index `transparent` leaves the frame as it
+/// was. Not inlined: in `draw` its loop runs short of registers.
+#[inline(never)]
+fn paint<const N: usize>(line: &mut [u8], pixels: &[u8], transparent: u16) {
+    let (cells, cut) = line.as_chunks_mut::<N>();
+    for (cells, &pen) in cells.iter_mut().zip(pixels) {
+        if u16::from(pen) != transparent {
+            *cells = [pen; N];
+        }
+    }
+    if let Some(&pen) = pixels.get(cells.len())
+        && u16::from(pen) != transparent
+    {
+        cut.fill(pen);
+    }
+}
+
+/// Eight pens of the frame as four bitplanes' bytes, the lowest plane's in
+/// the lowest byte and the leftmost pixel in each byte's top bit. Pens
+/// above 15 keep their low four bits.
+pub fn planar(pens: &[u8; 8]) -> u32 {
+    let (left, right) = pens.split_at(4);
+    let left = u32::from_be_bytes(left.try_into().unwrap());
+    let right = u32::from_be_bytes(right.try_into().unwrap());
+    // Each byte holds a pixel of the left four over one of the right four:
+    // two 4 by 4 matrices of bits, one byte a row, transposed together.
+    let x = (left << 4 & 0xf0f0_f0f0) | (right & 0x0f0f_0f0f);
+    let t = (x ^ x >> 14) & 0x0000_cccc;
+    let x = x ^ t ^ t << 14;
+    let t = (x ^ x >> 7) & 0x00aa_00aa;
+    x ^ t ^ t << 7
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1293,6 +1321,28 @@ mod tests {
         let shown = shown.borrow();
         assert_eq!(shown.stale, 0, "waits with the frame not all shown");
         Some((result, shown.waits))
+    }
+
+    /// `planar` against the planes built a bit at a time: every pen in
+    /// every place, among others.
+    #[test]
+    fn converts_pens_to_planes() {
+        let bitwise = |pens: &[u8; 8]| {
+            (0..4).fold(0u32, |planes, plane| {
+                let bits = pens
+                    .iter()
+                    .fold(0u32, |bits, &pen| bits << 1 | (pen as u32 >> plane & 1));
+                planes | bits << (8 * plane)
+            })
+        };
+        let mut pens = [3, 14, 0, 9, 15, 6, 1, 12];
+        for place in 0..8 {
+            for pen in 0..=255 {
+                pens[place] = pen;
+                assert_eq!(planar(&pens), bitwise(&pens), "{pens:?}");
+            }
+            pens[place] = (place * 37) as u8;
+        }
     }
 
     /// The line a scroll leaves shows the window's background, not pen 0,
