@@ -5,8 +5,8 @@ It plays Infocom's text adventures (Zork, Trinity, A Mind Forever Voyaging,
 Border Zone and the rest), the many games written since in the same format,
 and two of Infocom's graphical games, Zork Zero and Arthur.
 
-It is the first Novus showcase: an ordinary `std` Rust program, about 5,700
-lines, that builds to a 303 KB AmigaOS executable for a 68020 or better and
+It is the first Novus showcase: an ordinary `std` Rust program, about 6,800
+lines, that builds to a 208 KB AmigaOS executable for a 68020 or better and
 runs from the shell, in its console window or on a screen of its own. It
 uses nothing newer than AmigaOS 2.04; so far it has been run on AmigaOS 3.2,
 3.1, 3.0 and 2.04 under emulation and on a real 68020 (Miggy1200).
@@ -87,6 +87,9 @@ pictures come from the Blorb file with the story's name and `.blb` in place
 of its extension (`zork0.blb` beside `zork0.z6`); the program reads Blorb
 and PNG itself. The screen is 640 by 200 pixels at 80 columns, each picture
 pixel two screen pixels wide, or 320 by 200 at 40 columns. Text is topaz 8.
+The story is told it runs on an Amiga (interpreter number 4), so it lays out
+and colours its screen as the Amiga versions did, Zork Zero's text on light
+grey, although Blorb files hold the pictures of the PC (MCGA) versions.
 
 ![Zork Zero on an 80-column screen](screen-zork0.png)
 

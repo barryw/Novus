@@ -221,11 +221,12 @@ impl<'a> Machine<'a> {
             } else {
                 flags & !0x80
             };
-            // Interpreter number 4 is the Amiga. An endless page (255 rows)
-            // tells a story not to pause output that goes to a file. Version
-            // 6 stories are told MS-DOS (6), as Frotz tells the releases of
-            // Zork Zero and Arthur whose MCGA pictures Blorb files hold.
-            self.memory[0x1e] = if self.version == 6 { 6 } else { 4 };
+            // Interpreter number 4 is the Amiga: Infocom's graphical stories
+            // then lay out and colour their screens as on an Amiga (Zork
+            // Zero's text on light grey), and `view::v6` follows the screen
+            // model of Infocom's Amiga interpreter. An endless page (255
+            // rows) tells a story not to pause output that goes to a file.
+            self.memory[0x1e] = 4;
             self.memory[0x1f] = b'N';
             self.memory[0x20] = rows.min(255) as u8;
             self.memory[0x21] = columns.min(255) as u8;

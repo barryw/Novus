@@ -14,6 +14,11 @@
 //! and pens 2 to 15 the palette of the last picture drawn that has its own.
 //! A colour already in pen 0 or 1 stays there, so a window with the two
 //! colours swapped (Arthur's error line) changes nothing already drawn.
+//!
+//! The story is told it runs on an Amiga, and the screen works as Infocom's
+//! Amiga interpreter did (Frotz's Amiga screen model): erasing or scrolling
+//! a window uses the current window's colours, and new colours for window
+//! 0 leave the other windows' alone.
 
 use super::blorb::Blorb;
 use crate::engine::{Io, Line};
@@ -61,8 +66,7 @@ const ARTHUR_SPLIT: [(u16, u16, u16); 1] = [(54, 170, 171)];
 /// Which story this is, where the screen must treat it specially.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Story {
-    /// Zork Zero; the release matters for newline interrupts.
-    ZorkZero(u16),
+    ZorkZero,
     Arthur,
     Other,
 }
@@ -88,7 +92,7 @@ impl Story {
                 ]
                 .contains(&serial) =>
             {
-                Story::ZorkZero(release)
+                Story::ZorkZero
             }
             (40 | 41 | 54 | 63 | 74, b"890502" | b"890504" | b"890606" | b"890622" | b"890714") => {
                 Story::Arthur
@@ -99,7 +103,7 @@ impl Story {
 
     fn split(self) -> &'static [(u16, u16, u16)] {
         match self {
-            Story::ZorkZero(_) => &ZORK_ZERO_SPLIT,
+            Story::ZorkZero => &ZORK_ZERO_SPLIT,
             Story::Arthur => &ARTHUR_SPLIT,
             Story::Other => &[],
         }
@@ -396,16 +400,11 @@ impl<'s> V6<'s> {
     /// a [MORE] prompt when a window's worth has gone by, and the newline
     /// interrupt when its countdown runs out (Standard §8.8.3.2.2).
     fn new_line(&mut self) {
-        // Zork Zero release 393 with interpreter number 6 wants the
-        // interrupt after the cursor moves; every other story before.
-        if self.story != Story::ZorkZero(393) && self.countdown() {
+        if self.countdown() {
             self.newline_waits = true;
             return;
         }
         self.line_feed();
-        if self.story == Story::ZorkZero(393) {
-            self.countdown();
-        }
     }
 
     /// True when the countdown ran out and the routine is due.
@@ -712,7 +711,8 @@ impl Io for V6<'_> {
     }
 
     /// `erase_window`: -1 clears the screen, unsplits it and selects window
-    /// 0; -2 clears the screen; otherwise the window is cleared.
+    /// 0; -2 clears the screen; otherwise the window is cleared. All in the
+    /// current window's background, as Infocom's Amiga interpreter did.
     fn erase(&mut self, window: i16) {
         let all = Area {
             x: 0,
@@ -738,7 +738,7 @@ impl Io for V6<'_> {
                     properties[HEIGHT],
                     properties[WIDTH],
                 );
-                self.fill(area, self.pen(number, 8));
+                self.fill(area, paper);
                 self.reset_cursor(number);
             }
         }
