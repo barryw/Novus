@@ -266,6 +266,46 @@ mod math {
             }
             sum
         });
+        bench("i32 div", "20k divides", || {
+            // The same operands as the I16F16 divide: what a divide costs
+            // when it stays in 32 bits (divs.l).
+            let mut sum = 0u32;
+            let mut x = Xs(5);
+            for _ in 0..20_000 {
+                let a = (x.next() >> 4) as i32;
+                let b = (x.next() >> 12) as i32 | 0x100;
+                sum = sum.wrapping_add((a / b) as u32);
+            }
+            sum
+        });
+        bench("amiga sin", "20k lookups, Angle to Fixed", || {
+            use amiga::math::{Angle, sin};
+            let mut sum = 0u32;
+            for round in 0..20_000u32 {
+                let angle = Angle(black_box(round.wrapping_mul(2_617)) as u16);
+                sum = sum.wrapping_add(sin(angle).to_bits() as u32);
+            }
+            sum
+        });
+        bench("amiga atan2", "20k, Fixed to Angle", || {
+            use amiga::math::{Fixed, atan2};
+            let mut sum = 0u32;
+            let mut x = Xs(9);
+            for _ in 0..20_000 {
+                let (y, x) = (Fixed::from_bits(x.next() as i32), Fixed::from_bits(x.next() as i32));
+                sum = sum.wrapping_add(u32::from(atan2(y, x).0));
+            }
+            sum
+        });
+        bench("fixed sqrt", "20k, I16F16", || {
+            let mut sum = 0u32;
+            let mut x = Xs(11);
+            for _ in 0..20_000 {
+                let value = I16F16::from_bits((x.next() >> 1) as i32);
+                sum = sum.wrapping_add(value.sqrt().to_bits() as u32);
+            }
+            sum
+        });
         bench("libm sinf+sqrtf", "2k each, soft float", || {
             let mut sum = 0u32;
             for i in 0..2_000u32 {
