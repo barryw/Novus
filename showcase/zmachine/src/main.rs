@@ -21,7 +21,7 @@ use view::screen::Screen;
 use view::sound::Effects;
 use view::v6::{self, V6};
 
-const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] STORY
+const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] [--interpreter NUMBER] STORY
 
 Plays a Z-machine story file of any version, 1 to 8, with the
 pictures (version 6) and sounds of the Blorb file of the story's name
@@ -29,12 +29,16 @@ ending .blb.
 --seed makes the story's random numbers repeatable.
 --screen plays on a screen of its own, 40 or 80 columns wide. Version 6
 always does, 80 columns (640 by 200 pixels) unless --screen 40 (320 by
-200), with pictures from the Blorb file of the story's name ending .blb.";
+200), with pictures from the Blorb file of the story's name ending .blb.
+--interpreter tells the story it runs on another computer than an Amiga
+(4), by Infocom's number, 1 to 11: Journey makes menus only for a
+Macintosh (3).";
 
 fn main() -> ExitCode {
     let mut story = None;
     let mut seed = None;
     let mut columns = None;
+    let mut interpreter = None;
     let mut arguments = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned());
@@ -51,6 +55,15 @@ fn main() -> ExitCode {
                 .and_then(|number| number.parse::<usize>().ok())
                 .filter(|number| matches!(number, 40 | 80));
             if columns.is_none() {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        } else if argument == "--interpreter" {
+            interpreter = arguments
+                .next()
+                .and_then(|number| number.parse::<u8>().ok())
+                .filter(|number| (1..=11).contains(number));
+            if interpreter.is_none() {
                 eprintln!("{USAGE}");
                 return ExitCode::FAILURE;
             }
@@ -126,6 +139,9 @@ fn main() -> ExitCode {
             Box::new(files),
             Box::new(sounds),
         );
+        if let Some(number) = interpreter {
+            machine.set_interpreter(number);
+        }
         match machine.run() {
             Halt::Quit => ExitCode::SUCCESS,
             Halt::Fault(message) => {

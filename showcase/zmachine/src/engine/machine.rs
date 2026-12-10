@@ -64,6 +64,8 @@ pub struct Machine<'a> {
     /// Dynamic memory as the story file had it, for restart and save files.
     pub original: Vec<u8>,
     pub version: u8,
+    /// The interpreter number the story is told (header 0x1e).
+    interpreter: u8,
     pub pc: usize,
     pub stack: Vec<u16>,
     pub frames: Vec<Frame>,
@@ -156,6 +158,7 @@ impl<'a> Machine<'a> {
         let mut machine = Machine {
             original: story[..static_base].to_vec(),
             version,
+            interpreter: 4,
             pc: 0,
             stack: Vec::with_capacity(1024),
             frames: Vec::with_capacity(64),
@@ -196,6 +199,13 @@ impl<'a> Machine<'a> {
         machine.load_text_tables();
         machine.start();
         machine
+    }
+
+    /// Tells the story it runs under interpreter `number` rather than 4
+    /// (Amiga): Journey makes its menus only for 3 (Macintosh).
+    pub fn set_interpreter(&mut self, number: u8) {
+        self.interpreter = number;
+        self.describe_interpreter();
     }
 
     /// Puts the processor at the story's first instruction.
@@ -241,12 +251,13 @@ impl<'a> Machine<'a> {
             } else {
                 flags & !0x80
             };
-            // Interpreter number 4 is the Amiga: Infocom's graphical stories
-            // then lay out and colour their screens as on an Amiga (Zork
-            // Zero's text on light grey), and `view::v6` follows the screen
-            // model of Infocom's Amiga interpreter. An endless page (255
-            // rows) tells a story not to pause output that goes to a file.
-            self.memory[0x1e] = 4;
+            // Interpreter number 4, unless asked for another, is the Amiga:
+            // Infocom's graphical stories then lay out and colour their
+            // screens as on an Amiga (Zork Zero's text on light grey), and
+            // `view::v6` follows the screen model of Infocom's Amiga
+            // interpreter. An endless page (255 rows) tells a story not to
+            // pause output that goes to a file.
+            self.memory[0x1e] = self.interpreter;
             // A letter, except that version 6 stories print it as a number
             // ("Interpreter version 6.1").
             self.memory[0x1f] = if self.version == 6 { 1 } else { b'N' };

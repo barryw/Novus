@@ -6,7 +6,7 @@ Border Zone and the rest), the many games written since in the same format,
 and Infocom's four graphical games, Zork Zero, Arthur, Shogun and Journey.
 
 It is the first Novus showcase: an ordinary `std` Rust program, about 7,100
-lines (8,700 with its tests), that builds to a 240 KB AmigaOS executable for
+lines (8,700 with its tests), that builds to a 241 KB AmigaOS executable for
 a 68020 or better and runs from the shell, in its console window or on a
 screen of its own. It uses nothing newer than AmigaOS 2.04; so far it has
 been run on AmigaOS 3.2, 3.1, 3.0 and 2.04 under emulation and on a real
@@ -25,12 +25,15 @@ zmachine STORY
 zmachine --screen 40 STORY
 zmachine --screen 80 STORY
 zmachine --seed 7 STORY
+zmachine --interpreter 3 STORY
 ```
 
 `STORY` is a story file of any version, 1 to 8 (`.z1` to `.z8`).
 `--screen` plays on a screen of its own (below); a version 6 story always
 does, at 80 columns unless told 40. `--seed` makes the story's random
-numbers repeatable.
+numbers repeatable. `--interpreter` tells the story it runs on another
+computer than an Amiga (4), by Infocom's number from 1 to 11; Journey, told
+3 (Macintosh), makes its menu.
 
 In a console window the interpreter draws the status line and upper window
 over the top rows, wraps text to the window's width, pauses with `[MORE]`
@@ -127,7 +130,7 @@ time set in Preferences are a double click. The menus a story makes with
 `make_menu` show in the screen's title bar under the right mouse button, and
 a choice reaches the story as the Standard gives it; with no menus made the
 button shows an empty title bar. Of Infocom's four stories only Journey makes
-menus, and only when told it runs on a Macintosh. Keys and clicks come from the
+menus, and only when told it runs on a Macintosh (`--interpreter 3`). Keys and clicks come from the
 screen whether or not input and output are redirected, and redirected output
 gets no transcript, but the story's SCRIPT command writes one.
 

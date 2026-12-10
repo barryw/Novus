@@ -621,6 +621,27 @@ fn an_empty_stack_gives_0() {
     assert_eq!(printed, "0");
 }
 
+/// The story is told interpreter number 4 (Amiga), or the one asked for.
+#[test]
+fn tells_the_story_its_interpreter_number() {
+    // loadb 0 0x1e -> G00; print_num G00; quit.
+    let code = [0x10, 0x00, 0x1e, 0x10, 0xe6, 0xbf, 0x10, QUIT];
+    let (_, printed) = run(story(5, &code, &[], &[]), &[], &[], &Memory::default());
+    assert_eq!(printed, "4");
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut machine = Machine::new(
+        story(5, &code, &[], &[]),
+        String::new(),
+        1,
+        Box::new(Recorder(log.clone())),
+        Box::new(Memory::default()),
+        Box::new(crate::view::sound::Effects::new(None, None)),
+    );
+    machine.set_interpreter(3);
+    machine.run();
+    assert_eq!(log.borrow().printed, "3");
+}
+
 /// A menu choice reaches the story as 252; the letter ü, typed, as the
 /// ZSCII code of ü (157), though both are 252 in ISO 8859-1.
 #[test]
