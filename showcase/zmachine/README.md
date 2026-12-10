@@ -130,9 +130,10 @@ time set in Preferences are a double click. The menus a story makes with
 `make_menu` show in the screen's title bar under the right mouse button, and
 a choice reaches the story as the Standard gives it; with no menus made the
 button shows an empty title bar. Of Infocom's four stories only Journey makes
-menus, and only when told it runs on a Macintosh (`--interpreter 3`). Keys and clicks come from the
-screen whether or not input and output are redirected, and redirected output
-gets no transcript, but the story's SCRIPT command writes one.
+menus, and only when told it runs on a Macintosh (`--interpreter 3`). Keys
+and clicks come from the screen whether or not input and output are
+redirected, and redirected output gets no transcript, but the story's SCRIPT
+command writes one.
 
 ## Sound
 
@@ -243,7 +244,8 @@ Results so far:
   Beyond Zork plays on its own screen and in the console, `undo` included;
   Shogun, Journey, Zork Zero and Arthur play in the proportional font 1,
   with clicks and double clicks told apart; a story's menus show in the
-  title bar and their choices reach it; The Lurking Horror and Sherlock load
+  title bar and their choices reach it, Journey's (`--interpreter 3`)
+  among them; The Lurking Horror and Sherlock load
   their sounds. No program loses free memory run after run. Earlier
   builds: Zork I, Trinity and Border Zone played
   (`hardware-evidence/2026-12-06`), and `lurksound` played The Lurking
