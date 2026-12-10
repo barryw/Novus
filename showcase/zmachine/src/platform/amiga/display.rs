@@ -11,12 +11,14 @@ use crate::host::{
 use crate::view::font3::GLYPHS;
 use crate::view::v6::planar;
 use amiga_sys::exec::DeviceRequest;
+use amiga_sys::gadtools::{NewMenu, VisualInfo};
 use amiga_sys::graphics::BitMap;
-use amiga_sys::intuition::{Screen, ScreenTag, Window, WindowTag};
+use amiga_sys::intuition::{ITEMNUM, MENUNUM, Screen, ScreenTag, Window, WindowTag};
 use amiga_sys::timer::{Command, Unit};
 use amiga_sys::types as t;
-use amiga_sys::{Exec, Graphics, Intuition};
+use amiga_sys::{Exec, Gadtools, Graphics, Intuition};
 use std::collections::VecDeque;
+use std::ffi::CString;
 use std::time::{Duration, Instant};
 
 /// Rows of text: 200 lines of an 8-line font.
@@ -39,12 +41,19 @@ fn pen(colour: u8) -> u8 {
     colour.clamp(2, 12) - 2
 }
 
-struct Display<'a> {
+struct Display<'a, 'w> {
     exec: &'a Exec,
     gfx: &'a Graphics,
     intuition: &'a Intuition,
     screen: &'a Screen<'a>,
-    window: &'a Window<'a>,
+    window: &'a mut Window<'w>,
+    /// GadTools and the screen's drawing information, for menus; `None`
+    /// before version 6 or without GadTools.
+    menus: Option<(&'w Gadtools, &'w VisualInfo<'w>)>,
+    /// Menu choices not yet read, and the last one read: the menu and the
+    /// item, both from 0.
+    picks: VecDeque<(usize, usize)>,
+    picked: (usize, usize),
     timer: DeviceRequest<'a, Unit>,
     columns: usize,
     /// The first line of text. A display taller than 200 lines has a
@@ -176,6 +185,9 @@ fn open(
     if height < 200 {
         return Err(format!("the screen is {height} lines high; 200 are needed"));
     }
+    // Version 6's menus, made by GadTools for the screen; none without it.
+    let gadtools = if mouse { Gadtools::open(37).ok() } else { None };
+    let visual = gadtools.as_ref().and_then(|gadtools| gadtools.GetVisualInfoA(&screen));
     let mut window = intuition
         .OpenWindowTagList(&[
             WindowTag::Screen(&screen),
@@ -186,12 +198,14 @@ fn open(
             WindowTag::Backdrop(true),
             WindowTag::Borderless(true),
             WindowTag::Activate(true),
-            WindowTag::RMBTrap(true),
+            // The right button shows the menus where there can be some.
+            WindowTag::RMBTrap(visual.is_none()),
             WindowTag::NoCareRefresh(true),
             WindowTag::IDCMP(
                 t::IDCMP_VANILLAKEY
                     | t::IDCMP_RAWKEY
-                    | if mouse { t::IDCMP_MOUSEBUTTONS } else { 0 },
+                    | if mouse { t::IDCMP_MOUSEBUTTONS } else { 0 }
+                    | if visual.is_some() { t::IDCMP_MENUPICK } else { 0 },
             ),
         ])
         .ok_or("cannot open a window on the screen")?;
@@ -221,13 +235,16 @@ fn open(
     let typed = typed().into();
     // DOS requesters, such as one for a disk to save to, open on this
     // screen, not behind it on Workbench's.
-    amiga_sys::dos::requesters_on(&window, || {
+    amiga_sys::dos::requesters_on(&mut window, |window| {
         body(Box::new(Display {
             exec: &exec,
             gfx: &gfx,
             intuition: &intuition,
             screen: &screen,
-            window: &window,
+            window,
+            menus: gadtools.as_ref().zip(visual.as_ref()),
+            picks: VecDeque::new(),
+            picked: (0, 0),
             timer,
             columns,
             colours,
@@ -252,7 +269,7 @@ fn open(
     Ok(())
 }
 
-impl Display<'_> {
+impl Display<'_, '_> {
     /// The top left pixel of a cell.
     fn position(&self, row: usize, column: usize) -> (i16, i16) {
         (column as i16 * 8, self.top + row as i16 * 8)
@@ -322,7 +339,14 @@ impl Display<'_> {
         if let Some(key) = self.typed.pop_front() {
             return Some(key);
         }
-        while let Some(message) = self.window.get_msg() {
+        loop {
+            if let Some(pick) = self.picks.pop_front() {
+                self.picked = pick;
+                return Some(Key::Mouse(252));
+            }
+            let Some(message) = self.window.get_msg() else {
+                return None;
+            };
             let (class, code, x, y, seconds, micros) = (
                 message.class(),
                 message.code(),
@@ -344,7 +368,7 @@ impl Display<'_> {
                     if !double {
                         self.clicked = Some((seconds, micros));
                     }
-                    return Some(Key::Char(if double { 253 } else { 254 }));
+                    return Some(Key::Mouse(if double { 253 } else { 254 }));
                 }
                 t::IDCMP_MOUSEBUTTONS if code == t::SELECTUP as u16 => self.button = false,
                 t::IDCMP_VANILLAKEY => {
@@ -365,10 +389,23 @@ impl Display<'_> {
                     0x50..=0x59 => return Some(Key::Char(133 + code - 0x50)),
                     _ => {}
                 },
+                // Each item chosen while the button was down is a choice
+                // (ZSCII 252); a title alone is none.
+                t::IDCMP_MENUPICK => {
+                    let mut number = code;
+                    while number != t::MENUNULL as u16 {
+                        if ITEMNUM(number) as u32 != t::NOITEM {
+                            self.picks.push_back((MENUNUM(number).into(), ITEMNUM(number).into()));
+                        }
+                        let strip = self.window.menu_strip();
+                        number = strip
+                            .and_then(|strip| self.intuition.ItemAddress(strip, number))
+                            .map_or(t::MENUNULL as u16, |item| item.next_select());
+                    }
+                }
                 _ => {}
             }
         }
-        None
     }
 
     fn wait_key(&mut self, tenths: u16) -> Key {
@@ -426,7 +463,7 @@ fn pictures(bitmap: &mut BitMap<'_>, codes: &[u8], front: u8, back: u8) {
     }
 }
 
-impl Display<'_> {
+impl Display<'_, '_> {
     /// Topaz 8's 256 characters as rows of bits, the leftmost pixel in the
     /// top bit, drawn into a bitmap and read back. `None` without the chip
     /// memory.
@@ -463,7 +500,7 @@ impl Display<'_> {
     }
 }
 
-impl Input for Display<'_> {
+impl Input for Display<'_, '_> {
     fn timed(&self) -> bool {
         true
     }
@@ -480,9 +517,13 @@ impl Input for Display<'_> {
     fn click(&self) -> (usize, usize) {
         self.click
     }
+
+    fn picked(&self) -> (usize, usize) {
+        self.picked
+    }
 }
 
-impl Surface for Display<'_> {
+impl Surface for Display<'_, '_> {
     fn font(&self) -> Result<Vec<[u8; 8]>, String> {
         self.topaz().ok_or_else(|| "not enough chip memory".into())
     }
@@ -550,9 +591,52 @@ impl Surface for Display<'_> {
     fn palette(&mut self, colours: &[u16; 16]) {
         self.gfx.LoadRGB4(self.screen, colours);
     }
+
+    /// A GadTools strip in the screen's title bar, which the right button
+    /// shows.
+    fn set_menus(&mut self, menus: &[Vec<String>]) -> bool {
+        let Some((gadtools, visual)) = self.menus else {
+            return false;
+        };
+        // The strip shown before is freed as it is dropped.
+        drop(self.intuition.ClearMenuStrip(self.window));
+        if menus.is_empty() {
+            return true;
+        }
+        let labels: Vec<Vec<CString>> = menus
+            .iter()
+            .map(|menu| {
+                menu.iter()
+                    .map(|text| {
+                        let mut bytes = Vec::new();
+                        for character in text.chars() {
+                            encode(character, &mut bytes);
+                        }
+                        bytes.retain(|&byte| byte != 0);
+                        CString::new(bytes).unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut entries: Vec<NewMenu<'_>> = labels
+            .iter()
+            .flat_map(|menu| {
+                menu.iter().enumerate().map(|(index, label)| {
+                    let kind = if index == 0 { t::NM_TITLE } else { t::NM_ITEM };
+                    NewMenu::new(kind as u8, label, None, 0, 0, 0)
+                })
+            })
+            .collect();
+        entries.push(NewMenu::END);
+        let Ok(mut strip) = gadtools.CreateMenusA(&entries, &[]) else {
+            return false;
+        };
+        gadtools.LayoutMenusA(&mut strip, visual, &[])
+            && self.intuition.SetMenuStrip(self.window, strip).is_ok()
+    }
 }
 
-impl Terminal for Display<'_> {
+impl Terminal for Display<'_, '_> {
     fn size(&self) -> (usize, usize) {
         (ROWS, self.columns)
     }

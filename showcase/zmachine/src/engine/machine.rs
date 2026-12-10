@@ -265,8 +265,10 @@ impl<'a> Machine<'a> {
             self.memory[0x27] = 8;
             self.memory[0x2c] = BLACK;
             self.memory[0x2d] = WHITE;
-            // Pictures, sounds and the mouse; no menus.
-            self.memory[0x10] &= !0x01;
+            // Pictures, sounds, the mouse, and menus if the screen has them.
+            if !self.screen.menus() {
+                self.memory[0x10] &= !0x01;
+            }
             self.memory[0x11] &= !(if pictures { 0 } else { 0x08 } | if sound { 0 } else { 0x80 });
         } else if self.version >= 5 {
             // Screen size in units, and a font one unit wide and high.
@@ -393,13 +395,15 @@ impl<'a> Machine<'a> {
         self.stack.push(value);
     }
 
+    /// The value on top of the routine's stack, 0 when it has none: Zork I
+    /// release 2 pulls a value (false) that its compiler never pushed, and
+    /// Infocom's interpreters did not check.
     #[inline(always)]
     fn pop(&mut self) -> u16 {
         let frame = self.frame();
         if self.stack.len() > frame.locals + frame.local_count as usize {
             self.stack.pop().unwrap_or(0)
         } else {
-            self.fault("stack underflow".into());
             0
         }
     }
@@ -647,7 +651,7 @@ impl<'a> Machine<'a> {
     /// Output stream 3. Version 6 measures the text and, given a width,
     /// breaks it into lines of words for `print_form`, as Frotz does.
     fn print_to_table(&mut self, code: u8) {
-        let advance = u16::from(self.byte(0x27));
+        let advance = self.width(&[code]);
         let Some(table) = self.memory_output.last_mut() else {
             return;
         };
@@ -675,16 +679,16 @@ impl<'a> Machine<'a> {
     /// Writes the waiting word, on a new line if it does not fit; a space
     /// starting it is dropped there.
     fn flush_word(&mut self) {
-        let advance = u16::from(self.byte(0x27));
         let Some(table) = self.memory_output.last_mut() else {
             return;
         };
         let mut word = std::mem::take(&mut table.word);
-        let mut width = (word.len() as u16).saturating_mul(advance);
-        if table.used > 0 && table.used.saturating_add(width) > table.width {
+        let (used, limit) = (table.used, table.width);
+        let mut width = self.width(&word);
+        if used > 0 && used.saturating_add(width) > limit {
             if word.first() == Some(&b' ') {
                 word.remove(0);
-                width -= advance;
+                width = self.width(&word);
             }
             self.end_table_line();
         }
@@ -692,6 +696,14 @@ impl<'a> Machine<'a> {
             table.used = table.used.saturating_add(width);
         }
         self.write_to_table(&word);
+    }
+
+    /// Pixels the screen gives ZSCII `codes` in version 6.
+    fn width(&self, codes: &[u8]) -> u16 {
+        codes.iter().fold(0u16, |width, &code| {
+            let character = self.character(u16::from(code)).unwrap_or('?');
+            width.saturating_add(self.screen.char_width(character))
+        })
     }
 
     /// Ends a line of a table being broken into lines: the next starts with
@@ -907,8 +919,8 @@ impl<'a> Machine<'a> {
             match self.screen.read_key(wait) {
                 // Delete, Return, Escape, the cursor keys and F1 to F12.
                 Key::Char(code @ (8 | 13 | 27 | 129..=144)) => break code,
-                // Version 6: a click and a double click.
-                Key::Char(code @ (253 | 254)) => {
+                // Version 6: a click, a double click, a menu choice.
+                Key::Mouse(code) => {
                     self.note_click(code);
                     break code;
                 }
@@ -1796,8 +1808,26 @@ impl<'a> Machine<'a> {
                     address += 2 + length;
                 }
             }
-            // make_menu: the header says there are no menus.
-            0x1b if self.version == 6 => self.branch(false),
+            // make_menu: a table of a count and the addresses of strings, each
+            // a length byte and its characters, as Journey makes it: the
+            // menu's title, then its entries. Menus 0 to 2 are the system's.
+            0x1b if self.version == 6 => {
+                let menu = (y != 0).then(|| {
+                    (1..=self.word(y as usize) as usize)
+                        .map(|index| {
+                            let text = self.word(y as usize + 2 * index) as usize;
+                            (1..=self.byte(text) as usize)
+                                .map(|at| {
+                                    self.character(u16::from(self.byte(text + at)))
+                                        .unwrap_or('?')
+                                })
+                                .collect()
+                        })
+                        .collect()
+                });
+                let made = x > 2 && self.screen.make_menu(x, menu);
+                self.branch(made);
+            }
             // picture_table: pictures are read when drawn.
             0x1c if self.version == 6 => {}
             // buffer_screen: the screen is updated at once, as mode 0 asks.

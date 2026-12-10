@@ -359,6 +359,8 @@ impl<'t> Screen<'t> {
                         self.column += 1;
                     }
                 }
+                // No mouse on this screen.
+                Key::Mouse(_) => {}
             }
             self.flush();
         }

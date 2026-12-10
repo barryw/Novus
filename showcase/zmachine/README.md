@@ -5,8 +5,8 @@ It plays Infocom's text adventures (Zork, Trinity, A Mind Forever Voyaging,
 Border Zone and the rest), the many games written since in the same format,
 and Infocom's four graphical games, Zork Zero, Arthur, Shogun and Journey.
 
-It is the first Novus showcase: an ordinary `std` Rust program, about 7,000
-lines (8,200 with its tests), that builds to a 223 KB AmigaOS executable for
+It is the first Novus showcase: an ordinary `std` Rust program, about 7,100
+lines (8,700 with its tests), that builds to a 240 KB AmigaOS executable for
 a 68020 or better and runs from the shell, in its console window or on a
 screen of its own. It uses nothing newer than AmigaOS 2.04; so far it has
 been run on AmigaOS 3.2, 3.1, 3.0 and 2.04 under emulation and on a real
@@ -102,9 +102,14 @@ asks for 40. The
 pictures come from the Blorb file with the story's name and `.blb` in place
 of its extension (`zork0.blb` beside `zork0.z6`); the program reads Blorb
 and PNG itself. The screen is 640 by 200 pixels at 80 columns, each picture
-pixel two screen pixels wide, or 320 by 200 at 40 columns. Text is topaz 8,
-italic slanted within its cell; font 3 is drawn, as Journey draws its
-borders in it.
+pixel two screen pixels wide, or 320 by 200 at 40 columns. Text is topaz 8:
+font 1 sets each character in the width of its ink and a blank column, as
+Infocom's Amiga interpreter used a proportional font (Journey's source
+keeps a fixed-width font for its commands on the Amiga), while digits keep
+topaz's 8 pixels so that the width of `0` the header gives still holds and
+numbers line up. Font 4 and the fixed style are topaz of fixed pitch, italic
+slants within the character, and font 3 is drawn, as Journey draws its
+borders in it. Output stream 3 measures text in the same widths.
 The story is told it runs on an Amiga (interpreter number 4), so it lays out
 and colours its screen as the Amiga versions did, Zork Zero's text on light
 grey, although Blorb files hold the pictures of the PC (MCGA) versions.
@@ -118,7 +123,11 @@ for the text and its background, and fourteen that a picture sets from its
 palette when it is drawn, so a picture can change the colours of one drawn
 before it. The pointer shows, and a click with the left button reaches the
 story, as on Zork Zero's compass rose; two clicks within the double-click
-time set in Preferences are a double click. Keys and clicks come from the
+time set in Preferences are a double click. The menus a story makes with
+`make_menu` show in the screen's title bar under the right mouse button, and
+a choice reaches the story as the Standard gives it; with no menus made the
+button shows an empty title bar. Of Infocom's four stories only Journey makes
+menus, and only when told it runs on a Macintosh. Keys and clicks come from the
 screen whether or not input and output are redirected, and redirected output
 gets no transcript, but the story's SCRIPT command writes one.
 
@@ -172,7 +181,8 @@ too when they are there. Story files are not part of this repository.
 `cargo test --release --target aarch64-apple-darwin` runs the engine on
 small stories it builds itself (the text of versions 1 and 2, version 7's
 packed addresses, transcripts, command files, `check_unicode`, The Lurking
-Horror's sound rule), and the version 6 checks with `zork0.z6`, `zork0.blb`,
+Horror's sound rule, menus, a pull from an empty stack, text measured for
+output stream 3), and the version 6 checks with `zork0.z6`, `zork0.blb`,
 `arthur.z6`, `arthur.blb`, `shogun.z6`, `shogun.blb`, `journey.z6` and
 `journey.blb` in `stories/`, and the sound checks with `sherlock.blb` and
 `lurking.blb` (each is skipped without its files): the AIFF decoder and
@@ -218,20 +228,23 @@ Results so far:
   Zero's compass rose moving the player. All 396 pictures of Zork Zero and
   137 of Arthur decode as PIL decodes them. Two games in a row leave the same
   free memory after each.
-- On a Miggy1200 (68020, no FPU, AmigaOS 3.2.3), the current build
-  (`hardware-evidence/2026-12-10`): czech of versions 3, 4, 5, 7 and 8 and
-  praxix of versions 5 and 7 pass, and the stories of versions 1 and 2 play.
+- On a Miggy1200 (68020, no FPU, AmigaOS 3.2.3), the builds of
+  2026-12-10, this one last (`hardware-evidence/2026-12-10`): czech of versions 3, 4, 5, 7 and 8 and
+  praxix of versions 5 and 7 pass, and Zork I release 2 (version 1) and
+  Zork II release 7 (version 2) play.
   Transcripts and command files (streams 2 and 4, input stream 1), Zork I's
   `script`, `save` and `restore` work, and keys typed while a story loads
   are kept. Bold, slanted italic, reverse and font 3 show on the program's
   own screen, font 3's stand-ins in the console, and a long burst of output
   shows as it is printed on the screen, in the console and in version 6.
-  Beyond Zork plays on its own screen and in the console; Shogun, Journey,
-  Zork Zero and Arthur play, with clicks and double clicks told apart; The
-  Lurking Horror and Sherlock load their sounds. Free memory is the same
-  before and after each run. Earlier builds: Zork I, Trinity and Border
-  Zone played (`hardware-evidence/2026-12-06`), and `lurksound` played The
-  Lurking Horror's sounds through Paula, which sounded right by ear.
+  Beyond Zork plays on its own screen and in the console, `undo` included;
+  Shogun, Journey, Zork Zero and Arthur play in the proportional font 1,
+  with clicks and double clicks told apart; a story's menus show in the
+  title bar and their choices reach it; The Lurking Horror and Sherlock load
+  their sounds. No program loses free memory run after run. Earlier
+  builds: Zork I, Trinity and Border Zone played
+  (`hardware-evidence/2026-12-06`), and `lurksound` played The Lurking
+  Horror's sounds through Paula, which sounded right by ear.
 
 ## Layout
 
@@ -242,7 +255,7 @@ new directory under `src/platform`.
 
 | File | Contents |
 | --- | --- |
-| `src/host.rs` | The interfaces to the machine: `Input` (keys, timed waits, the pointer), `Terminal` (a grid of character cells), `Surface` (a frame of pens, a palette, a font), `Device` (both: a screen of the program's own), `Console` (a window that takes ECMA-48 control sequences), `Stream` (standard input and output), `Storage` (files), `Speaker` (sampled sound) |
+| `src/host.rs` | The interfaces to the machine: `Input` (keys, timed waits, the pointer), `Terminal` (a grid of character cells), `Surface` (a frame of pens, a palette, a font, menus), `Device` (both: a screen of the program's own), `Console` (a window that takes ECMA-48 control sequences), `Stream` (standard input and output), `Storage` (files), `Speaker` (sampled sound) |
 | `src/engine/` | The Z-machine, which reaches the screen through `Io`, sound through `Sounds` and saved games through `Storage`: `machine.rs` (memory, stack, routine calls, the instruction set), `objects.rs` (the object tree), `text.rs` (text decoding and encoding, the dictionary), `save.rs` (Quetzal saved games), `tests.rs` (small stories built to test it) |
 | `src/view/screen.rs` | The text model of versions 1 to 5 that provides `Io` on a `Terminal`, or as a plain transcript on a `Stream`: windows, word wrap, status line, `[MORE]`, line editing |
 | `src/view/v6.rs` | The version 6 model that provides `Io` in pixels: eight windows, pictures, word wrap with the stories' newline interrupts, the mouse; it draws into a frame of pens that a `Surface` shows |
@@ -251,22 +264,20 @@ new directory under `src/platform`.
 | `src/view/sound.rs` | The Z-machine's sound effects on a `Speaker`: the story's sounds and the two bleeps |
 | `src/view/ansi.rs` | A `Terminal` on a `Console`: cells as control sequences |
 | `src/platform/stdlib.rs` | `Storage`, `Stream` and the random seed from Rust's standard library |
-| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, keys, the mouse and double clicks, `timer.device`), `speaker.rs` (Paula as a `Speaker`), and ISO 8859-1 text |
+| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, keys, the mouse and double clicks, menus with `gadtools.library`, `timer.device`), `speaker.rs` (Paula as a `Speaker`), and ISO 8859-1 text |
 | `src/platform/hosted/` | A development host: line input, UTF-8 text, no screen of its own, no sound |
 | `src/main.rs` | Options, and the choice between console, screen and plain transcript |
 
 The program has no unsafe code. `src/platform/amiga` calls AmigaOS
-(`dos.library`, `exec.library`, `graphics.library`, `intuition.library` and
-`timer.device`) through the Amiga SDK's `amiga-sys` crate, and plays sound
+(`dos.library`, `exec.library`, `graphics.library`, `intuition.library`,
+`gadtools.library` and `timer.device`) through the Amiga SDK's `amiga-sys` crate, and plays sound
 through `amiga-core`'s Paula, which is why an AmigaOS build needs
 `AMIGA_NDK` set to an NDK 3.2 directory.
 
 ## Limits
 
-- Version 6: no menus in the screen's title bar; of the four stories only
-  Journey makes any, and only on a Macintosh. Font 1 is topaz, of fixed
-  pitch like font 4: the Standard asks only for a normal font (§8.1.2), and
-  the stories lay out by the font size the header gives.
+- Version 6: text is 8 pixels high in every font; font 1 is topaz set
+  proportionally, not a font of the system's.
 - Sound on AmigaOS only, sampled sounds (AIFF) only, and none without a
   Blorb file. A sound's routine runs only while the story waits for input.
   Pictures and the mouse only for version 6, and colour only on the
@@ -276,7 +287,5 @@ through `amiga-core`'s Paula, which is why an AmigaOS build needs
   the next input.
 - On the program's own screen the top of an italic character's slant is cut
   off where a character in another style follows it.
-- No Infocom story of version 1 or 2 has been played: none is at hand.
-  Stories of those versions built for the tests play.
 - Trinity needs at least 62 columns, and A Mind Forever Voyaging and
   Bureaucracy expect 80: a console window that wide, or `--screen 80`.

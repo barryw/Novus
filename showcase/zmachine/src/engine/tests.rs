@@ -12,7 +12,9 @@ use std::rc::Rc;
 struct Log {
     printed: String,
     lines: VecDeque<String>,
-    keys: VecDeque<u16>,
+    keys: VecDeque<Key>,
+    /// Each `make_menu` the screen was asked for.
+    menus: Vec<(u16, Option<Vec<String>>)>,
 }
 
 /// A screen that keeps what is printed, ISO 8859-1 like an Amiga's.
@@ -60,9 +62,20 @@ impl Io for Recorder {
     }
     fn discard_partial(&mut self) {}
     fn read_key(&mut self, _tenths: u16) -> Key {
-        self.0.borrow_mut().keys.pop_front().map_or(Key::Eof, Key::Char)
+        self.0.borrow_mut().keys.pop_front().unwrap_or(Key::Eof)
     }
     fn flush(&mut self) {}
+    fn menus(&self) -> bool {
+        true
+    }
+    fn make_menu(&mut self, number: u16, menu: Option<Vec<String>>) -> bool {
+        self.0.borrow_mut().menus.push((number, menu));
+        true
+    }
+    /// A proportional font: 'i' 3 pixels, everything else 8.
+    fn char_width(&self, character: char) -> u16 {
+        if character == 'i' { 3 } else { 8 }
+    }
 }
 
 /// Files in memory, as UTF-8 text.
@@ -219,7 +232,7 @@ fn run_with(
 ) -> (Vec<u8>, String) {
     let log = Rc::new(RefCell::new(Log {
         lines: lines.iter().map(|line| line.to_string()).collect(),
-        keys: keys.iter().copied().collect(),
+        keys: keys.iter().map(|&key| Key::Char(key)).collect(),
         ..Log::default()
     }));
     let mut machine = Machine::new(
@@ -524,4 +537,109 @@ fn reads_back_the_command_file_just_recorded() {
     let (memory, printed) = run(story(5, &code, &[], &[]), &["c.rec", "look", ""], &[], &files);
     assert!(printed.contains("File name [c.rec]: "), "{printed:?}");
     assert_eq!(&memory[TEXT + 2..TEXT + 2 + 4], b"look");
+}
+
+/// `make_menu number table`, printing `zchar` if it succeeds.
+fn make_menu(number: u8, table: u16, zchar: u8) -> Vec<u8> {
+    let [high, low] = table.to_be_bytes();
+    // Branch on failure past the print.
+    let mut code = vec![0xbe, 0x1b, 0x4f, number, high, low, 0x45];
+    code.extend(print(&[zchar]));
+    code
+}
+
+#[test]
+fn makes_menus_from_3_up() {
+    // A table of three strings at STRINGS: "Spells", "Frotz", "Rezrov",
+    // each a length byte and its characters.
+    let names: [&[u8]; 3] = [b"Spells", b"Frotz", b"Rezrov"];
+    let mut strings = vec![0, 3];
+    let mut at = STRINGS + 2 + 2 * names.len();
+    for name in names {
+        strings.extend((at as u16).to_be_bytes());
+        at += 1 + name.len();
+    }
+    for name in names {
+        strings.push(name.len() as u8);
+        strings.extend(name);
+    }
+    let table = STRINGS as u16;
+    let mut code = make_menu(3, table, 6); // "a"
+    code.extend(make_menu(2, table, 7)); // a system menu: no "b"
+    code.extend(make_menu(3, 0, 8)); // "c"
+    code.push(QUIT);
+    let mut story = story(6, &code, &strings, &[]);
+    // The story wants menus.
+    story[0x10] |= 1;
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut machine = Machine::new(
+        story,
+        String::new(),
+        1,
+        Box::new(Recorder(log.clone())),
+        Box::new(Memory::default()),
+        Box::new(crate::view::sound::Effects::new(None, None)),
+    );
+    machine.run();
+    let log = log.borrow();
+    assert_eq!(log.printed, "ac");
+    let spells = ["Spells", "Frotz", "Rezrov"].map(String::from).to_vec();
+    assert_eq!(log.menus, [(3, Some(spells)), (3, None)]);
+    assert_eq!(machine.memory[0x10] & 1, 1, "menus are offered");
+}
+
+#[test]
+fn measures_stream_3_in_the_screen_font() {
+    // "iia" into a table at TEXT: 3 + 3 + 8 pixels.
+    let [high, low] = (TEXT as u16).to_be_bytes();
+    let mut code = vec![0xf3, 0x4f, 0x03, high, low];
+    code.extend(print(&[14, 14, 6]));
+    code.extend(output_stream(-3));
+    code.push(QUIT);
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut machine = Machine::new(
+        story(6, &code, &[], &[]),
+        String::new(),
+        1,
+        Box::new(Recorder(log.clone())),
+        Box::new(Memory::default()),
+        Box::new(crate::view::sound::Effects::new(None, None)),
+    );
+    machine.run();
+    assert_eq!(&machine.memory[TEXT..TEXT + 5], &[0, 3, b'i', b'i', b'a']);
+    assert_eq!(machine.word(0x30), 14);
+}
+
+/// Zork I release 2 pulls a value its compiler never pushed, meaning
+/// false; Infocom's interpreters did not check, and the empty stack of a
+/// routine gives 0.
+#[test]
+fn an_empty_stack_gives_0() {
+    // G00 = 7; pull G00; print_num G00; quit.
+    let code = [0x0d, 0x10, 0x07, 0xe9, 0x7f, 0x10, 0xe6, 0xbf, 0x10, QUIT];
+    let (_, printed) = run(story(1, &code, &[], &[]), &[], &[], &Memory::default());
+    assert_eq!(printed, "0");
+}
+
+/// A menu choice reaches the story as 252; the letter ü, typed, as the
+/// ZSCII code of ü (157), though both are 252 in ISO 8859-1.
+#[test]
+fn tells_a_menu_choice_from_a_typed_letter() {
+    // read_char into G00 and G01, then print both.
+    let mut code = vec![0xf6, 0x7f, 0x01, 0x10, 0xf6, 0x7f, 0x01, 0x11];
+    code.extend([0xe6, 0xbf, 0x10, 0xe5, 0x7f, 0x20, 0xe6, 0xbf, 0x11, QUIT]);
+    let log = Rc::new(RefCell::new(Log {
+        keys: [Key::Mouse(252), Key::Char(252)].into(),
+        ..Log::default()
+    }));
+    let mut machine = Machine::new(
+        story(6, &code, &[], &[]),
+        String::new(),
+        1,
+        Box::new(Recorder(log.clone())),
+        Box::new(Memory::default()),
+        Box::new(crate::view::sound::Effects::new(None, None)),
+    );
+    machine.run();
+    assert_eq!(log.borrow().printed, "252 157");
 }

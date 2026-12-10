@@ -23,10 +23,17 @@ pub const ITALIC: u16 = 4;
 pub const BLACK: u8 = 2;
 pub const WHITE: u8 = 9;
 
-/// One key press, as a ZSCII code, or the reason there was none.
+/// One key press, or the reason there was none.
 #[derive(Debug, PartialEq)]
 pub enum Key {
+    /// A character typed, as Unicode, or a key of ZSCII's below it: Delete
+    /// (8), Return (13), Escape (27), the cursor keys and function keys
+    /// (129 to 154).
     Char(u16),
+    /// Version 6's mouse, as ZSCII has it: a click (254), a double click
+    /// (253), a menu choice (252). Apart from `Char`, where 252 to 254 are
+    /// the letters ü, ý and þ.
+    Mouse(u16),
     /// Only input that can be timed reports this.
     #[allow(dead_code)]
     Timeout,
@@ -64,6 +71,11 @@ pub trait Input {
     }
     /// Where the last click was, in pixels.
     fn click(&self) -> (usize, usize) {
+        (0, 0)
+    }
+    /// The menu and the entry, both counted from 0, of the last menu
+    /// choice (ZSCII 252).
+    fn picked(&self) -> (usize, usize) {
         (0, 0)
     }
 }
@@ -132,6 +144,12 @@ pub trait Surface: Input {
     fn scroll(&mut self, area: Area, distance: usize, pen: u8) -> bool;
     /// Sets the 16 pens' colours, as 0x0RGB.
     fn palette(&mut self, colours: &[u16; 16]);
+    /// Shows `menus` in their order, each a title and its entries, in place
+    /// of any shown before; none takes them all away. False, with none
+    /// shown, where menus cannot be.
+    fn set_menus(&mut self, _menus: &[Vec<String>]) -> bool {
+        false
+    }
 }
 
 /// A screen of the program's own: text cells for versions 1 to 5, a frame

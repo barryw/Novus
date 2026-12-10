@@ -130,6 +130,15 @@ pub trait Io {
     fn mouse(&self) -> [u16; 4] {
         [0; 4]
     }
+    /// True when menus can be shown, as `make_menu` makes them.
+    fn menus(&self) -> bool {
+        false
+    }
+    /// `make_menu`: menu `number`, 3 or more, with its title and entries, or
+    /// with `None` taken away. False if it cannot be.
+    fn make_menu(&mut self, _number: u16, _menu: Option<Vec<String>>) -> bool {
+        false
+    }
     /// The last click accepted, relative to the mouse window: (x, y).
     fn click(&self) -> (u16, u16) {
         (0, 0)
@@ -149,6 +158,11 @@ pub trait Io {
     /// The width of a line in a window, for `output_stream` 3.
     fn line_width(&self, _window: u16) -> u16 {
         0
+    }
+    /// Pixels `character` takes in the current window's font and style,
+    /// for `output_stream` 3 in version 6.
+    fn char_width(&self, _character: char) -> u16 {
+        8
     }
     /// Reads a line of at most `max` characters, ended by Return or by one
     /// of `terminators` (255 for every function key and click).

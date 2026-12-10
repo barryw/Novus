@@ -1,6 +1,6 @@
 //! The screen model of version 6 (Standard §8.8): eight windows measured
 //! in pixels, each with its own position, size, cursor, margins, text
-//! style, colours and attributes; text in a font 8 pixels square; pictures
+//! style, colours and attributes; text in fonts 8 pixels high; pictures
 //! from a Blorb file. It draws into a frame of pens, a byte a pixel, that a
 //! [`Surface`] shows.
 //!
@@ -24,12 +24,14 @@ use super::blorb::Blorb;
 use super::font3::GLYPHS;
 use crate::engine::{Io, Line};
 use crate::host::{Area, BLACK, BOLD, ITALIC, Key, REVERSE, Surface, WHITE};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Width and height of a character.
+/// Height of a character, and width in a font of fixed pitch.
 const FONT: usize = 8;
+/// Width of a character with no ink, such as a space, in font 1.
+const BLANK: u16 = 4;
 
 // Window properties (Standard §8.8.3.2).
 const Y: usize = 0;
@@ -55,8 +57,11 @@ const SCROLL: u16 = 2;
 const TRANSCRIPT: u16 = 4;
 const BUFFER: u16 = 8;
 
-/// With the styles of a character in the queue: it is in font 3.
+/// With the styles of a character in the queue: it is in font 3, or in
+/// font 4. The style bit `FIXED` asks for fixed pitch too.
 const GRAPHIC: u16 = 0x100;
+const FIXED_FONT: u16 = 0x200;
+const FIXED: u16 = 8;
 
 /// The Z-machine's colours 2 (black) to 12 (dark grey) as 0x0RGB.
 const COLOURS: [u16; 11] = [
@@ -151,6 +156,12 @@ pub struct V6<'s> {
     click: (u16, u16),
     /// What a timed read had collected.
     partial: String,
+    /// The menus `make_menu` made, by number, each a title and its
+    /// entries; `None` where the surface cannot show menus.
+    menus: Option<BTreeMap<u16, Vec<String>>>,
+    /// `read_mouse`'s menu word of the last menu choice: the menu number
+    /// above the entry, the title being entry 0.
+    menu: u16,
 }
 
 impl<'s> V6<'s> {
@@ -189,7 +200,10 @@ impl<'s> V6<'s> {
             mouse_window: 1,
             click: (0, 0),
             partial: String::new(),
+            menus: None,
+            menu: 0,
         };
+        model.menus = model.surface.set_menus(&[]).then(BTreeMap::new);
         model.restart(WHITE, BLACK);
         model
     }
@@ -256,12 +270,15 @@ impl<'s> V6<'s> {
     fn read_char(&mut self, tenths: u16) -> Key {
         loop {
             let key = self.wait(tenths);
-            if let Key::Char(253 | 254) = key
+            if let Key::Mouse(253 | 254) = key
                 && !self.accept_click()
             {
                 continue;
             }
-            if let Key::Char(_) = key {
+            if key == Key::Mouse(252) {
+                self.note_choice();
+            }
+            if let Key::Char(_) | Key::Mouse(_) = key {
                 self.reset_line_counts();
             }
             return key;
@@ -329,7 +346,11 @@ impl<'s> V6<'s> {
     /// Starts drawing the word: on a new line if it does not fit on this
     /// one and the window wraps, without the space before it.
     fn place_word(&mut self) {
-        let width = (self.word.len() * FONT) as u16;
+        let width = self
+            .word
+            .iter()
+            .map(|&(character, style)| self.advance(character, style).1)
+            .sum();
         if self.window()[ATTRIBUTES] & WRAP != 0 && self.units_left() < width {
             if self.word.front().is_some_and(|first| first.0 == ' ') {
                 self.word.pop_front();
@@ -345,7 +366,9 @@ impl<'s> V6<'s> {
     /// Draws a character at the cursor; false when a new line came first.
     fn place_char(&mut self, character: char, style: u16) -> bool {
         let window = self.window();
-        if self.units_left() < FONT as u16 && window[CURSOR_X] > window[LEFT] + 1 {
+        if self.units_left() < self.advance(character, style).1
+            && window[CURSOR_X] > window[LEFT] + 1
+        {
             if window[ATTRIBUTES] & WRAP == 0 {
                 // Clipped at the right margin.
                 return true;
@@ -357,25 +380,65 @@ impl<'s> V6<'s> {
         true
     }
 
+    /// Where the ink of a character in `style` starts in its glyph and
+    /// how far it moves the cursor. Font 1 gives a character its ink and a
+    /// blank column after it, bold and italic a column more each; digits
+    /// keep the 8 pixels of the header's '0' and line up in tables. Font 3,
+    /// font 4 and the fixed style keep topaz's cell.
+    fn advance(&self, character: char, style: u16) -> (u32, u16) {
+        if fixed(character, style) {
+            return (0, FONT as u16);
+        }
+        let ink = self.glyph(character).iter().fold(0, |ink, row| ink | row);
+        if ink == 0 {
+            return (0, BLANK);
+        }
+        let lead = ink.leading_zeros();
+        let span = 8 - lead - ink.trailing_zeros();
+        let extra = (style & BOLD != 0) as u16 + (style & ITALIC != 0) as u16;
+        (lead, span as u16 + 1 + extra)
+    }
+
+    /// The rows of a character of font 1 or 4; `?` for one not in the font.
+    fn glyph(&self, character: char) -> [u8; 8] {
+        let code = if (character as u32) < 256 {
+            character as usize
+        } else {
+            b'?' as usize
+        };
+        self.font.get(code).copied().unwrap_or_default()
+    }
+
+    /// The style of text printed now: the window's, with its font.
+    fn text_style(&self) -> u16 {
+        let window = self.window();
+        window[STYLE]
+            | match window[FONT_NUMBER] {
+                3 => GRAPHIC,
+                4 => FIXED_FONT,
+                _ => 0,
+            }
+    }
+
     /// Draws a character at the cursor and moves it on.
     fn draw_text(&mut self, character: char, style: u16) {
+        let (lead, advance) = self.advance(character, style);
         let window = &mut self.windows[self.current];
         let (y, x) = (
             (window[Y] + window[CURSOR_Y]) as usize,
             (window[X] + window[CURSOR_X]) as usize,
         );
-        window[CURSOR_X] += FONT as u16;
+        window[CURSOR_X] += advance;
         let (top, left) = (y.saturating_sub(2), x.saturating_sub(2));
         let glyph = if style & GRAPHIC != 0 {
             let picture = GLYPHS.get((character as usize).wrapping_sub(32));
             picture.copied().unwrap_or(0).to_be_bytes()
         } else {
-            self.font[if (character as u32) < 256 {
-                character as usize
-            } else {
-                b'?' as usize
-            }]
+            self.glyph(character)
         };
+        // In font 1 the ink starts the character, a column in for italic,
+        // which leans a column either way.
+        let italic = (!fixed(character, style) && style & ITALIC != 0) as u32;
         // Font 3 shows reverse but not bold or italic, which would change
         // its pictures; the Standard asks for no more (§8.1.2).
         let style = if style & GRAPHIC != 0 {
@@ -394,6 +457,8 @@ impl<'s> V6<'s> {
             if y >= self.height {
                 break;
             }
+            // The leftmost pixel in the top bit of 16.
+            let bits = (u16::from(bits) << 8 << lead) >> italic;
             // Italic slants within the cell, where topaz leaves a blank
             // column on either side: the top three rows a pixel to the
             // right, the bottom two a pixel to the left.
@@ -407,9 +472,9 @@ impl<'s> V6<'s> {
             } else {
                 bits
             };
-            for column in 0..FONT {
+            for column in 0..advance as usize {
                 if left + column < self.width {
-                    self.frame[y * self.width + left + column] = if bits & 0x80 >> column != 0 {
+                    self.frame[y * self.width + left + column] = if bits & 0x8000 >> column != 0 {
                         ink
                     } else {
                         paper
@@ -417,7 +482,7 @@ impl<'s> V6<'s> {
                 }
             }
         }
-        let area = self.clip(top as u16 + 1, left as u16 + 1, FONT as u16, FONT as u16);
+        let area = self.clip(top as u16 + 1, left as u16 + 1, FONT as u16, advance);
         self.touch(area);
     }
 
@@ -487,15 +552,11 @@ impl<'s> V6<'s> {
         for character in "[MORE]".chars() {
             self.draw_text(character, 0);
         }
+        let width = self.windows[self.current][CURSOR_X] - x;
         let _ = self.wait(0);
         self.windows[self.current][CURSOR_X] = x;
         let window = self.window();
-        let area = self.clip(
-            window[Y] + y - 1,
-            window[X] + x - 1,
-            FONT as u16,
-            6 * FONT as u16,
-        );
+        let area = self.clip(window[Y] + y - 1, window[X] + x - 1, FONT as u16, width);
         self.fill(area, self.pen(self.current, 8));
     }
 
@@ -679,6 +740,13 @@ impl<'s> V6<'s> {
 
     /// True when the last click was inside the mouse window; it is then
     /// kept, relative to that window.
+    /// Keeps the menu word of the menu choice just read.
+    fn note_choice(&mut self) {
+        let (menu, entry) = self.surface.picked();
+        let number = self.menus.iter().flat_map(|menus| menus.keys()).nth(menu);
+        self.menu = number.map_or(0, |number| number << 8 | (entry as u16 + 1));
+    }
+
     fn accept_click(&mut self) -> bool {
         let (x, y) = self.surface.click();
         let (x, y) = (x as u16 + 1, y as u16 + 1);
@@ -721,16 +789,11 @@ impl Io for V6<'_> {
 
     fn print(&mut self, character: char) {
         let character = if character == '\r' { '\n' } else { character };
-        let font = if self.window()[FONT_NUMBER] == 3 {
-            GRAPHIC
-        } else {
-            0
-        };
-        self.queue.push_back((character, self.window()[STYLE] | font));
+        self.queue.push_back((character, self.text_style()));
         self.drain();
     }
 
-    /// Fonts 1 and 4 are topaz, font 3 the character graphics.
+    /// Font 1 is topaz set proportionally, 4 topaz, 3 the character graphics.
     fn set_font(&mut self, font: u16) -> bool {
         matches!(font, 1 | 3 | 4)
     }
@@ -1021,10 +1084,43 @@ impl Io for V6<'_> {
             self.resolve(window) as i16
         };
     }
-    /// `read_mouse`: y, x and buttons; menus are not offered.
+    /// `read_mouse`: y, x, buttons and the last menu choice.
     fn mouse(&self) -> [u16; 4] {
         let (x, y, buttons) = self.surface.mouse();
-        [y as u16 + 1, x as u16 + 1, buttons, 0]
+        [y as u16 + 1, x as u16 + 1, buttons, self.menu]
+    }
+    fn menus(&self) -> bool {
+        self.menus.is_some()
+    }
+    /// A menu needs a title and an entry; Intuition's limits are 31 menus
+    /// of 63 entries.
+    fn make_menu(&mut self, number: u16, menu: Option<Vec<String>>) -> bool {
+        let Some(menus) = &mut self.menus else {
+            return false;
+        };
+        let old = match menu {
+            Some(menu)
+                if (2..=64).contains(&menu.len())
+                    && (menus.len() < 31 || menus.contains_key(&number)) =>
+            {
+                menus.insert(number, menu)
+            }
+            None if menus.contains_key(&number) => menus.remove(&number),
+            _ => return false,
+        };
+        let shown: Vec<Vec<String>> = menus.values().cloned().collect();
+        if self.surface.set_menus(&shown) {
+            return true;
+        }
+        // Put back what was shown before.
+        let menus = self.menus.as_mut().expect("menus were checked");
+        match old {
+            Some(old) => menus.insert(number, old),
+            None => menus.remove(&number),
+        };
+        let shown: Vec<Vec<String>> = menus.values().cloned().collect();
+        self.surface.set_menus(&shown);
+        false
     }
     /// The last click accepted, relative to the mouse window: (x, y).
     fn click(&self) -> (u16, u16) {
@@ -1120,6 +1216,9 @@ impl Io for V6<'_> {
         let window = &self.windows[self.resolve(window)];
         window[WIDTH].saturating_sub(window[LEFT] + window[RIGHT])
     }
+    fn char_width(&self, character: char) -> u16 {
+        self.advance(character, self.text_style()).1
+    }
     /// Reads a line into the current window. `terminators` are the codes
     /// besides Return that end it (255 for every function key); `Line::Key`
     /// reports one. Return also moves to a new line, which may be due an
@@ -1128,50 +1227,66 @@ impl Io for V6<'_> {
         let mut text = std::mem::take(&mut self.partial);
         loop {
             let key = self.wait(tenths);
-            let code = match key {
+            let (code, mouse) = match key {
                 Key::Timeout => {
                     self.partial = text;
                     return Line::Timeout;
                 }
                 Key::Eof => return Line::Eof,
-                Key::Char(code) => code,
+                Key::Char(code) => (code, false),
+                Key::Mouse(code) => (code, true),
             };
             self.reset_line_counts();
             match code {
+                // The function keys and the mouse end the line if they
+                // are among the terminators (255: all of them).
+                _ if mouse || matches!(code, 129..=154) => {
+                    if terminators.contains(&255) || terminators.contains(&(code as u8)) {
+                        if code == 252 {
+                            self.note_choice();
+                        }
+                        if code < 253 || self.accept_click() {
+                            return Line::Key(text, code);
+                        }
+                    }
+                }
                 13 => {
                     self.queue.push_back(('\n', 0));
                     return Line::Text(text);
                 }
                 8 => {
-                    if text.pop().is_some() {
+                    if let Some(character) = text.pop() {
+                        let width = self.advance(character, self.text_style()).1;
                         let window = &mut self.windows[self.current];
-                        window[CURSOR_X] -= FONT as u16;
+                        window[CURSOR_X] -= width;
                         let (y, x) = (
                             window[Y] + window[CURSOR_Y] - 1,
                             window[X] + window[CURSOR_X] - 1,
                         );
-                        let area = self.clip(y, x, FONT as u16, FONT as u16);
+                        let area = self.clip(y, x, FONT as u16, width);
                         self.fill(area, self.pen(self.current, 8));
                     }
                 }
-                _ if terminators.contains(&255) && matches!(code, 129..=154 | 252..=254)
-                    || terminators.contains(&(code as u8)) && code > 128 =>
-                {
-                    if code < 252 || self.accept_click() {
-                        return Line::Key(text, code);
-                    }
-                }
-                32..=126 | 160..=255
-                    if text.chars().count() < max && self.units_left() >= FONT as u16 =>
-                {
+                32..=126 | 160..=255 => {
                     let character = char::from_u32(code as u32).unwrap_or('?');
-                    text.push(character);
-                    self.draw_text(character, self.window()[STYLE]);
+                    let style = self.text_style();
+                    if text.chars().count() < max
+                        && self.units_left() >= self.advance(character, style).1
+                    {
+                        text.push(character);
+                        self.draw_text(character, style);
+                    }
                 }
                 _ => {}
             }
         }
     }
+}
+
+/// Whether a character in `style` keeps topaz's 8-pixel cell: in font 3 or
+/// 4, in the fixed style, or a digit.
+fn fixed(character: char, style: u16) -> bool {
+    style & (GRAPHIC | FIXED_FONT | FIXED) != 0 || character.is_ascii_digit()
 }
 
 /// A row of a picture into a row of the frame, each pixel `N` wide and the
@@ -1223,7 +1338,7 @@ mod tests {
         pixels: Vec<u8>,
         width: usize,
         colours: [u16; 16],
-        keys: VecDeque<u16>,
+        keys: VecDeque<Key>,
         /// Where each click (ZSCII 254 in `keys`) is, and the last one.
         clicks: VecDeque<(usize, usize)>,
         click: (usize, usize),
@@ -1232,6 +1347,11 @@ mod tests {
         frame: Vec<u8>,
         /// Waits for a key when what is shown was not the frame.
         stale: usize,
+        /// The menus last shown, and the menu and entry (from 0) of each
+        /// choice (ZSCII 252 in `keys`), and the last one.
+        menus: Vec<Vec<String>>,
+        picks: VecDeque<(usize, usize)>,
+        picked: (usize, usize),
     }
 
     struct Fake(Rc<RefCell<Shown>>);
@@ -1268,6 +1388,10 @@ mod tests {
         fn palette(&mut self, colours: &[u16; 16]) {
             self.0.borrow_mut().colours = *colours;
         }
+        fn set_menus(&mut self, menus: &[Vec<String>]) -> bool {
+            self.0.borrow_mut().menus = menus.to_vec();
+            true
+        }
     }
 
     impl Input for Fake {
@@ -1300,10 +1424,16 @@ mod tests {
                 std::fs::write(format!("{directory}/wait-{:03}.ppm", shown.waits), ppm).unwrap();
             }
             let key = shown.keys.pop_front();
-            if key == Some(254) {
+            if key == Some(Key::Mouse(254)) {
                 shown.click = shown.clicks.pop_front().unwrap_or_default();
             }
-            key.map_or(Key::Eof, Key::Char)
+            if key == Some(Key::Mouse(252)) {
+                shown.picked = shown.picks.pop_front().unwrap_or_default();
+            }
+            key.unwrap_or(Key::Eof)
+        }
+        fn picked(&self) -> (usize, usize) {
+            self.0.borrow().picked
         }
         fn mouse(&self) -> (usize, usize, u16) {
             let (x, y) = self.0.borrow().click;
@@ -1347,14 +1477,14 @@ mod tests {
         for (index, part) in keys.split(['{', '}']).enumerate() {
             if index % 2 == 1 {
                 let (x, y) = part.split_once(',').unwrap();
-                shown.keys.push_back(254);
+                shown.keys.push_back(Key::Mouse(254));
                 shown
                     .clicks
                     .push_back((x.parse().unwrap(), y.parse().unwrap()));
             } else {
                 shown.keys.extend(
                     part.chars()
-                        .map(|key| if key == '\n' { 13 } else { key as u16 }),
+                        .map(|key| Key::Char(if key == '\n' { 13 } else { key as u16 })),
                 );
             }
         }
@@ -1445,14 +1575,15 @@ mod tests {
         assert!(shown.pixels[192 * 320..].iter().all(|&pen| pen == 1));
     }
 
-    /// Italic is topaz slanted within its cell: the top rows a pixel to
-    /// the right, the bottom rows a pixel to the left.
+    /// Italic in font 4 is topaz slanted within its cell: the top rows a
+    /// pixel to the right, the bottom rows a pixel to the left.
     #[test]
     fn italic_slants_in_its_cell() {
         let ink = |style: u16| {
             let shown = Rc::new(RefCell::new(Shown::default()));
             let boxes = vec![[0, 0x7c, 0x44, 0x44, 0x44, 0x7c, 0x40, 0x40]; 256];
             let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, boxes, None, Story::Other);
+            model.set_property(-3i16 as u16, FONT_NUMBER as u16, 4);
             model.set_style(style);
             // The space ends the word, which the window holds until then.
             model.print('x');
@@ -1465,6 +1596,64 @@ mod tests {
         };
         assert_eq!(ink(0), [vec![1, 2, 3, 4, 5], vec![1, 2, 3, 4, 5], vec![1]]);
         assert_eq!(ink(ITALIC), [vec![2, 3, 4, 5, 6], vec![1, 2, 3, 4, 5], vec![0]]);
+    }
+
+    /// Font 1 gives a character its ink and a blank column after it, a
+    /// blank character 4 pixels; digits keep the 8 of the header's '0'.
+    /// Font 4, font 3 and the fixed style keep topaz's 8-pixel cell. Bold
+    /// and italic each take a column more.
+    #[test]
+    fn font_1_is_proportional() {
+        let mut glyphs = vec![[0u8; 8]; 256];
+        // An 'i' one column wide, at column 3; an 'm' seven wide; a '1'
+        // two wide.
+        glyphs[b'i' as usize] = [0, 0x10, 0, 0x10, 0x10, 0x10, 0x10, 0];
+        glyphs[b'm' as usize] = [0, 0, 0xfc, 0x92, 0x92, 0x92, 0x92, 0];
+        glyphs[b'1' as usize] = [0, 0x30, 0x10, 0x10, 0x10, 0x10, 0x10, 0];
+        glyphs[b'n' as usize] = [0, 0, 0xf8, 0x84, 0x84, 0x84, 0x84, 0];
+        let model = |font: u16, style: u16, text: &str| {
+            let shown = Rc::new(RefCell::new(Shown::default()));
+            let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, glyphs.clone(), None, Story::Other);
+            model.set_property(-3i16 as u16, FONT_NUMBER as u16, font);
+            model.set_style(style);
+            // The space ends the word, which the window holds until then.
+            for character in text.chars().chain([' ']) {
+                model.print(character);
+            }
+            model
+        };
+        let advance = |font: u16, style: u16, text: &str| model(font, style, text).window()[CURSOR_X] - 1;
+        assert_eq!(advance(1, 0, "i"), 2);
+        assert_eq!(advance(1, 0, "m"), 8);
+        assert_eq!(advance(1, 0, "1"), 8);
+        assert_eq!(advance(1, 0, "i m"), 2 + 4 + 8);
+        assert_eq!(advance(1, BOLD, "i"), 3);
+        assert_eq!(advance(1, ITALIC, "i"), 3);
+        assert_eq!(advance(4, 0, "i m"), 24);
+        assert_eq!(advance(3, 0, "i"), 8);
+        assert_eq!(advance(1, 8, "i"), 8);
+        // The ink moves to the start of the character: "ii" is two columns
+        // of ink with one between, from the left edge.
+        let pair = model(1, 0, "ii");
+        let paper = pair.frame[0];
+        let ink: Vec<usize> = (0..8).filter(|&x| pair.frame[3 * 320 + x] != paper).collect();
+        assert_eq!(ink, [0, 2]);
+        // Italic leans from a column in: an 'n' six wide from column 0 keeps
+        // the foot it slants to the left.
+        let ink = |font: u16, style: u16, character: char, row: usize| -> Vec<usize> {
+            let model = model(font, style, &character.to_string());
+            let paper = model.frame[0];
+            (0..8).filter(|&x| model.frame[row * 320 + x] != paper).collect()
+        };
+        assert_eq!(advance(1, ITALIC, "n"), 8);
+        assert_eq!(ink(1, ITALIC, 'n', 6), [0, 5]);
+        assert_eq!(ink(1, ITALIC, 'i', 1), [2]);
+        assert_eq!(ink(1, ITALIC, 'i', 6), [0]);
+        // As stream 3 measures it.
+        let mut fixed = model(1, 0, "");
+        assert_eq!((fixed.char_width('i'), fixed.char_width('0')), (2, 8));
+        fixed.set_property(-3i16 as u16, FONT_NUMBER as u16, 4);
+        assert_eq!(fixed.char_width('i'), 8);
     }
 
     /// Zork Zero's opening, a click on the compass's E (to the Kitchen) and
@@ -1523,6 +1712,31 @@ mod tests {
         assert_eq!(shown.borrow().waits, 1, "a page went by");
         assert_eq!(model.read_key(0), Key::Eof);
         assert_eq!(shown.borrow().waits, 1, "the end was not waited for again");
+    }
+
+    /// Menus from 3 up are shown in number order; a choice is ZSCII 252,
+    /// and `read_mouse` gives its menu and entry, the title being entry 0.
+    #[test]
+    fn shows_menus_and_reports_a_choice() {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        let menu = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
+        assert!(model.menus());
+        assert!(model.make_menu(5, menu(&["Tools", "Lamp"])));
+        assert!(model.make_menu(3, menu(&["Spells", "Frotz", "Rezrov"])));
+        assert!(!model.make_menu(6, menu(&["Empty"])), "a menu needs an entry");
+        assert!(!model.make_menu(4, None), "there is no menu 4 to take away");
+        assert_eq!(shown.borrow().menus, [menu(&["Spells", "Frotz", "Rezrov"]).unwrap(), menu(&["Tools", "Lamp"]).unwrap()]);
+        // Rezrov, then Lamp: one by a key, one ending a line, after an a
+        // and a ü, which is a letter, typed.
+        shown.borrow_mut().keys.extend([Key::Mouse(252), Key::Char(b'a' as u16), Key::Char(252), Key::Mouse(252)]);
+        shown.borrow_mut().picks.extend([(0, 1), (1, 0)]);
+        assert_eq!(model.read_key(0), Key::Mouse(252));
+        assert_eq!(model.mouse()[3], 3 << 8 | 2);
+        assert!(matches!(model.read_input(0, 10, &[255]), Line::Key(text, 252) if text == "aü"));
+        assert_eq!(model.mouse()[3], 5 << 8 | 1);
+        assert!(model.make_menu(3, None));
+        assert_eq!(shown.borrow().menus, [menu(&["Tools", "Lamp"]).unwrap()]);
     }
 
     #[test]
