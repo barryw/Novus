@@ -26,6 +26,37 @@ const COLOURS: [u16; 11] = [
     0x0000, 0x001D, 0x0340, 0x03BD, 0x59A0, 0x7C1F, 0x77A0, 0x7FFF, 0x5AD6, 0x4631, 0x2D6B,
 ];
 
+/// Font 3, the character graphics font, as the Standard's §16 draws it
+/// (the Amiga form): characters 32 to 126, eight rows each from the top
+/// byte down, the leftmost pixel in a row's top bit.
+#[rustfmt::skip]
+const GRAPHICS: [u64; 95] = [
+    0x0000000000000000, 0x00002060FE602000, 0x0000080CFE0C0800, 0x0102040810204080,
+    0x8040201008040201, 0x0000000000000000, 0x00000000FF000000, 0x000000FF00000000,
+    0x0808080808080808, 0x1010101010101010, 0x080808FF00000000, 0x00000000FF080808,
+    0x080808080F080808, 0x10101010F0101010, 0x101010101F000000, 0x0000001F10101010,
+    0x000000F808080808, 0x08080808F8000000, 0x101010101F204080, 0x8040201F10101010,
+    0x010204F808080808, 0x08080808F8040201, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFF000000,
+    0x000000FFFFFFFFFF, 0xF8F8F8F8F8F8F8F8, 0x1F1F1F1F1F1F1F1F, 0x080808FFFFFFFFFF,
+    0xFFFFFFFFFF080808, 0xF8F8F8F8FFF8F8F8, 0x1F1F1F1FFF1F1F1F, 0x1F1F1F1F1F000000,
+    0x0000001F1F1F1F1F, 0x000000F8F8F8F8F8, 0xF8F8F8F8F8000000, 0x1F1F1F1F1F204080,
+    0x8040201F1F1F1F1F, 0x010204F8F8F8F8F8, 0xF8F8F8F8F8040201, 0x0100000000000000,
+    0x0000000000000001, 0x0000000000000080, 0x8000000000000000, 0xFF00000000000000,
+    0x00000000000000FF, 0x8080808080808080, 0x0101010101010101, 0x00FF00000000FF00,
+    0x00FF80808080FF00, 0x00FFC0C0C0C0FF00, 0x00FFE0E0E0E0FF00, 0x00FFF0F0F0F0FF00,
+    0x00FFF8F8F8F8FF00, 0x00FFFCFCFCFCFF00, 0x00FFFEFEFEFEFF00, 0x00FFFFFFFFFFFF00,
+    0x0001010101010100, 0x0080808080808000, 0x8142241818244281, 0x08080808FF080808,
+    0x183CDB1818181800, 0x18181818DB3C1800, 0x183CDB18DB3C1800, 0xFF818181818181FF,
+    0x3C66060C18001800, 0xC4A890C0A0908000, 0x6050487048506000, 0x1018149250301000,
+    0x82C6AA92AAC68200, 0x82C6AA9282828200, 0x94A8D0A0C0808000, 0x8244281028448200,
+    0xC2A2D2AA968A8600, 0x1010101010101000, 0x1038549254381000, 0x1010103854929200,
+    0x1018141210101000, 0xC6AA92AAC6828200, 0x9050381412101000, 0xC4ACD4A890808000,
+    0x80808090A8C48200, 0x4040407844444400, 0x6050485060504800, 0x40444C5464440400,
+    0x1038549210101000, 0x6050484444444400, 0x10BA541010101000, 0x6050485060404000,
+    0x9254381010101000, 0xE0D0A8949A969200, 0x1028442810284400, 0xE7C324E7E7E7E7FF,
+    0xE7E7E7E724C3E7FF, 0xE7C324E724C3E7FF, 0xC399F9F3E7FFE7FF,
+];
+
 /// Red, green and blue of a colour, eight bits each.
 fn rgb(colour: u16) -> [u8; 3] {
     [0, 5, 10].map(|shift| ((colour >> shift & 31) * 255 / 31) as u8)
@@ -61,6 +92,10 @@ struct Display<'a> {
     scrolled: (usize, usize),
     /// Version 6: the planes `show` converts the frame into, to be blitted.
     planes: Option<BitMap<'a>>,
+    /// A row of font 3's pictures as planes, to be blitted; `None` without
+    /// colours (versions 1 to 4, which cannot ask for the font) or the chip
+    /// memory.
+    graphics: Option<BitMap<'a>>,
     /// Where the last click was, in frame pixels, and whether the left
     /// button is down.
     click: (usize, usize),
@@ -196,6 +231,7 @@ fn open(
         style: 0,
         foreground: WHITE,
         background: BLACK,
+        graphics: false,
     };
     // DOS requesters, such as one for a disk to save to, open on this
     // screen, not behind it on Workbench's.
@@ -216,6 +252,9 @@ fn open(
             dirty: vec![false; ROWS],
             scrolled: (0, 0),
             planes: None,
+            graphics: (colours && !mouse)
+                .then(|| gfx.InitBitMap(4, width as u16, 8))
+                .flatten(),
             click: (0, 0),
             button: false,
         }))
@@ -241,7 +280,7 @@ impl Display<'_> {
     }
 
     /// Draws a row from its cells, a run of one look at a time.
-    fn draw(&self, row: usize) {
+    fn draw(&mut self, row: usize) {
         let rp = self.window.rport(self.gfx);
         let mut column = 0;
         for run in self.cells[row].chunk_by(|a, b| a.1 == b.1) {
@@ -249,6 +288,7 @@ impl Display<'_> {
                 style,
                 foreground,
                 background,
+                graphics,
             } = run[0].1;
             let bytes: Vec<u8> = run.iter().map(|cell| cell.0).collect();
             let (front, back) = if style & REVERSE != 0 {
@@ -256,6 +296,17 @@ impl Display<'_> {
             } else {
                 (foreground, background)
             };
+            let (x, y) = self.position(row, column);
+            column += run.len();
+            // ponytail: font 3 shows reverse, not bold or italic, which
+            // would change its pictures.
+            if graphics && let Some(bitmap) = &mut self.graphics {
+                let size = bytes.len() as i16 * 8;
+                pictures(bitmap, &bytes, pen(front), pen(back));
+                self.gfx
+                    .BltBitMapRastPort(bitmap, 0, 0, &rp, x, y, size, 8, 0xC0);
+                continue;
+            }
             self.gfx.SetAPen(&rp, pen(front));
             self.gfx.SetBPen(&rp, pen(back));
             self.gfx.SetDrMd(&rp, t::JAM2 as u8);
@@ -267,7 +318,6 @@ impl Display<'_> {
                 0
             };
             self.gfx.SetSoftStyle(&rp, underlined, t::FSF_UNDERLINED);
-            let (x, y) = self.position(row, column);
             self.gfx.Move(&rp, x, y + self.baseline);
             self.gfx.Text(&rp, &bytes);
             if style & BOLD != 0 {
@@ -277,7 +327,6 @@ impl Display<'_> {
                 self.gfx.Move(&rp, x + 1, y + self.baseline);
                 self.gfx.Text(&rp, &bytes);
             }
-            column += run.len();
         }
     }
 
@@ -352,6 +401,27 @@ impl Display<'_> {
         self.exec.AbortIO(&self.timer);
         self.exec.WaitIO(&mut self.timer);
         key
+    }
+}
+
+/// Font 3's pictures of `codes`, side by side in the top eight rows of a
+/// four-plane `bitmap`, in pen `front` on `back`. A code with no picture is
+/// blank.
+fn pictures(bitmap: &mut BitMap<'_>, codes: &[u8], front: u8, back: u8) {
+    let stride = bitmap.bytes_per_row();
+    let Some(planes) = bitmap.planes_mut() else {
+        return;
+    };
+    for (plane, bytes) in planes.into_iter().take(4).enumerate() {
+        let mask = |pen: u8| if pen >> plane & 1 != 0 { 0xff } else { 0 };
+        let (ink, paper) = (mask(front), mask(back));
+        for (index, &code) in codes.iter().enumerate() {
+            let picture = GRAPHICS.get(code.wrapping_sub(32) as usize);
+            let rows = picture.copied().unwrap_or(0).to_be_bytes();
+            for (row, bits) in rows.into_iter().enumerate() {
+                bytes[row * stride + index] = bits & ink | !bits & paper;
+            }
+        }
     }
 }
 
@@ -488,6 +558,10 @@ impl Terminal for Display<'_> {
 
     fn colours(&self) -> bool {
         self.colours
+    }
+
+    fn graphics(&self) -> bool {
+        self.graphics.is_some()
     }
 
     fn set_attr(&mut self, attr: Attr) {

@@ -5,8 +5,8 @@ It plays Infocom's text adventures (Zork, Trinity, A Mind Forever Voyaging,
 Border Zone and the rest), the many games written since in the same format,
 and two of Infocom's graphical games, Zork Zero and Arthur.
 
-It is the first Novus showcase: an ordinary `std` Rust program, about 6,800
-lines, that builds to a 208 KB AmigaOS executable for a 68020 or better and
+It is the first Novus showcase: an ordinary `std` Rust program, about 6,900
+lines, that builds to a 210 KB AmigaOS executable for a 68020 or better and
 runs from the shell, in its console window or on a screen of its own. It
 uses nothing newer than AmigaOS 2.04; so far it has been run on AmigaOS 3.2,
 3.1, 3.0 and 2.04 under emulation and on a real 68020 (Miggy1200).
@@ -53,7 +53,9 @@ home computer showed these games: 320 by 200 pixels for 40 columns, 640 by
 5 and later get the Z-machine's standard colours and can change them;
 earlier ones, which cannot, get a white-on-black screen that draws faster.
 The mouse pointer is hidden (except for version 6, below), and AmigaOS
-requesters, such as one asking for a disk, open on this screen.
+requesters, such as one asking for a disk, open on this screen. Font 3, the
+character graphics that Beyond Zork draws its frames and map in, is drawn
+as the Z-Machine Standard (§16) gives Infocom's Amiga version of it.
 
 ![Zork I on a 40-column screen](screen-40.png)
 
@@ -61,8 +63,8 @@ requesters, such as one asking for a disk, open on this screen.
 
 ![Beyond Zork in colour on an 80-column screen](screen-colour.png)
 
-Zork I at 40 and 80 columns, and Beyond Zork, on AmigaOS 3.2 (emulated
-68020).
+Zork I at 40 and 80 columns, and Beyond Zork with its frame and map in
+font 3, on AmigaOS 3.2 (emulated 68020).
 
 Keys come from the screen: the cursor keys and F1 to F10 reach the story,
 and Ctrl-C quits. Timed input works as in a console window. A 40-column
@@ -180,9 +182,10 @@ Results so far:
   At 40 columns praxix passes and no line is wider than 39 characters.
   These runs give the same results on Kickstart 3.2, 3.1, 3.0 and 2.04.
 - Played on its own screen under emulation (AmigaOS 3.2): Zork I at 40 and
-  80 columns, Beyond Zork in colour (with the cursor keys in its menus),
-  czech's `[MORE]` pages, Border Zone's timed input, Ctrl-C. The current
-  build also plays Zork I in an AmigaOS console window.
+  80 columns, Beyond Zork in colour (with the cursor keys in its menus,
+  and its frame, map and arrows in font 3), czech's `[MORE]` pages, Border
+  Zone's timed input, Ctrl-C. The current build also plays Zork I in an
+  AmigaOS console window.
 - Played in an AmigaOS console: Zork I (version 3), Nord and Bert and
   A Mind Forever Voyaging (version 4), Border Zone (version 5).
 - Version 6, under emulation: Zork Zero (release 393) and Arthur (release
@@ -216,7 +219,7 @@ new directory under `src/platform`.
 | `src/view/sound.rs` | The Z-machine's sound effects on a `Speaker`: the story's sounds and the two bleeps |
 | `src/view/ansi.rs` | A `Terminal` on a `Console`: cells as control sequences |
 | `src/platform/stdlib.rs` | `Storage`, `Stream` and the random seed from Rust's standard library |
-| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, keys, the mouse, `timer.device`), `speaker.rs` (Paula as a `Speaker`), and ISO 8859-1 text |
+| `src/platform/amiga/` | AmigaOS: `console.rs` (the console window in raw mode: keys, timed input, window size), `display.rs` (the program's own screen as a `Device`: screen, window, drawing, font 3, keys, the mouse, `timer.device`), `speaker.rs` (Paula as a `Speaker`), and ISO 8859-1 text |
 | `src/platform/hosted/` | A development host: line input, UTF-8 text, no screen of its own, no sound |
 | `src/main.rs` | Options, and the choice between console, screen and plain transcript |
 
@@ -238,8 +241,9 @@ through `amiga-core`'s Paula, which is why an AmigaOS build needs
   Stories are told so and do without.
 - Version 6: no menus in the screen's title bar (stories are told so, and
   Zork Zero and Arthur do without), no double clicks, no proportional font.
-- No character-graphics font (font 3). Beyond Zork draws its map and frames
-  in it anyway, so they show as punctuation.
+- Font 3 (character graphics) only on the program's own screen, and not in
+  version 6. In a console window or a transcript Beyond Zork, which draws
+  its frames and map in it anyway, shows them as punctuation.
 - No transcript or command-recording streams.
 - The lower window always enters at the bottom of the screen. In a console
   window the upper window scrolls with the text and is drawn again before

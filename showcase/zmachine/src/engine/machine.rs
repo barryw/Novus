@@ -1473,8 +1473,8 @@ impl<'a> Machine<'a> {
                 self.store(value);
             }
             4 => {
-                // set_font: the normal and fixed-pitch fonts are the same
-                // here. In version 6 each window has its own.
+                // set_font: the screen says which fonts it has. In version
+                // 6 each window has its own.
                 let previous = if self.version == 6 {
                     self.screen.property(-3i16 as u16, 12)
                 } else {
@@ -1482,7 +1482,7 @@ impl<'a> Machine<'a> {
                 };
                 match x {
                     0 => self.store(previous),
-                    1 | 4 => {
+                    _ if self.screen.set_font(x) => {
                         self.font = x;
                         if self.version == 6 {
                             self.screen.set_property(-3i16 as u16, 12, x);

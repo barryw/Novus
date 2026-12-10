@@ -52,13 +52,15 @@ pub trait Input {
     }
 }
 
-/// How text looks: `set_text_style` bits and the Z-machine colours (2 to 12)
-/// of text and background.
+/// How text looks: `set_text_style` bits, the Z-machine colours (2 to 12)
+/// of text and background, and whether the characters are font 3's
+/// pictures (Standard §16) rather than text.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Attr {
     pub style: u16,
     pub foreground: u8,
     pub background: u8,
+    pub graphics: bool,
 }
 
 /// A grid of character cells with a cursor, zero-based, that the text model
@@ -68,6 +70,10 @@ pub trait Terminal: Input {
     fn size(&self) -> (usize, usize);
     /// True when the colours of an [`Attr`] show.
     fn colours(&self) -> bool;
+    /// True when it draws font 3, the character graphics of an [`Attr`].
+    fn graphics(&self) -> bool {
+        false
+    }
     /// How the text written from now on looks; erasing fills with its background.
     fn set_attr(&mut self, attr: Attr);
     /// Writes at the cursor, which moves right.

@@ -92,6 +92,7 @@ impl<'t> Screen<'t> {
             style: 0,
             foreground: WHITE,
             background: BLACK,
+            graphics: false,
         };
         let mut screen = Screen {
             terminal,
@@ -127,6 +128,7 @@ impl<'t> Screen<'t> {
             character: ' ',
             attr: Attr {
                 style: 0,
+                graphics: false,
                 ..self.attr
             },
         }
@@ -484,6 +486,20 @@ impl Io for Screen<'_> {
         };
         self.attr.foreground = pick(foreground, self.attr.foreground, WHITE);
         self.attr.background = pick(background, self.attr.background, BLACK);
+    }
+
+    fn set_font(&mut self, font: u16) -> bool {
+        let graphics = font == 3;
+        let available = matches!(font, 1 | 4)
+            || graphics
+                && self
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.graphics());
+        if available {
+            self.attr.graphics = graphics;
+        }
+        available
     }
 
     fn read_line(&mut self, tenths: u16) -> Line {

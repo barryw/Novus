@@ -59,6 +59,12 @@ pub trait Io {
     /// `set_colour`: 0 keeps a colour, 1 is the default, 2 to 12 the
     /// standard colours.
     fn set_colour(&mut self, foreground: u16, background: u16);
+    /// `set_font`: changes to font 1 (normal), 3 (character graphics) or 4
+    /// (fixed pitch) and returns true, or returns false if the screen has
+    /// no such font. Fonts 1 and 4 are the same here.
+    fn set_font(&mut self, font: u16) -> bool {
+        matches!(font, 1 | 4)
+    }
     /// Reads a line. `tenths`, if not zero, limits the wait in tenths of a
     /// second; what was typed so far is kept for the next call.
     fn read_line(&mut self, tenths: u16) -> Line;
