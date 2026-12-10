@@ -110,3 +110,67 @@ fixed with a test before the final run:
 - **Ctrl-C at `[MORE]`** was taken as the key that continues, so Shogun
   kept running and the next commands went to it. The end of input at
   `[MORE]` now ends the next read.
+
+## Second build: menus, the proportional font, Infocom's versions 1 and 2
+
+The same machine and runner, later the same day. Sessions A to D ran one
+build; a fix to `amiga-sys` then changed how a window closes (DOS requesters
+lent to it go back to the Workbench screen), and sessions E to H ran the
+build of the committed source. The board settings matched the pretest
+snapshot after every session.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `zmachine`, sessions A to D | 245,624 | `b802e289050d3374223e82c9271dbbd1eea33970c54602ca1783f362a0fd4d80` |
+| `zmachine`, sessions E to H | 245,676 | `4b769bba6c05098610474c6016998552b5959b44b618a9c291a15fb8243c1b82` |
+| `menus.z6` | 4,604 | `313eadb386701366ab8ec966beeeb7e8f53ccab88cb0289baa2a67b56b7e077a` |
+| `zork1r2.z1` | 82,944 | `b06d8b87c1a4f59008b25df3889616d0cdb1292cc93d21dd1aabd9b8d25e4528` |
+| `zork2r7.z2` | 85,260 | `279ed9950bf5b261fc0fa01a265d88061bd603a45578d819d68a5a77f0ef0ccb` |
+
+`styles.z6`, `beyondzork.z5` and the four version 6 stories with their Blorb
+files are the files listed above. `menus.z6` is a small Inform 6 story
+written for these checks, its header flag for menus set. `zork1r2.z1` is
+Zork I release 2 (version 1) and `zork2r7.z2` Zork II release 7 (version 2).
+
+| Session | ISO SHA-256 |
+|---|---|
+| A: menus, styles, Zork I release 2, Zork II release 7, Beyond Zork `undo` | `3906e5edb81532eebf20d276595119bf71701017d0c234bb6d83f8717235c263` |
+| B: Journey, Shogun, Zork Zero, Arthur | `73878ad00dd4e8245ae55569b289f0a0736f48b57da4d20aad1a5474718cb914` |
+| C: free memory after each program, full-resolution captures | `7b5f2782d775b567f7032d0eefe2b920efd8baf9e1954cbd1c95d941708c357e` |
+| D: `styles.z6` three times | `f95a50d9adebca2ca22ff5ca827bc443f074495594c18910aedfb9a33dc56aea` |
+| E: session A again | `4938d1a9dc6dd2d58cb09d6e0daf0673510e8ba4b0908dae9b89710a4b9910e5` |
+| F: session B again | `bcb0b09d06ce9572206bf4580084b6a5ce6a8c01fb4f5ba3f38f92ca250738f1` |
+| G: session C again | `b738a4c28ec0f80ee19ee3c7a6a8b7230fc621d8ed2f4c2145787e93709c0ec5` |
+| H: no zmachine: `List SYS:C` eight times | `d9e5719f1161465944a547b6658211de180c203fd4ebfee88f2a3e713eac0051` |
+
+| Run | Result |
+|---|---|
+| `menus.z6`: two menus made and a third refused; choices with the right button | [the strip in the title bar, an item lit](zmachine-menus-open.png); [Rezrov (menu 3, entry 2) and Lamp (menu 4, entry 1) read by `read_char`, Frotz ending a line of typed `abc`, Tools taken away](zmachine-menus-choices.png); [the bar then has Spells alone](zmachine-menus-removed.png) |
+| `styles.z6` and Shogun, captured at full resolution | [roman, bold, italic, reverse and fixed in the proportional font 1](zmachine-proportional.png); [Shogun's text, its bold and italic](zmachine-shogun-proportional.png) |
+| Zork I release 2 in the console: `open mailbox`, `read leaflet`, `inventory`, `quit` | [played](zmachine-zork1-r2.png) |
+| Zork II release 7 on its own screen: `take sword`, `score`, `quit` | [played](zmachine-zork2-r7.png) |
+| Beyond Zork: `north`, then `undo` | [`[UNDO completed.]`](zmachine-beyondzork-undo.png) |
+| Journey, Shogun, Zork Zero, Arthur | [each plays](zmachine-v6-games.png); Ctrl-C quits each |
+| Sessions E and F | the same screens as A and B, step for step |
+| `Avail FLUSH TOTAL` at the start, after `Dir CD0:`, and after each of `menus.z6`, `styles.z6`, Zork I, Zork II, Beyond Zork and Shogun | session C: [23,945,904 until `styles.z6`, then 23,944,840 to the end](zmachine-avail-each.png); session G: [23,943,776 until `styles.z6`, 23,942,712 until Shogun, then 23,942,448](zmachine-avail-rerun.png) |
+| `Avail FLUSH TOTAL` around `styles.z6` run three times | session D: [23,944,840 every time](zmachine-avail-styles.png) |
+| `Avail FLUSH TOTAL` after each of eight `List SYS:C`, no zmachine | session H: [23,945,392 four times, then 23,944,328 four times](zmachine-avail-control.png) |
+
+Every command returned to the Shell without a Guru.
+
+Free memory fell by 1,064 bytes after `styles.z6` in sessions C and G, and
+by 264 after Shogun in G. Neither repeats with its program: three runs of
+`styles.z6` in a row (D) lost nothing, and Shogun lost nothing in C and F.
+Session H fell by the same 1,064 bytes with no zmachine at all, only the
+Shell printing listings: the Shell's window takes memory as its text grows.
+Memory a program kept would go again on every run.
+
+The runner's screenshots are the board's video output scaled to 720 pixels
+across: the usual ones keep every second pixel and line, which loses single
+pixels of a high resolution screen (bold looked filled in); the
+full-resolution ones keep every pixel of the scaler's output, which still
+fits about 810 of the screen's pixels into 720. They match the frame the host
+tests draw glyph for glyph, not pixel for pixel.
+
+Not checked here: the sound by ear; menus in Journey, which asks for them only
+of a Macintosh interpreter.
