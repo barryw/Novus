@@ -1,7 +1,7 @@
 //! The Z-machine processor: memory, stack, routine calls and the
-//! instruction set of versions 3, 4, 5, 6 and 8.
+//! instruction set of versions 1 to 8.
 
-use super::{Io, Key, Line, Sounds};
+use super::{Io, Key, Line, Sounds, with_extension};
 use crate::host::{BLACK, Storage, WHITE};
 use std::collections::VecDeque;
 
@@ -85,6 +85,8 @@ pub struct Machine<'a> {
     sound_routine: u16,
     /// The sound last started, until it is stopped; zero for none.
     sound_playing: u16,
+    /// True if that sound was started since the last input.
+    sound_this_turn: bool,
     /// Default name offered for save files.
     pub save_name: String,
     random: u32,
@@ -96,6 +98,17 @@ pub struct Machine<'a> {
     screen_output: bool,
     /// Output stream 3: tables receiving text, and how much each has.
     memory_output: Vec<Table>,
+    /// Output stream 2: the transcript's file, once named, whether it is on
+    /// (bit 0 of Flags 2 says so too), and text not yet added to it.
+    transcript: Option<String>,
+    scripting: bool,
+    script: String,
+    /// Output stream 4: the file commands are recorded in, while it is on.
+    recording: Option<String>,
+    /// The command file last recorded or read, offered for the next.
+    command_file: Option<String>,
+    /// Input stream 1: commands being read from a file, and how far.
+    replay: Option<(Vec<char>, usize)>,
     /// States saved by `save_undo`, oldest first.
     undo: VecDeque<Snapshot>,
     interrupt_result: u16,
@@ -113,9 +126,9 @@ pub fn check(story: &[u8]) -> Result<(), String> {
         return Err("not a story file: shorter than a Z-machine header".into());
     }
     let version = story[0];
-    if !matches!(version, 3 | 4 | 5 | 6 | 8) {
+    if !(1..=8).contains(&version) {
         return Err(format!(
-            "this is a version {version} story; versions 3, 4, 5, 6 and 8 are supported"
+            "this is a version {version} story; versions 1 to 8 are supported"
         ));
     }
     let static_base = u16::from_be_bytes([story[0x0e], story[0x0f]]) as usize;
@@ -159,12 +172,19 @@ impl<'a> Machine<'a> {
             sounds,
             sound_routine: 0,
             sound_playing: 0,
+            sound_this_turn: false,
             save_name,
             random: seed | 1,
             random_step: 0,
             random_limit: 0,
             screen_output: true,
             memory_output: Vec::new(),
+            transcript: None,
+            scripting: false,
+            script: String::new(),
+            recording: None,
+            command_file: None,
+            replay: None,
             undo: VecDeque::new(),
             interrupt_result: 0,
             interrupting: false,
@@ -227,7 +247,9 @@ impl<'a> Machine<'a> {
             // model of Infocom's Amiga interpreter. An endless page (255
             // rows) tells a story not to pause output that goes to a file.
             self.memory[0x1e] = 4;
-            self.memory[0x1f] = b'N';
+            // A letter, except that version 6 stories print it as a number
+            // ("Interpreter version 6.1").
+            self.memory[0x1f] = if self.version == 6 { 1 } else { b'N' };
             self.memory[0x20] = rows.min(255) as u8;
             self.memory[0x21] = columns.min(255) as u8;
         }
@@ -271,6 +293,7 @@ impl<'a> Machine<'a> {
     /// Runs until the story quits or fails.
     pub fn run(&mut self) -> Halt {
         self.run_frames(0);
+        self.flush_script();
         self.screen.flush();
         self.halt.take().unwrap_or(Halt::Quit)
     }
@@ -340,8 +363,8 @@ impl<'a> Machine<'a> {
     /// header at `offset`.
     fn unpack_at(&self, packed: u16, offset: usize) -> usize {
         match self.version {
-            3 => packed as usize * 2,
-            6 => packed as usize * 4 + self.word(offset) as usize * 8,
+            1..=3 => packed as usize * 2,
+            6 | 7 => packed as usize * 4 + self.word(offset) as usize * 8,
             8 => packed as usize * 8,
             _ => packed as usize * 4,
         }
@@ -350,7 +373,7 @@ impl<'a> Machine<'a> {
     /// What the header's file length is multiplied by.
     fn scale(&self) -> usize {
         match self.version {
-            3 => 2,
+            1..=3 => 2,
             4 | 5 => 4,
             _ => 8,
         }
@@ -587,9 +610,33 @@ impl<'a> Machine<'a> {
             // ZSCII 0 is "no character", on every output stream.
         } else if !self.memory_output.is_empty() {
             self.print_to_table(code as u8);
-        } else if self.screen_output
-            && let Some(character) = self.character(code)
-        {
+        } else if self.version == 6 && matches!(code, 9 | 11) {
+            // Version 6's paragraph indent and sentence space (Standard
+            // §3.8.2.3), which Infocom's stories print after a full stop.
+            let spaces = if code == 9 { 3 } else { 2 };
+            for _ in 0..spaces {
+                self.output(' ');
+            }
+        } else if let Some(character) = self.character(code) {
+            self.output(character);
+        }
+    }
+
+    /// A character for the screen (output stream 1) and the transcript (2).
+    fn output(&mut self, character: char) {
+        if self.scripting && self.screen.transcribed() {
+            // Version 6: the font of the window printed in.
+            let font = if self.version == 6 {
+                self.screen.property(-3i16 as u16, 12)
+            } else {
+                self.font
+            };
+            self.script.push(match font {
+                3 => crate::view::font3::stand_in(character),
+                _ => character,
+            });
+        }
+        if self.screen_output {
             self.screen.print(character);
             if self.version == 6 {
                 self.settle(false);
@@ -732,6 +779,7 @@ impl<'a> Machine<'a> {
     /// the time limit passes. `None` means the routine ended the input.
     /// The text comes with the key that ended it.
     fn read_line(&mut self, tenths: u16, routine: u16, max: usize) -> Option<(String, u16)> {
+        self.sound_this_turn = false;
         // Version 6 lines also end with the keys of the story's table.
         let table = self.word(0x2e) as usize;
         let terminators: Vec<u8> = if self.version == 6 && table != 0 {
@@ -743,6 +791,14 @@ impl<'a> Machine<'a> {
         } else {
             Vec::new()
         };
+        if let Some(text) = self.replayed_line() {
+            // Shown, and transcribed, as if typed.
+            for character in text.chars().chain(['\n']) {
+                self.output(character);
+            }
+            return Some((text, 13));
+        }
+        self.flush_script();
         let mut waited = 0;
         loop {
             self.settle(true);
@@ -754,9 +810,13 @@ impl<'a> Machine<'a> {
             let line = self.screen.read_input(wait, max, &terminators);
             self.settle(true);
             match line {
-                Line::Text(text) => return Some((text, 13)),
+                Line::Text(text) => {
+                    self.typed(&text);
+                    return Some((text, 13));
+                }
                 Line::Key(text, code) => {
                     self.note_click(code);
+                    self.typed(&text);
                     return Some((text, code));
                 }
                 Line::Eof => {
@@ -831,7 +891,13 @@ impl<'a> Machine<'a> {
     fn read_char(&mut self, a: &[u16]) {
         let (tenths, routine) = if a.len() >= 3 { (a[1], a[2]) } else { (0, 0) };
         let result = self.fetch_byte();
+        self.sound_this_turn = false;
         self.settle(true);
+        if let Some(code) = self.replayed_key() {
+            self.set_variable(result, code);
+            return;
+        }
+        self.flush_script();
         let mut waited = 0;
         let code = loop {
             let wait = self.input_wait(tenths, waited);
@@ -867,7 +933,153 @@ impl<'a> Machine<'a> {
                 }
             }
         };
+        // Recorded as the character it is: Return as a line end, the cursor
+        // and function keys as their codes. ponytail: clicks, which carry a
+        // position, are not recorded.
+        let key = match code {
+            13 => Some('\n'),
+            129..=154 => char::from_u32(code as u32),
+            _ => self.character(code).filter(|&c| c != '\n'),
+        };
+        if let Some(key) = key {
+            self.record(&key.to_string());
+        }
         self.set_variable(result, code);
+    }
+
+    /// A line typed at the keyboard, for the transcript and the recording.
+    fn typed(&mut self, text: &str) {
+        if self.scripting {
+            self.script.push_str(text);
+            self.script.push('\n');
+        }
+        self.record(&format!("{text}\n"));
+    }
+
+    // ---- Transcripts and command files ----
+
+    /// Output stream 4: adds keys typed to the command file.
+    fn record(&mut self, text: &str) {
+        if let Some(name) = &self.recording
+            && let Err(error) = self.files.append(name, text)
+        {
+            let message = format!("Cannot record to {name}: {error}\r");
+            self.recording = None;
+            self.print_text(&message);
+        }
+    }
+
+    /// The next line of the command file (input stream 1); the keyboard
+    /// takes over where the file ends.
+    fn replayed_line(&mut self) -> Option<String> {
+        let (text, at) = self.replay.as_mut()?;
+        if *at >= text.len() {
+            self.replay = None;
+            return None;
+        }
+        let end = text[*at..]
+            .iter()
+            .position(|&c| c == '\n')
+            .map_or(text.len(), |offset| *at + offset);
+        let line = text[*at..end].iter().filter(|&&c| c != '\r').collect();
+        *at = end + 1;
+        Some(line)
+    }
+
+    /// The next key of the command file, as `read_char` returns it.
+    fn replayed_key(&mut self) -> Option<u16> {
+        loop {
+            let (text, at) = self.replay.as_mut()?;
+            let Some(&character) = text.get(*at) else {
+                self.replay = None;
+                return None;
+            };
+            *at += 1;
+            match character {
+                '\r' => {}
+                '\n' => return Some(13),
+                '\u{81}'..='\u{9a}' => return Some(character as u16),
+                _ => return Some(self.zscii(character) as u16),
+            }
+        }
+    }
+
+    /// Turns the transcript (output stream 2) on or off, asking for its
+    /// file the first time it starts. Bit 0 of Flags 2 follows.
+    fn set_transcript(&mut self, on: bool) {
+        if on && !self.scripting && self.transcript.is_none() {
+            let default = with_extension(&self.save_name, "txt");
+            if let Some(name) = self.ask_file_name(&default) {
+                match self.files.append(&name, "") {
+                    Ok(()) => self.transcript = Some(name),
+                    Err(error) => self.print_text(&format!("Cannot write to {name}: {error}\r")),
+                }
+            }
+        }
+        if !on {
+            self.flush_script();
+        }
+        self.scripting = on && self.transcript.is_some();
+        self.memory[0x11] = self.memory[0x11] & !1 | self.scripting as u8;
+    }
+
+    /// A story may turn the transcript on or off by writing Flags 2 itself,
+    /// as version 3 stories do.
+    fn watch_flags(&mut self) {
+        if (self.memory[0x11] & 1 != 0) != self.scripting {
+            self.set_transcript(self.memory[0x11] & 1 != 0);
+        }
+    }
+
+    /// Adds the text waiting for the transcript to its file. A transcript
+    /// that cannot be written stops.
+    fn flush_script(&mut self) {
+        if self.script.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.script);
+        if let Some(name) = &self.transcript
+            && let Err(error) = self.files.append(name, &text)
+        {
+            let message = format!("Cannot write to {name}: {error}\r");
+            self.set_transcript(false);
+            self.transcript = None;
+            self.print_text(&message);
+        }
+    }
+
+    /// Output stream 4: asks for the file and starts it empty.
+    fn start_recording(&mut self) {
+        if let Some(name) = self.ask_file_name(&self.command_file()) {
+            match self.files.write(&name, &[]) {
+                Ok(()) => {
+                    self.command_file = Some(name.clone());
+                    self.recording = Some(name);
+                }
+                Err(error) => self.print_text(&format!("Cannot record to {name}: {error}\r")),
+            }
+        }
+    }
+
+    /// The command file to offer: the last one, or the story's name with
+    /// `.rec`.
+    fn command_file(&self) -> String {
+        self.command_file
+            .clone()
+            .unwrap_or_else(|| with_extension(&self.save_name, "rec"))
+    }
+
+    /// Input stream 1: asks for a command file and reads it.
+    fn start_replay(&mut self) {
+        if let Some(name) = self.ask_file_name(&self.command_file()) {
+            match self.files.read_text(&name) {
+                Ok(text) => {
+                    self.replay = Some((text.chars().collect(), 0));
+                    self.command_file = Some(name);
+                }
+                Err(error) => self.print_text(&format!("Cannot read {name}: {error}\r")),
+            }
+        }
     }
 
     /// Runs the routine of a sound that has ended, then says how long to
@@ -941,10 +1153,18 @@ impl<'a> Machine<'a> {
                 } else {
                     Some(1)
                 };
+                // The Lurking Horror, the one version 3 story with sounds,
+                // starts several in a turn, made for an interpreter slow
+                // enough to play most of each (Standard §9, remarks): one
+                // started since the last input plays once through first.
+                if self.version == 3 && self.sound_playing != 0 && self.sound_this_turn {
+                    self.sounds.play_through();
+                }
                 // A sound interrupted does not call its routine.
                 self.stop_sound();
                 if self.sounds.start(number, level, plays) {
                     self.sound_playing = number;
+                    self.sound_this_turn = true;
                     self.sound_routine = if self.version >= 5 { argument(a, 3) } else { 0 };
                 }
             }
@@ -1008,9 +1228,9 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Asks for a file name, offering the story's default.
-    fn ask_file_name(&mut self) -> Option<String> {
-        let prompt = format!("File name [{}]: ", self.save_name);
+    /// Asks for a file name, offering `default`.
+    fn ask_file_name(&mut self, default: &str) -> Option<String> {
+        let prompt = format!("File name [{default}]: ");
         for character in prompt.chars() {
             self.screen.print(character);
         }
@@ -1018,7 +1238,7 @@ impl<'a> Machine<'a> {
         let line = self.screen.read_line(0);
         self.settle(true);
         match line {
-            Line::Text(name) if name.trim().is_empty() => Some(self.save_name.clone()),
+            Line::Text(name) if name.trim().is_empty() => Some(default.to_string()),
             Line::Text(name) => Some(name.trim().to_string()),
             _ => None,
         }
@@ -1026,7 +1246,7 @@ impl<'a> Machine<'a> {
 
     fn save(&mut self) {
         let snapshot = self.snapshot();
-        let saved = self.ask_file_name().is_some_and(|name| {
+        let saved = self.ask_file_name(&self.save_name.clone()).is_some_and(|name| {
             let data = super::save::encode(self, &snapshot);
             let written = self.files.write(&name, &data);
             if let Err(error) = &written {
@@ -1040,7 +1260,7 @@ impl<'a> Machine<'a> {
     }
 
     fn restore(&mut self) {
-        let restored = self.ask_file_name().and_then(|name| {
+        let restored = self.ask_file_name(&self.save_name.clone()).and_then(|name| {
             let loaded = self
                 .files
                 .read(&name)
@@ -1331,8 +1551,14 @@ impl<'a> Machine<'a> {
         let (x, y, z) = (argument(a, 0), argument(a, 1), argument(a, 2));
         match number {
             0 | 12 if !a.is_empty() => self.call_instruction(a, true),
-            1 => self.set_word(x.wrapping_add(y.wrapping_mul(2)) as usize, z),
-            2 => self.set_byte(x.wrapping_add(y) as usize, z as u8),
+            1 => {
+                self.set_word(x.wrapping_add(y.wrapping_mul(2)) as usize, z);
+                self.watch_flags();
+            }
+            2 => {
+                self.set_byte(x.wrapping_add(y) as usize, z as u8);
+                self.watch_flags();
+            }
             3 => self.set_property(x, y, z),
             4 if !a.is_empty() => self.read(a),
             5 => self.print_code(x),
@@ -1375,7 +1601,7 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
-            10 => self.screen.split(x as usize, self.version == 3),
+            10 => self.screen.split(x as usize, self.version <= 3),
             11 => self.screen.select(x == 1),
             13 => self.screen.erase(x as i16),
             14 => self.screen.erase_line(),
@@ -1389,8 +1615,12 @@ impl<'a> Machine<'a> {
             // buffer_mode: output is always word-wrapped.
             18 => {}
             19 => self.select_output(x as i16, y as usize, a.get(2).copied()),
-            // input_stream: no command files.
-            20 => {}
+            // input_stream: the keyboard (0) or a command file (1).
+            20 => match x {
+                0 => self.replay = None,
+                1 => self.start_replay(),
+                _ => {}
+            },
             21 => self.sound_effect(a),
             22 => self.read_char(a),
             23 => {
@@ -1427,7 +1657,10 @@ impl<'a> Machine<'a> {
                     self.set_byte(argument(a, 3) as usize + index, byte);
                 }
             }
-            29 if self.version >= 5 => self.copy_table(x as usize, y as usize, z as i16),
+            29 if self.version >= 5 => {
+                self.copy_table(x as usize, y as usize, z as i16);
+                self.watch_flags();
+            }
             30 if self.version >= 5 => {
                 // print_table: a rectangle of text, `y` wide and `z` high.
                 let height = if a.len() > 2 { z as usize } else { 1 };
@@ -1584,13 +1817,21 @@ impl<'a> Machine<'a> {
                 }
                 None => self.store(0),
             },
+            // print_unicode: a table takes the character as ZSCII, or '?'.
             11 => {
-                if let Some(character) = char::from_u32(x as u32).filter(|_| self.screen_output) {
-                    self.screen.print(character);
+                if let Some(character) = char::from_u32(x as u32).filter(|c| !c.is_control()) {
+                    if self.memory_output.is_empty() {
+                        self.output(character);
+                    } else {
+                        self.print_to_table(self.zscii(character));
+                    }
                 }
             }
-            // check_unicode: every character can be printed and typed.
-            12 => self.store(3),
+            // check_unicode: printed and typed if the screen has it.
+            12 => {
+                let shown = char::from_u32(x as u32).is_some_and(|c| self.screen.shows(c));
+                self.store(if shown { 3 } else { 0 });
+            }
             _ => self.fault(format!("unknown extended instruction {number}")),
         }
     }
@@ -1606,8 +1847,8 @@ impl<'a> Machine<'a> {
         self.return_value(value);
     }
 
-    /// `output_stream`: turns the screen (1) or a memory table (3) on, or
-    /// with a negative number off. Transcripts and command files are not kept.
+    /// `output_stream`: turns the screen (1), the transcript (2), a memory
+    /// table (3) or the command file (4) on, or with a negative number off.
     /// Version 6 may give a table a width: a window's (zero or more) or a
     /// number of pixels (negative); the header gets the width of the text.
     fn select_output(&mut self, stream: i16, table: usize, width: Option<u16>) {
@@ -1620,6 +1861,10 @@ impl<'a> Machine<'a> {
         match stream {
             1 => self.screen_output = true,
             -1 => self.screen_output = false,
+            2 => self.set_transcript(true),
+            -2 => self.set_transcript(false),
+            4 if self.recording.is_none() => self.start_recording(),
+            -4 => self.recording = None,
             3 if self.memory_output.len() < 16 => {
                 if formatted(self) {
                     self.flush_word();

@@ -13,6 +13,7 @@ pub fn screen<R>(
     _columns: usize,
     _colours: bool,
     _mouse: bool,
+    _typed: &mut dyn FnMut() -> Vec<Key>,
     _body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {
     Err("--screen needs AmigaOS".into())
@@ -25,6 +26,11 @@ pub fn speaker() -> Option<Box<dyn Speaker>> {
 
 pub fn encode(character: char, bytes: &mut Vec<u8>) {
     bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+}
+
+/// UTF-8 has every character.
+pub fn encodable(_character: char) -> bool {
+    true
 }
 
 pub fn decode(bytes: &[u8]) -> String {

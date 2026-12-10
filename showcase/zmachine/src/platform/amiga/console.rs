@@ -6,6 +6,7 @@ use super::{decode, encode};
 use crate::host::{Console, Input, Key};
 use amiga_sys::Dos;
 use amiga_sys::dos::{ConsoleMode, File};
+use std::collections::VecDeque;
 use std::io::Write;
 
 thread_local! {
@@ -16,6 +17,8 @@ thread_local! {
 pub struct RawConsole {
     /// Bytes not yet written to the console.
     out: Vec<u8>,
+    /// Bytes typed that arrived while waiting for something else.
+    typed: VecDeque<u8>,
 }
 
 impl RawConsole {
@@ -23,7 +26,20 @@ impl RawConsole {
     /// a prompt would be echoed into the story's text.
     pub fn new() -> RawConsole {
         set_raw(true);
-        RawConsole { out: Vec::new() }
+        RawConsole {
+            out: Vec::new(),
+            typed: VecDeque::new(),
+        }
+    }
+
+    /// The next byte, typed ahead or from the console.
+    fn byte(&mut self, dos: &Dos, file: &File) -> Option<u8> {
+        self.typed.pop_front().or_else(|| read_byte(dos, file))
+    }
+
+    /// True if a byte arrives within `micros` microseconds.
+    fn waiting(&self, dos: &Dos, file: &File, micros: u32) -> bool {
+        !self.typed.is_empty() || dos.WaitForChar(file, micros)
     }
 }
 
@@ -70,17 +86,17 @@ impl Input for RawConsole {
                 return Key::Eof;
             };
             loop {
-                if tenths != 0 && !dos.WaitForChar(&input, tenths as u32 * 100_000) {
+                if tenths != 0 && !self.waiting(dos, &input, tenths as u32 * 100_000) {
                     break Key::Timeout;
                 }
-                match read_byte(dos, &input) {
+                match self.byte(dos, &input) {
                     // In raw mode Ctrl-C is a key like any other: treat it as
                     // the end of input, which quits.
                     None | Some(3) => break Key::Eof,
                     // A control sequence: only the cursor keys mean anything here.
                     Some(0x9b) => {
                         let last = loop {
-                            match read_byte(dos, &input) {
+                            match self.byte(dos, &input) {
                                 Some(byte @ 0x40..=0x7e) => break Some(byte),
                                 Some(_) => {}
                                 None => break None,
@@ -107,19 +123,35 @@ impl Input for RawConsole {
 
 impl Console for RawConsole {
     /// Rows and columns of the console window, from its Window Bounds
-    /// Report. `None` if the console does not answer.
+    /// Report. `None` if the console does not answer. Keys typed ahead of
+    /// the report are kept for `read_key`.
     fn size(&mut self) -> Option<(usize, usize)> {
         let reply = DOS.with(|dos| {
             let (input, output) = (dos.Input()?, dos.Output()?);
             dos.Write(&output, b"\x9b0 q").ok()?;
-            let mut reply = Vec::new();
-            while reply.len() < 32 && dos.WaitForChar(&input, 500_000) {
-                match read_byte(dos, &input) {
-                    Some(b'r') | None => break,
-                    Some(byte) => reply.push(byte),
+            // The report is the first control sequence ending in 'r'; the
+            // keys typed before it stay typed.
+            let mut reply: Option<Vec<u8>> = None;
+            while reply.as_ref().is_none_or(|reply| reply.len() < 32)
+                && dos.WaitForChar(&input, 500_000)
+            {
+                match (read_byte(dos, &input), &mut reply) {
+                    (None, _) => break,
+                    (Some(0x9b), None) => reply = Some(Vec::new()),
+                    (Some(byte), None) => self.typed.push_back(byte),
+                    (Some(b'r'), Some(_)) => break,
+                    // A sequence that ends otherwise is a key, such as a
+                    // cursor key, typed ahead.
+                    (Some(byte @ 0x40..=0x7e), Some(sequence)) => {
+                        self.typed.push_back(0x9b);
+                        self.typed.extend(sequence.drain(..));
+                        self.typed.push_back(byte);
+                        reply = None;
+                    }
+                    (Some(byte), Some(reply)) => reply.push(byte),
                 }
             }
-            Some(reply)
+            reply
         })?;
         // The report is CSI 1;1;<rows>;<columns> r.
         let text = String::from_utf8_lossy(&reply);

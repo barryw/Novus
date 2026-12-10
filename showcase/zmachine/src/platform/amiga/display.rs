@@ -8,6 +8,7 @@ use super::encode;
 use crate::host::{
     Area, Attr, BLACK, BOLD, Device, ITALIC, Input, Key, REVERSE, Surface, Terminal, WHITE,
 };
+use crate::view::font3::GLYPHS;
 use crate::view::v6::planar;
 use amiga_sys::exec::DeviceRequest;
 use amiga_sys::graphics::BitMap;
@@ -15,6 +16,8 @@ use amiga_sys::intuition::{Screen, ScreenTag, Window, WindowTag};
 use amiga_sys::timer::{Command, Unit};
 use amiga_sys::types as t;
 use amiga_sys::{Exec, Graphics, Intuition};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Rows of text: 200 lines of an 8-line font.
 const ROWS: usize = 25;
@@ -24,37 +27,6 @@ const ROWS: usize = 25;
 /// shows colour `n`.
 const COLOURS: [u16; 11] = [
     0x0000, 0x001D, 0x0340, 0x03BD, 0x59A0, 0x7C1F, 0x77A0, 0x7FFF, 0x5AD6, 0x4631, 0x2D6B,
-];
-
-/// Font 3, the character graphics font, as the Standard's §16 draws it
-/// (the Amiga form): characters 32 to 126, eight rows each from the top
-/// byte down, the leftmost pixel in a row's top bit.
-#[rustfmt::skip]
-const GRAPHICS: [u64; 95] = [
-    0x0000000000000000, 0x00002060FE602000, 0x0000080CFE0C0800, 0x0102040810204080,
-    0x8040201008040201, 0x0000000000000000, 0x00000000FF000000, 0x000000FF00000000,
-    0x0808080808080808, 0x1010101010101010, 0x080808FF00000000, 0x00000000FF080808,
-    0x080808080F080808, 0x10101010F0101010, 0x101010101F000000, 0x0000001F10101010,
-    0x000000F808080808, 0x08080808F8000000, 0x101010101F204080, 0x8040201F10101010,
-    0x010204F808080808, 0x08080808F8040201, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFF000000,
-    0x000000FFFFFFFFFF, 0xF8F8F8F8F8F8F8F8, 0x1F1F1F1F1F1F1F1F, 0x080808FFFFFFFFFF,
-    0xFFFFFFFFFF080808, 0xF8F8F8F8FFF8F8F8, 0x1F1F1F1FFF1F1F1F, 0x1F1F1F1F1F000000,
-    0x0000001F1F1F1F1F, 0x000000F8F8F8F8F8, 0xF8F8F8F8F8000000, 0x1F1F1F1F1F204080,
-    0x8040201F1F1F1F1F, 0x010204F8F8F8F8F8, 0xF8F8F8F8F8040201, 0x0100000000000000,
-    0x0000000000000001, 0x0000000000000080, 0x8000000000000000, 0xFF00000000000000,
-    0x00000000000000FF, 0x8080808080808080, 0x0101010101010101, 0x00FF00000000FF00,
-    0x00FF80808080FF00, 0x00FFC0C0C0C0FF00, 0x00FFE0E0E0E0FF00, 0x00FFF0F0F0F0FF00,
-    0x00FFF8F8F8F8FF00, 0x00FFFCFCFCFCFF00, 0x00FFFEFEFEFEFF00, 0x00FFFFFFFFFFFF00,
-    0x0001010101010100, 0x0080808080808000, 0x8142241818244281, 0x08080808FF080808,
-    0x183CDB1818181800, 0x18181818DB3C1800, 0x183CDB18DB3C1800, 0xFF818181818181FF,
-    0x3C66060C18001800, 0xC4A890C0A0908000, 0x6050487048506000, 0x1018149250301000,
-    0x82C6AA92AAC68200, 0x82C6AA9282828200, 0x94A8D0A0C0808000, 0x8244281028448200,
-    0xC2A2D2AA968A8600, 0x1010101010101000, 0x1038549254381000, 0x1010103854929200,
-    0x1018141210101000, 0xC6AA92AAC6828200, 0x9050381412101000, 0xC4ACD4A890808000,
-    0x80808090A8C48200, 0x4040407844444400, 0x6050485060504800, 0x40444C5464440400,
-    0x1038549210101000, 0x6050484444444400, 0x10BA541010101000, 0x6050485060404000,
-    0x9254381010101000, 0xE0D0A8949A969200, 0x1028442810284400, 0xE7C324E7E7E7E7FF,
-    0xE7E7E7E724C3E7FF, 0xE7C324E724C3E7FF, 0xC399F9F3E7FFE7FF,
 ];
 
 /// Red, green and blue of a colour, eight bits each.
@@ -70,6 +42,7 @@ fn pen(colour: u8) -> u8 {
 struct Display<'a> {
     exec: &'a Exec,
     gfx: &'a Graphics,
+    intuition: &'a Intuition,
     screen: &'a Screen<'a>,
     window: &'a Window<'a>,
     timer: DeviceRequest<'a, Unit>,
@@ -100,21 +73,30 @@ struct Display<'a> {
     /// button is down.
     click: (usize, usize),
     button: bool,
+    /// When the last single click was, for a double click (ZSCII 253).
+    clicked: Option<(u32, u32)>,
+    /// Keys typed before the window opened, to be read first.
+    typed: VecDeque<Key>,
+    /// When text was last drawn: a long burst of output shows a tenth of a
+    /// second at a time rather than all at the next input.
+    drawn: Instant,
 }
 
 /// Opens a screen `columns` (40 or 80) wide, in the Z-machine's colours or
 /// in white on black, and runs `body` with it; all is closed again when
 /// `body` returns. With `mouse`, as version 6 has it, the pointer shows and
-/// clicks are keys. The error says what could not be opened.
+/// clicks are keys. `typed` gives the keys typed before the window opened,
+/// which are read first. The error says what could not be opened.
 pub fn screen<R>(
     columns: usize,
     colours: bool,
     mouse: bool,
+    typed: &mut dyn FnMut() -> Vec<Key>,
     body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {
     // The work is in `open`, compiled once rather than for each body.
     let (mut body, mut result) = (Some(body), None);
-    open(columns, colours, mouse, &mut |device| {
+    open(columns, colours, mouse, typed, &mut |device| {
         if let Some(body) = body.take() {
             result = Some(body(device));
         }
@@ -126,6 +108,7 @@ fn open(
     columns: usize,
     colours: bool,
     mouse: bool,
+    typed: &mut dyn FnMut() -> Vec<Key>,
     body: &mut dyn FnMut(Box<dyn Device + '_>),
 ) -> Result<(), String> {
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
@@ -233,12 +216,16 @@ fn open(
         background: BLACK,
         graphics: false,
     };
+    // Keys typed while the program loaded went to the Shell's window until
+    // this one opened, active.
+    let typed = typed().into();
     // DOS requesters, such as one for a disk to save to, open on this
     // screen, not behind it on Workbench's.
     amiga_sys::dos::requesters_on(&window, || {
         body(Box::new(Display {
             exec: &exec,
             gfx: &gfx,
+            intuition: &intuition,
             screen: &screen,
             window: &window,
             timer,
@@ -257,6 +244,9 @@ fn open(
                 .flatten(),
             click: (0, 0),
             button: false,
+            clicked: None,
+            typed,
+            drawn: Instant::now(),
         }))
     });
     Ok(())
@@ -310,14 +300,11 @@ impl Display<'_> {
             self.gfx.SetAPen(&rp, pen(front));
             self.gfx.SetBPen(&rp, pen(back));
             self.gfx.SetDrMd(&rp, t::JAM2 as u8);
-            // ponytail: italic is underlined, as a slant would reach into
-            // the next cell; an italic font would need its own cell maths.
-            let underlined = if style & ITALIC != 0 {
-                t::FSF_UNDERLINED
-            } else {
-                0
-            };
-            self.gfx.SetSoftStyle(&rp, underlined, t::FSF_UNDERLINED);
+            // Topaz slanted by graphics.library. ponytail: the top of a run's
+            // last character reaches into the next cell, where the next run
+            // drawn cuts it off.
+            let italic = if style & ITALIC != 0 { t::FSF_ITALIC } else { 0 };
+            self.gfx.SetSoftStyle(&rp, italic, t::FSF_ITALIC);
             self.gfx.Move(&rp, x, y + self.baseline);
             self.gfx.Text(&rp, &bytes);
             if style & BOLD != 0 {
@@ -332,20 +319,32 @@ impl Display<'_> {
 
     /// The next key the window reports, if one is waiting.
     fn next_key(&mut self) -> Option<Key> {
+        if let Some(key) = self.typed.pop_front() {
+            return Some(key);
+        }
         while let Some(message) = self.window.get_msg() {
-            let (class, code, x, y) = (
+            let (class, code, x, y, seconds, micros) = (
                 message.class(),
                 message.code(),
                 message.mouse_x(),
                 message.mouse_y(),
+                message.seconds(),
+                message.micros(),
             );
             drop(message);
             match class {
-                // A click is ZSCII 254. ponytail: no double clicks (253).
+                // A click is ZSCII 254; a second one soon after, as the
+                // user's Preferences time it, is a double click (253).
                 t::IDCMP_MOUSEBUTTONS if code == t::SELECTDOWN as u16 => {
                     self.button = true;
                     self.click = self.in_frame(x, y);
-                    return Some(Key::Char(254));
+                    let double = self.clicked.take().is_some_and(|(first, micro)| {
+                        self.intuition.DoubleClick(first, micro, seconds, micros)
+                    });
+                    if !double {
+                        self.clicked = Some((seconds, micros));
+                    }
+                    return Some(Key::Char(if double { 253 } else { 254 }));
                 }
                 t::IDCMP_MOUSEBUTTONS if code == t::SELECTUP as u16 => self.button = false,
                 t::IDCMP_VANILLAKEY => {
@@ -400,6 +399,8 @@ impl Display<'_> {
         // Takes the timer request back, done or not.
         self.exec.AbortIO(&self.timer);
         self.exec.WaitIO(&mut self.timer);
+        // The output a key brings on is a new burst.
+        self.drawn = Instant::now();
         key
     }
 }
@@ -416,7 +417,7 @@ fn pictures(bitmap: &mut BitMap<'_>, codes: &[u8], front: u8, back: u8) {
         let mask = |pen: u8| if pen >> plane & 1 != 0 { 0xff } else { 0 };
         let (ink, paper) = (mask(front), mask(back));
         for (index, &code) in codes.iter().enumerate() {
-            let picture = GRAPHICS.get(code.wrapping_sub(32) as usize);
+            let picture = GLYPHS.get(code.wrapping_sub(32) as usize);
             let rows = picture.copied().unwrap_or(0).to_be_bytes();
             for (row, bits) in rows.into_iter().enumerate() {
                 bytes[row * stride + index] = bits & ink | !bits & paper;
@@ -589,7 +590,9 @@ impl Terminal for Display<'_> {
 
     fn new_line(&mut self, top: usize) {
         let top = top.min(ROWS - 1);
-        if self.scrolled.1 > 0 && self.scrolled.0 != top {
+        if self.scrolled.1 > 0 && self.scrolled.0 != top
+            || self.drawn.elapsed() >= Duration::from_millis(100)
+        {
             self.flush();
         }
         let blank = self.blank();
@@ -638,6 +641,7 @@ impl Terminal for Display<'_> {
     }
 
     fn flush(&mut self) {
+        self.drawn = Instant::now();
         let (top, count) = std::mem::take(&mut self.scrolled);
         // Rows that scrolled in are redrawn below; a region that scrolled
         // by all its height is redrawn whole.

@@ -6,10 +6,22 @@
 mod machine;
 mod objects;
 mod save;
+#[cfg(test)]
+mod tests;
 mod text;
 
 use crate::host::Key;
 pub use machine::{Halt, Machine, check};
+
+/// `name` with its extension, if its file name has one, replaced by
+/// `extension`. A dot that starts a file name does not begin an extension.
+pub fn with_extension(name: &str, extension: &str) -> String {
+    let file = name.rfind(['/', ':']).map_or(0, |separator| separator + 1);
+    let dot = name.rfind('.').filter(|&dot| dot > file);
+    // `get` rather than indexing: no panic, and none of its formatting code.
+    let stem = dot.and_then(|dot| name.get(..dot)).unwrap_or(name);
+    format!("{stem}.{extension}")
+}
 
 /// What a request for a line of input produced.
 pub enum Line {
@@ -64,6 +76,15 @@ pub trait Io {
     /// no such font. Fonts 1 and 4 are the same here.
     fn set_font(&mut self, font: u16) -> bool {
         matches!(font, 1 | 4)
+    }
+    /// True when text printed now belongs in a transcript (output stream 2):
+    /// the lower window's.
+    fn transcribed(&self) -> bool {
+        !self.in_upper()
+    }
+    /// True when the screen can show the character, and the keyboard type it.
+    fn shows(&self, _character: char) -> bool {
+        true
     }
     /// Reads a line. `tenths`, if not zero, limits the wait in tenths of a
     /// second; what was typed so far is kept for the next call.
@@ -156,4 +177,6 @@ pub trait Sounds {
     fn loops(&self, number: u16) -> bool;
     /// True, once, when the sound last started has ended by itself.
     fn ended(&mut self) -> bool;
+    /// Waits until the sound last started has played once through.
+    fn play_through(&mut self);
 }

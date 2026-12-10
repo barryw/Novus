@@ -6,7 +6,8 @@
 //!   as a [`Device`](crate::host::Device), for as long as `body` runs.
 //! - `speaker()`: sampled sound, as a [`Speaker`](crate::host::Speaker), if
 //!   the machine can play it now.
-//! - `encode` and `decode`: text to and from the machine's character set.
+//! - `encode` and `decode`: text to and from the machine's character set,
+//!   and `encodable`: whether a character is in it.
 //!
 //! [`Files`], [`Stdio`] and [`entropy`] come from Rust's standard library,
 //! which both machines here have.
@@ -23,5 +24,5 @@ mod hosted;
 #[cfg(not(target_os = "amigaos"))]
 use hosted as machine;
 
-pub use machine::{console, screen, speaker};
+pub use machine::{console, encodable, screen, speaker};
 use machine::{decode, encode};

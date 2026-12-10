@@ -21,6 +21,10 @@ pub fn encode(character: char, bytes: &mut Vec<u8>) {
     bytes.push(u8::try_from(character as u32).unwrap_or(b'?'));
 }
 
+pub fn encodable(character: char) -> bool {
+    (character as u32) < 256
+}
+
 pub fn decode(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| byte as char).collect()
 }

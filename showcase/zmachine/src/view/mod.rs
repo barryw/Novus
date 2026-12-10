@@ -5,6 +5,7 @@
 
 pub mod ansi;
 pub mod blorb;
+pub mod font3;
 pub mod screen;
 pub mod sound;
 pub mod v6;

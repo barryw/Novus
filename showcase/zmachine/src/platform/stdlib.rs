@@ -16,6 +16,23 @@ impl Storage for Files {
     fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
         std::fs::write(name, data).map_err(|error| error.to_string())
     }
+
+    fn append(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let mut bytes = Vec::new();
+        for character in text.chars() {
+            encode(character, &mut bytes);
+        }
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(name)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|error| error.to_string())
+    }
+
+    fn read_text(&mut self, name: &str) -> Result<String, String> {
+        self.read(name).map(|bytes| decode(&bytes))
+    }
 }
 
 /// Standard input and output, in the machine's character set.

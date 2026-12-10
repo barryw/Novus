@@ -41,6 +41,22 @@ pub trait Input {
     /// Waits for a key: ZSCII, with 254 for a click. `tenths`, if not zero,
     /// limits the wait in tenths of a second.
     fn read_key(&mut self, tenths: u16) -> Key;
+    /// The keys typed so far, waiting a tenth of a second for more; none
+    /// where waits cannot be timed.
+    fn typed(&mut self) -> Vec<Key> {
+        let mut keys = Vec::new();
+        while self.timed() {
+            match self.read_key(1) {
+                Key::Timeout => break,
+                Key::Eof => {
+                    keys.push(Key::Eof);
+                    break;
+                }
+                key => keys.push(key),
+            }
+        }
+        keys
+    }
     /// Where the pointer is, in pixels, and which buttons are down (bit 0
     /// the left).
     fn mouse(&self) -> (usize, usize, u16) {
@@ -145,10 +161,14 @@ pub trait Stream: Input {
     fn flush(&mut self);
 }
 
-/// Files, named as the machine names them.
+/// Files, named as the machine names them. Text is in the machine's
+/// character set.
 pub trait Storage {
     fn read(&mut self, name: &str) -> Result<Vec<u8>, String>;
     fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String>;
+    /// Adds text to the end of a file, which is made if it is not there.
+    fn append(&mut self, name: &str, text: &str) -> Result<(), String>;
+    fn read_text(&mut self, name: &str) -> Result<String, String>;
 }
 
 /// Sampled sound: one sound plays at a time, as the Z-machine plays one

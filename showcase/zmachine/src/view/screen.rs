@@ -11,6 +11,7 @@
 //! and the commands read are echoed, so that the output on the [`Stream`]
 //! is a complete transcript.
 
+use super::font3::stand_in;
 use crate::engine::{Io, Line};
 use crate::host::{Attr, BLACK, Key, REVERSE, Stream, Terminal, WHITE};
 
@@ -28,11 +29,23 @@ fn wait_key(terminal: &mut dyn Terminal, tenths: u16) -> Key {
     key
 }
 
+/// The text of cells; font 3 as stand-ins, with `graphics` false.
+fn text(cells: &[Cell], graphics: bool) -> String {
+    cells
+        .iter()
+        .map(|cell| match cell.attr.graphics && !graphics {
+            true => stand_in(cell.character),
+            false => cell.character,
+        })
+        .collect()
+}
+
 /// Writes cells at the terminal's cursor, a run of one look at a time.
 fn draw(terminal: &mut dyn Terminal, cells: &[Cell]) {
+    let graphics = terminal.graphics();
     for run in cells.chunk_by(|a, b| a.attr == b.attr) {
         terminal.set_attr(run[0].attr);
-        terminal.write(&run.iter().map(|cell| cell.character).collect::<String>());
+        terminal.write(&text(run, graphics));
     }
 }
 
@@ -68,8 +81,12 @@ pub struct Screen<'t> {
     column: usize,
     /// Lines scrolled since the player last had a chance to read.
     lines: usize,
+    /// Whether the machine's character set has a character.
+    charset: fn(char) -> bool,
     /// The line being typed. It outlives a timed read that runs out of time.
     partial: String,
+    /// The input ended at a [MORE] prompt; every read reports it.
+    ended: bool,
 }
 
 impl Drop for Screen<'_> {
@@ -84,6 +101,7 @@ impl<'t> Screen<'t> {
         stream: Box<dyn Stream + 't>,
         keys: bool,
         transcript: bool,
+        charset: fn(char) -> bool,
     ) -> Screen<'t> {
         let (rows, columns) = terminal
             .as_ref()
@@ -111,6 +129,8 @@ impl<'t> Screen<'t> {
             space_attr: attr,
             column: 0,
             lines: 0,
+            ended: false,
+            charset,
             partial: String::new(),
         };
         screen.clear();
@@ -210,8 +230,7 @@ impl<'t> Screen<'t> {
     /// Writes cells at the lower window's cursor.
     fn put(&mut self, cells: &[Cell]) {
         if self.transcript {
-            let text: String = cells.iter().map(|cell| cell.character).collect();
-            self.stream.write(&text);
+            self.stream.write(&text(cells, false));
         }
         if let Some(terminal) = &mut self.terminal {
             draw(terminal.as_mut(), cells);
@@ -251,7 +270,9 @@ impl<'t> Screen<'t> {
         }
         self.flush();
         if let Some(terminal) = &mut self.terminal {
-            wait_key(terminal.as_mut(), 0);
+            if !self.ended {
+                self.ended = wait_key(terminal.as_mut(), 0) == Key::Eof;
+            }
             terminal.goto(bottom, 0);
             terminal.erase_line();
         }
@@ -352,6 +373,10 @@ impl Io for Screen<'_> {
             255
         };
         (rows, self.columns)
+    }
+
+    fn shows(&self, character: char) -> bool {
+        (self.charset)(character)
     }
 
     fn timed(&self) -> bool {
@@ -488,22 +513,21 @@ impl Io for Screen<'_> {
         self.attr.background = pick(background, self.attr.background, BLACK);
     }
 
+    /// Font 3 is drawn where the terminal can, and stands in as lines and
+    /// corners of punctuation where it cannot.
     fn set_font(&mut self, font: u16) -> bool {
-        let graphics = font == 3;
-        let available = matches!(font, 1 | 4)
-            || graphics
-                && self
-                    .terminal
-                    .as_ref()
-                    .is_some_and(|terminal| terminal.graphics());
+        let available = matches!(font, 1 | 3 | 4);
         if available {
-            self.attr.graphics = graphics;
+            self.attr.graphics = font == 3;
         }
         available
     }
 
     fn read_line(&mut self, tenths: u16) -> Line {
         self.before_input();
+        if self.ended {
+            return Line::Eof;
+        }
         if self.timed() {
             return self.edit_line(tenths);
         }
@@ -527,6 +551,9 @@ impl Io for Screen<'_> {
 
     fn read_key(&mut self, tenths: u16) -> Key {
         self.before_input();
+        if self.ended {
+            return Key::Eof;
+        }
         match (self.keys, &mut self.terminal) {
             (true, Some(terminal)) => wait_key(terminal.as_mut(), tenths),
             _ => self.stream.read_key(tenths),
@@ -538,5 +565,72 @@ impl Io for Screen<'_> {
         if let Some(terminal) = &mut self.terminal {
             terminal.flush();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Screen;
+    use crate::engine::Io;
+    use crate::host::{Console, Input, Key, Stream};
+    use crate::view::ansi::Ansi;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A console of five rows whose every key is the end of input, counting
+    /// the waits for one.
+    struct Ended(Rc<Cell<usize>>);
+
+    impl Input for Ended {
+        fn timed(&self) -> bool {
+            true
+        }
+        fn read_key(&mut self, _tenths: u16) -> Key {
+            self.0.set(self.0.get() + 1);
+            Key::Eof
+        }
+    }
+
+    impl Console for Ended {
+        fn size(&mut self) -> Option<(usize, usize)> {
+            Some((5, 40))
+        }
+        fn write(&mut self, _text: &str) {}
+        fn flush(&mut self) {}
+    }
+
+    struct Nothing;
+
+    impl Input for Nothing {
+        fn timed(&self) -> bool {
+            false
+        }
+        fn read_key(&mut self, _tenths: u16) -> Key {
+            Key::Eof
+        }
+    }
+
+    impl Stream for Nothing {
+        fn read_line(&mut self) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _text: &str) {}
+        fn flush(&mut self) {}
+    }
+
+    /// Ctrl-C at a [MORE] prompt ends the input: the next read reports it
+    /// rather than waiting again.
+    #[test]
+    fn the_end_of_input_at_more_ends_the_next_read() {
+        let waits = Rc::new(Cell::new(0));
+        let ansi = Ansi::new(Box::new(Ended(waits.clone())));
+        let mut screen = Screen::new(Some(Box::new(ansi)), Box::new(Nothing), true, false, |_| true);
+        for _ in 0..8 {
+            screen.print('x');
+            screen.print('\n');
+        }
+        assert_eq!(waits.get(), 1, "a page went by");
+        assert_eq!(screen.read_key(0), Key::Eof);
+        assert_eq!(waits.get(), 1, "the end was not waited for again");
     }
 }

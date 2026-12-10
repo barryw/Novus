@@ -10,8 +10,8 @@ mod host;
 mod platform;
 mod view;
 
-use engine::{Halt, Io, Machine};
-use host::{Storage, Terminal};
+use engine::{Halt, Io, Machine, with_extension};
+use host::{Console, Storage, Terminal};
 use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -23,23 +23,13 @@ use view::v6::{self, V6};
 
 const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] STORY
 
-Plays a Z-machine story file of version 3, 4, 5, 6 or 8, with the
+Plays a Z-machine story file of any version, 1 to 8, with the
 pictures (version 6) and sounds of the Blorb file of the story's name
 ending .blb.
 --seed makes the story's random numbers repeatable.
 --screen plays on a screen of its own, 40 or 80 columns wide. Version 6
 always does, 80 columns (640 by 200 pixels) unless --screen 40 (320 by
 200), with pictures from the Blorb file of the story's name ending .blb.";
-
-/// `name` with its extension, if its file name has one, replaced by
-/// `extension`. A dot that starts a file name does not begin an extension.
-fn with_extension(name: &str, extension: &str) -> String {
-    let file = name.rfind(['/', ':']).map_or(0, |separator| separator + 1);
-    let dot = name.rfind('.').filter(|&dot| dot > file);
-    // `get` rather than indexing: no panic, and none of its formatting code.
-    let stem = dot.and_then(|dot| name.get(..dot)).unwrap_or(name);
-    format!("{stem}.{extension}")
-}
 
 fn main() -> ExitCode {
     let mut story = None;
@@ -75,6 +65,13 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
+    let (input, output) = (
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+    );
+    // The console is taken over before the story loads, so that keys typed
+    // meanwhile wait for the story rather than for the Shell.
+    let mut console = input.then(platform::console);
 
     let mut files = platform::Files;
     let bytes = match files.read(&story) {
@@ -138,16 +135,17 @@ fn main() -> ExitCode {
         }
     };
 
-    let (input, output) = (
-        std::io::stdin().is_terminal(),
-        std::io::stdout().is_terminal(),
-    );
+    // Keys typed before a screen of the program's own opened.
+    let typed = |console: &mut Option<Box<dyn Console>>| {
+        console.as_mut().map_or_else(Vec::new, |console| console.typed())
+    };
     match columns {
-        None if input && output => play(Box::new(Screen::new(
-            Some(Box::new(Ansi::new(platform::console()))),
+        None if output && console.is_some() => play(Box::new(Screen::new(
+            Some(Box::new(Ansi::new(console.take().unwrap()))),
             Box::new(platform::Stdio::default()),
             true,
             false,
+            platform::encodable,
         ))),
         // Input or output redirected: a plain transcript.
         None => play(Box::new(Screen::new(
@@ -155,9 +153,10 @@ fn main() -> ExitCode {
             Box::new(platform::Stdio::default()),
             false,
             true,
+            platform::encodable,
         ))),
         // Version 6 on a screen of its own, keys and the mouse from its window.
-        Some(columns) if version == 6 => platform::screen(columns, true, true, |device| {
+        Some(columns) if version == 6 => platform::screen(columns, true, true, &mut || typed(&mut console), |device| {
             let font = match device.font() {
                 Ok(font) => font,
                 Err(error) => {
@@ -181,13 +180,14 @@ fn main() -> ExitCode {
         }),
         // On a screen of its own, with keys from its window unless input is
         // redirected, and a transcript if output is.
-        Some(columns) => platform::screen(columns, colours, false, |device| {
+        Some(columns) => platform::screen(columns, colours, false, &mut || typed(&mut console), |device| {
             let terminal: Box<dyn Terminal + '_> = device;
             play(Box::new(Screen::new(
                 Some(terminal),
                 Box::new(platform::Stdio::default()),
                 input,
                 !output,
+                platform::encodable,
             )))
         })
         .unwrap_or_else(|error| {
@@ -201,7 +201,7 @@ fn main() -> ExitCode {
 mod tests {
     #[test]
     fn replaces_the_extension_of_the_file_name() {
-        use super::with_extension as w;
+        use crate::engine::with_extension as w;
         assert_eq!(w("zork1.z3", "sav"), "zork1.sav");
         assert_eq!(w("DH0:Games/zork0.z6", "blb"), "DH0:Games/zork0.blb");
         assert_eq!(w("CD0:infocom/arthur", "blb"), "CD0:infocom/arthur.blb");

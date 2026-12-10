@@ -11,6 +11,10 @@ const ALPHABETS: [&[u8; 26]; 3] = [
     b"  0123456789.,!?_#'\"/\\-:()",
 ];
 
+/// Version 1's A2: after the escape, characters only, with `<`; its line
+/// break is Z-character 1.
+const VERSION_1_A2: &[u8; 26] = b" 0123456789.,!?_#'\"/\\<-:()";
+
 /// The characters of ZSCII codes 155 upwards, unless the story replaces them.
 const EXTRA_CHARACTERS: &str =
     "äöüÄÖÜß»«ëïÿËÏáéíóúýÁÉÍÓÚÝàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛåÅøØãñõÃÑÕæÆçÇþðÞÐ£œŒ¡¿";
@@ -20,6 +24,9 @@ impl Machine<'_> {
     /// supply in place of the standard ones.
     pub fn load_text_tables(&mut self) {
         self.alphabets = ALPHABETS.map(|alphabet| *alphabet);
+        if self.version == 1 {
+            self.alphabets[2] = *VERSION_1_A2;
+        }
         self.extra_characters = EXTRA_CHARACTERS.chars().collect();
         if self.version < 5 {
             return;
@@ -51,12 +58,21 @@ impl Machine<'_> {
         self.decode_string(address, codes, true)
     }
 
+    /// Versions 1 and 2 shift with Z-characters 2 and 3 for one character
+    /// and 4 and 5 until shifted again, each relative to the alphabet locked
+    /// in; version 1's 1 is a line break and version 2's the one block of
+    /// abbreviations. Later versions shift with 4 and 5 for one character
+    /// and have three blocks of abbreviations.
     fn decode_string(
         &self,
         mut address: usize,
         codes: &mut Vec<u16>,
         abbreviations: bool,
     ) -> usize {
+        let early = self.version <= 2;
+        // The alphabet locked in (versions 1 and 2), and the one for the
+        // next character.
+        let mut lock = 0;
         let mut alphabet = 0;
         // Set after an abbreviation character: which block of 32 it selects.
         let mut abbreviation = None;
@@ -83,17 +99,28 @@ impl Machine<'_> {
                 } else {
                     match z {
                         0 => codes.push(32),
+                        1 if self.version == 1 => codes.push(13),
+                        1 if early => abbreviation = Some(1),
+                        2 | 3 if early => {
+                            alphabet = (lock + z as usize - 1) % 3;
+                            continue;
+                        }
+                        4 | 5 if early => {
+                            lock = (lock + z as usize - 3) % 3;
+                            alphabet = lock;
+                            continue;
+                        }
                         1..=3 => abbreviation = Some(z),
                         4 | 5 => {
                             alphabet = z as usize - 3;
                             continue;
                         }
                         6 if alphabet == 2 => escape = 1,
-                        7 if alphabet == 2 => codes.push(13),
+                        7 if alphabet == 2 && self.version != 1 => codes.push(13),
                         _ => codes.push(self.alphabets[alphabet][z as usize - 6] as u16),
                     }
                 }
-                alphabet = 0;
+                alphabet = lock;
             }
             if word & 0x8000 != 0 || address >= self.memory.len() {
                 return address;
@@ -135,6 +162,10 @@ impl Machine<'_> {
     /// six later. Longer words are cut; shorter ones are padded.
     pub fn encode(&self, word: &[u8]) -> ([u8; 6], usize) {
         let length = if self.version <= 3 { 6 } else { 9 };
+        // The one-character shifts to A1 and A2; version 1's A2 has a
+        // character where later ones have the line break.
+        let (to_a1, to_a2) = if self.version <= 2 { (2, 3) } else { (4, 5) };
+        let first_a2 = if self.version == 1 { 1 } else { 2 };
         let mut z = Vec::with_capacity(length + 4);
         for &code in word {
             if z.len() >= length {
@@ -145,11 +176,15 @@ impl Machine<'_> {
             } else if let Some(index) = self.alphabets[0].iter().position(|&c| c == code) {
                 z.push(index as u8 + 6);
             } else if let Some(index) = self.alphabets[1].iter().position(|&c| c == code) {
-                z.extend([4, index as u8 + 6]);
-            } else if let Some(index) = self.alphabets[2].iter().skip(2).position(|&c| c == code) {
-                z.extend([5, index as u8 + 8]);
+                z.extend([to_a1, index as u8 + 6]);
+            } else if let Some(index) = self.alphabets[2]
+                .iter()
+                .skip(first_a2)
+                .position(|&c| c == code)
+            {
+                z.extend([to_a2, (index + first_a2) as u8 + 6]);
             } else {
-                z.extend([5, 6, code >> 5, code & 0x1f]);
+                z.extend([to_a2, 6, code >> 5, code & 0x1f]);
             }
         }
         z.resize(length, 5);

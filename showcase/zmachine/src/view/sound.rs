@@ -5,6 +5,7 @@ use super::blorb::{Blorb, Sound};
 use crate::engine::Sounds;
 use crate::host::Speaker;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// The bleeps' rate: 8 kHz, which every speaker here plays.
 const BLEEP_RATE: u32 = 8000;
@@ -12,8 +13,10 @@ const BLEEP_RATE: u32 = 8000;
 pub struct Effects<'s> {
     speaker: Option<Box<dyn Speaker + 's>>,
     blorb: Option<Rc<Blorb>>,
-    /// The sounds the speaker holds.
-    loaded: Vec<u16>,
+    /// The sounds the speaker holds, with how long each plays.
+    loaded: Vec<(u16, Duration)>,
+    /// When the sound playing will have played once through.
+    playing: Option<Instant>,
 }
 
 impl<'s> Effects<'s> {
@@ -23,6 +26,7 @@ impl<'s> Effects<'s> {
             speaker,
             blorb,
             loaded: Vec::new(),
+            playing: None,
         }
     }
 
@@ -32,19 +36,20 @@ impl<'s> Effects<'s> {
         let Some(speaker) = &mut self.speaker else {
             return false;
         };
-        if self.loaded.contains(&number) {
+        if self.loaded.iter().any(|&(loaded, _)| loaded == number) {
             return true;
         }
         let sound = match number {
             1 | 2 => Some(bleep(number == 1)),
             _ => self.blorb.as_ref().and_then(|blorb| blorb.sound(number)),
         };
-        let loaded =
-            sound.is_some_and(|sound| speaker.load(number, &sound.pcm, sound.rate).is_ok());
-        if loaded {
-            self.loaded.push(number);
-        }
-        loaded
+        let Some(sound) = sound.filter(|sound| speaker.load(number, &sound.pcm, sound.rate).is_ok())
+        else {
+            return false;
+        };
+        let length = Duration::from_secs(sound.pcm.len() as u64) / sound.rate.max(1);
+        self.loaded.push((number, length));
+        true
     }
 }
 
@@ -79,22 +84,30 @@ impl Sounds for Effects<'_> {
     }
 
     fn start(&mut self, number: u16, volume: u8, plays: Option<u16>) -> bool {
-        self.load(number)
+        self.playing = None;
+        let started = self.load(number)
             && self
                 .speaker
                 .as_mut()
-                .is_some_and(|speaker| speaker.play(number, volume, plays))
+                .is_some_and(|speaker| speaker.play(number, volume, plays));
+        if started {
+            let length = self.loaded.iter().find(|&&(loaded, _)| loaded == number);
+            self.playing = length.map(|&(_, length)| Instant::now() + length);
+        }
+        started
     }
 
     fn stop(&mut self) {
+        self.playing = None;
         if let Some(speaker) = &mut self.speaker {
             speaker.stop();
         }
     }
 
     fn finish_with(&mut self, number: u16) {
-        if let (Some(speaker), true) = (&mut self.speaker, self.loaded.contains(&number)) {
-            self.loaded.retain(|&loaded| loaded != number);
+        let loaded = self.loaded.iter().any(|&(loaded, _)| loaded == number);
+        if let (Some(speaker), true) = (&mut self.speaker, loaded) {
+            self.loaded.retain(|&(loaded, _)| loaded != number);
             speaker.unload(number);
         }
     }
@@ -105,5 +118,56 @@ impl Sounds for Effects<'_> {
 
     fn ended(&mut self) -> bool {
         self.speaker.as_mut().is_some_and(|speaker| speaker.ended())
+    }
+
+    fn play_through(&mut self) {
+        if let Some(through) = self.playing.take() {
+            std::thread::sleep(through.saturating_duration_since(Instant::now()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Effects;
+    use crate::engine::Sounds;
+    use crate::host::Speaker;
+    use std::time::{Duration, Instant};
+
+    /// A speaker that plays everything it is given, silently.
+    struct Silent;
+
+    impl Speaker for Silent {
+        fn load(&mut self, _id: u16, _pcm: &[i8], _rate: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn unload(&mut self, _id: u16) {}
+        fn play(&mut self, _id: u16, _volume: u8, _plays: Option<u16>) -> bool {
+            true
+        }
+        fn stop(&mut self) {}
+        fn ended(&mut self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn waits_for_a_sound_to_play_through() {
+        // A bleep is a tenth of a second.
+        let mut effects = Effects::new(Some(Box::new(Silent)), None);
+        let start = Instant::now();
+        assert!(effects.start(1, 8, None));
+        effects.play_through();
+        assert!(start.elapsed() >= Duration::from_millis(100));
+    }
+
+    #[test]
+    fn does_not_wait_for_a_sound_stopped() {
+        let mut effects = Effects::new(Some(Box::new(Silent)), None);
+        let start = Instant::now();
+        assert!(effects.start(1, 8, None));
+        effects.stop();
+        effects.play_through();
+        assert!(start.elapsed() < Duration::from_millis(50));
     }
 }

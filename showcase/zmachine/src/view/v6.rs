@@ -21,10 +21,12 @@
 //! 0 leave the other windows' alone.
 
 use super::blorb::Blorb;
+use super::font3::GLYPHS;
 use crate::engine::{Io, Line};
 use crate::host::{Area, BLACK, BOLD, ITALIC, Key, REVERSE, Surface, WHITE};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// Width and height of a character.
 const FONT: usize = 8;
@@ -50,7 +52,11 @@ const LINES: usize = 15;
 // Window attributes.
 const WRAP: u16 = 1;
 const SCROLL: u16 = 2;
+const TRANSCRIPT: u16 = 4;
 const BUFFER: u16 = 8;
+
+/// With the styles of a character in the queue: it is in font 3.
+const GRAPHIC: u16 = 0x100;
 
 /// The Z-machine's colours 2 (black) to 12 (dark grey) as 0x0RGB.
 const COLOURS: [u16; 11] = [
@@ -120,6 +126,10 @@ pub struct V6<'s> {
     frame: Vec<u8>,
     /// The part of the frame not yet shown: left, top, right, bottom.
     dirty: Option<(usize, usize, usize, usize)>,
+    /// When the frame was last shown.
+    shown: Instant,
+    /// The input ended, perhaps at a [MORE] prompt; every wait reports it.
+    ended: bool,
     /// Eight rows of bits, the leftmost pixel in the top bit, a character.
     font: Vec<[u8; 8]>,
     windows: [[u16; 16]; 8],
@@ -164,6 +174,8 @@ impl<'s> V6<'s> {
             height,
             frame: vec![0; width * height],
             dirty: None,
+            shown: Instant::now(),
+            ended: false,
             font,
             windows: [[0; 16]; 8],
             current: 0,
@@ -354,11 +366,23 @@ impl<'s> V6<'s> {
         );
         window[CURSOR_X] += FONT as u16;
         let (top, left) = (y.saturating_sub(2), x.saturating_sub(2));
-        let glyph = self.font[if (character as u32) < 256 {
-            character as usize
+        let glyph = if style & GRAPHIC != 0 {
+            let picture = GLYPHS.get((character as usize).wrapping_sub(32));
+            picture.copied().unwrap_or(0).to_be_bytes()
         } else {
-            b'?' as usize
-        }];
+            self.font[if (character as u32) < 256 {
+                character as usize
+            } else {
+                b'?' as usize
+            }]
+        };
+        // Font 3 shows reverse but not bold or italic, which would change
+        // its pictures; the Standard asks for no more (§8.1.2).
+        let style = if style & GRAPHIC != 0 {
+            style & REVERSE
+        } else {
+            style
+        };
         let (ink, paper) = (self.pen(self.current, 0), self.pen(self.current, 8));
         let (ink, paper) = if style & REVERSE != 0 {
             (paper, ink)
@@ -370,11 +394,13 @@ impl<'s> V6<'s> {
             if y >= self.height {
                 break;
             }
-            // ponytail: italic is underlined, as in the text model.
-            let bits = if style & ITALIC != 0 && row == FONT - 1 {
-                0xff
-            } else {
-                bits
+            // Italic slants within the cell, where topaz leaves a blank
+            // column on either side: the top three rows a pixel to the
+            // right, the bottom two a pixel to the left.
+            let bits = match (style & ITALIC != 0, row) {
+                (false, _) | (true, 3..=5) => bits,
+                (true, 0..=2) => bits >> 1,
+                (true, _) => bits << 1,
             };
             let bits = if style & BOLD != 0 {
                 bits | bits >> 1
@@ -405,6 +431,11 @@ impl<'s> V6<'s> {
             return;
         }
         self.line_feed();
+        // A long burst of text shows a tenth of a second at a time rather
+        // than all at the next input.
+        if self.shown.elapsed() >= Duration::from_millis(100) {
+            self.flush();
+        }
     }
 
     /// True when the countdown ran out and the routine is due.
@@ -614,6 +645,9 @@ impl<'s> V6<'s> {
 
     /// Shows the cursor if it is on, waits for a key, and hides it.
     fn wait(&mut self, tenths: u16) -> Key {
+        if self.ended {
+            return Key::Eof;
+        }
         let window = self.window();
         let cell = self.clip(
             window[Y] + window[CURSOR_Y] - 1,
@@ -629,6 +663,9 @@ impl<'s> V6<'s> {
         }
         self.flush();
         let key = self.surface.read_key(tenths);
+        self.ended = key == Key::Eof;
+        // The output a key brings on is a new burst.
+        self.shown = Instant::now();
         if self.cursor {
             for (index, row) in (cell.y..cell.y + cell.height).enumerate() {
                 self.frame[row * self.width + cell.x..][..cell.width]
@@ -672,10 +709,30 @@ impl Io for V6<'_> {
         true
     }
 
+    /// The font has the 256 characters of ISO 8859-1.
+    fn shows(&self, character: char) -> bool {
+        (character as u32) < 256
+    }
+
+    /// Text in a window with the transcript attribute (Standard §8.8.3.2.1).
+    fn transcribed(&self) -> bool {
+        self.window()[ATTRIBUTES] & TRANSCRIPT != 0
+    }
+
     fn print(&mut self, character: char) {
         let character = if character == '\r' { '\n' } else { character };
-        self.queue.push_back((character, self.window()[STYLE]));
+        let font = if self.window()[FONT_NUMBER] == 3 {
+            GRAPHIC
+        } else {
+            0
+        };
+        self.queue.push_back((character, self.window()[STYLE] | font));
         self.drain();
+    }
+
+    /// Fonts 1 and 4 are topaz, font 3 the character graphics.
+    fn set_font(&mut self, font: u16) -> bool {
+        matches!(font, 1 | 3 | 4)
     }
 
     fn set_status(&mut self, _left: &str, _right: &str) {}
@@ -802,6 +859,7 @@ impl Io for V6<'_> {
                 },
             );
         }
+        self.shown = Instant::now();
     }
 
     /// Every window as a new game has it (Frotz's `restart_screen`), in
@@ -818,7 +876,7 @@ impl Io for V6<'_> {
             window[FONT_SIZE] = (FONT << 8 | FONT) as u16;
             window[ATTRIBUTES] = BUFFER;
         }
-        self.windows[0][ATTRIBUTES] = WRAP | SCROLL | 4 | BUFFER;
+        self.windows[0][ATTRIBUTES] = WRAP | SCROLL | TRANSCRIPT | BUFFER;
         self.windows[0][WIDTH] = self.width as u16;
         self.windows[1][WIDTH] = self.width as u16;
         self.mouse_window = 1;
@@ -1136,7 +1194,8 @@ fn paint<const N: usize>(line: &mut [u8], pixels: &[u8], transparent: u16) {
 
 /// Eight pens of the frame as four bitplanes' bytes, the lowest plane's in
 /// the lowest byte and the leftmost pixel in each byte's top bit. Pens
-/// above 15 keep their low four bits.
+/// above 15 keep their low four bits. Only the Amiga's display uses it.
+#[cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
 pub fn planar(pens: &[u8; 8]) -> u32 {
     let (left, right) = pens.split_at(4);
     let left = u32::from_be_bytes(left.try_into().unwrap());
@@ -1345,6 +1404,23 @@ mod tests {
         }
     }
 
+    /// A long burst of text is shown a tenth of a second at a time, not
+    /// only at the next wait for a key.
+    #[test]
+    fn shows_a_long_burst_as_it_goes() {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        for character in "a\n".chars() {
+            model.print(character);
+        }
+        assert!(shown.borrow().pixels != model.frame, "a line at once is not shown alone");
+        model.shown = Instant::now() - Duration::from_millis(100);
+        for character in "b\n".chars() {
+            model.print(character);
+        }
+        assert!(shown.borrow().pixels == model.frame, "a line after a tenth is shown");
+    }
+
     /// The line a scroll leaves shows the window's background, not pen 0,
     /// before the text on it is shown: Zork Zero's is white in pen 1.
     #[test]
@@ -1367,6 +1443,28 @@ mod tests {
         }
         let shown = shown.borrow();
         assert!(shown.pixels[192 * 320..].iter().all(|&pen| pen == 1));
+    }
+
+    /// Italic is topaz slanted within its cell: the top rows a pixel to
+    /// the right, the bottom rows a pixel to the left.
+    #[test]
+    fn italic_slants_in_its_cell() {
+        let ink = |style: u16| {
+            let shown = Rc::new(RefCell::new(Shown::default()));
+            let boxes = vec![[0, 0x7c, 0x44, 0x44, 0x44, 0x7c, 0x40, 0x40]; 256];
+            let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, boxes, None, Story::Other);
+            model.set_style(style);
+            // The space ends the word, which the window holds until then.
+            model.print('x');
+            model.print(' ');
+            let paper = model.frame[0];
+            let row = |row: usize| -> Vec<usize> {
+                (0..8).filter(|&x| model.frame[row * 320 + x] != paper).collect()
+            };
+            [row(1), row(5), row(6)]
+        };
+        assert_eq!(ink(0), [vec![1, 2, 3, 4, 5], vec![1, 2, 3, 4, 5], vec![1]]);
+        assert_eq!(ink(ITALIC), [vec![2, 3, 4, 5, 6], vec![1, 2, 3, 4, 5], vec![0]]);
     }
 
     /// Zork Zero's opening, a click on the compass's E (to the Kitchen) and
@@ -1397,6 +1495,40 @@ mod tests {
             " n    look\ninventory\nexamine torque\ntake torque\nnorth\nwait\n".into()
         });
         if let Some((result, waits)) = play("arthur", 80, &keys) {
+            assert_eq!(result, Ok(()));
+            assert!(waits > 3, "{waits} waits");
+        }
+    }
+
+    #[test]
+    fn plays_shogun() {
+        let keys = std::env::var("ZM_KEYS")
+            .unwrap_or_else(|_| "     look\ninventory\nwait\nlook\n".into());
+        if let Some((result, waits)) = play("shogun", 80, &keys) {
+            assert_eq!(result, Ok(()));
+            assert!(waits > 3, "{waits} waits");
+        }
+    }
+
+    /// Ctrl-C at a [MORE] prompt ends the input: the next read reports it
+    /// rather than waiting again.
+    #[test]
+    fn the_end_of_input_at_more_ends_the_next_read() {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        for _ in 0..40 {
+            model.print('x');
+            model.print('\n');
+        }
+        assert_eq!(shown.borrow().waits, 1, "a page went by");
+        assert_eq!(model.read_key(0), Key::Eof);
+        assert_eq!(shown.borrow().waits, 1, "the end was not waited for again");
+    }
+
+    #[test]
+    fn plays_journey() {
+        let keys = std::env::var("ZM_KEYS").unwrap_or_else(|_| "     \n\n\n".into());
+        if let Some((result, waits)) = play("journey", 80, &keys) {
             assert_eq!(result, Ok(()));
             assert!(waits > 3, "{waits} waits");
         }
