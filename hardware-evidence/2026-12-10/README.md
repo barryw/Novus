@@ -4,7 +4,8 @@ Runs on the Miggy1200 (68020, no FPU, AmigaOS 3.2.3, Workbench running).
 Each session's files came from a CD image made from one directory; the
 runner typed every key into the Shell, captured the screen after each step,
 and afterwards ejected and deleted the image. The board settings matched the
-pretest snapshot after every session.
+pretest snapshot after every session that ran to its end (all but K, N and
+AS).
 
 ## The program and the stories
 
@@ -273,7 +274,7 @@ of every sample), and `speaker.rs`, the bleeps and `amiga-core`'s
 `audio.rs` are unchanged since. New since is when a sound starts: in The
 Lurking Horror a sound started in the same turn as another now waits for
 that one to play once through. Session S below times that wait on the
-Miggy; no one has listened to it.
+Miggy, and the Miggy's owner has since listened to it there (below).
 
 ## Fourth build: the text before a sound's wait
 
@@ -355,5 +356,130 @@ The programs of session I, run again with a record before and after them,
 left free memory where it was, to the byte. Session I's 360 bytes did not
 come back in O or W. What session I did first on this machine since it
 started is the one thing not repeated: finding out needs the Miggy restarted
-and session I run from there under the watcher. Not done: restarting the
-Miggy waits for its owner's word.
+and session I run from there under the watcher. Its owner allowed the
+restart; "A fresh start" below runs it.
+
+### Listening, and Paula's DMA
+
+The Miggy's owner played `twosounds.z3` on the Miggy and reported:
+"twosounds works fine".
+
+`dmawatch` (`toolchain/crates/tests/dmawatch`) reads Paula's audio DMA
+enable bits from DMACONR fifty times a second and writes each change with
+its time since the start. Started with `Run` before `twosounds.z3` and
+Return, under FS-UAE on sob it wrote:
+
+```
+  0.00 s DMA on
+  0.20 s DMA on  audio 0 audio 1
+  5.42 s DMA on
+  6.04 s DMA on  audio 0
+  6.08 s DMA on
+```
+
+On the Miggy it wrote the first line alone, over 30 seconds in which the
+program printed that it had started both sounds: the Miggy's chipset reads
+these bits as clear while Paula plays. Session S's captures, not this, time
+the sounds there.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `dmawatch` | 90,400 | `b2c21ad71cf62a807d55725eccb2aebbd058e18513966a806676d9d97cb43c95` |
+
+The committed source adds the last two lines of its comment, written after
+these runs; without them it builds this file again.
+
+| Session | ISO SHA-256 |
+|---|---|
+| AB: `Run >NIL: dmawatch 30 RAM:dw.txt`, `twosounds.z3`, Return, `q`; the `Type` that followed went to the story with the `q`, which quit it | `775f693945c5e83723089dd4ca5b37a07600fbacefe56de93e27b13a624d0628` |
+| AC: `Type RAM:dw.txt` | `9b1ffbcc09abcc11ec8bddbe50b2dcb43b8bdc61493ba8ff5e0667fb8f7e8153` |
+
+| Run | Result |
+|---|---|
+| AB, AC: `twosounds.z3` under `dmawatch` | [`Sound 7 started.`, `Sound 3 started.`; the record `0.00 s DMA on` and nothing else](zmachine-dmawatch.png) |
+
+### A fresh start
+
+The Miggy's owner allowed it to be restarted. `C:Reboot` restarted it (AD,
+AJ, AP). No Shell opens after a start, so one was opened from Workbench's
+Execute Command (Right-Amiga E), and the runner did not check that its keys
+reached a Shell in sessions that had none open. AC, AD, AE, AJ, AQ and AR to
+AU had `styles.z6` alone on their ISO; the others the fourth build's files,
+`opencount`, `memdiff` and `dmawatch`.
+
+`memdiff who ADDRESS LENGTH` shows the first bytes of a range, then every
+long word in memory that points into it, with the owner of the place that
+holds it: what keeps a range that `take` cannot name.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `memdiff`, AF: the build of X to Z | 112,516 | `de5d7bd67da4865d8fd86ebc50466240cf3fb7673c53574adcf5a080f6e89c64` |
+| `memdiff`, AG and AH: adds `who` | 118,016 | `b32e56832298bbcac83f6c49cda132b8b72d357d51b5b78fbd0fdbaf15437ed9` |
+| `memdiff`, AI and AK to AM: `who` shows text too | 118,232 | `8d29006de7a8c296399792f65ed3d26577ffdc9ea4e1a4967acbcbc4dfef9235` |
+
+The committed source keeps the bytes `who` shows around a pointer inside
+the range of the memory that holds it, and words its last line differently.
+
+| Session | ISO SHA-256 |
+|---|---|
+| AD: `C:Reboot` | `87ba9f54e15277b0c2ccd53adc94c90a86eabc949c5242afe520e70fdd64284b` |
+| AE: `NewShell` from Execute Command | `6b94312766f22006a4a8ec264cab5ef5941435ae6414adf31b41cf5fc9aa4e46` |
+| AF: session I's steps under the watcher | `8905ab9a7711de8b67ff496fef44f4ddb2fd54ba02b4b92c06671d79cd8553d2` |
+| AG: `memdiff who` on AF's three ranges | `77926ac1c716e083fb40a92ce306f82d5f86ce2492cb80c9eaf5accff86aac5e` |
+| AH: `memdiff who` on the pool and its name | `f683c571f0f7a64e4258618f6e353e25ca73c09de873120b315fb51b6bef735f` |
+| AI: both Shells ended, then `memdiff who` on the puddle | `0bacf58695357a06241a74ffaf358f8596260100c58601f03de4c6759f8efc22` |
+| AJ: `C:Reboot` | `e3522157c792bf94c0cc1568cc154abd52332e38c97164a8001a1f4fee66c28c` |
+| AK: session I's steps, the watcher and the Shell started from Execute Command | `2eb1c1dd9fc1d8fc3fd1bd3fe1e3c7dfd29299fbb74f18f8113ee9bf4dc9686f` |
+| AL: AK's Shell ended, the record taken from Execute Command | `cb3432834b33f926c62dbb43608a6b0ba25fffc6bfdb3c6376410149574ef39f` |
+| AM: the record again, with `Run` | `a07d7e0ad819f541a2cf81e5717994903a56272ae7e53b372e1bf503c76bcfac` |
+| AN: `opencount`'s list of tasks | `b483c4bc0465182af6d5cbf3fc78ba4870752a9ed4a44ab8335a4d2ad1a5c3a3` |
+| AO: `opencount` around two Execute Commands | `0d390b087f988d716ac9340b449e3827e9aab6580c32b0b6ccc521fbffb7240d` |
+| AP: `memdiff stop`, `C:Reboot` | `4dc812756dc7a572caee09194bf0658a50c9130e9296546569bdd47ea7443af7` |
+| AQ: `NewShell "CON:0/100/640/412/shell"` from Execute Command, the Shell the Miggy had before the restarts | `237dd75fc5f926b0a6f6102e2663e402c84cbf8dfac826e62f94c8980658b874` |
+| AR: no zmachine: a new Shell, `Avail FLUSH TOTAL` 26 times, `EndShell` | `ce599fa60b3c3d8aa567bcd4c00bcc3e3e1c4ce21078ff8cb847e738b5fa860a` |
+| AS: no zmachine: a new Shell, `Avail FLUSH TOTAL` with a comment of 100 `x`s; stopped during the fourth when the board's web server did not answer | `4df42db07e9e7a4bebd61231c6471212ffd9c14c124475fbb1f7c9eb5949593f` |
+| AT: no zmachine: a capture; the runner's Return ran AS's fourth line as far as it had been typed | `4f54f14b473d256da91e4b9605b74e2c3c296feab1cf99e441bba4553064a970` |
+| AU: no zmachine: eight more of AS's lines, `EndShell` | `7ad3428afc9481e6a1190d70b6508298907e4223fc1930e94e1b22f6bd2f2c2a` |
+
+| Run | Result |
+|---|---|
+| AF: `Avail FLUSH TOTAL`, the watcher started, `Avail FLUSH TOTAL`, session I's programs in a second Shell, that Shell ended, `Avail FLUSH TOTAL`, `memdiff take` | 21,341,368 bytes free before the programs, 21,340,344 after: 1,024 lower. [The record: 1,088 bytes taken in 3 ranges, 64 given back in 3; the ranges 1,064 bytes at `$40290210`, 16 at `$400F5BB0` and 8 at `$400103D0`](zmachine-memdiff-fresh.png) |
+| AG: `memdiff who` on each range | the 1,064 bytes a puddle of an exec memory pool, named `Pool` and using 200 of its 1,024 bytes, the second in a pool whose header is at `$400F8710`; the Shell process's stack holds `$400F872C`, 28 bytes past it. The 16 bytes pointed to from `intuition.library`'s base; the 8 from nowhere `memdiff` can name but its own watcher's stack |
+| AH: `memdiff who` on the pool's header and on `Pool` | the header: puddles of 1,024 bytes, larger requests above 512 bytes taken apart, memory public and cleared. `Pool` is a string in the Kickstart ROM, the name exec gives every pool's puddles |
+| AI: `EndShell` in the report Shell and in AE's; a Shell from Execute Command; `memdiff who 40290210 64` | [the 1,064 bytes on exec's free list again: their first long words the next free range and the length, 1,064; the rest the puddle's old contents, the text `ewShell` among them](zmachine-shell-pool.png) (above: the puddle in use, AG) |
+| AK: session I's programs in a second Shell, as in I | every program returned to the Shell without a Guru. At the end a Right-Amiga E reached the Shell as the letter `e`, and `memdiff take` became `eCD0:memdiff take`, which opened a request to insert volume `eCD0`; one click on its Cancel gadget closed it |
+| AL: `Avail FLUSH TOTAL` in AK's Shell; that Shell ended; `Avail >NIL: FLUSH` and `memdiff take` from Execute Command | 21,425,568 free in AK's Shell before the programs, 21,427,368 after. The record: 68,552 bytes taken in 28 ranges, the largest a task named `CON` and its stack |
+| AM: the same with `Run >NIL: memdiff take` | 104,920 bytes taken in 42 ranges, the largest tasks named `CON` |
+| AN: `opencount RAM:tasks.txt` | 11 tasks named `CON`, with one console window open |
+| AO: `opencount` before and after `Avail >NIL: FLUSH` from Execute Command, twice | [one task named `CON` more after the first, two after the second](zmachine-execute-command.png) |
+| AR: `Avail FLUSH TOTAL` 26 times in a new Shell | [23,947,464 at the first; from the seventh on 23,946,400, 1,064 lower; the second and the seventh 264 lower again for that reading alone](zmachine-shell-lines.png). In the first Shell 23,991,088 before the new Shell opened, 23,991,128 after it ended |
+| AS, AT, AU: 12 lines of up to 119 characters in a new Shell | [23,946,400 after the first; 1,064 lower from the second; 1,064 lower again from AU's fourth](zmachine-shell-long-lines.png). In the first Shell 23,990,064 before the new Shell opened and after it ended; between AR and AS that Shell had itself fallen 1,064, with nothing typed into it but the runner's lines |
+
+Every program returned to the Shell without a Guru. The board settings
+matched the pretest snapshot after every session but AS, which stopped
+before that check; the board's media list afterwards did not hold AS's ISO,
+and none was mounted.
+
+The 1,064-byte falls are the Shell's. A Shell keeps the lines typed into
+it, its command history, in an exec memory pool of 1,024-byte puddles,
+1,064 bytes each as allocated, and takes another puddle when the lines fill
+the last: longer lines fill it sooner (AR: after seven short lines; AS:
+after two long ones), the puddle holds typed text (AI), and when that Shell
+ends every byte comes back (AI, AR, AU). Every session that fell by 1,064
+typed into the Shell that measured it, and the runner types `Echo
+novus-ready` into it at the start of every session; L's fall, with nothing
+running but `Avail`, is one.
+
+Session I from a fresh start (AF) kept that puddle of the measuring Shell
+and 24 bytes held by the system (16 by `intuition.library`, 8 by an owner
+`memdiff` cannot name), and gave back 64. None of its ranges is a
+program's. Session I's 1,424 bytes are 1,064, the size of such a puddle,
+and 360 more, and none of O, W and AF, which ran the same programs at that
+uptime and from a fresh start, lost the 360 again. What took them was not
+recorded, and the restarts have since cleared it, so it can no longer be
+named. No program kept memory in any session recorded.
+
+Workbench's Execute Command left a task named `CON` running after each
+command it ran (AO); AN found eleven. AL and AM took their records from it
+to keep Shells out of them, and so recorded those tasks. Whether such a
+task ends later was not followed; the restart (AP) ended them.
