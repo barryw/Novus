@@ -65,6 +65,21 @@ pub fn check() -> Check {
 
     // Vectors marked safe.
     ensure!(intuition.DoubleClick(10, 0, 10, 0) && !intuition.DoubleClick(10, 0, 110, 0));
+    // The convention keeps D2 and D3 across a call. On the Miggy1200 DoubleClick
+    // returned with D2 changed, so every generated vector now treats its argument
+    // registers as changed; this reports what the running release does.
+    let (d2, d3): (u32, u32);
+    // SAFETY: DoubleClick only compares its four arguments.
+    unsafe {
+        core::arch::asm!(
+            "move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-102, %a6)", "move.l (%sp)+, %a6",
+            base = in(reg) intuition.as_raw() as u32,
+            inlateout("d0") 1_000u32 => _, inlateout("d1") 900_000u32 => _,
+            inlateout("d2") 1_001u32 => d2, inlateout("d3") 300_000u32 => d3,
+            lateout("a0") _, lateout("a1") _,
+        );
+    }
+    println!("ndk: intuition {}: DoubleClick returns D2 {d2} (given 1001), D3 {d3} (given 300000)", intuition.version());
     ensure!(intuition.ViewAddress().is_some());
     ensure!(intuition.OpenWorkBench() != 0);
     ensure!(intuition.WBenchToBack() && intuition.WBenchToFront());

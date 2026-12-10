@@ -3215,7 +3215,8 @@ impl<'a> Object<'a> {
                 lateout("d1") _,
                 inlateout("a0") class as u32 => _,
                 inlateout("a1") message.as_mut_ptr() as u32 => _,
-                in("a2") object as u32,
+                // A dispatcher may not keep A2, whatever the convention says.
+                inlateout("a2") object as u32 => _,
             );
         }
         result

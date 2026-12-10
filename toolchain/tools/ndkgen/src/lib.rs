@@ -1133,9 +1133,13 @@ fn emit_function(output: &mut String, library: &Library, function: &Function, ty
             None => format!("lateout(\"{reg}\") {out}"),
         });
     }
+    // An argument register is not trusted to survive the call, though the
+    // convention keeps D2-D7 and A2-A6: DoubleClick of intuition 47 (AmigaOS
+    // 3.2) returns with D2 changed (`OS_DEFECTS.md`), and a patch put in by
+    // SetFunction may break the convention too.
     for (reg, value) in values.iter().filter(|_| block.is_empty()) {
         if !SCRATCH.contains(&reg.as_str()) && !saved.contains(&reg.as_str()) {
-            operands.push(format!("in(\"{reg}\") {value}"));
+            operands.push(format!("inlateout(\"{reg}\") {value} => _"));
         }
     }
 
@@ -2009,6 +2013,16 @@ mod tests {
         assert!(source.contains("pub unsafe fn OpenIt(__base: Base, name: t::CONST_STRPTR, mode: t::LONG) -> t::BPTR {"));
         assert!(source.contains("inlateout(\"d1\") file.0 as u32 => _"));
         assert!(source.contains("    t::BPTR(__d0 as _)\n"));
+    }
+
+    /// A vector may return with its argument registers changed, whatever the
+    /// convention says: DoubleClick of intuition 47 returns with D2 changed.
+    /// The compiler must not keep a value in one across the call.
+    #[test]
+    fn argument_registers_are_not_trusted_to_survive_the_call() {
+        let source = typed_source();
+        assert!(source.contains("inlateout(\"d2\") mode as u32 => _"), "{source}");
+        assert!(!source.contains("in(\"d2\")"));
     }
 
     #[test]

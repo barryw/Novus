@@ -356,7 +356,7 @@ unsafe fn raw_waitselect(base: u32, nfds: i32, read: *mut FdSet, write: *mut FdS
     unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-126, %a6)", "move.l (%sp)+, %a6",
         base = in(reg) base, inlateout("d0") nfds as u32 => result,
         inlateout("a0") read as u32 => _, inlateout("a1") write as u32 => _,
-        in("a2") null::<u8>() as u32, in("a3") timeout as *mut _ as u32,
+        inlateout("a2") null::<u8>() as u32 => _, inlateout("a3") timeout as *mut _ as u32 => _,
         inlateout("d1") null::<u8>() as u32 => _); }
     result as i32
 }
