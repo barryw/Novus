@@ -306,9 +306,54 @@ references on Kickstart 2.04, 3.0, 3.1 and 3.2. `twosounds.z3` is
 
 Every command returned to the Shell without a Guru, and the board settings
 matched the pretest snapshot after every session. V's window was closed
-with its close gadget after the session.
+with its close gadget after the session, which hides `NetLogViewer` but
+leaves it running (session X below).
 
 The sounds close `audio.device` (no opens remain), and the system unloads
 it at the next flush, as it does any device no one has open. The network
 stack logged nothing during session I, so its log does not say where the
 360 bytes went.
+
+### Where free memory goes, recorded
+
+`memdiff` (`toolchain/crates/tests/memdiff`) runs in the background from
+`Run >NIL: memdiff watch FILE`: it records exec's list of free memory, and
+`memdiff take` makes it record the list again and write to FILE how much
+is free now, and each range that was free and is now allocated, with its
+owner where it can name one (a task, its stack or memory list, a command's
+code, a library, device, port, screen, window or clip rectangle), or else
+its first bytes. It allocates all it uses before the first record, so its
+own memory stays where it is. Under emulation, a `Run >NIL: Wait 600`
+between two records showed as the 19,776 bytes of the background Shell's
+task, stack and buffers.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `memdiff`, W | 112,396 | `20727e3299df8bb1912613b55d9e40f6714abedd30f2d3f18e800ae390fbd6f7` |
+| `memdiff`, X to Z: the committed source | 112,516 | `de5d7bd67da4865d8fd86ebc50466240cf3fb7673c53574adcf5a080f6e89c64` |
+
+| Session | ISO SHA-256 |
+|---|---|
+| W: session O's programs, with a record before and after | `d7787fe966a3f0d0460221a3bf322e93e09c878ed681af4bf50fadd9bd2c3869` |
+| X: `Status`; the watcher restarted | `731ea74f8cb2a9fa4c14058925e7fb07f8c58d092d259ce63233741311c8cba8` |
+| Y: no zmachine: `NetLogViewer` ended with `Break 2 C` | `128d22aaabd459b95b991c45dbee38c94dcc55efc4dbcb0a525e8e557c1915e7` |
+| Z: no zmachine: a record 24 minutes after X's | `7006b3b3430e8211a95c9eb72e7d87db306a0d94814d6c89b845196b373a4494` |
+| AA: no zmachine: the watcher stopped | `cb54f39d58cafd4e53cd7b7b59d3ec98a0b68ef384f3e4d1eb5c48b4ac001c0e` |
+
+| Run | Result |
+|---|---|
+| W: `Avail FLUSH TOTAL`, the watcher started, then in a second Shell `menus.z6`, `styles.z6`, Zork I, Zork II, Beyond Zork, Journey with `--interpreter 3`, Shogun, Zork Zero and Arthur, the second Shell closed, `Avail FLUSH TOTAL`, `memdiff take` | [22,378,200 bytes free at both records; 216 bytes had moved, in 5 ranges taken and 7 given back](zmachine-memdiff-programs.png). W's build filled its room for owners and gave every range one owner, memory listed by the `card.resource` task that covers far more than these ranges; X's build names the smallest owner and has room for 16,384 |
+| X: `Status` | [`NetLogViewer` still running as process 2](zmachine-netlogviewer-running.png), as session V had started it; `Avail FLUSH TOTAL` had fallen 281,408 bytes from the end of U to the start of W, with only V between |
+| Y: `Break 2 C`, `Status` | `NetLogViewer` ended; MiggyDesktop, Workbench, the Shell and the watcher left |
+| Z: `Avail FLUSH TOTAL`, `memdiff take`, 24 minutes after the watcher started, with nothing run between but Y | [284,320 bytes more free than at the first record, `NetLogViewer`'s memory back; 2,832 bytes in 8 ranges taken, and 287,152 in 100 given back](zmachine-memdiff-idle.png) |
+| AA: `memdiff stop`, `Status` | the watcher ended; MiggyDesktop, Workbench and the Shell left |
+
+Every program returned to the Shell without a Guru, and the board settings
+matched the pretest snapshot after every session.
+
+The programs of session I, run again with a record before and after them,
+left free memory where it was, to the byte. Session I's 360 bytes did not
+come back in O or W. What session I did first on this machine since it
+started is the one thing not repeated: finding out needs the Miggy restarted
+and session I run from there under the watcher. Not done: restarting the
+Miggy waits for its owner's word.
