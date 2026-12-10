@@ -1077,6 +1077,9 @@ impl Drop for Window<'_> {
         // Workbench will not take off its list of AppWindows stays open.
         let listed = self.remove_app_window() == Some(false);
         if self.owned && !listed {
+            // DOS requesters on this window (`dos::requesters_on`) do not
+            // outlive it.
+            crate::dos::forget_window(self.window.as_ptr().cast());
             // SAFETY: the guard owns the open window; no message of its port is
             // held, each borrows the guard. Intuition frees those still queued.
             unsafe { CloseWindow(self.intuition.as_raw(), self.window.as_ptr()) };

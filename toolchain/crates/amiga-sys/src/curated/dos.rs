@@ -178,11 +178,30 @@ pub fn without_requesters<R>(run: impl FnOnce() -> R) -> R {
 
 /// Runs `run` with the requesters AmigaDOS raises for this process shown on
 /// the screen of `window`, not the Workbench screen (`pr_WindowPtr`). The
-/// window stays borrowed, so open, for the call, and the process's own
-/// setting is put back afterwards. A task that is not a process gets no
-/// such requesters, and `run` just runs.
-pub fn requesters_on<R>(window: &crate::intuition::Window<'_>, run: impl FnOnce() -> R) -> R {
-    with_window_ptr(window.as_raw().as_ptr().cast(), run)
+/// window is lent to `run`, and the process's own setting is put back
+/// afterwards; should `run` close the window, putting another in its place,
+/// the requesters go back to the Workbench screen. A task that is not a
+/// process gets no such requesters, and `run` just runs.
+pub fn requesters_on<'w, R>(
+    window: &mut crate::intuition::Window<'w>,
+    run: impl FnOnce(&mut crate::intuition::Window<'w>) -> R,
+) -> R {
+    with_window_ptr(window.as_raw().as_ptr().cast(), || run(window))
+}
+
+/// Points the calling process's requesters back at the Workbench screen
+/// when they are on `window`, which is closing.
+pub(crate) fn forget_window(window: t::APTR) {
+    if crate::in_process() {
+        // SAFETY: the calling task is a process, so its Task starts a Process,
+        // whose `pr_WindowPtr` it alone uses.
+        unsafe {
+            let process = (*crate::exec_base()).ThisTask.cast::<t::Process>();
+            if (*process).pr_WindowPtr == window {
+                (*process).pr_WindowPtr = core::ptr::null_mut();
+            }
+        }
+    }
 }
 
 /// Runs `run` with the calling process's `pr_WindowPtr` set to `to`, which

@@ -474,10 +474,22 @@ pub fn check() -> Check {
     // SAFETY: the calling task is a process; its own field is read.
     let requester_window = || unsafe { (*task.as_ptr().cast::<t::Process>()).pr_WindowPtr };
     let own = requester_window();
-    let (on, off, nested) = amiga_sys::dos::requesters_on(&window, || {
+    let (on, off, nested) = amiga_sys::dos::requesters_on(&mut window, |_| {
         (requester_window(), amiga_sys::dos::without_requesters(requester_window), requester_window())
     });
     ensure!(on == raw_window.as_ptr().cast() && off == usize::MAX as t::APTR && nested == on && requester_window() == own);
+    // A window closed while it has them, here by another put in its place,
+    // takes them back: they never point at a closed window.
+    let on_screen = || intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Width(100), WindowTag::Height(40)]);
+    let (mut first, second) = (on_screen().ok_or("first window failed")?, on_screen().ok_or("second window failed")?);
+    let (closed, after) = amiga_sys::dos::requesters_on(&mut first, |first| {
+        let closed = std::mem::replace(first, second);
+        let raw: t::APTR = closed.as_raw().as_ptr().cast();
+        drop(closed);
+        (raw, requester_window())
+    });
+    drop(first);
+    ensure!(after != closed && after.is_null() && requester_window() == own);
     // Without requesters a volume that is not there is an error at once.
     let missing = amiga_sys::dos::without_requesters(|| dos.Lock(c"NovusNoSuchVolume:", amiga_sys::dos::Access::Read).err());
     println!("ndk: intuition: without requesters, Lock of a missing volume: {missing:?}");
