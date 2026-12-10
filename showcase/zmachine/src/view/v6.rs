@@ -1,8 +1,8 @@
 //! The screen model of version 6 (Standard §8.8): eight windows measured
 //! in pixels, each with its own position, size, cursor, margins, text
-//! style, colours and attributes; text in fonts 8 pixels high; pictures
-//! from a Blorb file. It draws into a frame of pens, a byte a pixel, that a
-//! [`Surface`] shows.
+//! style, colours and attributes; text in topaz 8 or a font of the
+//! system's; pictures from a Blorb file. It draws into a frame of pens, a
+//! byte a pixel, that a [`Surface`] shows.
 //!
 //! A Z-machine pixel is a pixel of the screen. The pictures, made for
 //! 320 by 200, are drawn `scale` screen pixels wide each: two on a screen
@@ -23,12 +23,12 @@
 use super::blorb::Blorb;
 use super::font3::GLYPHS;
 use crate::engine::{Io, Line};
-use crate::host::{Area, BLACK, BOLD, ITALIC, Key, REVERSE, Surface, WHITE};
+use crate::host::{Area, BLACK, BOLD, Face, ITALIC, Key, REVERSE, Surface, WHITE};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Height of a character, and width in a font of fixed pitch.
+/// Height of topaz's characters, and their width in a font of fixed pitch.
 const FONT: usize = 8;
 /// Width of a character with no ink, such as a space, in font 1.
 const BLANK: u16 = 4;
@@ -137,6 +137,10 @@ pub struct V6<'s> {
     ended: bool,
     /// Eight rows of bits, the leftmost pixel in the top bit, a character.
     font: Vec<[u8; 8]>,
+    /// Font 1, where a font of the system's is asked for.
+    face: Option<Face>,
+    /// The height of a line: of `face`, or of `font`.
+    line: usize,
     windows: [[u16; 16]; 8],
     current: usize,
     colours: [u16; 16],
@@ -166,13 +170,16 @@ pub struct V6<'s> {
 
 impl<'s> V6<'s> {
     /// A screen `width` by `height` pixels. `font` has the 256 characters
-    /// of ISO 8859-1; `scale` is how wide a picture's pixel is drawn.
+    /// of ISO 8859-1, and is font 1 too unless there is a `face`; `scale`
+    /// is how wide a picture's pixel is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         surface: Box<dyn Surface + 's>,
         width: usize,
         height: usize,
         scale: usize,
         font: Vec<[u8; 8]>,
+        face: Option<Face>,
         pictures: Option<Rc<Blorb>>,
         story: Story,
     ) -> V6<'s> {
@@ -188,6 +195,8 @@ impl<'s> V6<'s> {
             shown: Instant::now(),
             ended: false,
             font,
+            line: face.as_ref().map_or(FONT, |face| face.height.max(1)),
+            face,
             windows: [[0; 16]; 8],
             current: 0,
             colours: [0; 16],
@@ -384,10 +393,15 @@ impl<'s> V6<'s> {
     /// how far it moves the cursor. Font 1 gives a character its ink and a
     /// blank column after it, bold and italic a column more each; digits
     /// keep the 8 pixels of the header's '0' and line up in tables. Font 3,
-    /// font 4 and the fixed style keep topaz's cell.
+    /// font 4 and the fixed style keep topaz's cell. A font of the system's
+    /// gives font 1 its own widths.
     fn advance(&self, character: char, style: u16) -> (u32, u16) {
-        if fixed(character, style) {
+        if self.fixed(character, style) {
             return (0, FONT as u16);
+        }
+        let extra = (style & BOLD != 0) as u16 + (style & ITALIC != 0) as u16;
+        if let Some(face) = &self.face {
+            return (0, face.glyphs.get(code(character)).map_or(0, |glyph| glyph.0) + extra);
         }
         let ink = self.glyph(character).iter().fold(0, |ink, row| ink | row);
         if ink == 0 {
@@ -395,18 +409,29 @@ impl<'s> V6<'s> {
         }
         let lead = ink.leading_zeros();
         let span = 8 - lead - ink.trailing_zeros();
-        let extra = (style & BOLD != 0) as u16 + (style & ITALIC != 0) as u16;
         (lead, span as u16 + 1 + extra)
     }
 
-    /// The rows of a character of font 1 or 4; `?` for one not in the font.
-    fn glyph(&self, character: char) -> [u8; 8] {
-        let code = if (character as u32) < 256 {
-            character as usize
-        } else {
-            b'?' as usize
+    /// Whether a character in `style` keeps topaz's 8-pixel cell: in font
+    /// 3 or 4, in the fixed style, or a digit of topaz.
+    fn fixed(&self, character: char, style: u16) -> bool {
+        style & (GRAPHIC | FIXED_FONT | FIXED) != 0
+            || (self.face.is_none() && character.is_ascii_digit())
+    }
+
+    /// The width of `0` in a window's font: the header's unit of width.
+    fn zero(&self, window: usize) -> u16 {
+        let font = match self.windows[window][FONT_NUMBER] {
+            3 => GRAPHIC,
+            4 => FIXED_FONT,
+            _ => 0,
         };
-        self.font.get(code).copied().unwrap_or_default()
+        self.advance('0', font).1
+    }
+
+    /// The rows of a character of topaz; `?` for one not in the font.
+    fn glyph(&self, character: char) -> [u8; 8] {
+        self.font.get(code(character)).copied().unwrap_or_default()
     }
 
     /// The style of text printed now: the window's, with its font.
@@ -430,15 +455,15 @@ impl<'s> V6<'s> {
         );
         window[CURSOR_X] += advance;
         let (top, left) = (y.saturating_sub(2), x.saturating_sub(2));
-        let glyph = if style & GRAPHIC != 0 {
+        let picture = (style & GRAPHIC != 0).then(|| {
             let picture = GLYPHS.get((character as usize).wrapping_sub(32));
             picture.copied().unwrap_or(0).to_be_bytes()
-        } else {
-            self.glyph(character)
-        };
+        });
+        let topaz = self.glyph(character);
+        let fixed = self.fixed(character, style);
         // In font 1 the ink starts the character, a column in for italic,
         // which leans a column either way.
-        let italic = (!fixed(character, style) && style & ITALIC != 0) as u32;
+        let italic = (!fixed && style & ITALIC != 0) as u32;
         // Font 3 shows reverse but not bold or italic, which would change
         // its pictures; the Standard asks for no more (§8.1.2).
         let style = if style & GRAPHIC != 0 {
@@ -452,17 +477,32 @@ impl<'s> V6<'s> {
         } else {
             (ink, paper)
         };
-        for (row, &bits) in glyph.iter().enumerate() {
+        let face = self.face.as_ref().filter(|_| !fixed);
+        let rows = face.and_then(|face| face.glyphs.get(code(character)));
+        let (line, drop) = (self.line, self.face.as_ref().map_or(0, |face| face.drop));
+        // Columns left of the origin that the character may ink, over the
+        // one before it.
+        let bearing = face.map_or(0, |face| face.bearing);
+        for row in 0..line {
             let y = top + row;
             if y >= self.height {
                 break;
             }
-            // The leftmost pixel in the top bit of 16.
-            let bits = (u16::from(bits) << 8 << lead) >> italic;
+            // The leftmost pixel in the top bit of 32. Font 3 stretches to
+            // the line, so that its lines join; topaz starts `drop` rows
+            // down, on the baseline of a font of the system's.
+            let bits = match (picture, rows) {
+                (Some(picture), _) => u32::from(picture[row * FONT / line]) << 24,
+                (None, Some((_, rows))) => rows.get(row).copied().unwrap_or(0),
+                (None, None) => row
+                    .checked_sub(drop)
+                    .and_then(|row| topaz.get(row))
+                    .map_or(0, |&bits| u32::from(bits) << 24 << lead),
+            } >> italic;
             // Italic slants within the cell, where topaz leaves a blank
-            // column on either side: the top three rows a pixel to the
+            // column on either side: the top three eighths a pixel to the
             // right, the bottom two a pixel to the left.
-            let bits = match (style & ITALIC != 0, row) {
+            let bits = match (style & ITALIC != 0, row * 8 / line) {
                 (false, _) | (true, 3..=5) => bits,
                 (true, 0..=2) => bits >> 1,
                 (true, _) => bits << 1,
@@ -472,17 +512,19 @@ impl<'s> V6<'s> {
             } else {
                 bits
             };
-            for column in 0..advance as usize {
-                if left + column < self.width {
-                    self.frame[y * self.width + left + column] = if bits & 0x8000 >> column != 0 {
-                        ink
-                    } else {
-                        paper
-                    };
+            for column in 0..bearing + advance as usize {
+                let Some(x) = (left + column).checked_sub(bearing) else {
+                    continue;
+                };
+                let on = column < 32 && bits & 0x8000_0000 >> column != 0;
+                if x < self.width && (on || column >= bearing) {
+                    self.frame[y * self.width + x] = if on { ink } else { paper };
                 }
             }
         }
-        let area = self.clip(top as u16 + 1, left as u16 + 1, FONT as u16, advance);
+        let from = left.saturating_sub(bearing);
+        let width = advance + (left - from) as u16;
+        let area = self.clip(top as u16 + 1, from as u16 + 1, line as u16, width);
         self.touch(area);
     }
 
@@ -517,26 +559,26 @@ impl<'s> V6<'s> {
     }
 
     fn line_feed(&mut self) {
-        let current = self.current;
+        let (current, line) = (self.current, self.line);
         let window = &mut self.windows[current];
         window[CURSOR_X] = window[LEFT] + 1;
         let scrolls = window[ATTRIBUTES] & SCROLL != 0;
-        if window[CURSOR_Y] as usize + 2 * FONT - 1 > window[HEIGHT] as usize {
+        if window[CURSOR_Y] as usize + 2 * line - 1 > window[HEIGHT] as usize {
             if scrolls {
                 let (y, x, height, width) = (window[Y], window[X], window[HEIGHT], window[WIDTH]);
                 let area = self.clip(y, x, height, width);
-                self.scroll(area, FONT as isize);
+                self.scroll(area, line as isize);
             } else {
                 window[CURSOR_Y] = 1;
             }
         } else {
-            window[CURSOR_Y] += FONT as u16;
+            window[CURSOR_Y] += line as u16;
         }
         let window = &mut self.windows[current];
         if scrolls && window[LINES] as i16 != -999 {
-            let above = (window[CURSOR_Y] as usize - 1) / FONT;
+            let above = (window[CURSOR_Y] as usize - 1) / line;
             let below =
-                (window[HEIGHT] as usize + 1).saturating_sub(window[CURSOR_Y] as usize) / FONT;
+                (window[HEIGHT] as usize + 1).saturating_sub(window[CURSOR_Y] as usize) / line;
             window[LINES] = window[LINES].wrapping_add(1);
             if window[LINES] as i16 as isize >= (above + below) as isize - 1 {
                 window[LINES] = 0;
@@ -556,7 +598,7 @@ impl<'s> V6<'s> {
         let _ = self.wait(0);
         self.windows[self.current][CURSOR_X] = x;
         let window = self.window();
-        let area = self.clip(window[Y] + y - 1, window[X] + x - 1, FONT as u16, width);
+        let area = self.clip(window[Y] + y - 1, window[X] + x - 1, self.line as u16, width);
         self.fill(area, self.pen(self.current, 8));
     }
 
@@ -713,7 +755,7 @@ impl<'s> V6<'s> {
         let cell = self.clip(
             window[Y] + window[CURSOR_Y] - 1,
             window[X] + window[CURSOR_X] - 1,
-            FONT as u16,
+            self.line as u16,
             FONT as u16,
         );
         let saved: Vec<u8> = (cell.y..cell.y + cell.height)
@@ -766,7 +808,12 @@ impl<'s> V6<'s> {
 
 impl Io for V6<'_> {
     fn size(&self) -> (usize, usize) {
-        (self.height / FONT, self.width / FONT)
+        (self.height / self.line, self.width / self.zero(self.current).max(1) as usize)
+    }
+
+    fn pixels(&self) -> (u16, u16, u8, u8) {
+        let zero = self.zero(self.current).clamp(1, 255) as u8;
+        (self.width as u16, self.height as u16, zero, self.line as u8)
     }
 
     fn timed(&self) -> bool {
@@ -932,6 +979,7 @@ impl Io for V6<'_> {
     /// Every window as a new game has it (Frotz's `restart_screen`), in
     /// the default colours; then the screen is cleared and unsplit.
     fn restart(&mut self, foreground: u8, background: u8) {
+        let size = (self.line as u16) << 8 | self.advance('0', 0).1;
         for window in &mut self.windows {
             *window = [0; 16];
             window[Y] = 1;
@@ -940,7 +988,7 @@ impl Io for V6<'_> {
             window[CURSOR_X] = 1;
             window[COLOUR] = (background as u16) << 8 | foreground as u16;
             window[FONT_NUMBER] = 1;
-            window[FONT_SIZE] = (FONT << 8 | FONT) as u16;
+            window[FONT_SIZE] = size;
             window[ATTRIBUTES] = BUFFER;
         }
         self.windows[0][ATTRIBUTES] = WRAP | SCROLL | TRANSCRIPT | BUFFER;
@@ -989,6 +1037,9 @@ impl Io for V6<'_> {
         let window = self.resolve(window);
         if let Some(slot) = self.windows[window].get_mut(property as usize) {
             *slot = value;
+        }
+        if property as usize == FONT_NUMBER {
+            self.windows[window][FONT_SIZE] = (self.line as u16) << 8 | self.zero(window);
         }
         if property as usize == COLOUR && window == self.current {
             self.recolour();
@@ -1204,7 +1255,7 @@ impl Io for V6<'_> {
         let area = self.clip(
             window[Y] + window[CURSOR_Y] - 1,
             window[X] + window[CURSOR_X] - 1,
-            FONT as u16,
+            self.line as u16,
             pixels,
         );
         self.fill(area, self.pen(self.current, 8));
@@ -1212,7 +1263,7 @@ impl Io for V6<'_> {
     /// `print_table`'s next row: the cursor down a line, at `x`.
     fn next_row(&mut self, x: u16) {
         let window = &mut self.windows[self.current];
-        window[CURSOR_Y] += FONT as u16;
+        window[CURSOR_Y] += self.line as u16;
         window[CURSOR_X] = x;
     }
     /// The width of a line in a window, for `output_stream` 3 with a width.
@@ -1267,7 +1318,7 @@ impl Io for V6<'_> {
                             window[Y] + window[CURSOR_Y] - 1,
                             window[X] + window[CURSOR_X] - 1,
                         );
-                        let area = self.clip(y, x, FONT as u16, width);
+                        let area = self.clip(y, x, self.line as u16, width);
                         self.fill(area, self.pen(self.current, 8));
                     }
                 }
@@ -1287,10 +1338,13 @@ impl Io for V6<'_> {
     }
 }
 
-/// Whether a character in `style` keeps topaz's 8-pixel cell: in font 3 or
-/// 4, in the fixed style, or a digit.
-fn fixed(character: char, style: u16) -> bool {
-    style & (GRAPHIC | FIXED_FONT | FIXED) != 0 || character.is_ascii_digit()
+/// A character's place in a font of ISO 8859-1; `?`'s for one not in it.
+fn code(character: char) -> usize {
+    if (character as u32) < 256 {
+        character as usize
+    } else {
+        b'?' as usize
+    }
 }
 
 /// A row of a picture into a row of the frame, each pixel `N` wide and the
@@ -1475,6 +1529,16 @@ mod tests {
     /// for Return, `{x,y}` for a click on that pixel); the result and how
     /// many times it waited for a key.
     fn play(name: &str, columns: usize, keys: &str) -> Option<(Result<(), String>, usize)> {
+        play_in(name, columns, keys, None)
+    }
+
+    /// [`play`] with font 1 in `face`.
+    fn play_in(
+        name: &str,
+        columns: usize,
+        keys: &str,
+        face: Option<Face>,
+    ) -> Option<(Result<(), String>, usize)> {
         let story = std::fs::read(format!("stories/{name}.z6")).ok()?;
         let pictures = Blorb::parse(std::fs::read(format!("stories/{name}.blb")).ok()?).unwrap();
         let mut shown = Shown::default();
@@ -1501,6 +1565,7 @@ mod tests {
             200,
             columns / 40,
             font(),
+            face,
             Some(Rc::new(pictures)),
             kind,
         );
@@ -1543,7 +1608,7 @@ mod tests {
     #[test]
     fn shows_a_long_burst_as_it_goes() {
         let shown = Rc::new(RefCell::new(Shown::default()));
-        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, None, Story::Other);
         for character in "a\n".chars() {
             model.print(character);
         }
@@ -1568,6 +1633,7 @@ mod tests {
             1,
             font,
             None,
+            None,
             Story::Other,
         );
         model.set_colour(2, 9);
@@ -1586,7 +1652,7 @@ mod tests {
         let ink = |style: u16| {
             let shown = Rc::new(RefCell::new(Shown::default()));
             let boxes = vec![[0, 0x7c, 0x44, 0x44, 0x44, 0x7c, 0x40, 0x40]; 256];
-            let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, boxes, None, Story::Other);
+            let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, boxes, None, None, Story::Other);
             model.set_property(-3i16 as u16, FONT_NUMBER as u16, 4);
             model.set_style(style);
             // The space ends the word, which the window holds until then.
@@ -1617,7 +1683,7 @@ mod tests {
         glyphs[b'n' as usize] = [0, 0, 0xf8, 0x84, 0x84, 0x84, 0x84, 0];
         let model = |font: u16, style: u16, text: &str| {
             let shown = Rc::new(RefCell::new(Shown::default()));
-            let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, glyphs.clone(), None, Story::Other);
+            let mut model = V6::new(Box::new(Fake(shown)), 320, 200, 1, glyphs.clone(), None, None, Story::Other);
             model.set_property(-3i16 as u16, FONT_NUMBER as u16, font);
             model.set_style(style);
             // The space ends the word, which the window holds until then.
@@ -1708,7 +1774,7 @@ mod tests {
     #[test]
     fn the_end_of_input_at_more_ends_the_next_read() {
         let shown = Rc::new(RefCell::new(Shown::default()));
-        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, None, Story::Other);
         for _ in 0..40 {
             model.print('x');
             model.print('\n');
@@ -1723,7 +1789,7 @@ mod tests {
     #[test]
     fn a_line_starts_with_the_characters_left_over() {
         let shown = Rc::new(RefCell::new(Shown::default()));
-        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, None, Story::Other);
         model.print('a');
         model.left_over("a");
         shown.borrow_mut().keys.extend([Key::Char(b'b' as u16), Key::Char(13)]);
@@ -1740,7 +1806,7 @@ mod tests {
     #[test]
     fn shows_menus_and_reports_a_choice() {
         let shown = Rc::new(RefCell::new(Shown::default()));
-        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, None, Story::Other);
         let menu = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect());
         assert!(model.menus());
         assert!(model.make_menu(5, menu(&["Tools", "Lamp"])));
@@ -1764,6 +1830,100 @@ mod tests {
     fn plays_journey() {
         let keys = std::env::var("ZM_KEYS").unwrap_or_else(|_| "     \n\n\n".into());
         if let Some((result, waits)) = play("journey", 80, &keys) {
+            assert_eq!(result, Ok(()));
+            assert!(waits > 3, "{waits} waits");
+        }
+    }
+
+    /// A font with lines 11 pixels high: `A` is 4 pixels of ink in a width
+    /// of 5, `0` is 6 wide, the rest 3 wide with no ink; a character of
+    /// fixed pitch starts 3 rows down.
+    fn face() -> Face {
+        Face {
+            height: 11,
+            drop: 3,
+            bearing: 0,
+            glyphs: (0..256)
+                .map(|code| match code {
+                    65 => (5, vec![0xf000_0000; 11]),
+                    48 => (6, vec![0; 11]),
+                    _ => (3, vec![0; 11]),
+                })
+                .collect(),
+        }
+    }
+
+    /// Font 1 in a font of the system's: its widths, lines its height and
+    /// the header's units from it; font 4 keeps topaz, on the same baseline.
+    #[test]
+    fn a_font_of_the_systems_sets_font_1() {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let mut model =
+            V6::new(Box::new(Fake(shown)), 640, 200, 2, font(), Some(face()), None, Story::Other);
+        assert_eq!(model.pixels(), (640, 200, 6, 11));
+        assert_eq!(model.size(), (18, 106));
+        assert_eq!(model.windows[0][FONT_SIZE], 11 << 8 | 6);
+        for character in "AA\n".chars() {
+            model.print(character);
+        }
+        assert_eq!(model.windows[0][CURSOR_Y], 12);
+        model.draw_text('A', FIXED_FONT);
+        let (ink, paper) = (model.pen(0, 0), model.pen(0, 8));
+        let at = |x: usize, y: usize| model.frame[y * 640 + x];
+        for y in 0..11 {
+            assert_eq!([at(0, y), at(3, y), at(4, y), at(5, y), at(8, y), at(9, y)], [ink, ink, paper, ink, ink, paper], "row {y}");
+        }
+        // Topaz's second row, x 1 to 5, three rows into the second line.
+        assert_eq!([at(1, 14), at(0, 15), at(1, 15), at(5, 15), at(6, 15)], [paper, paper, ink, ink, paper]);
+        assert_eq!(model.windows[0][CURSOR_X], 9);
+        // Font 4 is topaz's 8 wide in the font's lines.
+        model.set_property(-3i16 as u16, FONT_NUMBER as u16, 4);
+        assert_eq!(model.pixels(), (640, 200, 8, 11));
+        assert_eq!(model.windows[0][FONT_SIZE], 11 << 8 | 8);
+    }
+
+    /// A character's ink left of its origin (helvetica's `j`) goes on the
+    /// character before it, over its ink and not its paper.
+    #[test]
+    fn a_character_inks_left_of_its_origin() {
+        let glyphs = (0..256)
+            .map(|code| match code {
+                65 => (5, vec![0x7800_0000; 8]),
+                106 => (3, vec![0xc000_0000; 8]),
+                _ => (3, vec![0; 8]),
+            })
+            .collect();
+        let face = Face { height: 8, drop: 0, bearing: 1, glyphs };
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let mut model =
+            V6::new(Box::new(Fake(shown)), 640, 200, 2, font(), Some(face), None, Story::Other);
+        model.draw_text('A', 0);
+        model.draw_text('j', 0);
+        let (ink, paper) = (model.pen(0, 0), model.pen(0, 8));
+        let row: Vec<u8> = model.frame[..8].to_vec();
+        assert_eq!(row, [ink, ink, ink, ink, ink, ink, paper, paper]);
+    }
+
+    /// Journey in a font of the system's 11 pixels high, or the one in
+    /// `ZM_FACE`: its height, its drop, then each character's width and
+    /// rows of 32 bits.
+    #[test]
+    fn plays_journey_in_a_font_of_the_systems() {
+        let given = std::env::var("ZM_FACE").ok().and_then(|path| std::fs::read(path).ok()).map(
+            |bytes| {
+                let height = bytes[0] as usize;
+                let glyphs = bytes[2..]
+                    .chunks_exact(1 + 4 * height)
+                    .map(|glyph| {
+                        let rows = glyph[1..].chunks_exact(4);
+                        (u16::from(glyph[0]), rows.map(|row| u32::from_be_bytes(row.try_into().unwrap())).collect())
+                    })
+                    .collect();
+                Face { height, drop: bytes[1] as usize, bearing: 0, glyphs }
+            },
+        );
+        let keys = std::env::var("ZM_KEYS").unwrap_or_else(|_| "     \n\n\n".into());
+        if let Some((result, waits)) = play_in("journey", 80, &keys, given.or_else(|| Some(face()))) {
             assert_eq!(result, Ok(()));
             assert!(waits > 3, "{waits} waits");
         }

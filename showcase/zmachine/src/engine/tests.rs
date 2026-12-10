@@ -26,6 +26,9 @@ struct Log {
     /// The characters left over that start the next line, as a line
     /// editor holds them.
     left: String,
+    /// Version 6: the current window, and each window's font.
+    window: usize,
+    fonts: [u16; 8],
 }
 
 /// A screen that keeps what is printed, ISO 8859-1 like an Amiga's.
@@ -63,6 +66,22 @@ impl Io for Recorder {
     }
     fn set_font(&mut self, font: u16) -> bool {
         matches!(font, 1 | 3 | 4)
+    }
+    /// A font 1 whose `0` is 5 pixels wide and lines 9 high, and topaz's
+    /// 8 in font 4.
+    fn pixels(&self) -> (u16, u16, u8, u8) {
+        let log = self.0.borrow();
+        (640, 200, if log.fonts[log.window] == 4 { 8 } else { 5 }, 9)
+    }
+    fn set_window(&mut self, window: u16) {
+        self.0.borrow_mut().window = window as usize & 7;
+    }
+    fn set_property(&mut self, _window: u16, property: u16, value: u16) {
+        if property == 12 {
+            let mut log = self.0.borrow_mut();
+            let window = log.window;
+            log.fonts[window] = value;
+        }
     }
     fn read_line(&mut self, _tenths: u16) -> Line {
         let mut log = self.0.borrow_mut();
@@ -588,6 +607,27 @@ fn transcribes_font_3_as_stand_ins() {
     let (_, printed) = run(story(5, &code, &[], &[]), &["t.txt"], &[], &files);
     assert!(printed.ends_with(": )a"), "the screen draws font 3 itself: {printed:?}");
     assert_eq!(files.text("t.txt"), "|a");
+}
+
+/// The header's font size is the current font's, its height first in
+/// version 6 (Standard §8.1.1): Journey reads it after changing to font 4.
+#[test]
+fn version_6_gives_the_size_of_the_current_font() {
+    let files = Memory::default();
+    let (memory, _) = run(story(6, &[QUIT], &[], &[]), &[], &[], &files);
+    assert_eq!(memory[0x26..0x28], [9, 5]);
+    let mut code = set_font(4).to_vec();
+    code.push(QUIT);
+    let (memory, _) = run(story(6, &code, &[], &[]), &[], &[], &files);
+    assert_eq!(memory[0x26..0x28], [9, 8]);
+    // Back in window 0, still in font 1: set_window 0 after font 4 in
+    // window 1.
+    let mut code = vec![0xeb, 0x7f, 0x01];
+    code.extend(set_font(4));
+    code.extend([0xeb, 0x7f, 0x00]);
+    code.push(QUIT);
+    let (memory, _) = run(story(6, &code, &[], &[]), &[], &[], &files);
+    assert_eq!(memory[0x26..0x28], [9, 5]);
 }
 
 #[test]

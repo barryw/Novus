@@ -269,11 +269,13 @@ impl<'a> Machine<'a> {
             // Pixels, pictures and sounds if there are any.
             let pictures = self.screen.picture_data(0).is_some();
             self.memory[1] = self.memory[1] & !0x22 | (pictures as u8) << 1 | (sound as u8) << 5;
-            let (width, height) = ((columns * 8) as u16, (rows * 8) as u16);
+            // The font's height, then its width, the other way round from
+            // version 5 (§8.1.1).
+            let (width, height, font_width, font_height) = self.screen.pixels();
             self.memory[0x22..0x26]
                 .copy_from_slice(&[width.to_be_bytes(), height.to_be_bytes()].concat());
-            self.memory[0x26] = 8;
-            self.memory[0x27] = 8;
+            self.memory[0x26] = font_height;
+            self.memory[0x27] = font_width;
             self.memory[0x2c] = BLACK;
             self.memory[0x2d] = WHITE;
             // Pictures, sounds, the mouse, and menus if the screen has them.
@@ -1639,7 +1641,10 @@ impl<'a> Machine<'a> {
                 self.settle(true);
                 match number {
                     10 => self.screen.split(x as usize, false),
-                    11 => self.screen.set_window(x),
+                    11 => {
+                        self.screen.set_window(x);
+                        self.font_size();
+                    }
                     13 => self.screen.erase(x as i16),
                     14 => self.screen.erase_pixels(x),
                     15 => {
@@ -1771,6 +1776,7 @@ impl<'a> Machine<'a> {
                         self.font = x;
                         if self.version == 6 {
                             self.screen.set_property(-3i16 as u16, 12, x);
+                            self.font_size();
                         }
                         self.store(previous);
                     }
@@ -1904,6 +1910,13 @@ impl<'a> Machine<'a> {
             }
             _ => self.fault(format!("unknown extended instruction {number}")),
         }
+    }
+
+    /// Version 6: the header gives the current window's font's size,
+    /// height first (§8.1.1); Journey reads it in font 4.
+    fn font_size(&mut self) {
+        let (.., width, height) = self.screen.pixels();
+        (self.memory[0x26], self.memory[0x27]) = (height, width);
     }
 
     /// `throw`: returns `value` from the routine that executed `catch`.

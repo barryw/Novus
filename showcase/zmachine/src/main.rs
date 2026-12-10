@@ -21,7 +21,8 @@ use view::screen::Screen;
 use view::sound::Effects;
 use view::v6::{self, V6};
 
-const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] [--interpreter NUMBER] STORY
+const USAGE: &str = "Usage: zmachine [--seed NUMBER] [--screen 40|80] [--interpreter NUMBER]
+                [--font NAME/SIZE] STORY
 
 Plays a Z-machine story file of any version, 1 to 8, with the
 pictures (version 6) and sounds of the Blorb file of the story's name
@@ -32,13 +33,16 @@ always does, 80 columns (640 by 200 pixels) unless --screen 40 (320 by
 200), with pictures from the Blorb file of the story's name ending .blb.
 --interpreter tells the story it runs on another computer than an Amiga
 (4), by Infocom's number, 1 to 11: Journey makes menus only for a
-Macintosh (3).";
+Macintosh (3).
+--font sets version 6's text (font 1) in a font of the system's, such as
+helvetica/9, rather than topaz 8.";
 
 fn main() -> ExitCode {
     let mut story = None;
     let mut seed = None;
     let mut columns = None;
     let mut interpreter = None;
+    let mut face = None;
     let mut arguments = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned());
@@ -64,6 +68,17 @@ fn main() -> ExitCode {
                 .and_then(|number| number.parse::<u8>().ok())
                 .filter(|number| (1..=11).contains(number));
             if interpreter.is_none() {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        } else if argument == "--font" {
+            face = arguments.next().and_then(|font| {
+                let (name, size) = font.rsplit_once('/')?;
+                let size = size.parse::<u16>().ok().filter(|size| (1..=64).contains(size))?;
+                let name = name.strip_suffix(".font").unwrap_or(name);
+                (!name.is_empty()).then(|| (format!("{name}.font"), size))
+            });
+            if face.is_none() {
                 eprintln!("{USAGE}");
                 return ExitCode::FAILURE;
             }
@@ -101,6 +116,10 @@ fn main() -> ExitCode {
     // Saved games default to the story's name with a different extension.
     let save_name = with_extension(&story, "sav");
     let version = bytes[0];
+    if face.is_some() && version != 6 {
+        eprintln!("zmachine: --font is for stories of version 6");
+        return ExitCode::FAILURE;
+    }
     // A version 6 story draws in pixels, so it always has a screen of its
     // own: 80 columns, as the stories were made for, unless asked for 40.
     let columns = columns.or((version == 6).then_some(80));
@@ -185,12 +204,20 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let face = match face.as_ref().map(|(name, size)| device.face(name, *size)).transpose() {
+                Ok(face) => face,
+                Err(error) => {
+                    eprintln!("zmachine: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
             play(Box::new(V6::new(
                 device,
                 columns * 8,
                 200,
                 columns / 40,
                 font,
+                face,
                 pictures,
                 kind,
             )))

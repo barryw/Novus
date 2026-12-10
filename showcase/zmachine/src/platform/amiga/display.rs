@@ -6,7 +6,7 @@
 
 use super::encode;
 use crate::host::{
-    Area, Attr, BLACK, BOLD, Device, ITALIC, Input, Key, REVERSE, Surface, Terminal, WHITE,
+    Area, Attr, BLACK, BOLD, Device, Face, ITALIC, Input, Key, REVERSE, Surface, Terminal, WHITE,
 };
 use crate::view::font3::GLYPHS;
 use crate::view::v6::planar;
@@ -16,7 +16,7 @@ use amiga_sys::graphics::BitMap;
 use amiga_sys::intuition::{ITEMNUM, MENUNUM, Screen, ScreenTag, Window, WindowTag};
 use amiga_sys::timer::{Command, Unit};
 use amiga_sys::types as t;
-use amiga_sys::{Exec, Gadtools, Graphics, Intuition};
+use amiga_sys::{Diskfont, Exec, Gadtools, Graphics, Intuition};
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::time::{Duration, Instant};
@@ -551,6 +551,55 @@ impl Input for Display<'_, '_> {
 impl Surface for Display<'_, '_> {
     fn font(&self) -> Result<Vec<[u8; 8]>, String> {
         self.topaz().ok_or_else(|| "not enough chip memory".into())
+    }
+
+    /// Draws each character of the font alone, its origin 8 pixels in, and
+    /// keeps 32 pixels of each row from the leftmost the font inks.
+    fn face(&self, name: &str, size: u16) -> Result<Face, String> {
+        let diskfont = Diskfont::open(37).map_err(|error| error.to_string())?;
+        let path = CString::new(name).map_err(|_| format!("no font {name}"))?;
+        let font = diskfont
+            .OpenDiskFont(&path, size, 0, 0)
+            .ok_or_else(|| format!("cannot open {name} {size}"))?
+            .into_text_font(self.gfx);
+        let whole = self.gfx.FontExtent(&font);
+        let (height, baseline) = (whole.te_Height as usize, -whole.te_Extent.MinY);
+        // Ink up to 8 pixels left of a character's origin (helvetica's
+        // and times' reach 1), and 32 pixels wide in all.
+        let bearing = (-whole.te_Extent.MinX).max(0);
+        if !(8..=64).contains(&height) {
+            return Err(format!("{name} {size} is {height} pixels high, not 8 to 64"));
+        }
+        if bearing > 8 || whole.te_Extent.MaxX + bearing >= 32 {
+            return Err(format!("{name} {size} is too wide"));
+        }
+        let mut bitmap = self.gfx.InitBitMap(1, 144, height as u16).ok_or("not enough chip memory")?;
+        let mut glyphs = Vec::with_capacity(256);
+        for code in 0..=255u8 {
+            let advance = {
+                let rp = self.gfx.InitRastPort(&bitmap).ok_or("not enough memory")?;
+                self.gfx.SetFont(&rp, &font);
+                self.gfx.SetRast(&rp, 0);
+                self.gfx.SetAPen(&rp, 1);
+                self.gfx.SetDrMd(&rp, t::JAM1 as u8);
+                self.gfx.Move(&rp, 8, baseline);
+                self.gfx.Text(&rp, &[code]);
+                self.gfx.TextLength(&rp, &[code]).unwrap_or(0).max(0) as u16
+            };
+            let stride = bitmap.bytes_per_row();
+            let [plane, ..] = bitmap.planes_mut().ok_or("not enough chip memory")?;
+            // Pixels 0 to 39 of the row, then the 32 from `bearing` left
+            // of the origin at 8.
+            let rows = (0..height).map(|row| {
+                let bytes = &plane[row * stride..][..5];
+                let pixels = bytes.iter().fold(0u64, |pixels, &byte| pixels << 8 | u64::from(byte));
+                (pixels << (24 + 8 - bearing) >> 32) as u32
+            });
+            glyphs.push((advance, rows.collect()));
+        }
+        // Topaz's characters sit on the font's baseline.
+        let drop = (baseline - self.baseline).clamp(0, height as i16 - 8) as usize;
+        Ok(Face { height, drop, bearing: bearing as usize, glyphs })
     }
 
     /// Converts the area, widened to whole bytes, into planes and blits it.

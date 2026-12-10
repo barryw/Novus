@@ -124,6 +124,7 @@ impl Terminal for Ansi<'_> {
 /// `parameters`, then the final byte `last`. The cursor keys (ECMA-48), and
 /// F1 to F10 as the Amiga console sends them, `CSI 0~` to `CSI 9~`; shifted
 /// keys and the rest are none.
+#[cfg_attr(not(target_os = "amigaos"), allow(dead_code))]
 pub fn typed_key(parameters: &[u8], last: u8) -> Option<Key> {
     match (parameters, last) {
         ([], b'A') => Some(Key::Char(129)),

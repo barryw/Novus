@@ -26,6 +26,7 @@ zmachine --screen 40 STORY
 zmachine --screen 80 STORY
 zmachine --seed 7 STORY
 zmachine --interpreter 3 STORY
+zmachine --font helvetica/9 STORY
 ```
 
 `STORY` is a story file of any version, 1 to 8 (`.z1` to `.z8`).
@@ -33,7 +34,10 @@ zmachine --interpreter 3 STORY
 does, at 80 columns unless told 40. `--seed` makes the story's random
 numbers repeatable. `--interpreter` tells the story it runs on another
 computer than an Amiga (4), by Infocom's number from 1 to 11; Journey, told
-3 (Macintosh), makes its menu.
+3 (Macintosh), makes its menu. `--font` sets a version 6 story's text in a
+font of the system's (below). Trinity needs at least 62 columns, and A Mind
+Forever Voyaging and Bureaucracy expect 80: the Shell's window on a screen
+640 pixels wide has 80, and `--screen 80` gives them too.
 
 In a console window the interpreter draws the status line and upper window
 over the top rows and scrolls only the rows below them, wraps text to the
@@ -121,6 +125,20 @@ topaz's 8 pixels so that the width of `0` the header gives still holds and
 numbers line up. Font 4 and the fixed style are topaz of fixed pitch, italic
 slants within the character, and font 3 is drawn, as Journey draws its
 borders in it. Output stream 3 measures text in the same widths.
+`--font NAME/SIZE` sets font 1 in a font from `FONTS:` instead
+(`helvetica/9`, `times/11`; 8 to 64 pixels high): its own widths, ink a
+character puts left of its origin, and lines its height, which
+the header gives the story as the font's size, so that fewer lines fit a
+taller font. Topaz, in fonts 3 and 4 and the fixed style, then sits on the
+font's baseline, and font 3 stretches to the line, so that Journey's
+borders still join. The header gives the size of the current font, its
+height first (§8.1.1), as Journey reads it in font 4 to lay out its
+columns; told it runs on an Amiga or a Macintosh, Journey keeps its story
+text in font 4 too, so that only its prompts show the font. Journey
+centres each picture in the lines above its commands, and lines 11 pixels
+high leave too few: it then places the picture above the screen
+(`output.zil`), and the picture is not seen. In a font 9 pixels high its
+pictures show.
 The story is told it runs on an Amiga (interpreter number 4), so it lays out
 and colours its screen as the Amiga versions did, Zork Zero's text on light
 grey, although Blorb files hold the pictures of the PC (MCGA) versions.
@@ -155,11 +173,16 @@ Lurking Horror's is 31250 Hz) is played at half its rate from half its
 samples. A sound's volume (1 to 8) and repeats are the story's; in version 3
 the Blorb file says which sounds repeat until stopped. When a sound a version
 5 story started ends, the story's routine for it runs while the story waits
-for input, as a timed-input routine does. The Lurking Horror starts several
+for input, as a timed-input routine does: the Standard asks only that it
+run after the sound ends (§9.4.4), and Sherlock's, the one Infocom story
+with such routines, starts its background sound again. The Lurking Horror starts several
 sounds in one turn, made for an interpreter slow enough to play most of each:
 as the Z-Machine Standard asks (§9, remarks), a sound it started since the
 last command plays once through before the next replaces it. Bleeps 1 and 2
-are a tenth of a second of square wave.
+are a tenth of a second of square wave. Blorb files may hold music (MOD)
+and Ogg Vorbis too, which the Standard leaves to the interpreter (§9); no
+Infocom story has either (the Blorb files of Sherlock and The Lurking Horror
+hold 29 sounds, all AIFF), and the program plays neither.
 
 ## Build
 
@@ -277,7 +300,8 @@ Results so far:
   is erased, a cursor key of the story's table ends a line, and on the
   program's own screen a click reaches the story with the character cell it
   was in (`upper.inf`); Beyond Zork's F4 types `EXAMINE ` and the line goes
-  on after it, in the console and on the screen; italic shows whole. No
+  on after it, in the console and on the screen; italic shows whole;
+Shogun plays in helvetica 9 and Zork Zero in times 11 with `--font`. No
   program loses free memory run after run, or keeps a library, device,
   font, port or task, and run one command at a time under `memdiff run`
   each gives back all the memory it took. Earlier builds: Zork I, Trinity
@@ -315,11 +339,7 @@ through `amiga-core`'s Paula, which is why an AmigaOS build needs
 
 ## Limits
 
-- Version 6: text is 8 pixels high in every font; font 1 is topaz set
-  proportionally, not a font of the system's.
-- Sound on AmigaOS only, sampled sounds (AIFF) only, and none without a
-  Blorb file. A sound's routine runs only while the story waits for input.
-  Pictures only for version 6, and colour and the mouse only on the
-  program's own screen. Stories are told so and do without.
-- Trinity needs at least 62 columns, and A Mind Forever Voyaging and
-  Bureaucracy expect 80: a console window that wide, or `--screen 80`.
+- Sound on AmigaOS only, sampled sounds (AIFF) only, and only from a Blorb
+  file. Pictures only for version 6, and colour and the mouse only on the
+  program's own screen: a console window's pens are the Workbench's
+  colours. Stories are told so and do without.

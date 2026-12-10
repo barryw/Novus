@@ -42,6 +42,12 @@ pub trait Io {
     /// Rows and columns, in characters. 255 rows is an endless page, which
     /// a story must not pause.
     fn size(&self) -> (usize, usize);
+    /// Version 6: the screen's width and height in pixels, and the font's
+    /// width (of `0`) and height.
+    fn pixels(&self) -> (u16, u16, u8, u8) {
+        let (rows, columns) = self.size();
+        ((columns * 8) as u16, (rows * 8) as u16, 8, 8)
+    }
     /// True when keys can be read with a time limit.
     fn timed(&self) -> bool;
     /// True when `set_colour` shows.

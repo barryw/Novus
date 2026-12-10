@@ -135,12 +135,29 @@ pub struct Area {
     pub height: usize,
 }
 
+/// A font of the system's, for version 6's font 1: lines `height` pixels
+/// high, the rows of a character of `font` (eight high) starting `drop`
+/// rows down so that the baselines meet, and the 256 characters of ISO
+/// 8859-1, each its width and `height` rows of bits, the top bit the pixel
+/// `bearing` left of the character's origin, where a character may ink.
+pub struct Face {
+    pub height: usize,
+    pub drop: usize,
+    pub bearing: usize,
+    pub glyphs: Vec<(u16, Vec<u32>)>,
+}
+
 /// Where version 6's frame of pens is shown. Keys and the pointer come from
 /// it too.
 pub trait Surface: Input {
     /// The 256 characters of ISO 8859-1, eight rows of bits each, the
     /// leftmost pixel in the top bit. The error says why there are none.
     fn font(&self) -> Result<Vec<[u8; 8]>, String>;
+    /// The font `name` (`helvetica.font`) `size` pixels high, or why not.
+    fn face(&self, name: &str, size: u16) -> Result<Face, String> {
+        let _ = (name, size);
+        Err("fonts of the system's are only on AmigaOS".into())
+    }
     /// Shows an area of the frame, which is `width` pixels a row.
     fn show(&mut self, frame: &[u8], width: usize, area: Area);
     /// Moves what an area shows up by `distance` lines, if it can, and
