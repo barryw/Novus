@@ -9,6 +9,9 @@
 //! `memdiff stop` ends the watcher. `memdiff who ADDRESS LENGTH` shows the
 //! first 256 bytes of a range and every long word in memory that points into
 //! it, with its owner: what holds a range `take` cannot name.
+//! `memdiff run COMMAND` records just before and just after one command and
+//! prints what it left allocated, with what points into the ranges it cannot
+//! name: no watcher, and nothing typed between the records.
 //!
 //! Everything the watcher uses is allocated before the first record, so its
 //! own memory never moves. Run `Avail FLUSH` before each record, so that
@@ -312,13 +315,28 @@ fn who(start: u32, length: u32) {
     };
     let mut record = Record::new();
     snapshot(&bases, &mut record);
-    let end = start as u64 + length as u64;
     let mut out = String::new();
-    for row in 0..length.min(256).div_ceil(16) {
+    scan(&bases, &record, start, length, (256, 16), &[], &mut out);
+    print!("{out}");
+}
+
+/// The address range a table's room covers.
+fn room<T>(table: &Vec<T>) -> (u32, u32) {
+    let start = table.as_ptr() as u32;
+    (start, start + (table.capacity() * size_of::<T>()) as u32)
+}
+
+/// Writes the first `shown` bytes of `start..start + length`, then each
+/// long word in memory that points into it, with its owner from `record`:
+/// up to `most`, none in free memory, `skip`, `record`'s tables or this
+/// task's stack.
+fn scan(bases: &Bases, record: &Record, start: u32, length: u32, (shown, most): (u32, u32), skip: &[(u32, u32)], out: &mut String) {
+    let end = start as u64 + length as u64;
+    for row in 0..length.min(shown).div_ceil(16) {
         let at = start + row * 16;
         let count = (length - row * 16).min(16);
         let _ = write!(out, "{at:08x} ");
-        hex(&mut out, at, count);
+        hex(out, at, count);
         for i in 0..count {
             // SAFETY: as in `hex`.
             let byte = unsafe { std::ptr::read_volatile((at + i) as *const u8) };
@@ -327,20 +345,15 @@ fn who(start: u32, length: u32) {
         out.push('\n');
     }
     // This program's own tables and stack hold the addresses too.
-    let own = |p: *const u8, bytes: usize| (p as u32, p as u32 + bytes as u32);
     let base = bases.exec.as_raw() as *const t::ExecBase;
-    let mut skip = [
-        own(record.owners.as_ptr().cast(), record.owners.capacity() * size_of::<Owner>()),
-        own(record.free.as_ptr().cast(), record.free.capacity() * 8),
-        (0, 0),
-    ];
+    let mut own = [room(&record.owners), room(&record.free), (0, 0)];
     let mut headers = [(0u32, 0u32); 16];
     let mut count = 0;
     let forbidden = bases.exec.Forbid();
     // SAFETY: task switching is forbidden while exec's lists are read.
     unsafe {
         let me = (*base).ThisTask;
-        skip[2] = ((*me).tc_SPLower as u32, (*me).tc_SPUpper as u32);
+        own[2] = ((*me).tc_SPLower as u32, (*me).tc_SPUpper as u32);
         let mut header = (*base).MemList.lh_Head as *const t::MemHeader;
         while !(*header).mh_Node.ln_Succ.is_null() && count < headers.len() {
             headers[count] = ((*header).mh_Lower as u32, (*header).mh_Upper as u32);
@@ -349,25 +362,33 @@ fn who(start: u32, length: u32) {
         }
     }
     bases.exec.Permit(forbidden);
+    // What is free holds only what was there before it was freed.
+    let free = |at: u32| {
+        let i = record.free.partition_point(|&(start, _)| start <= at);
+        i > 0 && (at as u64) < record.free[i - 1].0 as u64 + record.free[i - 1].1 as u64
+    };
     let mut found = 0;
     'scan: for &(lower, upper) in &headers[..count] {
         let mut at = (lower + 1) & !1;
         while at + 4 <= upper {
             // SAFETY: inside a memory header's range, read only.
             let value = unsafe { std::ptr::read_volatile(at as *const u32) };
-            if (start as u64..end).contains(&(value as u64)) && !skip.iter().any(|&(a, b)| (a..b).contains(&at)) {
+            if (start as u64..end).contains(&(value as u64))
+                && !own.iter().chain(skip).any(|&(a, b)| (a..b).contains(&at))
+                && !free(at)
+            {
                 let _ = write!(out, "{at:08x} = {value:08x} in ");
-                if !owned(&mut out, &record.owners, at, at as u64 + 4) {
+                if !owned(out, &record.owners, at, at as u64 + 4) {
                     out.push('?');
                 }
                 out.push_str("\n    ");
                 // Not past the header's end: past a board's last byte
                 // may be no memory at all.
                 let from = at.saturating_sub(8).max(lower);
-                hex(&mut out, from, (upper - from).min(20));
+                hex(out, from, (upper - from).min(20));
                 out.push('\n');
                 found += 1;
-                if found == 16 {
+                if found == most {
                     break 'scan;
                 }
             }
@@ -375,6 +396,52 @@ fn who(start: u32, length: u32) {
         }
     }
     let _ = writeln!(out, "memdiff: {found} pointers into the range");
+}
+
+/// Runs `command` in a new shell on this one's console with a record just
+/// before and just after it, each after `Avail FLUSH`, then prints what the
+/// command left allocated and what points into the largest ranges that
+/// cannot be named. Nothing typed between the records can move memory.
+fn run(command: &str) {
+    let bases = Bases {
+        exec: Exec::open(37).expect("exec"),
+        graphics: Graphics::open(37).expect("graphics"),
+        intuition: Intuition::open(37).expect("intuition"),
+    };
+    let dos = Dos::open(37).expect("dos");
+    let command = std::ffi::CString::new(command).expect("command");
+    let (mut then, mut now) = (Record::new(), Record::new());
+    let (mut taken, mut given) = (Vec::with_capacity(8192), Vec::with_capacity(8192));
+    let mut out = String::with_capacity(64 * 1024);
+    let mut scratch = String::with_capacity(256);
+    let shell = |line: &CStr| {
+        let tags = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }];
+        // SAFETY: the line is NUL-terminated and the tag list ends; the
+        // shell uses this process's Input and Output, which stay open.
+        unsafe { amiga_sys::dos::SystemTagList(dos.as_raw() as _, line.as_ptr().cast(), tags.as_ptr()) }
+    };
+    shell(c"Avail >NIL: FLUSH");
+    // Lets the shell that ran it end first.
+    dos.Delay(50);
+    snapshot(&bases, &mut then);
+    let code = shell(&command);
+    shell(c"Avail >NIL: FLUSH");
+    dos.Delay(150);
+    snapshot(&bases, &mut now);
+    report(&then, &now, &mut taken, &mut given, &mut out);
+    let _ = writeln!(out, "memdiff: the command returned {code}");
+    let text = out.as_ptr() as u32;
+    let skip = [room(&then.free), room(&then.owners), room(&taken), room(&given), (text, text + out.capacity() as u32)];
+    // Only when memory is missing; `report` sorted the ranges, the
+    // largest first. Few lines, so that all of it fits one window.
+    let missing = total(&taken) > total(&given);
+    for &(start, length) in taken.iter().filter(|_| missing).filter(|&&(_, length)| length >= 64).take(2) {
+        scratch.clear();
+        if !owned(&mut scratch, &now.owners, start, start as u64 + length as u64) {
+            let _ = writeln!(out, "memdiff: {start:08x} {length}:");
+            scan(&bases, &now, start, length, (32, 6), &skip, &mut out);
+        }
+    }
     print!("{out}");
 }
 
@@ -486,6 +553,7 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["watch", path] => watch(path),
         ["take"] => signal(t::SIGBREAKF_CTRL_F),
+        ["run", ref command @ ..] if !command.is_empty() => run(&command.join(" ")),
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
         ["who", start, length] => match (u32::from_str_radix(start, 16), length.parse()) {
             (Ok(start), Ok(length)) => who(start, length),
@@ -495,7 +563,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH");
+            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND");
             std::process::exit(20);
         }
     }
