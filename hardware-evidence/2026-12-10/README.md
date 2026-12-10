@@ -223,3 +223,53 @@ nothing running, and 360 that no later session lost again.
 In the second Shell's smaller window, Zork I fills the window before its
 first prompt and shows `[MORE]`; I and N typed `inventory` straight away,
 so its first letter answered `[MORE]`, and O pressed the space bar first.
+
+### Open counts, and the 360 bytes
+
+| Session | ISO SHA-256 |
+|---|---|
+| P: no zmachine: a second Shell in a window shape not used before, twice; stopped when the board missed a key's release (the key repeated until a later press released it) | `643282930dfc6269047a34162d8244679ae7e0554ff96f4674e968efc44b7c2d` |
+| Q: `opencount` around every program | `46018a8ea968161352ebee749bb02f63a2c46f2e56396e678acf83a189c59557` |
+| R: no zmachine: `Date`, then the RAM disk's files changed today | `e34290af7139b2484feec524431e51a12e3e1c1e866da91b59cdd467538490e7` |
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `opencount` | 191,404 | `e2b0760b9c966590f2aa40d897a414680fc11b0c32746ec0d440ad24df909ef6` |
+
+`opencount` (`toolchain/crates/tests/opencount`) records the open count of
+every library and device, the accessors of every font in memory, and the
+public ports, semaphores and tasks, and compares later runs with the
+record. A library, device or font a program never closes costs memory only
+when it is first loaded, so free memory measured run after run cannot see
+the leak; its open count can. The build here is of the first version of that
+source; the committed one adds comments and an error past 1,024 entries.
+Under emulation it found the same 26 entries after two runs of Zork I in the
+console as with none, and found `dos.library` and `utility.library` opened
+once more, and a task more, when the RAM disk's handler started.
+
+| Run | Result |
+|---|---|
+| P: `Avail FLUSH TOTAL` before and after a second Shell in a new window shape, twice | [23,939,712 three times](zmachine-avail-windows.png) |
+| Q: `opencount RAM:oc.txt`, then again after each of `menus.z6`, `styles.z6`, Zork I, Zork II, Beyond Zork, Journey, Shogun, Zork Zero and Arthur | [95 entries; the same 95 after every program but Journey, after which the network stack's `bsdsocket.library stack` tasks were one fewer, and the same again after Shogun](zmachine-opencount.png) |
+| R: `Date`; `List RAM: ALL SINCE TODAY` | [no file in the RAM disk from the time of session I; `ENV:Sys/screenmode.prefs`, 62 bytes, written at 05:46:38 by the runner's clock, as session N's board stopped answering](zmachine-ramlist.png) |
+
+The Miggy's clock runs 2 hours 29 minutes ahead of the runner's: R's
+listing has `RAM:oc.txt`, which Q wrote at 06:38:22, at 09:07:22.
+
+No program keeps a library, device, font, port, semaphore or task (Q), nor
+memory (K, M, O). A window shape never used before costs nothing (P), and
+session I left nothing in the RAM disk (R). The zmachine writes no
+environment variable. The system changes free memory on its own (J, L), and
+wrote screen mode preferences into the RAM disk during N, after Zork I had
+quit. Which part of the system took I's 360 bytes is not known; no program
+of these took them.
+
+### Sound
+
+Paula is given the samples of the build heard on 2026-12-08 (`f8004068ec`):
+the 43 sounds of `lurking.blb`, `sherlock.blb` and `lurksound.blb` decode
+with both builds to the same rate, length, loop and bytes (an FNV-1a hash
+of every sample), and `speaker.rs`, the bleeps and `amiga-core`'s
+`audio.rs` are unchanged since. New since is when a sound starts: in The
+Lurking Horror a sound started in the same turn as another now waits for
+that one to play once through. That has not been heard.

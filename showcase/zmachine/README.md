@@ -245,11 +245,11 @@ Results so far:
   Shogun, Journey, Zork Zero and Arthur play in the proportional font 1,
   with clicks and double clicks told apart; a story's menus show in the
   title bar and their choices reach it, Journey's (`--interpreter 3`)
-  among them; The Lurking Horror and Sherlock load
-  their sounds. No program loses free memory run after run. Earlier
-  builds: Zork I, Trinity and Border Zone played
-  (`hardware-evidence/2026-12-06`), and `lurksound` played The Lurking
-  Horror's sounds through Paula, which sounded right by ear.
+  among them; The Lurking Horror and Sherlock load their sounds. No
+  program loses free memory run after run, or keeps a library, device,
+  font, port or task. Earlier builds: Zork I, Trinity and Border Zone
+  played (`hardware-evidence/2026-12-06`), and `lurksound` played The
+  Lurking Horror's sounds through Paula, which sounded right by ear.
 
 ## Layout
 
