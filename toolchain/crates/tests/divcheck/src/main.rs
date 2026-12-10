@@ -1,7 +1,8 @@
 //! Checks the linked 64-bit divides (`__divdi3`, `__udivdi3`) against
 //! compiler-builtins' own `__divmoddi4` and `__udivmoddi4` on edge cases and
 //! random operands of every width.
-//! Prints `divcheck ok N` and exits 0, or names the first mismatch and exits 20.
+//! Prints `divcheck ok N` and exits 0, or names the first mismatch (or a link
+//! without amiga-link's routines) and exits 20.
 
 use std::hint::black_box;
 use std::process;
@@ -32,7 +33,19 @@ fn unsigned(a: u64, b: u64) {
     }
 }
 
+/// Whether `routine` is amiga-link's int-divide.s: it holds
+/// `divu.l %d2,%d0:%d1` (0x4C42 0x1400) within its first 64 words.
+fn hardware(routine: *const u16) -> bool {
+    // SAFETY: reads the routine's own code, which is ordinary memory.
+    (0..63).any(|i| unsafe { routine.add(i).read_volatile() == 0x4C42 && routine.add(i + 1).read_volatile() == 0x1400 })
+}
+
 fn main() {
+    // Otherwise compiler-builtins would be compared with itself.
+    if !hardware(__divdi3 as *const u16) || !hardware(__udivdi3 as *const u16) {
+        println!("divcheck FAIL: the linked divides are not amiga-link's");
+        process::exit(20);
+    }
     let mut count = 0u32;
     let divisors: [i64; 17] = [
         1, -1, 2, -2, 3, -7, 10, i32::MAX as i64, i32::MIN as i64, i32::MIN as i64 + 1,
