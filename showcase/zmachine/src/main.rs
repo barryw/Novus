@@ -127,8 +127,11 @@ fn main() -> ExitCode {
         .flatten();
     let sounds = Effects::new(speaker, blorb);
     let kind = v6::Story::of(&bytes);
-    // Colours from version 5, the first that can ask for them.
+    // Colours from version 5, the first that can ask for them, and the
+    // mouse if the story asks for it (Flags 2, bit 5) and keys come from
+    // the screen.
     let colours = version >= 5;
+    let mouse = version >= 5 && input && bytes[0x11] & 0x20 != 0;
     let seed = seed.unwrap_or_else(platform::entropy);
     let play = |screen: Box<dyn Io + '_>| {
         let mut machine = Machine::new(
@@ -162,6 +165,7 @@ fn main() -> ExitCode {
             true,
             false,
             platform::encodable,
+            version,
         ))),
         // Input or output redirected: a plain transcript.
         None => play(Box::new(Screen::new(
@@ -170,9 +174,10 @@ fn main() -> ExitCode {
             false,
             true,
             platform::encodable,
+            version,
         ))),
         // Version 6 on a screen of its own, keys and the mouse from its window.
-        Some(columns) if version == 6 => platform::screen(columns, true, true, &mut || typed(&mut console), |device| {
+        Some(columns) if version == 6 => platform::screen(columns, true, true, true, &mut || typed(&mut console), |device| {
             let font = match device.font() {
                 Ok(font) => font,
                 Err(error) => {
@@ -196,7 +201,7 @@ fn main() -> ExitCode {
         }),
         // On a screen of its own, with keys from its window unless input is
         // redirected, and a transcript if output is.
-        Some(columns) => platform::screen(columns, colours, false, &mut || typed(&mut console), |device| {
+        Some(columns) => platform::screen(columns, colours, mouse, false, &mut || typed(&mut console), |device| {
             let terminal: Box<dyn Terminal + '_> = device;
             play(Box::new(Screen::new(
                 Some(terminal),
@@ -204,6 +209,7 @@ fn main() -> ExitCode {
                 input,
                 !output,
                 platform::encodable,
+                version,
             )))
         })
         .unwrap_or_else(|error| {

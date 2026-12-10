@@ -2,8 +2,9 @@
 //! [`crate::host`] and provides the same functions:
 //!
 //! - `console()`: the window the program was started in, as a [`Console`](crate::host::Console).
-//! - `screen(columns, colours, mouse, body)`: a screen of the program's own,
-//!   as a [`Device`](crate::host::Device), for as long as `body` runs.
+//! - `screen(columns, colours, mouse, version6, typed, body)`: a screen of
+//!   the program's own, as a [`Device`](crate::host::Device), for as long as
+//!   `body` runs.
 //! - `speaker()`: sampled sound, as a [`Speaker`](crate::host::Speaker), if
 //!   the machine can play it now.
 //! - `encode` and `decode`: text to and from the machine's character set,

@@ -24,7 +24,7 @@ pub const BLACK: u8 = 2;
 pub const WHITE: u8 = 9;
 
 /// One key press, or the reason there was none.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
     /// A character typed, as Unicode, or a key of ZSCII's below it: Delete
     /// (8), Return (13), Escape (27), the cursor keys and function keys
@@ -107,13 +107,18 @@ pub trait Terminal: Input {
     /// Writes at the cursor, which moves right.
     fn write(&mut self, text: &str);
     fn goto(&mut self, row: usize, column: usize);
-    /// On the bottom row: scrolls the rows from `top` down up by one, and
-    /// puts the cursor at the start of the new bottom row.
-    fn new_line(&mut self, top: usize);
+    /// Moves the cursor from `row` to the start of the next row. On the
+    /// bottom row the rows from `top` down scroll up by one first; those
+    /// above stay.
+    fn new_line(&mut self, top: usize, row: usize);
     /// Erases from the cursor to the end of its row.
     fn erase_line(&mut self);
     /// Erases everything.
     fn clear(&mut self);
+    /// True when clicks come as keys, with [`Input::click`] in pixels.
+    fn clicks(&self) -> bool {
+        false
+    }
     /// Shows what was written and marks the cursor while a key is awaited,
     /// or stops marking it. A terminal that marks it itself does nothing.
     fn show_cursor(&mut self, _shown: bool) {}

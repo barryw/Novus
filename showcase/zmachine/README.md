@@ -36,8 +36,10 @@ computer than an Amiga (4), by Infocom's number from 1 to 11; Journey, told
 3 (Macintosh), makes its menu.
 
 In a console window the interpreter draws the status line and upper window
-over the top rows, wraps text to the window's width, pauses with `[MORE]`
-when a page fills, and reads single keys and timed input. It keeps the
+over the top rows and scrolls only the rows below them, wraps text to the
+window's width, pauses with `[MORE]` when a page fills, and reads single keys
+and timed input; the cursor keys and F1 to F10 reach the story. From version 5 the lower window's text starts at its top
+once the story clears it. It keeps the
 console in raw mode and does its own line editing; Ctrl-C quits. With input or
 output redirected it prints a plain transcript and echoes the commands it
 reads, so a script of commands produces a complete record:
@@ -63,8 +65,10 @@ home computer showed these games: 320 by 200 pixels for 40 columns, 640 by
 200 for 80. A PAL display shows a border above and below. Stories of version
 5 and later get the Z-machine's standard colours and can change them;
 earlier ones, which cannot, get a white-on-black screen that draws faster.
-The mouse pointer is hidden (except for version 6, below), and AmigaOS
-requesters, such as one asking for a disk, open on this screen. Font 3, the
+The mouse pointer is hidden unless the story asks for the mouse (version 5,
+Beyond Zork among them, and version 6, below); a click then reaches the story
+as ZSCII 254 with the character cell it was in. AmigaOS requesters, such as
+one asking for a disk, open on this screen. Font 3, the
 character graphics that Beyond Zork draws its frames and map in, is drawn
 as the Z-Machine Standard (§16) gives Infocom's Amiga version of it; in a
 console window or a transcript it stands in as lines, corners and blocks of
@@ -81,7 +85,11 @@ Zork I at 40 and 80 columns, and Beyond Zork with its frame and map in
 font 3, on AmigaOS 3.2 (emulated 68020).
 
 Keys come from the screen: the cursor keys and F1 to F10 reach the story,
-and Ctrl-C quits. Timed input works as in a console window. A 40-column
+and Ctrl-C quits. From version 5 they, and a click, end a line typed for the
+story where the story's table of terminating characters has them, in a
+console window too. Characters a story leaves in its input for the next
+line, as Beyond Zork's function keys do when they type a command such as
+`EXAMINE `, start that line and can be rubbed out like typed ones. Timed input works as in a console window. A 40-column
 status line shows the score and moves as two numbers, `score/moves`. If the
 screen cannot be opened the program says why and stops with return code 20.
 
@@ -186,7 +194,13 @@ too when they are there. Story files are not part of this repository.
 small stories it builds itself (the text of versions 1 and 2, version 7's
 packed addresses, transcripts, command files, `check_unicode`, The Lurking
 Horror's sound rule, menus, a pull from an empty stack, text measured for
-output stream 3), and the version 6 checks with `zork0.z6`, `zork0.blb`,
+output stream 3, version 5's terminating characters, mouse and characters
+left over in the input), the text model on an imitation console (the lower
+window scrolling under the upper window, version 5's cursor after
+`erase_window`, a line ended by a key of the story's table, a click's
+character cell, the console's cursor and function keys, and Beyond Zork's
+F4 with `beyondzork.z5` in `stories/`),
+and the version 6 checks with `zork0.z6`, `zork0.blb`,
 `arthur.z6`, `arthur.blb`, `shogun.z6`, `shogun.blb`, `journey.z6` and
 `journey.blb` in `stories/`, and the sound checks with `sherlock.blb` and
 `lurking.blb` (each is skipped without its files): the AIFF decoder and
@@ -206,6 +220,12 @@ inform -v3 lurksound.inf stories/lurksound.z3
 cp stories/lurking.blb stories/lurksound.blb
 zmachine --screen 80 stories/lurksound.z3
 ```
+
+`upper.inf` checks version 5's screen rules where they show: the lower
+window's text starting at its top, an upper window that stays while 150
+lines scroll below it, a cursor key of the story's table ending a line, a
+click and its character cell, and italic beside roman. Its first lines say
+how to build it.
 
 `twosounds.inf`, built the same way with its own copy of the Blorb file,
 starts two of those sounds in one turn: the line printed between them
@@ -252,8 +272,15 @@ Results so far:
   title bar and their choices reach it, Journey's (`--interpreter 3`)
   among them; The Lurking Horror and Sherlock load their sounds, and a
   sound started in the same turn as another waits for it to play through
-  (`twosounds.inf`). No program loses free memory run after run, or keeps
-  a library, device, font, port or task. Earlier builds: Zork I, Trinity
+  (`twosounds.inf`). In the console only the rows below the upper window
+  scroll; from version 5 the lower window's text starts at its top once it
+  is erased, a cursor key of the story's table ends a line, and on the
+  program's own screen a click reaches the story with the character cell it
+  was in (`upper.inf`); Beyond Zork's F4 types `EXAMINE ` and the line goes
+  on after it, in the console and on the screen; italic shows whole. No
+  program loses free memory run after run, or keeps a library, device,
+  font, port or task, and run one command at a time under `memdiff run`
+  each gives back all the memory it took. Earlier builds: Zork I, Trinity
   and Border Zone played (`hardware-evidence/2026-12-06`), and `lurksound`
   played The Lurking Horror's sounds through Paula, which sounded right by
   ear.
@@ -292,12 +319,7 @@ through `amiga-core`'s Paula, which is why an AmigaOS build needs
   proportionally, not a font of the system's.
 - Sound on AmigaOS only, sampled sounds (AIFF) only, and none without a
   Blorb file. A sound's routine runs only while the story waits for input.
-  Pictures and the mouse only for version 6, and colour only on the
+  Pictures only for version 6, and colour and the mouse only on the
   program's own screen. Stories are told so and do without.
-- The lower window always enters at the bottom of the screen. In a console
-  window the upper window scrolls with the text and is drawn again before
-  the next input.
-- On the program's own screen the top of an italic character's slant is cut
-  off where a character in another style follows it.
 - Trinity needs at least 62 columns, and A Mind Forever Voyaging and
   Bureaucracy expect 80: a console window that wide, or `--screen 80`.

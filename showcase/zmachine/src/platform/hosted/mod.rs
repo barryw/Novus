@@ -13,6 +13,7 @@ pub fn screen<R>(
     _columns: usize,
     _colours: bool,
     _mouse: bool,
+    _version6: bool,
     _typed: &mut dyn FnMut() -> Vec<Key>,
     _body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {

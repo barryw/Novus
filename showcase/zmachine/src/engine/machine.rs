@@ -291,12 +291,15 @@ impl<'a> Machine<'a> {
             self.memory[0x2c] = BLACK;
             self.memory[0x2d] = WHITE;
         }
-        // No pictures, mouse or menus; colours only if the screen has them,
-        // sounds only if there are some to play.
+        // No pictures or menus; the mouse (version 5 and later) and colours
+        // only if the screen has them, sounds only if there are some to play.
         if self.version != 6 {
+            let mouse = self.version >= 5 && self.screen.clicks();
             self.memory[0x10] &= !0x01;
-            self.memory[0x11] &=
-                !(0x28 | if colours { 0 } else { 0x40 } | if sound { 0 } else { 0x80 });
+            self.memory[0x11] &= !(0x08
+                | if mouse { 0 } else { 0x20 }
+                | if colours { 0 } else { 0x40 }
+                | if sound { 0 } else { 0x80 });
         }
         // Standard 1.0.
         self.memory[0x32] = 1;
@@ -800,12 +803,21 @@ impl<'a> Machine<'a> {
 
     /// Reads a line from the player, running the timed-input routine when
     /// the time limit passes. `None` means the routine ended the input.
-    /// The text comes with the key that ended it.
-    fn read_line(&mut self, tenths: u16, routine: u16, max: usize) -> Option<(String, u16)> {
+    /// The text comes with the key that ended it. The line starts with
+    /// `left`, characters left over that the story has shown; a line of a
+    /// command file is a whole command and replaces them.
+    fn read_line(
+        &mut self,
+        tenths: u16,
+        routine: u16,
+        max: usize,
+        left: &str,
+    ) -> Option<(String, u16)> {
         self.sound_this_turn = false;
-        // Version 6 lines also end with the keys of the story's table.
+        // From version 5 lines also end with the keys of the story's table
+        // (Standard §10.5.2.1).
         let table = self.word(0x2e) as usize;
-        let terminators: Vec<u8> = if self.version == 6 && table != 0 {
+        let terminators: Vec<u8> = if self.version >= 5 && table != 0 {
             (table..)
                 .map(|address| self.byte(address))
                 .take_while(|&code| code != 0)
@@ -822,6 +834,9 @@ impl<'a> Machine<'a> {
             return Some((text, 13));
         }
         self.flush_script();
+        if !left.is_empty() {
+            self.screen.left_over(left);
+        }
         let mut waited = 0;
         loop {
             self.settle(true);
@@ -834,12 +849,12 @@ impl<'a> Machine<'a> {
             self.settle(true);
             match line {
                 Line::Text(text) => {
-                    self.typed(&text);
+                    self.typed(&text, left);
                     return Some((text, 13));
                 }
                 Line::Key(text, code) => {
                     self.note_click(code);
-                    self.typed(&text);
+                    self.typed(&text, left);
                     return Some((text, code));
                 }
                 Line::Eof => {
@@ -877,7 +892,17 @@ impl<'a> Machine<'a> {
         } else {
             255
         };
-        let line = self.read_line(tenths, routine, max);
+        // From version 5 the count in the second byte is of characters left
+        // over from an interrupted input; the line goes on after them.
+        let left: String = if self.version >= 5 {
+            let count = (self.byte(text + 1) as usize).min(max);
+            (0..count)
+                .filter_map(|index| self.character(self.byte(text + 2 + index) as u16))
+                .collect()
+        } else {
+            String::new()
+        };
+        let line = self.read_line(tenths, routine, max, &left);
         let ended = line.as_ref().map_or(0, |line| line.1);
         let codes: Vec<u8> = line
             .map(|line| line.0)
@@ -930,7 +955,7 @@ impl<'a> Machine<'a> {
             match self.screen.read_key(wait) {
                 // Delete, Return, Escape, the cursor keys and F1 to F12.
                 Key::Char(code @ (8 | 13 | 27 | 129..=144)) => break code,
-                // Version 6: a click, a double click, a menu choice.
+                // A click, and in version 6 a double click or a menu choice.
                 Key::Mouse(code) => {
                     self.note_click(code);
                     break code;
@@ -971,9 +996,11 @@ impl<'a> Machine<'a> {
     }
 
     /// A line typed at the keyboard, for the transcript and the recording.
-    fn typed(&mut self, text: &str) {
+    /// The transcript has the characters left over already, as the story
+    /// printed them.
+    fn typed(&mut self, text: &str, left: &str) {
         if self.scripting {
-            self.script.push_str(text);
+            self.script.push_str(text.strip_prefix(left).unwrap_or(text));
             self.script.push('\n');
         }
         self.record(&format!("{text}\n"));

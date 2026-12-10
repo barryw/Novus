@@ -139,6 +139,11 @@ pub trait Io {
     fn make_menu(&mut self, _number: u16, _menu: Option<Vec<String>>) -> bool {
         false
     }
+    /// True when clicks reach the story as keys: version 5's mouse
+    /// (Standard §10.3), on a screen with a pointer.
+    fn clicks(&self) -> bool {
+        false
+    }
     /// The last click accepted, relative to the mouse window: (x, y).
     fn click(&self) -> (u16, u16) {
         (0, 0)
@@ -166,6 +171,11 @@ pub trait Io {
     }
     /// Reads a line of at most `max` characters, ended by Return or by one
     /// of `terminators` (255 for every function key and click).
+    /// Version 5 and later: the next line starts with `text`, characters
+    /// the story left over from an interrupted input and has shown itself
+    /// (Standard §15, `read`). The line read returns them with the rest,
+    /// and they can be rubbed out like typed ones.
+    fn left_over(&mut self, text: &str);
     fn read_input(&mut self, tenths: u16, _max: usize, _terminators: &[u8]) -> Line {
         self.read_line(tenths)
     }

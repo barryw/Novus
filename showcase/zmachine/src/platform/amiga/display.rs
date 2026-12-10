@@ -78,6 +78,9 @@ struct Display<'a, 'w> {
     /// colours (versions 1 to 4, which cannot ask for the font) or the chip
     /// memory.
     graphics: Option<BitMap<'a>>,
+    /// Clicks are keys: version 6, or a story of version 5 or later that
+    /// asks for the mouse.
+    mouse: bool,
     /// Where the last click was, in frame pixels, and whether the left
     /// button is down.
     click: (usize, usize),
@@ -93,19 +96,21 @@ struct Display<'a, 'w> {
 
 /// Opens a screen `columns` (40 or 80) wide, in the Z-machine's colours or
 /// in white on black, and runs `body` with it; all is closed again when
-/// `body` returns. With `mouse`, as version 6 has it, the pointer shows and
-/// clicks are keys. `typed` gives the keys typed before the window opened,
-/// which are read first. The error says what could not be opened.
+/// `body` returns. With `mouse` the pointer shows and clicks are keys;
+/// `version6` adds menus and leaves font 3 to the version 6 model. `typed`
+/// gives the keys typed before the window opened, which are read first.
+/// The error says what could not be opened.
 pub fn screen<R>(
     columns: usize,
     colours: bool,
     mouse: bool,
+    version6: bool,
     typed: &mut dyn FnMut() -> Vec<Key>,
     body: impl FnOnce(Box<dyn Device + '_>) -> R,
 ) -> Result<R, String> {
     // The work is in `open`, compiled once rather than for each body.
     let (mut body, mut result) = (Some(body), None);
-    open(columns, colours, mouse, typed, &mut |device| {
+    open(columns, colours, mouse, version6, typed, &mut |device| {
         if let Some(body) = body.take() {
             result = Some(body(device));
         }
@@ -117,6 +122,7 @@ fn open(
     columns: usize,
     colours: bool,
     mouse: bool,
+    version6: bool,
     typed: &mut dyn FnMut() -> Vec<Key>,
     body: &mut dyn FnMut(Box<dyn Device + '_>),
 ) -> Result<(), String> {
@@ -186,7 +192,7 @@ fn open(
         return Err(format!("the screen is {height} lines high; 200 are needed"));
     }
     // Version 6's menus, made by GadTools for the screen; none without it.
-    let gadtools = if mouse { Gadtools::open(37).ok() } else { None };
+    let gadtools = if version6 { Gadtools::open(37).ok() } else { None };
     let visual = gadtools.as_ref().and_then(|gadtools| gadtools.GetVisualInfoA(&screen));
     let mut window = intuition
         .OpenWindowTagList(&[
@@ -256,9 +262,10 @@ fn open(
             dirty: vec![false; ROWS],
             scrolled: (0, 0),
             planes: None,
-            graphics: (colours && !mouse)
+            graphics: (colours && !version6)
                 .then(|| gfx.InitBitMap(4, width as u16, 8))
                 .flatten(),
+            mouse,
             click: (0, 0),
             button: false,
             clicked: None,
@@ -286,8 +293,21 @@ impl Display<'_, '_> {
         )
     }
 
-    /// Draws a row from its cells, a run of one look at a time.
+    /// Draws a row from its cells, a run of one look at a time. Topaz
+    /// slanted by graphics.library leans into the next cell: where a row has
+    /// italic, every background is filled before any text is drawn over it,
+    /// so that no run cuts off the top of the one before.
     fn draw(&mut self, row: usize) {
+        let slanted = self.cells[row].iter().any(|cell| cell.1.style & ITALIC != 0);
+        if slanted {
+            self.draw_pass(row, true, true);
+        }
+        self.draw_pass(row, false, slanted);
+    }
+
+    /// One pass of [`Display::draw`]: with `fill`, the backgrounds and font
+    /// 3's pictures; else the text, over what is there if `slanted`.
+    fn draw_pass(&mut self, row: usize, fill: bool, slanted: bool) {
         let rp = self.window.rport(self.gfx);
         let mut column = 0;
         for run in self.cells[row].chunk_by(|a, b| a.1 == b.1) {
@@ -305,21 +325,26 @@ impl Display<'_, '_> {
             };
             let (x, y) = self.position(row, column);
             column += run.len();
+            let size = bytes.len() as i16 * 8;
             // ponytail: font 3 shows reverse, not bold or italic, which
             // would change its pictures.
             if graphics && let Some(bitmap) = &mut self.graphics {
-                let size = bytes.len() as i16 * 8;
-                pictures(bitmap, &bytes, pen(front), pen(back));
-                self.gfx
-                    .BltBitMapRastPort(bitmap, 0, 0, &rp, x, y, size, 8, 0xC0);
+                if fill || !slanted {
+                    pictures(bitmap, &bytes, pen(front), pen(back));
+                    self.gfx
+                        .BltBitMapRastPort(bitmap, 0, 0, &rp, x, y, size, 8, 0xC0);
+                }
+                continue;
+            }
+            if fill {
+                self.gfx.SetAPen(&rp, pen(back));
+                self.gfx.RectFill(&rp, x, y, x + size - 1, y + 7);
                 continue;
             }
             self.gfx.SetAPen(&rp, pen(front));
             self.gfx.SetBPen(&rp, pen(back));
-            self.gfx.SetDrMd(&rp, t::JAM2 as u8);
-            // Topaz slanted by graphics.library. ponytail: the top of a run's
-            // last character reaches into the next cell, where the next run
-            // drawn cuts it off.
+            self.gfx
+                .SetDrMd(&rp, if slanted { t::JAM1 } else { t::JAM2 } as u8);
             let italic = if style & ITALIC != 0 { t::FSF_ITALIC } else { 0 };
             self.gfx.SetSoftStyle(&rp, italic, t::FSF_ITALIC);
             self.gfx.Move(&rp, x, y + self.baseline);
@@ -672,8 +697,15 @@ impl Terminal for Display<'_, '_> {
         self.cursor = (row, column);
     }
 
-    fn new_line(&mut self, top: usize) {
+    fn new_line(&mut self, top: usize, row: usize) {
         let top = top.min(ROWS - 1);
+        if row + 1 < ROWS {
+            if self.drawn.elapsed() >= Duration::from_millis(100) {
+                self.flush();
+            }
+            self.cursor = (row + 1, 0);
+            return;
+        }
         if self.scrolled.1 > 0 && self.scrolled.0 != top
             || self.drawn.elapsed() >= Duration::from_millis(100)
         {
@@ -694,6 +726,10 @@ impl Terminal for Display<'_, '_> {
             cells[column.min(self.columns)..].fill(blank);
             self.dirty[row] = true;
         }
+    }
+
+    fn clicks(&self) -> bool {
+        self.mouse
     }
 
     fn clear(&mut self) {

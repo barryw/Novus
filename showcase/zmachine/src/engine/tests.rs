@@ -17,6 +17,15 @@ struct Log {
     menus: Vec<(u16, Option<Vec<String>>)>,
     /// What was printed at each flush, and each wait for a sound.
     events: Vec<String>,
+    /// Whether clicks reach the story (version 5's mouse).
+    mouse: bool,
+    /// The key that ends each line if the story's table has it, and the
+    /// table the last line was read with.
+    ended_by: Option<u16>,
+    terminators: Vec<u8>,
+    /// The characters left over that start the next line, as a line
+    /// editor holds them.
+    left: String,
 }
 
 /// A screen that keeps what is printed, ISO 8859-1 like an Amiga's.
@@ -56,11 +65,28 @@ impl Io for Recorder {
         matches!(font, 1 | 3 | 4)
     }
     fn read_line(&mut self, _tenths: u16) -> Line {
-        self.0
-            .borrow_mut()
-            .lines
+        let mut log = self.0.borrow_mut();
+        let left = std::mem::take(&mut log.left);
+        log.lines
             .pop_front()
-            .map_or(Line::Eof, Line::Text)
+            .map_or(Line::Eof, |line| Line::Text(left + &line))
+    }
+    fn left_over(&mut self, text: &str) {
+        self.0.borrow_mut().left = text.to_string();
+    }
+    fn read_input(&mut self, tenths: u16, _max: usize, terminators: &[u8]) -> Line {
+        let ended_by = {
+            let mut log = self.0.borrow_mut();
+            log.terminators = terminators.to_vec();
+            log.ended_by.filter(|&code| terminators.contains(&(code as u8)))
+        };
+        match (self.read_line(tenths), ended_by) {
+            (Line::Text(text), Some(code)) => Line::Key(text, code),
+            (line, _) => line,
+        }
+    }
+    fn clicks(&self) -> bool {
+        self.0.borrow().mouse
     }
     fn discard_partial(&mut self) {}
     fn read_key(&mut self, _tenths: u16) -> Key {
@@ -418,6 +444,9 @@ fn reads_commands_from_a_file_then_the_keyboard() {
     let mut code = vec![0xf4, 0x7f, 0x01];
     code.extend(READ);
     code.extend(READ_CHAR);
+    // storeb TEXT 1 0: no characters left over (Standard §15), as a story
+    // clears them before it reads again.
+    code.extend([0xe2, 0x17, 0x04, 0x00, 0x01, 0x00]);
     code.extend(READ);
     code.push(QUIT);
     let files = Memory::default();
@@ -715,4 +744,97 @@ fn tells_a_menu_choice_from_a_typed_letter() {
     );
     machine.run();
     assert_eq!(log.borrow().printed, "252 157");
+}
+
+/// Standard §10.3.1.1: a story of version 5 that asks for the mouse keeps
+/// bit 5 of Flags 2 where the screen gives it clicks, and loses it where
+/// not.
+#[test]
+fn version_5_keeps_the_mouse_where_the_screen_has_one() {
+    // loadb 0 0x11 -> G00; print_num G00; quit.
+    let code = [0x10, 0x00, 0x11, 0x10, 0xe6, 0xbf, 0x10, QUIT];
+    for mouse in [false, true] {
+        let mut bytes = story(5, &code, &[], &[]);
+        bytes[0x11] = 0x20;
+        let log = Rc::new(RefCell::new(Log {
+            mouse,
+            ..Log::default()
+        }));
+        let mut machine = Machine::new(
+            bytes,
+            String::new(),
+            1,
+            Box::new(Recorder(log.clone())),
+            Box::new(Memory::default()),
+            Box::new(crate::view::sound::Effects::new(None, None)),
+        );
+        machine.run();
+        assert_eq!(log.borrow().printed, if mouse { "32" } else { "0" });
+    }
+}
+
+/// Standard §10.5.2.1: from version 5 a line can end with a key of the
+/// story's terminating characters table, which `read` stores.
+#[test]
+fn version_5_ends_a_line_with_a_key_of_its_table() {
+    const TABLE: usize = 0x3f0;
+    // aread TEXT PARSE -> G00; print_num G00; quit.
+    let mut code = vec![0xe4, 0x0f];
+    code.extend((TEXT as u16).to_be_bytes());
+    code.extend((PARSE as u16).to_be_bytes());
+    code.extend([0x10, 0xe6, 0xbf, 0x10, QUIT]);
+    let mut bytes = story(5, &code, &[], &[]);
+    bytes[0x2e..0x30].copy_from_slice(&(TABLE as u16).to_be_bytes());
+    bytes[TABLE..TABLE + 2].copy_from_slice(&[129, 0]);
+    let log = Rc::new(RefCell::new(Log {
+        lines: ["go".to_string()].into(),
+        ended_by: Some(129),
+        ..Log::default()
+    }));
+    let mut machine = Machine::new(
+        bytes,
+        String::new(),
+        1,
+        Box::new(Recorder(log.clone())),
+        Box::new(Memory::default()),
+        Box::new(crate::view::sound::Effects::new(None, None)),
+    );
+    machine.run();
+    assert_eq!(log.borrow().terminators, [129]);
+    assert_eq!(log.borrow().printed, "129");
+    assert_eq!(&machine.memory[TEXT + 1..TEXT + 4], &[2, b'g', b'o']);
+}
+
+/// Standard §15 (`read`): from version 5 the characters left over in the
+/// text buffer from an interrupted input start the line, and what is typed
+/// follows them. The story printed them, so the transcript has them once;
+/// the command file has the whole command.
+#[test]
+fn version_5_keeps_the_characters_left_over() {
+    let mut code = output_stream(2);
+    code.extend(print(&[12, 20])); // "go"
+    code.extend(output_stream(4));
+    code.extend(READ);
+    code.extend(output_stream(-2));
+    code.extend(output_stream(-4));
+    code.push(QUIT);
+    let mut bytes = story(5, &code, &[], &[]);
+    bytes[TEXT + 1] = 2;
+    bytes[TEXT + 2..TEXT + 4].copy_from_slice(b"go");
+    let files = Memory::default();
+    let (memory, _) = run(bytes, &["t.txt", "c.rec", " north"], &[], &files);
+    assert_eq!(&memory[TEXT + 1..TEXT + 10], b"\x08go north");
+    assert_eq!(files.text("t.txt"), "go north\n");
+    assert_eq!(files.text("c.rec"), "go north\n");
+}
+
+/// Before version 5 the second byte of the buffer is the first character
+/// of the line, not a count.
+#[test]
+fn version_4_has_no_characters_left_over() {
+    let code = [0xe4, 0x0f, 0x04, 0x00, 0x04, 0x80, QUIT];
+    let mut bytes = story(4, &code, &[], &[]);
+    bytes[TEXT + 1] = 2;
+    let (memory, _) = run(bytes, &["look"], &[], &Memory::default());
+    assert_eq!(&memory[TEXT + 1..TEXT + 6], b"look\0");
 }

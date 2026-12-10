@@ -1,0 +1,47 @@
+! Version 5's screen rules on a real console and screen:
+! - erase_window -1 puts the lower window's text at the top left (§8.7.3.3);
+! - the upper window stays while 150 lines scroll below it (§8.7.3.1);
+! - a cursor key of the terminating characters table ends a line (§10.5.2.1);
+! - a click is 254, with its cell in the header extension table (§10.3);
+! - italic next to roman, its slant whole.
+! The header asks for the mouse: Flags 2 bit 5, which Inform leaves clear,
+! set after compiling:
+!   inform -v5 upper.inf stories/upper.z5
+!   printf '\040' | dd of=stories/upper.z5 bs=1 seek=17 conv=notrunc
+Constant Story "upper";
+Array text -> 64;
+Array parse -> 34;
+Array terms -> 129 130 131 132 254 0;
+
+[ Main k n ext;
+  @erase_window -1;
+  print "TOP LEFT: the first line of the lower window.^";
+  print "Mouse wanted and kept: ", ((0-->8) & $20) ~= 0, "^";
+  print "Press a key.";
+  @read_char 1 -> k;
+  new_line;
+  @split_window 2;
+  @set_window 1;
+  @set_cursor 1 1;
+  print "UPPER ROW 1: this must stay while the text below scrolls";
+  @set_cursor 2 1;
+  print "UPPER ROW 2 ==============================================";
+  @set_window 0;
+  for (k = 1: k <= 150: k++) print "Lower line ", k, " of 150^";
+  style underline; print "Italic"; style roman; print "next, ";
+  style underline; print "slant"; style bold; print "bold"; style roman;
+  print "^";
+  @storew 0 $17 terms;
+  print "Type a word, then a cursor key: ";
+  text->0 = 60;
+  @aread text parse -> k;
+  n = text->1;
+  print "^Ended by ", k, " after ", n, " characters.^";
+  print "Click anywhere: ";
+  @read_char 1 -> k;
+  ext = 0-->$1b;
+  print k;
+  if (ext ~= 0 && ext-->0 >= 2) print " at column ", ext-->1, " row ", ext-->2;
+  print ".^Press a key to end.";
+  @read_char 1 -> k;
+];

@@ -4,6 +4,7 @@
 
 use super::{decode, encode};
 use crate::host::{Console, Input, Key};
+use crate::view::ansi::typed_key;
 use amiga_sys::Dos;
 use amiga_sys::dos::{ConsoleMode, File};
 use std::collections::VecDeque;
@@ -93,21 +94,22 @@ impl Input for RawConsole {
                     // In raw mode Ctrl-C is a key like any other: treat it as
                     // the end of input, which quits.
                     None | Some(3) => break Key::Eof,
-                    // A control sequence: only the cursor keys mean anything here.
+                    // A control sequence: the cursor and function keys.
                     Some(0x9b) => {
+                        let mut parameters = Vec::new();
                         let last = loop {
                             match self.byte(dos, &input) {
                                 Some(byte @ 0x40..=0x7e) => break Some(byte),
-                                Some(_) => {}
+                                Some(byte) => parameters.push(byte),
                                 None => break None,
                             }
                         };
                         match last {
-                            Some(b'A') => break Key::Char(129),
-                            Some(b'B') => break Key::Char(130),
-                            Some(b'D') => break Key::Char(131),
-                            Some(b'C') => break Key::Char(132),
-                            Some(_) => {}
+                            Some(last) => {
+                                if let Some(key) = typed_key(&parameters, last) {
+                                    break key;
+                                }
+                            }
                             None => break Key::Eof,
                         }
                     }

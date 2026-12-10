@@ -901,6 +901,10 @@ impl Io for V6<'_> {
         }
     }
 
+    fn left_over(&mut self, text: &str) {
+        self.partial = text.to_string();
+    }
+
     fn discard_partial(&mut self) {
         self.partial.clear();
     }
@@ -1712,6 +1716,23 @@ mod tests {
         assert_eq!(shown.borrow().waits, 1, "a page went by");
         assert_eq!(model.read_key(0), Key::Eof);
         assert_eq!(shown.borrow().waits, 1, "the end was not waited for again");
+    }
+
+    /// Standard §15 (`read`): the characters the story left over start the
+    /// line, and can be rubbed out like typed ones.
+    #[test]
+    fn a_line_starts_with_the_characters_left_over() {
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let mut model = V6::new(Box::new(Fake(shown.clone())), 320, 200, 1, font(), None, Story::Other);
+        model.print('a');
+        model.left_over("a");
+        shown.borrow_mut().keys.extend([Key::Char(b'b' as u16), Key::Char(13)]);
+        assert!(matches!(model.read_input(0, 10, &[]), Line::Text(text) if text == "ab"));
+        model.print('a');
+        model.print('b');
+        model.left_over("ab");
+        shown.borrow_mut().keys.extend([Key::Char(8), Key::Char(13)]);
+        assert!(matches!(model.read_input(0, 10, &[]), Line::Text(text) if text == "a"));
     }
 
     /// Menus from 3 up are shown in number order; a choice is ZSCII 252,
