@@ -15,6 +15,8 @@ struct Log {
     keys: VecDeque<Key>,
     /// Each `make_menu` the screen was asked for.
     menus: Vec<(u16, Option<Vec<String>>)>,
+    /// What was printed at each flush, and each wait for a sound.
+    events: Vec<String>,
 }
 
 /// A screen that keeps what is printed, ISO 8859-1 like an Amiga's.
@@ -64,7 +66,11 @@ impl Io for Recorder {
     fn read_key(&mut self, _tenths: u16) -> Key {
         self.0.borrow_mut().keys.pop_front().unwrap_or(Key::Eof)
     }
-    fn flush(&mut self) {}
+    fn flush(&mut self) {
+        let mut log = self.0.borrow_mut();
+        let shown = format!("shown {}", log.printed);
+        log.events.push(shown);
+    }
     fn menus(&self) -> bool {
         true
     }
@@ -482,6 +488,52 @@ fn version_3_plays_a_sound_through_before_the_next_in_one_turn() {
     // since the last command, plays once through before 4 replaces it; 4
     // was started before the command and is replaced at once.
     assert_eq!(three_sounds(3), ["start 3", "through", "start 4", "start 5"]);
+}
+
+/// Sounds that note each wait for a sound in the screen's log.
+struct Waits(Rc<RefCell<Log>>);
+
+impl Sounds for Waits {
+    fn available(&self) -> bool {
+        true
+    }
+    fn bleep(&mut self, _number: u16) {}
+    fn prepare(&mut self, _number: u16) {}
+    fn start(&mut self, _number: u16, _volume: u8, _plays: Option<u16>) -> bool {
+        true
+    }
+    fn stop(&mut self) {}
+    fn finish_with(&mut self, _number: u16) {}
+    fn loops(&self, _number: u16) -> bool {
+        false
+    }
+    fn ended(&mut self) -> bool {
+        false
+    }
+    fn play_through(&mut self) {
+        self.0.borrow_mut().events.push("through".into());
+    }
+}
+
+#[test]
+fn version_3_shows_the_text_before_waiting_for_a_sound() {
+    // sound 3; print "a"; sound 4; quit: "a" is on the screen while sound
+    // 3 plays through, as on the slow interpreters the rule is for.
+    let mut code = sound(3).to_vec();
+    code.extend(print(&[6]));
+    code.extend(sound(4));
+    code.push(QUIT);
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut machine = Machine::new(
+        story(3, &code, &[], &[]),
+        String::new(),
+        1,
+        Box::new(Recorder(log.clone())),
+        Box::new(Memory::default()),
+        Box::new(Waits(log.clone())),
+    );
+    machine.run();
+    assert_eq!(log.borrow().events[..2], ["shown a", "through"]);
 }
 
 #[test]

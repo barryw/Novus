@@ -1179,8 +1179,10 @@ impl<'a> Machine<'a> {
                 // The Lurking Horror, the one version 3 story with sounds,
                 // starts several in a turn, made for an interpreter slow
                 // enough to play most of each (Standard §9, remarks): one
-                // started since the last input plays once through first.
+                // started since the last input plays once through first,
+                // with the text printed meanwhile on the screen.
                 if self.version == 3 && self.sound_playing != 0 && self.sound_this_turn {
+                    self.screen.flush();
                     self.sounds.play_through();
                 }
                 // A sound interrupted does not call its routine.
