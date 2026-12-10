@@ -4,8 +4,8 @@ Runs on the Miggy1200 (68020, no FPU, AmigaOS 3.2.3, Workbench running).
 Each session's files came from a CD image made from one directory; the
 runner typed every key into the Shell, captured the screen after each step,
 and afterwards ejected and deleted the image. The board settings matched the
-pretest snapshot after every session that ran to its end (all but K, N and
-AS).
+pretest snapshot after every session that ran to its end (all but K, N, AS,
+AW, AZ and BE).
 
 ## The program and the stories
 
@@ -483,3 +483,150 @@ Workbench's Execute Command left a task named `CON` running after each
 command it ran (AO); AN found eleven. AL and AM took their records from it
 to keep Shells out of them, and so recorded those tasks. Whether such a
 task ends later was not followed; the restart (AP) ended them.
+
+### Soaking the programs, and recording one command
+
+The same machine and runner. Sessions AV and AW ran `memdiff who` on a range
+the record had left unnamed, and AW to BE soaked the programs: each story run
+again and again, free memory read before and after. A soak records the
+programs' memory only as a sum over many runs, so BF to BH ran each program
+on its own under a new subcommand, `memdiff run COMMAND`, which records
+exec's list of free memory just before the command and just after it, prints
+how many bytes were taken and given back, and prints the command's return
+code. AW, AZ and BE did not run to their end: the board did not answer
+(below).
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `memdiff`, AV to BE: the source committed as `edb2f14367` | 118,256 | `53c6680b6d04be9ca10c15b8638bc57ff63e0d9b9422777313ecd74db0aafe58` |
+| `memdiff`, BF, BG and BH's Journey (copied to `RAM:soak` in BF): a draft of `run` | 122,704 | not kept |
+| `memdiff`, BH's `who` and `menus.z6`: the committed source of `run` | 122,824 | `46ac51dfac40db0df133acd13990775bdf79b007fb6eeeed836f1865ee0c7f32` |
+
+Both committed sources build their file again, byte for byte. The sizes in
+the Miggy's listings ([AZ](zmachine-soak-files.png),
+[BF](zmachine-run-files.png)) match. `zmachine` in both listings is the
+fourth build's, 246,976 bytes (above).
+
+| Session | ISO SHA-256 |
+|---|---|
+| AV: `memdiff watch`, two records either side of a `Copy` | `b774c9df8ec45ed1b6755174561a845d3e866ac198491d68d190ab2887696874` |
+| AW: `memdiff who` on AV's range; two rounds of the programs in a second Shell; stopped in the third round when the board did not answer | `5c44af1b0ba243ffd9502289d73dc8d6fc44a4c4c00b97f56b6f95270be9e956` |
+| AX: AW's third round, from Shogun on | `21849daef904ac85d455a92792f3ceff4e06484d5328f5aec5df168ca43992f2` |
+| AY: `memdiff who` on two of AX's ranges, after the watcher had stopped | `a64c55151c102bf662614076b8fea2fd2a817a8ab7b8692d699ec7b97292ee22` |
+| AZ: the programs copied to `RAM:soak`, round 1 in a second Shell; stopped at step 60 when the board did not answer | `8bcd207b12886dcba9f4b34d315576af235d5ec25cff076c0822d5b9a7afde6b` |
+| BA: AZ's round 1 from Zork Zero on, the watcher started | `4d811b81d6caf7a7aaf3977988d3ce8c4f87957a3b57c0746b32eee9175d8f6b` |
+| BB: round 2 in a new Shell, `memdiff take` | `7a93f5ce267eb8b625ccbe3e7db525c63d3df8e278470fa5abef01bd7a27f95b` |
+| BC: round 3 in a new Shell, `memdiff take` | `d2255a2cd04a59d0dafe81197c42b60a978eeefd517f65527ac093b6b32d13a4` |
+| BD: `memdiff stop`; BB's and BC's records read back; the files deleted | `902b067bf06d50a71f2d27aeb16983177f994a63b6ad2e61d46eef677eb1585a` |
+| BE: `memdiff who` on three of those ranges; stopped at its fourth when the board did not answer | `6fe3c459d5c824fdbf602e46aadc9feb7fa4d4a16deb9fa45580fc22805ec5d6` |
+| BF: every program under `memdiff run`, in a Shell named `Round` | `3aa9b2061f4f953e773990334e74a21d02203dde10f1d1f3160f238da6fdfe03` |
+| BG: BF again; Journey did not start | `4f3f3c86e36b0f2dd2fa1659a10f0381eff2f77166f038df4eda1170f9d580eb` |
+| BH: `memdiff who` on BF's 112 bytes and on their port; Journey and `menus.z6` under `run` | `6568a8d2205b4f659511c029422d2233bb66aafed9bd274eee14be8f7b2e7ae1` |
+
+| Run | Result |
+|---|---|
+| AV: `memdiff watch`, `Avail >NIL: FLUSH`, `memdiff take`, `Copy ENV:Sys/screenmode.prefs RAM:sm1.prefs`, the same two again, `Type` of the record | [21,335,600 bytes free at both records: 8 bytes taken in 1 range, 8 given back in 1; the range is 8 bytes at `$400103E0`, its first bytes `300385d000000008`; the two screen lines read 10 spare clip rectangles](zmachine-memdiff-take-8.png) |
+| AW: `memdiff stop`, `memdiff who 400103e0 8` | [first bytes `40010448 00000008`; 3 pointers into the range, held at `$400022BC`, `$40391670` and `$403F82C8`; each owner printed as `?`](zmachine-memdiff-who-8.png) |
+| AW: the watcher started in a second Shell, session I's programs, `memdiff take` | [21,289,008 bytes free at both records: 24 bytes taken in 2 ranges, 24 given back in 2; 16 bytes at `$40103CA8` and 8 at `$400101F8`; the screen lines read 11 spare clip rectangles](zmachine-memdiff-soak-round.png). The third round reached Journey's Ctrl-C, then the board's RPC timed out |
+| AX: AW's third round from Shogun on, `memdiff take`, `Type` of the record | the record's first lines had scrolled off, so the counts of bytes and ranges are not readable. [The ranges that show: 4,240 bytes at `$40290750`, 2,448 at `$402938F8`, 144 at `$40186030`, 48 at `$400791A0` (first bytes spell `NovusQueue`), 8 at each of `$400101F8`, `$40075270`, `$400766E0`, `$400F5428` and `$400F5FC8`](zmachine-memdiff-soak-ranges.png). At the end `Avail FLUSH TOTAL`: 23,984,408 |
+| AY: `memdiff who 40290750 256`, then `memdiff who 400816d0 48` | [8 pointers into the first range, four of them held in the code of `CD0:memdiff`, the program that was running](zmachine-who-reused.png); 5 pointers into the second, all owners `?`. Both ranges were free and reused by then: AX's watcher had stopped. These runs say nothing about what held the ranges |
+| AZ: `MakeDir RAM:soak`, the programs copied in, `List RAM:soak` | [15 files, 3,079K; `memdiff` 118,256 bytes, `zmachine` 246,976](zmachine-soak-files.png). Round 1 ran from `menus.z6` to Shogun; the board did not answer at step 60. The log holds no settings check |
+| BA: Zork Zero, Arthur, `EndShell`, `Avail >NIL: FLUSH`, the watcher started, `Avail FLUSH TOTAL` | [18,197,952](zmachine-soak-start.png) |
+| BB: round 2 in a new Shell, `Avail >NIL: FLUSH`, `memdiff take`, `Avail FLUSH TOTAL` | [18,202,896 free at the watcher's start, 18,201,832 now: 4,664 bytes taken in 12 ranges, 3,600 given back in 17; `Avail FLUSH TOTAL` 18,192,752](zmachine-soak-round-2.png) |
+| BC: round 3, the same | [18,202,896 then, 18,197,696 now: 11,496 bytes taken in 13 ranges, 6,296 given back in 16; `Avail FLUSH TOTAL` 18,188,552](zmachine-soak-round-3.png) |
+| BD: `memdiff stop`, `Type RAM:rec2.txt`, `Type RAM:rec3.txt`, the soak files deleted, `Avail FLUSH TOTAL` | [BB's 12 ranges: 2,448 bytes at `$401A2648`, 1,064 at `$4019A580`, 552 at `$400F6650`, 160, 152 and 144 bytes, three of 40 bytes (spare clip rectangles of the Workbench screen) and three of 8](zmachine-soak-rec2.png); [BC's 13: 4,888 at `$401A2648`, 4,136 at `$40907FD0`, 1,064 at `$4019A580`, 552 at `$400F6650`, 352, 176 and 144 bytes, an 80, two of 40 and three of 8; then 23,983,104 free](zmachine-soak-rec3.png) |
+| BE: `memdiff who 401a2648 64`, `4019a580 64`, `400f6650 64` | [7, 16 and 9 pointers; the 1,064 bytes now hold file names, `arthur.z6` among them; seven pointers into them are held in the stack of `DefIcons`, one in `memdiff`'s own code](zmachine-who-reused-puddle.png). The ranges had been given back and reused. The fourth, `memdiff who 400f6430 64`, did not run. The log holds no settings check |
+| BF: `memdiff run Wait 3`, then each program under `memdiff run` in the `Round` Shell, then `Wait 3` again | [`Wait 3`: 18,102,360 free then and now, 0 bytes taken in 0 ranges, 0 given back in 0, the command returned 0; `menus.z6`: 18,102,360 then, 18,102,248 now, 112 bytes taken in 1 range, 0 given back in 0, returned 0, and below it the range, 112 bytes at `$40195698`, with the 6 pointers into it; `styles.z6`: 18,102,248 then and now, 0 and 0, returned 0](zmachine-run-menus.png). Zork I to Journey: [18,101,184 then and now, 0 taken, 0 given back, returned 0 each](zmachine-run-round-1.png); Journey to Arthur and the last `Wait 3`: [the same](zmachine-run-round-1-end.png) |
+| BG: BF's steps again, without the copy | [`Wait 3`, `menus.z6`, `styles.z6`: 18,101,184 free then and now, 0 taken, 0 given back, returned 0](zmachine-run-round-2.png); Zork I, Zork II, Beyond Zork, Shogun, Zork Zero, Arthur and the last `Wait 3`: [18,100,120, the same](zmachine-run-round-2-zork.png), [0 and 0, returned 0](zmachine-run-round-2-end.png). Journey: a key was doubled, the Shell typed `RAM:sooak/zmachine`; [`Unknown command`, return code 10, and `memdiff run` printed 0 taken, 0 given back, the command returned 10](zmachine-run-journey-typo.png) |
+| BH: `memdiff who 40195698 112` | [the 112 bytes of BF's `menus.z6` run: its first two long words `40285a4c` and `40285a48` point into the port at `$40285A34`; its type byte reads 7, a replied message; 5 pointers into the range, four of them in the 112 bytes themselves](zmachine-who-message.png) |
+| BH: `memdiff who 40285a34 40` | [16 pointers into the port: one held by the task `Shell Process`, two by the task `CON` and three in the stack of `CON`; the memory of `CON` is named for each](zmachine-who-port.png) |
+| BH: Journey with `--interpreter 3`, the right button on the title bar, Essences, Ctrl-C; then `CD0:memdiff run` `menus.z6` | [Journey: 18,100,120 free then and now, 0 taken in 0 ranges, 0 given back in 0, the command returned 0; `menus.z6`: 18,098,936 then and now, 0 and 0, returned 0](zmachine-run-journey-menus.png) |
+
+[Session I's three readings](zmachine-avail-session-i.png), the crop of its
+last capture: `Avail FLUSH TOTAL` read 23,944,328 before the runner's `Echo
+novus-ready`, 23,941,648 at the first step and 23,940,224 at the last, after
+the second Shell had ended. The last two differ by 1,424, the fall the
+sessions above call session I's.
+
+No capture shows a Guru. AW and AZ stopped with Journey on its screen, and
+AX and BA went on from there; every other session ended at the Shell's
+prompt, and the watcher BA started was still running at BD's `memdiff stop`,
+so the Miggy did not restart between them. The board settings matched the
+pretest snapshot after every session but AW, AZ and BE, which stopped before
+that check; the session after each of them (AX, BA, BF) ended with them
+matching.
+
+The soak could not say what, if anything, a program keeps: BB's record
+and BC's differ (4,664 bytes taken, then 11,496) and name few owners, and AY
+and BE asked about ranges that had been given back and reused by then. Run one command at a time, the answer is
+plain. Under `memdiff run`, `menus.z6` took 112 bytes the first time (BF) and
+none on any later run (BG, BH); `styles.z6`, Zork I, Zork II, Beyond Zork,
+Journey, Shogun, Zork Zero and Arthur took and gave back nothing, and the
+control `Wait 3` took and gave back nothing, in every round. The 112 bytes
+are one message, replied, in the queue of the port at `$40285A34`, held in the
+memory and stack of the task `CON`, the console handler: the system's, not a
+program's. The falls of 1,064 bytes in the free figure fell between
+commands in the Shell that measured them (BF, BG), as in the sessions above,
+and none fell inside a program.
+
+## Fifth build: version 5's screen, its mouse, and input left over
+
+The fifth build follows the Z-Machine Standard 1.1 where the fourth did
+not. In a console window only the rows below the upper window scroll
+(§8.7.3.1). From version 5, erasing the lower window puts its text at the
+top left (§8.7.3.2.1), and a line can end with a key of the story's
+terminating characters table (§10.5.2.1). On the program's own screen a
+story of version 5 that asks for the mouse gets it: a click is 254, with
+its character cell (§10.3). Characters a story leaves in its text buffer
+start the next line (§15, `read`), and the console passes F1 to F10 to the
+story. Italic is drawn whole beside other styles. `upper.z5` is built from
+`showcase/zmachine/upper.inf` as its first lines say.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `zmachine`, BI and BJ | 248,680 | not kept; it begins `e228f71ea30e32e3` |
+| `zmachine`, BK and BL: adds the characters left over | 249,856 | `4e425894b2e8a9aa6702c4659a41e8afc2fa8ada128f128b725cc6b4e1e8844c` |
+| `zmachine`, BM to BO: adds the console's function keys; the committed source | 250,068 | `27f6b8483cff243f0ed73c1a1398b23e6024aa7ed4f233fbd8e271ef0d7ce257` |
+| `upper.z5` | 4,608 | `3503d687af3e8ea1ef7599fc166b770e9ea8d1311cb67a36209066ebb021b42d` |
+| `memdiff`, BK and BM to BO: the committed source of `run` | 122,824 | `46ac51dfac40db0df133acd13990775bdf79b007fb6eeeed836f1865ee0c7f32` |
+
+| Session | ISO SHA-256 |
+|---|---|
+| BI: `upper.z5` in the console and on an 80-column screen, then Beyond Zork | `63e664453c2363d043a781ee982b2a1e7b547e3a9e5ed3a8469c3e09e92d8111` |
+| BJ: the same, with a key for each `[MORE]` | `d647d678b91d6c6dfcfca1c45b50bd6e98ac62490323d593b0b2a4a1ecb40f59` |
+| BK: Beyond Zork's F4 in the console and on the screen; `memdiff run` of `Wait 3`, `upper.z5`, Beyond Zork and Shogun | `9e9d1cd4da5f53eeb29bd52324df5eaefee5f65a3acd306d7eaad1bcb82438e4` |
+| BL: Beyond Zork's F4 in the console | `44bd90484cc6cc4a1b4ccfebebddfb6f79e55d6ea5f3fb1ad045a2bfa229bdcc` |
+| BM: Beyond Zork's F4 in the console under `memdiff run`, and on the screen | `639ae60371aadc9c97e9f08de7d67993992bf4336c66067d2f9b2bc92319ede5` |
+| BN: `upper.z5` in the console under `memdiff run`; the board doubled a key | `4bbbb2b07ae54ac53015059de75551f1abd093685e770685f27cc96cbbb9a755` |
+| BO: BN again | `3cfa0a3565b1f9c46c9e23af9f70818e8c531b3a6d07ab16585c9d2a33c31ba6` |
+
+| Run | Result |
+|---|---|
+| BI: `upper.z5` in the console | [its first line at the top left of the window](zmachine-upper-top-left-console.png). The two upper rows stayed at the top while 150 lines scrolled below them, with a `[MORE]` at each page. The runner's later keys went to those `[MORE]`s, so BI tried nothing else in the story, and Beyond Zork's command line went to the Shell |
+| BI: `upper.z5` on the screen | [its first line at the top left, and `Mouse wanted and kept: 1`](zmachine-upper-top-left-screen.png); the pointer showed, and the upper rows stayed while the lines scrolled |
+| BJ: `upper.z5` in the console | [`go` and the up arrow: `Ended by 129 after 2 characters`; the upper rows above lines 114 to 150](zmachine-upper-console.png). The console has no mouse, so the story was told so, and a key answered `Click anywhere` |
+| BJ: `upper.z5` on the screen | [`Ended by 129 after 2 characters`; a click with the pointer at column 42, row 13 gave `254 at column 42 row 13`](zmachine-upper-screen.png); [italic's slant whole beside roman and bold, four times life size](zmachine-italic.png) |
+| BJ: Beyond Zork on the screen | `look` played. The up arrow at the prompt drew the upper window again and left the line empty, and Return then gave `[What?]`, Beyond Zork's answer to an empty line; the imitation console gives the same. A click on the map changed nothing shown |
+| BK: Beyond Zork on the screen | F4 typed `EXAMINE `, `me` followed it on the line, and the story answered `You're wearing a pack.` |
+| BK: Beyond Zork in the console | the runner's keys, counted for the screen's 25 rows, ended in the character choice in the taller window; BL repeats it |
+| BK: `memdiff run` | [`Wait 3`, `upper.z5` on the screen, Beyond Zork on the screen and Shogun: each 0 bytes taken in 0 ranges, 0 given back, and returned 0](zmachine-run-fifth.png) |
+| BL: Beyond Zork in the console | F4 reached nothing: the console read only the cursor keys' control sequences. `me` alone gave `[There aren't any verbs in that sentence.]`. BM's build reads F1 to F10 (`CSI 0~` to `CSI 9~`) |
+| BM: Beyond Zork in the console under `memdiff run` | [F4 typed `EXAMINE `, `me` followed, `You're wearing a pack.`; 0 bytes taken in 0 ranges, 0 given back, returned 0](zmachine-beyondzork-f4-console.png) |
+| BM: Beyond Zork on the screen | [the same](zmachine-beyondzork-f4.png) |
+| BN: `upper.z5` in the console under `memdiff run` | the board typed `upper.zz5`: `zmachine` could not read it and returned 20, and `memdiff` recorded 0 bytes taken, 0 given back |
+| BO: the same | the upper rows stayed while lines 114 to 150 scrolled, and `go` and the up arrow gave `Ended by 129 after 2 characters`, as in BJ; [then 0 bytes taken in 0 ranges, 0 given back, returned 0](zmachine-run-upper-console.png) |
+
+Every program returned to the Shell without a Guru, and the board settings
+matched the pretest snapshot after every session. Under FS-UAE on sob, the
+builds of BI, BK and BM each give the transcripts recorded as the baseline
+for the earlier builds, byte for byte, for
+czech, praxix and the Zork I script, plain and at 40 and 80 columns, on
+Kickstart 3.2, 3.1, 3.0 and 2.04: 32 runs of 32 each, every one returning 0.
+
+What the Miggy showed of each change is the final build's but for three
+things seen only with BI and BJ's: the lower window's text at the top left,
+the upper rows held on the program's own screen, and the click and italic
+there. Between those builds and the final one, the source of the screen
+model, the console's output and the program's own screen changed only in
+what the left-over characters and the function keys needed; the
+development host's tests of all of it run on the final source.
