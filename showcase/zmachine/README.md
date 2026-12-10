@@ -207,6 +207,11 @@ cp stories/lurking.blb stories/lurksound.blb
 zmachine --screen 80 stories/lurksound.z3
 ```
 
+`twosounds.inf`, built the same way with its own copy of the Blorb file,
+starts two of those sounds in one turn: the line printed between them
+shows at once, and the second sound starts when the first, 5.2 seconds
+long, has played through.
+
 Results so far:
 
 - czech: 406 passed, 0 failed. praxix: all tests passed.
@@ -245,11 +250,13 @@ Results so far:
   Shogun, Journey, Zork Zero and Arthur play in the proportional font 1,
   with clicks and double clicks told apart; a story's menus show in the
   title bar and their choices reach it, Journey's (`--interpreter 3`)
-  among them; The Lurking Horror and Sherlock load their sounds. No
-  program loses free memory run after run, or keeps a library, device,
-  font, port or task. Earlier builds: Zork I, Trinity and Border Zone
-  played (`hardware-evidence/2026-12-06`), and `lurksound` played The
-  Lurking Horror's sounds through Paula, which sounded right by ear.
+  among them; The Lurking Horror and Sherlock load their sounds, and a
+  sound started in the same turn as another waits for it to play through
+  (`twosounds.inf`). No program loses free memory run after run, or keeps
+  a library, device, font, port or task. Earlier builds: Zork I, Trinity
+  and Border Zone played (`hardware-evidence/2026-12-06`), and `lurksound`
+  played The Lurking Horror's sounds through Paula, which sounded right by
+  ear.
 
 ## Layout
 

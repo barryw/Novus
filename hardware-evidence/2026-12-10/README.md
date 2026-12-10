@@ -272,4 +272,43 @@ with both builds to the same rate, length, loop and bytes (an FNV-1a hash
 of every sample), and `speaker.rs`, the bleeps and `amiga-core`'s
 `audio.rs` are unchanged since. New since is when a sound starts: in The
 Lurking Horror a sound started in the same turn as another now waits for
-that one to play once through. That has not been heard.
+that one to play once through. Session S below times that wait on the
+Miggy; no one has listened to it.
+
+## Fourth build: the text before a sound's wait
+
+The build of commit `14537ea7a3`, which shows the text printed before that
+wait while the first sound plays (before, it showed only after the wait,
+together with the text after). On sob the 32 emulator runs match their
+references on Kickstart 2.04, 3.0, 3.1 and 3.2. `twosounds.z3` is
+`showcase/zmachine/twosounds.inf`; `twosounds.blb` is `lurking.blb`.
+`opencount` here is the committed build of `toolchain/crates/tests/opencount`.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `zmachine` | 246,976 | `97a748f3be3eac42d5e83c2f1af07807d56248f127c2a9c41510bc9fac05f5e0` |
+| `twosounds.z3` | 2,048 | `cfdb5bdb335a0edd1eaabac2af6f2b666c9fc4d90b6347e416f620bc8a990313` |
+| `opencount` | 109,328 | `10b68d0564dc4aa240f67fc02830a871b29edbc2cd74e5199a6303779396faa9` |
+
+| Session | ISO SHA-256 |
+|---|---|
+| S: `twosounds.z3`, Return twice, a capture every two seconds after each | `1e88257709e07fdd97d1b4c4f1ed98d8cd2fe2fa9110dd9a1430d3cc1836be16` |
+| T: `opencount` around `twosounds.z3` and `lurksound.z3`, without a flush | `c3f712b71a855b9087298af754d1872c96a8ff098d1bfbd17de941103e920194` |
+| U: session T between two `Avail FLUSH TOTAL` | `5234bad5b642988db211a9a1b182b176bcd53cc4b893a67746d246a4d759c6ea` |
+| V: no zmachine: the network stack's log (`NetLogViewer`) | `52aec22ea024fddc8cb1a1901ddce35eab8b0884c38afb2ad4302264c8658f62` |
+
+| Run | Result |
+|---|---|
+| S: Return, which starts sound 7 (5.2 seconds), prints a line, starts sound 3 and prints another | [captures 2, 4 and 6 seconds after Return show the first line alone; the one at 8 seconds both](zmachine-twosounds.png); the same after the second Return; `Avail FLUSH TOTAL` 23,931,512 before, after that run and after another |
+| T: `opencount` after `twosounds.z3`, and after `lurksound.z3` playing sound 3, then 4 (which repeats) until `s` stopped it | `audio.device` in exec's list with no opens, which it was not before: loaded by the first sound and left in memory until a flush |
+| U: `Avail FLUSH TOTAL`, `opencount`, the two stories, `opencount`, `Avail FLUSH TOTAL`, `opencount` | [23,927,288 before and after; before the flush `audio.device` with no opens and four system tasks absent from exec's lists for the moment, after it the same 95 entries](zmachine-sound-flush.png) |
+| V: `NetLogViewer` | eight messages, all from the stack's start at 22:21 by the Miggy's clock; none during session I (06:38 to 06:54 by that clock) |
+
+Every command returned to the Shell without a Guru, and the board settings
+matched the pretest snapshot after every session. V's window was closed
+with its close gadget after the session.
+
+The sounds close `audio.device` (no opens remain), and the system unloads
+it at the next flush, as it does any device no one has open. The network
+stack logged nothing during session I, so its log does not say where the
+360 bytes went.

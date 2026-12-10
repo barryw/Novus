@@ -1,0 +1,37 @@
+! Starts two sounds of The Lurking Horror in one turn: sound 7, which lasts
+! 5.2 seconds, then sound 3. A version 3 story, so sound 7 plays once
+! through before sound 3 replaces it (Standard 9, remarks), and the line
+! printed between them shows while sound 7 plays. Build it with Inform 6
+! and give it a copy of the game's Blorb file under its own name:
+!
+!     inform -v3 twosounds.inf stories/twosounds.z3
+!     cp stories/lurking.blb stories/twosounds.blb
+
+! Version 3 shows these three on the status line; they must come first.
+Global location;
+Global sline1;
+Global sline2;
+
+Array buffer -> 64;
+Array parse -> 64;
+
+Object Room "Two sounds";
+
+[ Main;
+    location = Room;
+    print "Return starts sound 7, then sound 3 in the same turn; q quits.^";
+    for (::) {
+        print "^>";
+        buffer->0 = 60;
+        parse->0 = 15;
+        read buffer parse;
+        if (buffer->1 == 'q') {
+            @sound_effect 0 3;
+            quit;
+        }
+        @sound_effect 7 2 8;
+        print "Sound 7 started.^";
+        @sound_effect 3 2 8;
+        print "Sound 3 started.^";
+    }
+];
