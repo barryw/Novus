@@ -525,9 +525,9 @@ fn main() {
     bytes::run();
     collections::run();
     math::run();
-    // miniz_oxide keeps about 70 KiB of compressor state on the stack; the main
-    // thread has 64 KiB.
-    std::thread::Builder::new().stack_size(256 * 1024).spawn(codecs::run).unwrap().join().unwrap();
+    // miniz_oxide keeps about 70 KiB of compressor state on the stack, which
+    // the main thread's 256 KiB holds.
+    codecs::run();
     parsing::run();
     misc::run();
 }
