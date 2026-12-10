@@ -883,7 +883,7 @@ fn matching(dos: &Dos, exec: &Exec) -> crate::Check {
 
         // No room for the path: the names alone.
         let mut anchor = dos.MatchFirst(c"RAM:ndkdos/ex/f1#?", 0, 0, 0).map_err(failed)?;
-        ensure!(anchor.path().is_empty() && anchor.info().fib_FileName[0] == b'f' as _);
+        ensure!(anchor.path().is_empty() && anchor.info().fib_FileName[0] == b'f');
         ensure!(dos.MatchNext(&mut anchor) == Ok(true));
         // Dropped with the search open.
         drop(anchor);
