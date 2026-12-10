@@ -589,6 +589,57 @@ fn version_5_replaces_a_sound_at_once() {
     assert_eq!(three_sounds(5), ["start 3", "start 4", "start 5"]);
 }
 
+/// Sounds that end, once, after each start when `ends`.
+struct Ends(Rc<RefCell<Vec<String>>>, bool, bool);
+
+impl Sounds for Ends {
+    fn available(&self) -> bool {
+        true
+    }
+    fn bleep(&mut self, _number: u16) {}
+    fn prepare(&mut self, _number: u16) {}
+    fn start(&mut self, number: u16, _volume: u8, _plays: Option<u16>) -> bool {
+        self.0.borrow_mut().push(format!("start {number}"));
+        self.2 = self.1;
+        true
+    }
+    fn stop(&mut self) {}
+    fn finish_with(&mut self, _number: u16) {}
+    fn loops(&self, _number: u16) -> bool {
+        false
+    }
+    fn ended(&mut self) -> bool {
+        std::mem::take(&mut self.2)
+    }
+    fn play_through(&mut self) {}
+}
+
+/// Sherlock's way: sound 3 with a routine that starts sound 4, then a
+/// command; what was asked of sounds that end, or do not.
+fn restarted(ends: bool) -> Vec<String> {
+    let routine = (CODE + 0x100) / 4;
+    let mut code = vec![0xf5, 0x54, 3, 2, 8];
+    code.extend((routine as u16).to_be_bytes());
+    code.extend(READ);
+    code.push(QUIT);
+    code.resize(0x100, 0);
+    // The routine: no locals, sound 4, rtrue.
+    code.push(0);
+    code.extend(sound(4));
+    code.push(0xb0);
+    let played = Rc::new(RefCell::new(Vec::new()));
+    let sounds = Box::new(Ends(played.clone(), ends, false));
+    run_with(story(5, &code, &[], &[]), &["look"], &[], &Memory::default(), sounds);
+    played.take()
+}
+
+#[test]
+fn version_5_calls_a_sounds_routine_once_it_has_ended() {
+    // Standard §9.4.4: after the sound ends, at the next input here.
+    assert_eq!(restarted(true), ["start 3", "start 4"]);
+    assert_eq!(restarted(false), ["start 3"]);
+}
+
 /// set_font `font`, the previous font to global 0.
 fn set_font(font: u8) -> [u8; 5] {
     [0xbe, 0x04, 0x7f, font, 0x10]
