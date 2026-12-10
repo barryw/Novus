@@ -161,9 +161,9 @@ Every command returned to the Shell without a Guru.
 Free memory fell by 1,064 bytes after `styles.z6` in sessions C and G, and
 by 264 after Shogun in G. Neither repeats with its program: three runs of
 `styles.z6` in a row (D) lost nothing, and Shogun lost nothing in C and F.
-Session H fell by the same 1,064 bytes with no zmachine at all, only the
-Shell printing listings: the Shell's window takes memory as its text grows.
-Memory a program kept would go again on every run.
+Session H fell by the same 1,064 bytes with no zmachine at all. Memory a
+program kept would go again on every run. Sessions J to O below follow both
+amounts down.
 
 The runner's screenshots are the board's video output scaled to 720 pixels
 across: the usual ones keep every second pixel and line, which loses single
@@ -172,5 +172,54 @@ full-resolution ones keep every pixel of the scaler's output, which still
 fits about 810 of the screen's pixels into 720. They match the frame the host
 tests draw glyph for glyph, not pixel for pixel.
 
-Not checked here: the sound by ear; menus in Journey, which asks for them only
-of a Macintosh interpreter.
+Not checked here: the sound by ear.
+
+## Third build: `--interpreter`, and where free memory goes
+
+The build of commit `f236aaf5b3`, which adds `--interpreter`, on the same
+machine and runner. The stories are the files listed above. Sessions J and L
+ran no zmachine: their ISO holds `styles.z6` alone.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `zmachine` | 246,952 | `6e5f8592b3535dca772e3f58680c43875ae7908176c4b0d3cff7a4366cb70f93` |
+
+| Session | ISO SHA-256 |
+|---|---|
+| I: every program in a second Shell; Journey told it runs on a Macintosh | `390e3d26de329410cbc912109d178e8ec6509b491207281be88b0840f7f8cfa0` |
+| J: no zmachine: `NewShell`, `List SYS:C`, `EndShell`, three times | `5f9e7ed4ad01b2880fb5346312e45dffad32a300951d696666012240791a8edf` |
+| K: every program, twice over, free memory after each | `bb8f6b2e4a86a3096a54d1d174d59137a8a796dc43525a458622b89cf3790390` |
+| L: no zmachine: free memory every two minutes, nothing else run | `9d38a3e50d7974c51d0a14579b0f80195734984cc358abbcfbf11e64c3bd2df7` |
+| M: `menus.z6` six times | `f0217a4856f53de37c1a3771e738f7882caf7cd43809799401c24aed1b27bc84` |
+| N: session I again, stopped at its 23rd step when the board's web server did not answer | `aac1ff36eb13853a0d0be2e880c20cf08a538cd6d3f0554e009afeb1f2105d87` |
+| O: session I again, after a second Shell opened and closed with nothing run | `29766ac6799ab68b77237f5d7299052fd5a492116fd060a04f493731bb5610d5` |
+
+| Run | Result |
+|---|---|
+| Journey with `--interpreter 3`: the right button on the title bar, Essences chosen | [its Journey menu, Essences lit](zmachine-journey-mac-menu.png); [Praxix checks his pouch of essences](zmachine-journey-mac-essences.png) |
+| `Avail FLUSH TOTAL` at the start and after each program, K: `menus.z6`, `styles.z6`, Zork I, Zork II, Beyond Zork, Journey, Shogun, Zork Zero, Arthur, then the first five again (the board stopped answering during the second Journey) | [23,940,224; 23,939,160 after `menus.z6` to the end of the first round, but 23,938,896 after Zork II until Beyond Zork; 23,938,096 after the second `menus.z6`, 23,937,832 after Zork II, 23,938,096 after Beyond Zork](zmachine-avail-passes.png) |
+| `Avail FLUSH TOTAL` after each of six `menus.z6`, M | [23,937,032 every time but after the second, 264 lower](zmachine-avail-menus.png) |
+| `Avail FLUSH TOTAL` around three Shells that ran `List SYS:C`, J | [23,942,904; 23,942,904; 23,942,640; 23,942,904](zmachine-avail-shells.png) |
+| `Avail FLUSH TOTAL` every two minutes with nothing running, L | [23,940,776 seven times, then 23,939,712 four times](zmachine-avail-idle.png) |
+| `Avail FLUSH TOTAL` before a second Shell, after an empty one, and after one that ran every program and closed, O | [23,937,032 three times](zmachine-avail-newshell.png); [23,891,872 while the second Shell was open](zmachine-avail-newshell-open.png) |
+
+Every command returned to the Shell without a Guru. The board settings
+matched the pretest snapshot after every session but K and N, which stopped
+before that check; the board's media list afterwards held neither one's ISO.
+
+Free memory moves by two amounts with no zmachine running. It falls by
+1,064 bytes now and then and stays down: L, running nothing but `Avail`,
+fell once, between its 13th and 16th minute. It falls by 264 and comes
+back, as it did around J's Shells, which ran nothing but `List`. Both of
+K's 1,064-byte falls showed after `menus.z6`, which M then ran six times in
+a row without losing a byte; the 264 in K and M came back by the next
+program. No program lost memory run after run.
+
+O ran every program in a second Shell and, once it closed, free memory was
+where it had started, to the byte. Session I, the same programs, ended 1,424
+bytes lower 16 minutes later: 1,064, the size of the fall L shows with
+nothing running, and 360 that no later session lost again.
+
+In the second Shell's smaller window, Zork I fills the window before its
+first prompt and shows `[MORE]`; I and N typed `inventory` straight away,
+so its first letter answered `[MORE]`, and O pressed the space bar first.
