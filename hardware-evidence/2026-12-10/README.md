@@ -630,3 +630,54 @@ there. Between those builds and the final one, the source of the screen
 model, the console's output and the program's own screen changed only in
 what the left-over characters and the function keys needed; the
 development host's tests of all of it run on the final source.
+
+The fifth build's last session, BP, played the four stories of version 6
+under `memdiff run`: Journey told it runs on a Macintosh, its menu used,
+then Shogun, Zork Zero and Arthur, each with a command typed.
+
+| Session | ISO SHA-256 |
+|---|---|
+| BP: the stories of version 6 on the fifth build | `f8e25a575b8e8f21831f04aa4f52e1c651dd0107d9137ed1b7ce1d7455378ce4` |
+
+| Run | Result |
+|---|---|
+| BP: Journey, `--interpreter 3` | [its menu open over the party's road south](zmachine-journey-final.png) |
+| BP: `memdiff run` of the four | [Journey, Shogun, Zork Zero and Arthur: each 0 bytes taken in 0 ranges, 0 given back, and returned 0](zmachine-run-v6-final.png) |
+
+## Sixth build: version 6 in a font of the system's
+
+`--font NAME/SIZE` sets a version 6 story's font 1 in a font from
+`FONTS:`; lines are the font's height. The header now gives the current
+window's font's size, its height first in version 6 (Standard §8.1.1): the
+fifth build wrote the width first and never changed it, which showed
+nothing while every font was 8 by 8. Journey reads the size after changing
+to font 4 to lay out its columns. After BQ a review found that the program
+lost ink a character puts left of its origin, as helvetica 9 and times 11
+do by a pixel: BR's build keeps up to 8 such pixels, refuses fonts lower
+than 8 pixels, and gives the header the font of a window selected.
+
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `zmachine`, BQ | 255,708 | `a09fcf6a96f03e161a06e455ed7005be1dfc925e99c18833528d930d981874bc` |
+| `zmachine`, BR: the committed source | 256,308 | `846d9117b4b7e3801df419ec3d9a4c8a3d1d6bd8bbad67955f485aace2650b0b` |
+
+| Session | ISO SHA-256 |
+|---|---|
+| BQ: a font that is not there, Shogun in helvetica 9, Zork Zero in times 11 and Journey in helvetica 11, each under `memdiff run` | `60ab20ad873fd2dc2e10c936686fee57332018231daa7e105bb6103a661656e0` |
+| BR: BQ again, a font 7 pixels high, and Journey in helvetica 9 | `fa30c128409bd3055fdf9c44645d0dca9a50119b0fce57129dc04936d1f19f0b` |
+
+| Run | Result |
+|---|---|
+| BQ and BR: `--font nosuch/9` | `zmachine: cannot open nosuch.font 9`, returned 20 |
+| BR: `--font SevenAlone/7` | `zmachine: SevenAlone.font 7 is 7 pixels high, not 8 to 64`, returned 20 |
+| BQ and BR: Shogun, `--font helvetica/9` | [the bridge, its text in helvetica 9, the ship's name in italic](zmachine-font-shogun.png) |
+| BQ and BR: Zork Zero, `--font times/11` | [the Banquet Hall and `inventory` in times 11](zmachine-font-zork0.png) |
+| BQ and BR: Journey, `--font helvetica/11` | its question about a saved game in helvetica; then [its text and commands in topaz, which Journey keeps for them on an Amiga, in lines 11 pixels high, its borders joined](zmachine-font-journey.png). Lines that high leave Journey too little room above its commands for the picture, which it then places above the screen (`output.zil`, `GRAPHIC`); the development host shows the same |
+| BR: Journey, `--font helvetica/9` | [the picture beside the text in lines 9 pixels high](zmachine-font-journey-9.png) |
+| BR: `memdiff run` of the six | [each 0 bytes taken in 0 ranges, 0 given back; the four stories returned 0](zmachine-font-run.png) |
+
+The board settings matched the pretest snapshot after BP, BQ and BR, and
+no program left a Guru. Under FS-UAE on sob each of the sixth builds gives
+the baseline transcripts byte for byte in all 32 runs on Kickstart 3.2,
+3.1, 3.0 and 2.04, every one returning 0: with topaz the header and the
+screen are as before.
