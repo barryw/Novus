@@ -6,7 +6,9 @@
 //! with what owns it where that can be told (a task's structure, stack or
 //! memory list, a command's code, a library, device, port or other exec
 //! node, a screen, window, layer or clip rectangle), or else its first bytes.
-//! `memdiff stop` ends the watcher.
+//! `memdiff stop` ends the watcher. `memdiff who ADDRESS LENGTH` shows the
+//! first 256 bytes of a range and every long word in memory that points into
+//! it, with its owner: what holds a range `take` cannot name.
 //!
 //! Everything the watcher uses is allocated before the first record, so its
 //! own memory never moves. Run `Avail FLUSH` before each record, so that
@@ -266,6 +268,116 @@ fn total(ranges: &[(u32, u32)]) -> u64 {
     ranges.iter().map(|&(_, length)| length as u64).sum()
 }
 
+/// Writes the two smallest owners of `start..end`, if the smallest is not
+/// larger than 256 KiB: a task's memory list can hold a range as large as a
+/// board's memory, which says nothing. Whether it wrote any.
+fn owned(out: &mut String, owners: &[Owner], start: u32, end: u64) -> bool {
+    let mut best: [Option<&Owner>; 2] = [None, None];
+    for owner in owners.iter().filter(|o| (o.start as u64) < end && o.end > start) {
+        let size = |o: &Owner| o.end - o.start;
+        if best[0].is_none_or(|b| size(owner) < size(b)) {
+            best = [Some(owner), best[0]];
+        } else if best[1].is_none_or(|b| size(owner) < size(b)) {
+            best[1] = Some(owner);
+        }
+    }
+    let Some(first) = best[0].filter(|o| o.end - o.start <= 256 * 1024) else {
+        return false;
+    };
+    let _ = write!(out, "{}", text(&first.label));
+    if let Some(second) = best[1] {
+        let _ = write!(out, "; {}", text(&second.label));
+    }
+    true
+}
+
+/// `count` bytes at `at` in hexadecimal, a space every four.
+fn hex(out: &mut String, at: u32, count: u32) {
+    for i in 0..count {
+        // SAFETY: plain memory with no MMU: reading it has no effect, and it
+        // is read only to be shown.
+        let byte = unsafe { std::ptr::read_volatile((at + i) as *const u8) };
+        let _ = write!(out, "{byte:02x}{}", if i % 4 == 3 { " " } else { "" });
+    }
+}
+
+/// Prints the first 256 bytes of `start..start + length`, then each long
+/// word in memory that points into it, with its owner and the 20 bytes
+/// from 8 before it: what keeps an allocation that `take` cannot name.
+fn who(start: u32, length: u32) {
+    let bases = Bases {
+        exec: Exec::open(37).expect("exec"),
+        graphics: Graphics::open(37).expect("graphics"),
+        intuition: Intuition::open(37).expect("intuition"),
+    };
+    let mut record = Record::new();
+    snapshot(&bases, &mut record);
+    let end = start as u64 + length as u64;
+    let mut out = String::new();
+    for row in 0..length.min(256).div_ceil(16) {
+        let at = start + row * 16;
+        let count = (length - row * 16).min(16);
+        let _ = write!(out, "{at:08x} ");
+        hex(&mut out, at, count);
+        for i in 0..count {
+            // SAFETY: as in `hex`.
+            let byte = unsafe { std::ptr::read_volatile((at + i) as *const u8) };
+            out.push(if (0x20..0x7f).contains(&byte) { byte as char } else { '.' });
+        }
+        out.push('\n');
+    }
+    // This program's own tables and stack hold the addresses too.
+    let own = |p: *const u8, bytes: usize| (p as u32, p as u32 + bytes as u32);
+    let base = bases.exec.as_raw() as *const t::ExecBase;
+    let mut skip = [
+        own(record.owners.as_ptr().cast(), record.owners.capacity() * size_of::<Owner>()),
+        own(record.free.as_ptr().cast(), record.free.capacity() * 8),
+        (0, 0),
+    ];
+    let mut headers = [(0u32, 0u32); 16];
+    let mut count = 0;
+    let forbidden = bases.exec.Forbid();
+    // SAFETY: task switching is forbidden while exec's lists are read.
+    unsafe {
+        let me = (*base).ThisTask;
+        skip[2] = ((*me).tc_SPLower as u32, (*me).tc_SPUpper as u32);
+        let mut header = (*base).MemList.lh_Head as *const t::MemHeader;
+        while !(*header).mh_Node.ln_Succ.is_null() && count < headers.len() {
+            headers[count] = ((*header).mh_Lower as u32, (*header).mh_Upper as u32);
+            count += 1;
+            header = (*header).mh_Node.ln_Succ as *const t::MemHeader;
+        }
+    }
+    bases.exec.Permit(forbidden);
+    let mut found = 0;
+    'scan: for &(lower, upper) in &headers[..count] {
+        let mut at = (lower + 1) & !1;
+        while at + 4 <= upper {
+            // SAFETY: inside a memory header's range, read only.
+            let value = unsafe { std::ptr::read_volatile(at as *const u32) };
+            if (start as u64..end).contains(&(value as u64)) && !skip.iter().any(|&(a, b)| (a..b).contains(&at)) {
+                let _ = write!(out, "{at:08x} = {value:08x} in ");
+                if !owned(&mut out, &record.owners, at, at as u64 + 4) {
+                    out.push('?');
+                }
+                out.push_str("\n    ");
+                // Not past the header's end: past a board's last byte
+                // may be no memory at all.
+                let from = at.saturating_sub(8).max(lower);
+                hex(&mut out, from, (upper - from).min(20));
+                out.push('\n');
+                found += 1;
+                if found == 16 {
+                    break 'scan;
+                }
+            }
+            at += 2;
+        }
+    }
+    let _ = writeln!(out, "memdiff: {found} pointers into the range");
+    print!("{out}");
+}
+
 /// Writes what was free in `then` and is allocated in `now`.
 fn report(then: &Record, now: &Record, taken: &mut Vec<(u32, u32)>, given: &mut Vec<(u32, u32)>, out: &mut String) {
     subtract(&then.free, &now.free, taken);
@@ -287,23 +399,7 @@ fn report(then: &Record, now: &Record, taken: &mut Vec<(u32, u32)>, given: &mut 
     for &(start, length) in taken.iter().take(LISTED) {
         let end = start as u64 + length as u64;
         let _ = write!(out, "{start:08x} {length:6} ");
-        // The smallest owners say most: a task's memory list can hold a
-        // range as large as a board's memory.
-        let mut best: [Option<&Owner>; 2] = [None, None];
-        for owner in now.owners.iter().filter(|o| (o.start as u64) < end && o.end > start) {
-            let size = |o: &Owner| o.end - o.start;
-            if best[0].is_none_or(|b| size(owner) < size(b)) {
-                best = [Some(owner), best[0]];
-            } else if best[1].is_none_or(|b| size(owner) < size(b)) {
-                best[1] = Some(owner);
-            }
-        }
-        if let Some(first) = best[0].filter(|o| o.end - o.start <= 256 * 1024) {
-            let _ = write!(out, "{}", text(&first.label));
-            if let Some(second) = best[1] {
-                let _ = write!(out, "; {}", text(&second.label));
-            }
-        } else {
+        if !owned(out, &now.owners, start, end) {
             let count = length.min(12);
             for i in 0..count {
                 // SAFETY: plain memory with no MMU: reading it has no effect,
@@ -391,8 +487,15 @@ fn main() {
         ["watch", path] => watch(path),
         ["take"] => signal(t::SIGBREAKF_CTRL_F),
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
+        ["who", start, length] => match (u32::from_str_radix(start, 16), length.parse()) {
+            (Ok(start), Ok(length)) => who(start, length),
+            _ => {
+                eprintln!("memdiff: who takes a hexadecimal address and a length");
+                std::process::exit(20);
+            }
+        },
         _ => {
-            eprintln!("usage: memdiff watch FILE | take | stop");
+            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH");
             std::process::exit(20);
         }
     }

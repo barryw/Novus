@@ -225,6 +225,13 @@ name = "divcheck"
 version = "0.1.0"
 
 [[package]]
+name = "dmawatch"
+version = "0.1.0"
+dependencies = [
+ "amiga-sys",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
