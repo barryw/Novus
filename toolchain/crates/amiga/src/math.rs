@@ -34,7 +34,7 @@ pub type Fixed = fixed::types::I16F16;
 /// Floats are deliberately not accepted, so software floating point cannot
 /// slip in unnoticed:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use amiga::math::IntoFixed;
 /// let _ = 1.5f32.into_fixed();
 /// ```
@@ -69,7 +69,7 @@ macro_rules! clamped {
         }
     )*};
 }
-clamped!(u16, i32);
+clamped!(u16, i32, u32, i64, u64, usize, isize);
 
 mod tables;
 
@@ -96,12 +96,13 @@ impl Angle {
         Angle(((degrees * 65_536 + 180) / 360) as u16)
     }
 
-    /// Radians, any sign or size.
+    /// Radians, any sign or size, within 0.72 units: half a unit of
+    /// rounding, and the 16.16 approximation of 65,536 / 2π.
     pub fn radians(radians: Fixed) -> Angle {
         // 65,536 / 2π in 16.16 fixed point; the product of two 32-bit
-        // values never overflows 64 bits.
+        // values, plus a half for rounding, never overflows 64 bits.
         const UNITS_PER_RADIAN: i64 = 683_565_276;
-        Angle(((i64::from(radians.to_bits()) * UNITS_PER_RADIAN) >> 32) as u16)
+        Angle(((i64::from(radians.to_bits()) * UNITS_PER_RADIAN + (1 << 31)) >> 32) as u16)
     }
 }
 

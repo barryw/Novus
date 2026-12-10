@@ -3,7 +3,7 @@
 
 /// `round(sin(i * pi / 512) * 65536)` for `i` in `0..=256`: a quarter wave
 /// of sine in 16.16 fixed point, one entry per 64 [`Angle`](super::Angle) units.
-pub(super) const SINE: [i32; 257] = [
+pub(super) static SINE: [i32; 257] = [
     0, 402, 804, 1206, 1608, 2010, 2412, 2814,
     3216, 3617, 4019, 4420, 4821, 5222, 5623, 6023,
     6424, 6824, 7224, 7623, 8022, 8421, 8820, 9218,
@@ -41,7 +41,7 @@ pub(super) const SINE: [i32; 257] = [
 
 /// `round(atan(i / 256) / (2 * pi) * 65536)` for `i` in `0..=256`: the
 /// [`Angle`](super::Angle) whose tangent is `i / 256`, from 0 to 45 degrees.
-pub(super) const ATAN: [u16; 257] = [
+pub(super) static ATAN: [u16; 257] = [
     0, 41, 81, 122, 163, 204, 244, 285,
     326, 367, 407, 448, 489, 529, 570, 610,
     651, 692, 732, 773, 813, 854, 894, 935,

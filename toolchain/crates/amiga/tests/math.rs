@@ -161,3 +161,29 @@ fn atan2_inverts_sin_cos() {
         assert!((back.0.wrapping_sub(a) as i16).abs() <= 3, "angle {a} came back as {}", back.0);
     }
 }
+
+#[test]
+fn wide_integers_clamp() {
+    assert_eq!(take(5u32), Fixed::from_num(5));
+    assert_eq!(take(u32::MAX), Fixed::MAX);
+    assert_eq!(take(-5i64), Fixed::from_num(-5));
+    assert_eq!(take(i64::MIN), Fixed::MIN);
+    assert_eq!(take(u64::MAX), Fixed::MAX);
+    assert_eq!(take(7usize), Fixed::from_num(7));
+    assert_eq!(take(usize::MAX), Fixed::MAX);
+    assert_eq!(take(-7isize), Fixed::from_num(-7));
+    assert_eq!(take(isize::MIN), Fixed::MIN);
+}
+
+#[test]
+fn radians_round_to_the_nearest_unit() {
+    assert_eq!(Angle::radians(Fixed::from_bits(-1)), Angle::ZERO);
+    // Rounding adds at most half a unit; the 16.16 constant for 65,536 / 2π
+    // adds at most 0.2118 at the largest inputs.
+    for bits in (i32::MIN..=i32::MAX).step_by(9_973) {
+        let exact = (bits as f64 / 65536.0 / core::f64::consts::TAU).rem_euclid(1.0) * 65536.0;
+        let got = Angle::radians(Fixed::from_bits(bits)).0 as f64;
+        let off = (got - exact + 32768.0).rem_euclid(65536.0) - 32768.0;
+        assert!(off.abs() <= 0.712, "bits {bits}: got {got}, exact {exact}");
+    }
+}
