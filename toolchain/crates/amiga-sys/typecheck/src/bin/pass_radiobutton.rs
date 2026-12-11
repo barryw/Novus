@@ -9,9 +9,10 @@ fn check(radiobutton: &Radiobutton, label: &core::ffi::CStr) -> Option<NonNull<t
     let node = radiobutton.AllocRadioButtonNodeA(-128, label)?;
     let raw: NonNull<t::Node> = node.as_raw();
     radiobutton.FreeRadioButtonNode(node);
-    let kept = radiobutton.AllocRadioButtonNodeA(127, c"static")?.into_raw();
     // SAFETY: compile-only.
-    let again = unsafe { amiga_sys::radiobutton::Node::from_raw(radiobutton, kept) };
+    let kept = unsafe { radiobutton.AllocRadioButtonNodeA(127, c"static")?.into_raw() };
+    // SAFETY: compile-only.
+    let again = unsafe { amiga_sys::radiobutton::Node::from_raw(radiobutton, kept) }?;
     drop(again);
     Some(raw)
 }

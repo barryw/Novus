@@ -2,6 +2,7 @@
 
 use super::reaction::{free_memory, load};
 use crate::Check;
+use amiga_sys::listbrowser::ColumnTag;
 use amiga_sys::types as t;
 use amiga_sys::Listbrowser;
 
@@ -70,5 +71,17 @@ pub fn check() -> Check {
         ensure!(before.saturating_sub(free_memory()) < 32 * 1024);
     }
     ensure!(listbrowser.AllocListBrowserNodeA(&[c"x"; 32768]).is_none());
+
+    // Column information forgotten is freed, with its copies of the titles,
+    // when the handle it came from is dropped.
+    let columns: [&[ColumnTag<'_>]; 2] = [&[ColumnTag::LBCIA_Title(c"Name")], &[ColumnTag::LBCIA_Title(c"Size")]];
+    if listbrowser.v45().is_some_and(|v45| v45.AllocLBColumnInfoA(&columns).is_some()) {
+        let second = Listbrowser::open(0).map_err(|error| error.to_string())?;
+        super::exit::forgotten("listbrowser column information", second, 100, |listbrowser| {
+            listbrowser.v45().and_then(|v45| v45.AllocLBColumnInfoA(&columns)).map(std::mem::forget).is_some()
+        })?;
+    } else {
+        println!("  listbrowser: no column information to forget");
+    }
     Ok(())
 }

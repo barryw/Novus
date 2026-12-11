@@ -19,7 +19,7 @@ fn check(expansion: &Expansion) -> u32 {
         board = Some(found);
     }
     let _ = expansion.FindConfigDev(None, 2011, -1);
-    let binding: ConfigBinding<'_> = expansion.ObtainConfigBinding();
+    let Some(binding): Option<ConfigBinding<'_>> = expansion.ObtainConfigBinding() else { return size };
     let mut current = t::CurrentBinding {
         cb_ConfigDev: core::ptr::null_mut(),
         cb_FileName: core::ptr::null_mut(),
@@ -28,9 +28,12 @@ fn check(expansion: &Expansion) -> u32 {
     };
     let _: u32 = expansion.GetCurrentBinding(&mut current);
     expansion.ReleaseConfigBinding(binding);
-    expansion.ObtainConfigBinding().into_raw();
-    // SAFETY: into_raw left the lock held by this task.
-    drop(unsafe { ConfigBinding::from_raw(expansion) });
+    if let Some(binding) = expansion.ObtainConfigBinding() {
+        // SAFETY: compile-only.
+        unsafe { binding.into_raw() };
+        // SAFETY: into_raw left the lock held by this task.
+        drop(unsafe { ConfigBinding::from_raw(expansion) });
+    }
     size
 }
 fn main() {}

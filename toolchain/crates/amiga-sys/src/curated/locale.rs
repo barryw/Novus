@@ -16,19 +16,39 @@ pub enum Collation {
     Collate2 = t::SC_COLLATE2,
 }
 
-/// An open locale from [`Library::OpenLocale`], closed when dropped.
+/// An open locale from [`Library::OpenLocale`], closed when dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct OpenedLocale<'a> {
-    library: &'a Library,
+    library: core::marker::PhantomData<&'a Library>,
     locale: core::ptr::NonNull<t::Locale>,
+    held: crate::exit::Tracked<HeldLocale>,
+}
+
+/// A locale to close, listed by [`crate::exit`].
+struct HeldLocale {
+    library: Base,
+    locale: *mut t::Locale,
+}
+
+impl Drop for HeldLocale {
+    fn drop(&mut self) {
+        // SAFETY: OpenLocale returned this locale and nothing else closes it;
+        // any task may close one.
+        unsafe { CloseLocale(self.library, self.locale) };
+    }
 }
 
 impl<'a> OpenedLocale<'a> {
-    /// Wraps a locale obtained elsewhere, which this value then owns.
+    /// Takes over a locale obtained elsewhere. With no memory to list it,
+    /// the locale is closed and the result is `None`.
     ///
     /// # Safety
     /// `locale` must come from `OpenLocale` and be closed by nothing else.
-    pub unsafe fn from_raw(library: &'a Library, locale: core::ptr::NonNull<t::Locale>) -> Self {
-        Self { library, locale }
+    pub unsafe fn from_raw(library: &'a Library, locale: core::ptr::NonNull<t::Locale>) -> Option<Self> {
+        let state = HeldLocale { library: library.as_raw(), locale: locale.as_ptr() };
+        // SAFETY: the value borrows `library`; an unlisted state closes the locale when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, library.parent()) }.ok()?;
+        Some(Self { library: core::marker::PhantomData, locale, held })
     }
 
     /// The `Locale` structure, for raw vector calls and for reading its
@@ -36,36 +56,59 @@ impl<'a> OpenedLocale<'a> {
     pub fn as_raw(&self) -> core::ptr::NonNull<t::Locale> { self.locale }
 
     /// Gives up the locale without closing it.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::Locale> {
-        let locale = self.locale;
-        core::mem::forget(self);
-        locale
+    ///
+    /// # Safety
+    /// Something must close the locale: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::Locale> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.locale
     }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and close the state under it.
 impl Drop for OpenedLocale<'_> {
-    fn drop(&mut self) {
-        // SAFETY: OpenLocale returned this locale and nothing else closes it.
-        unsafe { CloseLocale(self.library.as_raw(), self.locale.as_ptr()) };
-    }
+    fn drop(&mut self) {}
 }
 
 /// An open message catalog from [`Library::OpenCatalogA`], closed when
-/// dropped.
+/// dropped, or when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct Catalog<'a> {
-    library: &'a Library,
+    library: core::marker::PhantomData<&'a Library>,
     catalog: core::ptr::NonNull<t::Catalog>,
+    held: crate::exit::Tracked<HeldCatalog>,
+}
+
+/// A catalog to close, listed by [`crate::exit`].
+struct HeldCatalog {
+    library: Base,
+    catalog: *mut t::Catalog,
+}
+
+impl Drop for HeldCatalog {
+    fn drop(&mut self) {
+        // SAFETY: OpenCatalogA returned this catalog and nothing else closes
+        // it; any task may close one.
+        unsafe { CloseCatalog(self.library, self.catalog) };
+    }
 }
 
 impl<'a> Catalog<'a> {
-    /// Wraps a catalog obtained elsewhere, which this value then owns.
+    /// Takes over a catalog obtained elsewhere. With no memory to list it,
+    /// the catalog is closed and the result is `None`.
     ///
     /// # Safety
     /// `catalog` must come from `OpenCatalogA`, of a well-formed catalog
     /// file, and be closed by nothing else; whatever was passed to
     /// `OpenCatalogA` must outlive this value.
-    pub unsafe fn from_raw(library: &'a Library, catalog: core::ptr::NonNull<t::Catalog>) -> Self {
-        Self { library, catalog }
+    pub unsafe fn from_raw(library: &'a Library, catalog: core::ptr::NonNull<t::Catalog>) -> Option<Self> {
+        let state = HeldCatalog { library: library.as_raw(), catalog: catalog.as_ptr() };
+        // SAFETY: the value borrows `library`; an unlisted state closes the catalog when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, library.parent()) }.ok()?;
+        Some(Self { library: core::marker::PhantomData, catalog, held })
     }
 
     /// The `Catalog` structure, for raw vector calls. It is read-only and
@@ -73,18 +116,21 @@ impl<'a> Catalog<'a> {
     pub fn as_raw(&self) -> core::ptr::NonNull<t::Catalog> { self.catalog }
 
     /// Gives up the catalog without closing it.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::Catalog> {
-        let catalog = self.catalog;
-        core::mem::forget(self);
-        catalog
+    ///
+    /// # Safety
+    /// Something must close the catalog: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::Catalog> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.catalog
     }
 }
 
+// As for `OpenedLocale`: the impl keeps what this value borrows, the name it
+// was opened with among them, alive until it is dropped.
 impl Drop for Catalog<'_> {
-    fn drop(&mut self) {
-        // SAFETY: OpenCatalogA returned this catalog and nothing else closes it.
-        unsafe { CloseCatalog(self.library.as_raw(), self.catalog.as_ptr()) };
-    }
+    fn drop(&mut self) {}
 }
 
 impl Library {
@@ -118,7 +164,8 @@ impl Library {
         // SAFETY: the name is NUL-terminated or NULL, outlives the locale,
         // and the caller is a process.
         let locale = core::ptr::NonNull::new(unsafe { OpenLocale(self.as_raw(), name) })?;
-        Some(OpenedLocale { library: self, locale })
+        // SAFETY: the library opened the locale for this call.
+        unsafe { OpenedLocale::from_raw(self, locale) }
     }
 
     /// Closes a locale (`CloseLocale`), as dropping it does.
@@ -169,7 +216,9 @@ impl Library {
         // these tags and ends with TAG_DONE; the caller is a process and
         // vouches for the catalog files.
         let catalog = core::ptr::NonNull::new(unsafe { OpenCatalogA(self.as_raw(), locale, name.as_ptr().cast(), tags.as_ptr()) })?;
-        Some(Catalog { library: self, catalog })
+        // SAFETY: the library opened the catalog for this call, from a file
+        // the caller vouches for, and what it was given outlives the result.
+        unsafe { Catalog::from_raw(self, catalog) }
     }
 
     /// Closes a catalog (`CloseCatalog`), as dropping it does.

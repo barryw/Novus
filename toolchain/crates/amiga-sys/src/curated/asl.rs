@@ -346,7 +346,8 @@ pub enum RequestType {
     ScreenMode = t::ASL_ScreenModeRequest,
 }
 
-/// A requester from [`Library::AllocAslRequest`], freed when dropped.
+/// A requester from [`Library::AllocAslRequest`], freed when dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]).
 /// [`Library::AslRequest`] shows it; the methods named after the fields of
 /// `FileRequester`, `FontRequester` and `ScreenModeRequester` then read what
 /// the user chose. They borrow the requester, so what they return ends
@@ -367,24 +368,58 @@ pub struct Request<'a> {
     sleep: bool,
     /// The options that are flag bits before V38, as `flag` numbers them.
     flags: [t::ULONG; 2],
+    held: crate::exit::Tracked<HeldRequest>,
+}
+
+/// A requester to free and the copies of its texts, listed by [`crate::exit`].
+struct HeldRequest {
+    asl: Base,
+    /// The requester, or NULL once [`Request::into_raw`] gave it up.
+    requester: *mut core::ffi::c_void,
     /// The copies of texts: blocks from `AllocVec` that start with the
     /// pointer to the next block, followed by the NUL-terminated text.
     copies: *mut u8,
 }
 
-/// The size of the link that starts a block of [`Request::copies`].
+impl Drop for HeldRequest {
+    fn drop(&mut self) {
+        // SAFETY: AllocAslRequest returned the requester, nothing else frees
+        // it, and no AslRequest is running on it: that call borrows its guard,
+        // and at exit no other task runs. Any task may free a requester.
+        unsafe {
+            if !self.requester.is_null() {
+                FreeAslRequest(self.asl, self.requester);
+            }
+        }
+        while !self.copies.is_null() {
+            // SAFETY: a block of `copies` starts with the next block and came
+            // from AllocVec; the requester that pointed into it is gone.
+            unsafe {
+                let next = self.copies.cast::<*mut u8>().read();
+                crate::exec::FreeVec(crate::exec_base(), self.copies.cast());
+                self.copies = next;
+            }
+        }
+    }
+}
+
+/// The size of the link that starts a block of [`HeldRequest::copies`].
 const LINK: usize = core::mem::size_of::<*mut u8>();
 
 impl<'a> Request<'a> {
-    /// Wraps a requester obtained elsewhere, which this value then owns.
+    /// Takes over a requester obtained elsewhere. With no memory to list it,
+    /// the requester is freed and the result is `None`.
     ///
     /// # Safety
     /// `requester` must come from `AllocAslRequest` of this library with the
     /// type `kind`, called by this task, and nothing else may free it.
     /// Every string, window, screen, hook, callback and other pointer it was
     /// given in tags must stay valid for as long as this value lives.
-    pub unsafe fn from_raw(asl: &'a Library, requester: NonNull<core::ffi::c_void>, kind: RequestType) -> Self {
-        Self { asl, requester, kind, chosen: false, window: false, private: false, sleep: false, flags: [0; 2], copies: core::ptr::null_mut() }
+    pub unsafe fn from_raw(asl: &'a Library, requester: NonNull<core::ffi::c_void>, kind: RequestType) -> Option<Self> {
+        let state = HeldRequest { asl: asl.as_raw(), requester: requester.as_ptr(), copies: core::ptr::null_mut() };
+        // SAFETY: the value borrows `asl`; an unlisted state frees the requester when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, asl.parent()) }.ok()?;
+        Some(Self { asl, requester, kind, chosen: false, window: false, private: false, sleep: false, flags: [0; 2], held })
     }
 
     /// The requester, for raw vector calls: a `FileRequester`,
@@ -394,12 +429,26 @@ impl<'a> Request<'a> {
     /// The kind of requester this is.
     pub fn kind(&self) -> RequestType { self.kind }
 
-    /// Gives up the requester without freeing it. The copies of the texts
-    /// it was given are never freed, so it stays valid until it is freed.
-    pub fn into_raw(self) -> NonNull<core::ffi::c_void> {
-        let requester = self.requester;
-        core::mem::forget(self);
-        requester
+    /// Gives up the requester without freeing it.
+    ///
+    /// # Safety
+    /// Something must free the requester: nothing does at exit. The copies
+    /// of the texts it was given are freed when the program ends or this
+    /// library handle is dropped, whichever is first: the requester must be
+    /// freed before then.
+    pub unsafe fn into_raw(self) -> NonNull<core::ffi::c_void> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        let mut held = unsafe { core::ptr::read(&this.held) };
+        if held.copies.is_null() {
+            core::mem::forget(held.into_inner());
+        } else {
+            // The copies stay listed, as if their owner were forgotten: the
+            // requester still points to them, and nothing else could free them.
+            held.requester = core::ptr::null_mut();
+            core::mem::forget(held);
+        }
+        this.requester
     }
 
     /// A copy of `text` that lives until the requester is freed: an earlier
@@ -408,7 +457,7 @@ impl<'a> Request<'a> {
     // say when a requester lets go of a string; a requester reused with ever
     // new texts grows by each. Free replaced copies if ASL's rule is known.
     fn keep(&mut self, text: &CStr) -> Option<*const u8> {
-        let mut block = self.copies;
+        let mut block = self.held.copies;
         while !block.is_null() {
             // SAFETY: a block of `copies` is a link and a NUL-terminated text.
             unsafe {
@@ -426,10 +475,10 @@ impl<'a> Request<'a> {
         }
         // SAFETY: the block is new, aligned for a pointer, and has room for both.
         unsafe {
-            block.cast::<*mut u8>().write(self.copies);
+            block.cast::<*mut u8>().write(self.held.copies);
             block.add(LINK).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
         }
-        self.copies = block;
+        self.held.copies = block;
         // SAFETY: within the block.
         Some(unsafe { block.add(LINK) })
     }
@@ -630,21 +679,11 @@ impl Arg<'_> {
     }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
 impl Drop for Request<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocAslRequest returned this requester, nothing else frees
-        // it, and no AslRequest is running on it: that call borrows it.
-        unsafe { FreeAslRequest(self.asl.as_raw(), self.requester.as_ptr()) };
-        while !self.copies.is_null() {
-            // SAFETY: a block of `copies` starts with the next block and came
-            // from AllocVec; the requester that pointed into it is gone.
-            unsafe {
-                let next = self.copies.cast::<*mut u8>().read();
-                crate::exec::FreeVec(crate::exec_base(), self.copies.cast());
-                self.copies = next;
-            }
-        }
-    }
+    fn drop(&mut self) {}
 }
 
 impl Library {
@@ -652,7 +691,7 @@ impl Library {
     /// tags). `None` when there is no memory, when the caller is not a
     /// process, and for a screen mode requester before asl.library V38.
     /// Options are given as tags to [`Library::AslRequest`]. The requester
-    /// is freed when dropped.
+    /// is freed when dropped, or when the program ends if it is forgotten.
     pub fn AllocAslRequest(&self, reqType: RequestType) -> Option<Request<'_>> {
         if !crate::in_process() || (reqType == RequestType::ScreenMode && self.version() < 38) {
             return None;
@@ -660,7 +699,7 @@ impl Library {
         // SAFETY: the type is one this library version defines and a NULL tag list is allowed.
         let requester = core::ptr::NonNull::new(unsafe { AllocAslRequest(self.as_raw(), reqType as t::ULONG, core::ptr::null()) })?;
         // SAFETY: the library just allocated it for this task, with no tags.
-        Some(unsafe { Request::from_raw(self, requester, reqType) })
+        unsafe { Request::from_raw(self, requester, reqType) }
     }
 
     /// Shows a requester and waits for the user (`AslRequest`). `Ok(true)`

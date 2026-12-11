@@ -39,11 +39,19 @@ pub fn check() -> crate::Check {
             ensure!(unclaimed() == free);
             // A port that was never read is dropped without a call.
             drop(JoyPort::new(&lowlevel, 2));
-            // A forgotten port keeps the library open.
-            std::mem::forget(JoyPort::new(&lowlevel, 3));
-            ensure!(opens() == before + 1);
-            // SAFETY: the forgotten value's open, closed here in its place.
-            unsafe { amiga_sys::exec::CloseLibrary(amiga_sys::exec_base(), lowlevel.as_raw()) };
+            // A port read and forgotten keeps its hardware and the library
+            // until the handle it came from is dropped, which gives both back.
+            let second = Lowlevel::open(40).map_err(|error| error.to_string())?;
+            let port = JoyPort::new(&second, 1).ok_or("no port 1 from a second handle")?;
+            let _ = second.ReadJoyPort(&port);
+            std::mem::forget(port);
+            let (held, kept) = (opens(), unclaimed());
+            drop(second);
+            let (after, back) = (opens(), unclaimed());
+            println!("ndk: lowlevel: forgotten port: opens {held} held, {after} after; potgo bits free {kept:#06x} held, {back:#06x} after");
+            if held != before + 2 || after != before || back != free {
+                return Err(format!("forgotten port: opens {held} held, {after} after (from {before}); potgo bits free {kept:#06x} held, {back:#06x} after (from {free:#06x})"));
+            }
         }
     }
     ensure!(opens() == before);

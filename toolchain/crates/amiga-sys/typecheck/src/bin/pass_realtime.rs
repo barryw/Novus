@@ -19,7 +19,8 @@ fn check(realtime: &Realtime) -> Result<(), i32> {
         realtime.UnlockRealTime(lock);
     }
     realtime.DeletePlayer(player);
-    let _ = realtime.CreatePlayerA(&NewPlayer::default())?.into_raw();
+    // SAFETY: compile-only.
+    let _ = unsafe { realtime.CreatePlayerA(&NewPlayer::default())?.into_raw() };
     Ok(())
 }
 fn main() {}

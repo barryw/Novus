@@ -18,9 +18,10 @@ pub fn check() -> Check {
         ensure!(read == label.as_ptr() as u32);
         // SAFETY: the node is live and ln_Pri is a public field of its Node.
         ensure!(unsafe { node.as_raw().as_ref().ln_Pri } == priority);
-        let raw = node.into_raw();
+        // SAFETY: the guard below takes the node over at once.
+        let raw = unsafe { node.into_raw() };
         // SAFETY: the node came from this library, is in no list, and its label is static.
-        let node = unsafe { amiga_sys::radiobutton::Node::from_raw(&radiobutton, raw) };
+        let node = unsafe { amiga_sys::radiobutton::Node::from_raw(&radiobutton, raw) }.ok_or("no memory to list the node")?;
         radiobutton.FreeRadioButtonNode(node);
     }
     let before = free_memory();
@@ -28,5 +29,8 @@ pub fn check() -> Check {
         ensure!(radiobutton.AllocRadioButtonNodeA(0, label).is_some());
     }
     ensure!(before.saturating_sub(free_memory()) < 32 * 1024);
+    // Nodes forgotten are freed when the handle they came from is dropped.
+    let second = Radiobutton::open(0).map_err(|error| error.to_string())?;
+    super::exit::forgotten("radiobutton nodes", second, 100, |radiobutton| radiobutton.AllocRadioButtonNodeA(0, label).map(std::mem::forget).is_some())?;
     Ok(())
 }

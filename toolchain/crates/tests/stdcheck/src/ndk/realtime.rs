@@ -25,7 +25,8 @@ pub fn check() -> crate::Check {
     realtime.DeletePlayer(lone);
     ensure!(opens() == opened);
     // A player given up keeps that open, so the library outlives it.
-    let raw = realtime.CreatePlayerA(&NewPlayer::default()).map_err(error)?.into_raw();
+    // SAFETY: the raw calls below delete the player and close its open.
+    let raw = unsafe { realtime.CreatePlayerA(&NewPlayer::default()).map_err(error)?.into_raw() };
     ensure!(opens() == opened + 1);
     // SAFETY: the player was given up above and is deleted once; the open given up with it is closed in its place.
     unsafe {
@@ -84,7 +85,7 @@ pub fn check() -> crate::Check {
     // SAFETY: the list is terminated; the name outlives the player, which the guard deletes.
     let named = unsafe {
         let raw = amiga_sys::realtime::CreatePlayerA(realtime.as_raw(), Tags::new().tag(t::PLAYER_Conductor, name).as_ptr());
-        Player::from_raw(&realtime, std::ptr::NonNull::new(raw).ok_or("CreatePlayerA with a conductor failed")?)
+        Player::from_raw(&realtime, std::ptr::NonNull::new(raw).ok_or("CreatePlayerA with a conductor failed")?).ok_or("no memory to list the player")?
     };
     {
         let lock = locked().ok_or("LockRealTime failed")?;
@@ -108,5 +109,46 @@ pub fn check() -> crate::Check {
     let lost = before - free();
     println!("ndk: realtime: {lost} bytes less after 100 players");
     ensure!(lost < 1024 && opens() == opened);
+
+    // Players forgotten are deleted when the handle they came from is
+    // dropped, and the open each holds is closed after it.
+    let second = Realtime::open(37).map_err(|error| error.to_string())?;
+    for _ in 0..3 {
+        std::mem::forget(second.CreatePlayerA(&NewPlayer::default()).map_err(error)?);
+    }
+    let held = opens();
+    drop(second);
+    let after = opens();
+    if held != opened + 4 || after != opened {
+        return Err(format!("forgotten players: opens {opened} before, {held} held, {after} after"));
+    }
+
+    // A lock forgotten is released when the handle it came from is dropped:
+    // another task waiting for the list gets it then, and not before.
+    let second = Realtime::open(37).map_err(|error| error.to_string())?;
+    // SAFETY: the list stays locked for half a second at most, while this
+    // task waits for nothing but the check's own answer.
+    let lock = unsafe { second.LockRealTime(LockType::Conductors) }.ok_or("LockRealTime failed")?;
+    let raw = lock.as_raw();
+    std::mem::forget(lock);
+    let (got, obtained) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let Ok(realtime) = Realtime::open(37) else { return };
+        // SAFETY: the lock is released as soon as the answer is sent.
+        let lock = unsafe { realtime.LockRealTime(LockType::Conductors) };
+        let _ = got.send(lock.is_some());
+    });
+    let early = obtained.recv_timeout(std::time::Duration::from_millis(500)).is_ok();
+    drop(second);
+    let late = obtained.recv_timeout(std::time::Duration::from_secs(5));
+    if late.is_err() && !early {
+        // Still locked by this task: unlocked here, so that the waiter ends.
+        // SAFETY: this task locked the list once for the forgotten guard.
+        unsafe { amiga_sys::realtime::UnlockRealTime(realtime.as_raw(), raw.as_ptr()) };
+    }
+    let _ = waiter.join();
+    if early || late != Ok(true) {
+        return Err(format!("forgotten realtime lock: taken by another task before the handle was dropped {early}, after {late:?}"));
+    }
     Ok(())
 }

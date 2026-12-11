@@ -116,6 +116,14 @@ fn checks(locale: &amiga_sys::Locale) -> Check {
         locale.CloseLocale(again);
     }
     ensure!(free() + 16 * 1024 > before);
+
+    // Locales and catalogs forgotten are closed when the handle they came from is dropped.
+    let second = amiga_sys::Locale::open(38).map_err(|error| error.to_string())?;
+    super::exit::forgotten("locales", second, 100, |locale| locale.OpenLocale(None).map(std::mem::forget).is_some())?;
+    if unsafe { locale.OpenCatalogA(None, name, None, Some(language), 0) }.is_some() {
+        let second = amiga_sys::Locale::open(38).map_err(|error| error.to_string())?;
+        super::exit::forgotten("catalogs", second, 100, |locale| unsafe { locale.OpenCatalogA(None, name, None, Some(language), 0) }.map(std::mem::forget).is_some())?;
+    }
     locale.CloseLocale(current);
     Ok(())
 }

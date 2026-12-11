@@ -88,7 +88,8 @@ fn clip(iffparse: &Iffparse) -> Result<usize, Box<dyn core::error::Error>> {
     // A clipboard that is not wanted is closed, by name or by dropping it.
     let third = iffparse.OpenClipboard(2).ok_or("no clipboard")?;
     iffparse.CloseClipboard(third);
-    let kept: NonNull<t::ClipboardHandle> = iffparse.OpenClipboard(3).ok_or("no clipboard")?.into_raw();
+    // SAFETY: compile-only.
+    let kept: NonNull<t::ClipboardHandle> = unsafe { iffparse.OpenClipboard(3).ok_or("no clipboard")?.into_raw() };
     // SAFETY: compile-only.
     drop(unsafe { ClipboardHandle::from_raw(iffparse, kept) });
     Ok(read)
@@ -101,9 +102,10 @@ fn other(iffparse: &Iffparse) {
     let good: bool = iffparse.GoodID(BODY as i32) != 0 && iffparse.GoodType(ILBM as i32) != 0;
     if let Some(iff) = iffparse.AllocIFF() {
         let raw: NonNull<t::IFFHandle> = iff.as_raw();
-        let raw: NonNull<t::IFFHandle> = iff.into_raw();
         // SAFETY: compile-only.
-        let again = unsafe { amiga_sys::iffparse::Handle::from_raw(iffparse, raw) };
+        let raw: NonNull<t::IFFHandle> = unsafe { iff.into_raw() };
+        // SAFETY: compile-only.
+        let Some(again) = (unsafe { amiga_sys::iffparse::Handle::from_raw(iffparse, raw) }) else { return };
         // SAFETY: compile-only.
         let _: Option<NonNull<t::ContextNode>> = unsafe { iffparse.FindPropContext(again.as_raw()) };
     }

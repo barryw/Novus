@@ -75,6 +75,15 @@ fn examine(dos: &Dos, datatypes: &Datatypes) -> crate::Check {
     let lost = before - free();
     println!("ndk: datatypes: {lost} bytes less after 20 objects");
     ensure!(lost < 4096);
+    // Descriptors and objects forgotten are released when the handle they
+    // came from is dropped; an object still there would hold the file.
+    {
+        let lock = dos.Lock(NAME, Access::Read).map_err(dos_error)?;
+        let second = Datatypes::open(40).map_err(|error| error.to_string())?;
+        super::exit::forgotten("datatypes descriptors", second, 100, |datatypes| datatypes.ObtainDataTypeA(DataSource::File(&lock)).map(std::mem::forget).is_some())?;
+    }
+    let second = Datatypes::open(40).map_err(|error| error.to_string())?;
+    super::exit::forgotten("datatypes objects", second, 100, |datatypes| datatypes.NewDTObjectA(NAME, None).map(std::mem::forget).is_some())?;
     // A disposed object holds the file no longer.
     drop(dos.Lock(NAME, Access::Write).map_err(dos_error)?);
 

@@ -19,7 +19,8 @@ fn check(nv: &Nonvolatile) -> Result<(), u16> {
     }
     let info: Option<t::NVInfo> = nv.GetNVInfo(true);
     let _: bool = nv.SetNVProtection(c"App", c"Item", true, true) && nv.DeleteNV(c"App", c"Item", true);
-    let raw = nv.GetCopyNV(c"App", c"Item", true).map(|data| data.into_raw());
+    // SAFETY: compile-only.
+    let raw = nv.GetCopyNV(c"App", c"Item", true).map(|data| unsafe { data.into_raw() });
     Ok(())
 }
 fn main() {}

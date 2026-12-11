@@ -42,9 +42,10 @@ fn characters(locale: &amiga_sys::Locale, current: &OpenedLocale<'_>, character:
 
 fn raw(locale: &amiga_sys::Locale) {
     if let Some(current) = locale.OpenLocale(None) {
-        let raw: NonNull<t::Locale> = current.into_raw();
         // SAFETY: compile-only.
-        let again = unsafe { OpenedLocale::from_raw(locale, raw) };
+        let raw: NonNull<t::Locale> = unsafe { current.into_raw() };
+        // SAFETY: compile-only.
+        let Some(again) = (unsafe { OpenedLocale::from_raw(locale, raw) }) else { return };
         let mut date = t::DateStamp { ds_Days: 0, ds_Minute: 0, ds_Tick: 0 };
         // SAFETY: compile-only.
         let _: bool = unsafe { locale.ParseDate(again.as_raw(), &mut date, c"%d", None) };

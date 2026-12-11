@@ -14,9 +14,10 @@ fn guards(asl: &Asl) {
     let raw: NonNull<core::ffi::c_void> = font.as_raw();
     let kind: RequestType = font.kind();
     asl.FreeAslRequest(font);
-    let kept = mode.into_raw();
     // SAFETY: compile-only.
-    let again = unsafe { Request::from_raw(asl, kept, RequestType::ScreenMode) };
+    let kept = unsafe { mode.into_raw() };
+    // SAFETY: compile-only.
+    let again = unsafe { Request::from_raw(asl, kept, RequestType::ScreenMode) }.unwrap();
     // The raw vector stays for what the typed tags leave out.
     // SAFETY: compile-only.
     let chosen: bool = unsafe { amiga_sys::asl::AslRequest(asl.as_raw(), again.as_raw().as_ptr(), core::ptr::null()) } != 0;

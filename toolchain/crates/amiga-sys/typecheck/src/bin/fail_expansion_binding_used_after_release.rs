@@ -7,7 +7,7 @@ use core::ptr::NonNull;
 use amiga_sys::Expansion;
 
 fn check(expansion: &Expansion) {
-    let binding = expansion.ObtainConfigBinding();
+    let binding = expansion.ObtainConfigBinding().unwrap();
     expansion.ReleaseConfigBinding(binding);
     expansion.ReleaseConfigBinding(binding);
 }

@@ -12,9 +12,10 @@ fn check(misc: &Misc) -> Result<(), NonNull<u8>> {
     let parallel = misc.AllocMiscResource(Unit::ParallelPort, c"typecheck")?;
     let unit: Unit = serial.as_raw();
     misc.FreeMiscResource(serial);
-    let raw: Unit = parallel.into_raw();
+    // SAFETY: compile-only.
+    let raw: Unit = unsafe { parallel.into_raw() };
     // SAFETY: into_raw gave up the unit, which this task allocated.
-    let again = unsafe { MiscResource::from_raw(misc, raw) };
+    let again: Option<MiscResource<'_>> = unsafe { MiscResource::from_raw(misc, raw) };
     drop(again);
     let _ = (misc.AllocMiscResource(Unit::SerialPort, c"a"), misc.AllocMiscResource(Unit::ParallelBits, c"b"));
     Ok(())

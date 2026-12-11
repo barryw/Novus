@@ -97,6 +97,11 @@ fn storage(nv: &Nonvolatile) -> crate::Check {
     let lost = before - free();
     println!("ndk: nonvolatile: {lost} bytes less after 40 rounds");
     ensure!(lost < 4096);
+    // Copies and lists forgotten are freed when the handle they came from is dropped.
+    let second = Nonvolatile::open(40).map_err(|error| error.to_string())?;
+    super::exit::forgotten("nonvolatile copies", second, 100, |nv| nv.GetCopyNV(APP, ITEM, true).map(std::mem::forget).is_some())?;
+    let second = Nonvolatile::open(40).map_err(|error| error.to_string())?;
+    super::exit::forgotten("nonvolatile lists", second, 100, |nv| nv.GetNVList(APP, true).map(std::mem::forget).is_some())?;
 
     // Delete protection, then removal.
     ensure!(nv.SetNVProtection(APP, ITEM, true, true));

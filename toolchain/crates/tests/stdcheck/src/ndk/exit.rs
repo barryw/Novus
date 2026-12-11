@@ -6,7 +6,8 @@
 use crate::Check;
 use amiga_sys::dos::{Access, ExAllControl, ExAllType, NotifyBy};
 use amiga_sys::types as t;
-use amiga_sys::{Dos, Exec, Icon, Iffparse, Rexxsyslib};
+use amiga_sys::misc::Unit;
+use amiga_sys::{Dos, Exec, Icon, Iffparse, Misc, Rexxsyslib};
 use amiga_sys::rexxsyslib::Port;
 use amiga_sys::timer::{Command as TimerCommand, Unit as TimerUnit};
 use std::ffi::CStr;
@@ -19,6 +20,8 @@ const FILE: &CStr = c"T:novus-exit";
 /// small `ExAll` call takes.
 const DIRECTORY: &CStr = c"T:novus-exit-dir";
 const PORT: &CStr = c"NOVUS-EXIT";
+/// The misc.resource units the child may take, the least used first.
+const UNITS: [Unit; 4] = [Unit::ParallelBits, Unit::SerialBits, Unit::ParallelPort, Unit::SerialPort];
 /// The volumes in the DOS list, locked for reading by the child.
 const VOLUMES: u32 = t::LDF_VOLUMES;
 
@@ -110,6 +113,12 @@ pub fn check() -> Check {
     // std opens timer.device for its first Instant::now and keeps it open.
     let _ = Instant::now();
     let timers = timer_opens();
+    // The misc.resource units free now: the child takes the first of them,
+    // with a name in its own code, which is gone once it has ended.
+    let misc = Misc::open().ok();
+    let unit_free = |unit| misc.as_ref().is_some_and(|misc| misc.AllocMiscResource(unit, c"novus-exit").is_ok());
+    let units: Vec<Unit> = UNITS.into_iter().filter(|&unit| unit_free(unit)).collect();
+    let units_free = || units.iter().filter(|&&unit| unit_free(unit)).count();
     let program = env::current_exe().map_err(crate::text)?;
     for (mode, code) in [("panic", 20), ("exit", 7), ("forget", 0), ("break", 5)] {
         let mut child = Command::new(&program).args(["--novus-child-hold", mode]).spawn().map_err(crate::text)?;
@@ -129,6 +138,9 @@ pub fn check() -> Check {
             let _ = child.kill();
             return Err(format!("{mode}: while held: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens()));
         }
+        if !units.is_empty() && units_free() == units.len() {
+            return Err(format!("{mode}: the child holds none of the misc units {units:?}"));
+        }
         if mode == "break" {
             child.kill().map_err(crate::text)?;
         } else {
@@ -143,8 +155,8 @@ pub fn check() -> Check {
         if exec.FindPort(PORT).is_some() {
             return Err(format!("{mode}: the public port is still listed"));
         }
-        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers || !directory_free() || icon_opens() != icon_baseline {
-            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens()));
+        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers || !directory_free() || icon_opens() != icon_baseline || units_free() != units.len() {
+            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}, misc units free {} of {}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens(), units_free(), units.len()));
         }
         // A change the child's notification would have been told of: the
         // filing system would signal a task that is gone had it not been ended.
@@ -196,6 +208,32 @@ pub fn check() -> Check {
         let _ = fs::remove_file(format!("T:novus-exit-dir/f{index:02}"));
     }
     let _ = fs::remove_dir("T:novus-exit-dir");
+    Ok(())
+}
+
+/// Makes `count` owners from `handle`, a second handle of a library, with
+/// `forget`, which forgets each. Until the handle is dropped they hold at
+/// least the memory of their tracking nodes; dropping it gives that back,
+/// which it does only after each owner's resource has been released.
+pub fn forgotten<H>(what: &str, handle: H, count: u32, mut forget: impl FnMut(&H) -> bool) -> Check {
+    // A tracking node is a link of more than 24 bytes and the state, which
+    // AllocMem rounds up to a multiple of eight: at least 32 bytes.
+    let least = i64::from(count) * 32;
+    // SAFETY: AvailMem takes any requirements.
+    let free = || i64::from(unsafe { amiga_sys::exec::AvailMem(amiga_sys::exec_base(), t::MEMF_ANY) });
+    let before = free();
+    for made in 0..count {
+        if !forget(&handle) {
+            return Err(format!("{what}: number {made} of {count} was not made"));
+        }
+    }
+    let held = free();
+    drop(handle);
+    let after = free();
+    // Other tasks allocate and free meanwhile: most of it must come back.
+    if before - held < least || before - after > least / 2 {
+        return Err(format!("{what}: {before} bytes free, {held} with {count} forgotten, {after} once their handle was dropped"));
+    }
     Ok(())
 }
 
@@ -264,6 +302,11 @@ pub fn hold(mode: &str) {
     let Some(file) = core_dos.open_read(FILE) else { std::process::exit(44) };
     let Some(library) = amiga_core::Library::open(c"iffparse.library", 36) else { std::process::exit(45) };
     let Some(device) = amiga_core::IoDevice::open(c"timer.device", t::UNIT_VBLANK) else { std::process::exit(46) };
+    // The first misc.resource unit free, if any, taken before the public
+    // port shows the checker that all is held. The resource keeps a pointer
+    // to the name, which is in this program.
+    let misc = Misc::open().ok();
+    let unit = misc.as_ref().and_then(|misc| UNITS.into_iter().find_map(|unit| misc.AllocMiscResource(unit, c"novus-exit-child").ok()));
     let Some(message_port) = exec.CreateMsgPort() else { std::process::exit(32) };
     let Ok(port) = Port::new(&rexx, message_port, Some(PORT)) else { std::process::exit(33) };
     let Some(list) = dos.LockDosList(VOLUMES | t::LDF_READ) else { std::process::exit(34) };
@@ -296,6 +339,8 @@ pub fn hold(mode: &str) {
             std::mem::forget(search);
             std::mem::forget(scan);
             std::mem::forget(directory);
+            std::mem::forget(unit);
+            std::mem::forget(misc);
             std::mem::forget(timer);
             std::mem::forget(list);
             std::mem::forget(port);

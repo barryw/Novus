@@ -87,8 +87,9 @@ pub fn load(sys: &Sys<'_>, path: &CStr) -> Result<Loaded, Error> {
     let object = NonNull::new(unsafe { datatypes::NewDTObjectA(datatypes.as_raw(), path.as_ptr().cast(), tags.as_ptr()) }).ok_or_else(|| failure(sys, datatypes))?;
     // SAFETY: `NewDTObjectA` just returned the object and nothing else
     // disposes of it; its tags referred to nothing, its name outlives it,
-    // and it is never added to a window.
-    let object = unsafe { DTObject::from_raw(datatypes, object) };
+    // and it is never added to a window. Without memory to list it, the
+    // object is disposed of again.
+    let object = unsafe { DTObject::from_raw(datatypes, object) }.ok_or(Error::NoMemory)?;
 
     let mut layout = t::gpLayout { MethodID: t::DTM_PROCLAYOUT, gpl_GInfo: core::ptr::null_mut(), gpl_Initial: 1 };
     // SAFETY: the object is live and in no window or requester; the message

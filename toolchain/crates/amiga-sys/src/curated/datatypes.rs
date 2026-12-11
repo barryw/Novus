@@ -15,28 +15,53 @@ pub enum DataSource<'s> {
 }
 
 /// A data type descriptor from [`Library::ObtainDataTypeA`], released when
-/// dropped.
+/// dropped, or when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct DataType<'a> {
-    datatypes: &'a Library,
+    datatypes: core::marker::PhantomData<&'a Library>,
     datatype: core::ptr::NonNull<t::DataType>,
+    held: crate::exit::Tracked<HeldDataType>,
+}
+
+/// A descriptor to release, listed by [`crate::exit`].
+struct HeldDataType {
+    datatypes: Base,
+    datatype: *mut t::DataType,
+}
+
+impl Drop for HeldDataType {
+    fn drop(&mut self) {
+        // SAFETY: ObtainDataTypeA returned this descriptor and nothing else
+        // releases it; any task may release one.
+        unsafe { ReleaseDataType(self.datatypes, self.datatype) };
+    }
 }
 
 impl<'a> DataType<'a> {
-    /// Wraps a descriptor obtained elsewhere, which this value then owns.
+    /// Takes over a descriptor obtained elsewhere. With no memory to list
+    /// it, the descriptor is released and the result is `None`.
     ///
     /// # Safety
     /// `datatype` must be a result of the raw `ObtainDataTypeA`, or a
     /// descriptor locked with `LockDataType`, that nothing else releases.
-    pub unsafe fn from_raw(datatypes: &'a Library, datatype: core::ptr::NonNull<t::DataType>) -> Self { Self { datatypes, datatype } }
+    pub unsafe fn from_raw(datatypes: &'a Library, datatype: core::ptr::NonNull<t::DataType>) -> Option<Self> {
+        let state = HeldDataType { datatypes: datatypes.as_raw(), datatype: datatype.as_ptr() };
+        // SAFETY: the value borrows `datatypes`; an unlisted state releases the descriptor when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, datatypes.parent()) }.ok()?;
+        Some(Self { datatypes: core::marker::PhantomData, datatype, held })
+    }
 
     /// The descriptor, for raw vector calls. It is read-only.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::DataType> { self.datatype }
 
     /// Gives up the descriptor without releasing it.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::DataType> {
-        let datatype = self.datatype;
-        core::mem::forget(self);
-        datatype
+    ///
+    /// # Safety
+    /// Something must release the descriptor: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::DataType> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.datatype
     }
 
     /// The descriptor's `DataTypeHeader`, if it has one.
@@ -68,55 +93,78 @@ impl<'a> DataType<'a> {
     pub fn id(&self) -> t::ULONG { self.header().map_or(0, |header| header.dth_ID) }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and release the state under it.
 impl Drop for DataType<'_> {
-    fn drop(&mut self) {
-        // SAFETY: ObtainDataTypeA returned this descriptor and nothing else releases it.
-        unsafe { ReleaseDataType(self.datatypes.as_raw(), self.datatype.as_ptr()) };
-    }
+    fn drop(&mut self) {}
 }
 
 /// A data type object from [`Library::NewDTObjectA`], disposed of when
-/// dropped.
+/// dropped, or when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct DTObject<'a> {
-    datatypes: &'a Library,
+    datatypes: core::marker::PhantomData<&'a Library>,
     object: core::ptr::NonNull<t::Object>,
+    held: crate::exit::Tracked<HeldObject>,
+}
+
+/// An object to dispose of, listed by [`crate::exit`].
+struct HeldObject {
+    datatypes: Base,
+    object: *mut t::Object,
+}
+
+impl Drop for HeldObject {
+    fn drop(&mut self) {
+        // SAFETY: NewDTObjectA returned this object and nothing else disposes
+        // of it; it is in no window, as its guard's maker promised.
+        unsafe { DisposeDTObject(self.datatypes, self.object) };
+    }
 }
 
 impl<'a> DTObject<'a> {
-    /// Wraps an object obtained elsewhere, which this value then owns.
+    /// Takes over an object obtained elsewhere. With no memory to list it,
+    /// the object is disposed of and the result is `None`.
     ///
     /// # Safety
     /// `object` must be a result of the raw `NewDTObjectA` that nothing else
     /// disposes of; everything its creation tags referred to must stay valid
     /// while this value lives, and the object must be out of every window
-    /// (`RemoveDTObject`) before this value is dropped.
-    pub unsafe fn from_raw(datatypes: &'a Library, object: core::ptr::NonNull<t::Object>) -> Self { Self { datatypes, object } }
+    /// (`RemoveDTObject`) before this value is dropped or the program ends.
+    pub unsafe fn from_raw(datatypes: &'a Library, object: core::ptr::NonNull<t::Object>) -> Option<Self> {
+        let state = HeldObject { datatypes: datatypes.as_raw(), object: object.as_ptr() };
+        // SAFETY: the value borrows `datatypes`; an unlisted state disposes of the object when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, datatypes.parent()) }.ok()?;
+        Some(Self { datatypes: core::marker::PhantomData, object, held })
+    }
 
     /// The object, for raw vector calls. One added to a window with the raw
     /// `AddDTObject` must be removed again before this value is dropped.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::Object> { self.object }
 
     /// Gives up the object without disposing of it.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::Object> {
-        let object = self.object;
-        core::mem::forget(self);
-        object
+    ///
+    /// # Safety
+    /// Something must dispose of the object: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::Object> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.object
     }
 }
 
+// As for `DataType`: the impl keeps what this value borrows alive until it is dropped.
 impl Drop for DTObject<'_> {
-    fn drop(&mut self) {
-        // SAFETY: NewDTObjectA returned this object and nothing else disposes of it.
-        unsafe { DisposeDTObject(self.datatypes.as_raw(), self.object.as_ptr()) };
-    }
+    fn drop(&mut self) {}
 }
 
 impl Library {
     /// Examines a file or data in memory and returns the descriptor of its
     /// data type (`ObtainDataTypeA`), released when the result is dropped.
     /// `None` on failure, with the reason in `IoErr`; also when the caller is
-    /// not a process, and for memory when it is empty or the library is older
-    /// than version 44.
+    /// not a process, for memory when it is empty or the library is older
+    /// than version 44, and when there is no memory to list the result.
     ///
     /// ```no_run
     /// use amiga_sys::datatypes::DataSource;
@@ -148,7 +196,8 @@ impl Library {
                 unsafe { ObtainDataTypeA(self.as_raw(), t::DTST_MEMORY, core::ptr::null_mut(), tags.as_ptr()) }
             }
         };
-        Some(DataType { datatypes: self, datatype: core::ptr::NonNull::new(datatype)? })
+        // SAFETY: the library returned the descriptor to this call, and nothing else releases it.
+        unsafe { DataType::from_raw(self, core::ptr::NonNull::new(datatype)?) }
     }
 
     /// Releases a descriptor (`ReleaseDataType`), as dropping it does.
@@ -159,8 +208,9 @@ impl Library {
     /// Creates a data type object from a file (`NewDTObjectA`), loading the
     /// class for its type. With `group_id` (`DTA_GroupID`, such as
     /// `GID_PICTURE`) a file of another group is refused. `None` on failure,
-    /// with the reason in `IoErr`, and when the caller is not a process. The
-    /// object is disposed of when the result is dropped.
+    /// with the reason in `IoErr`, when the caller is not a process, and when
+    /// there is no memory to list the result. The object is disposed of when
+    /// the result is dropped.
     ///
     /// ```no_run
     /// let datatypes = amiga_sys::Datatypes::open(40)?;
@@ -179,7 +229,9 @@ impl Library {
         // SAFETY: the name is NUL-terminated and outlives the object, the
         // list is terminated and holds no pointers, and the caller is a process.
         let object = unsafe { NewDTObjectA(self.as_raw(), name.as_ptr().cast(), tags.as_ptr()) };
-        Some(DTObject { datatypes: self, object: core::ptr::NonNull::new(object)? })
+        // SAFETY: the library made the object for this call, in no window;
+        // the name it was made from outlives the result.
+        unsafe { DTObject::from_raw(self, core::ptr::NonNull::new(object)?) }
     }
 
     /// Disposes of an object (`DisposeDTObject`), as dropping it does.

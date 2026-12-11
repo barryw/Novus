@@ -51,38 +51,79 @@ pub enum ColumnTag<'c> {
 }
 
 /// Column information from `AllocLBColumnInfoA`, freed when dropped
-/// (`FreeLBColumnInfo`). It owns copies of the titles. A gadget that is
-/// given it with `LISTBROWSER_ColumnInfo` owns it, and it is freed after
-/// the gadget.
+/// (`FreeLBColumnInfo`), or when the program ends if it is forgotten (see
+/// [`crate::exit`]). It owns copies of the titles. A gadget that is given
+/// it with `LISTBROWSER_ColumnInfo` owns it, and it is freed after the gadget.
 pub struct ColumnInfo<'a> {
-    library: &'a Library,
+    library: core::marker::PhantomData<&'a Library>,
     info: core::ptr::NonNull<t::ColumnInfo>,
     columns: u16,
     /// True when every column was given a title.
     titled: bool,
+    held: crate::exit::Tracked<HeldColumns>,
+}
+
+/// Column information to free and the copies of its titles, listed by
+/// [`crate::exit`].
+struct HeldColumns {
+    library: Base,
+    /// The array, or NULL once [`ColumnInfo::into_raw`] gave it up.
+    info: *mut t::ColumnInfo,
     titles: *mut crate::intuition::Kept,
 }
 
+impl Drop for HeldColumns {
+    fn drop(&mut self) {
+        // SAFETY: AllocLBColumnInfoA returned the array and it is no
+        // gadget's, or the gadget's object would own its guard, and that
+        // object goes first; then the titles it pointed to are freed.
+        unsafe {
+            if !self.info.is_null() {
+                FreeLBColumnInfo(self.library, self.info);
+            }
+            crate::intuition::Kept::free(self.titles);
+        }
+    }
+}
+
 impl<'a> ColumnInfo<'a> {
-    /// Wraps column information obtained elsewhere, which this value then owns.
+    /// Takes over column information obtained elsewhere. With no memory to
+    /// list it, the array is freed and the result is `None`.
     ///
     /// # Safety
     /// `info` must be from the raw `AllocLBColumnInfoA` of this library, for
     /// `columns` columns of which each has a title if `titled`, be freed by
     /// nothing else, be no gadget's, and what it points to must stay valid for `'a`.
-    pub unsafe fn from_raw(library: &'a Library, info: core::ptr::NonNull<t::ColumnInfo>, columns: u16, titled: bool) -> Self {
-        Self { library, info, columns, titled, titles: core::ptr::null_mut() }
+    pub unsafe fn from_raw(library: &'a Library, info: core::ptr::NonNull<t::ColumnInfo>, columns: u16, titled: bool) -> Option<Self> {
+        let state = HeldColumns { library: library.as_raw(), info: info.as_ptr(), titles: core::ptr::null_mut() };
+        // SAFETY: the value borrows `library`; an unlisted state frees the array when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, library.parent()) }.ok()?;
+        Some(Self { library: core::marker::PhantomData, info, columns, titled, held })
     }
 
     /// The array, for raw vector calls. It belongs to the guard.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::ColumnInfo> { self.info }
 
     /// Gives up the array without freeing it; free it with the raw
-    /// `FreeLBColumnInfo`. The copies of its titles are never freed.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::ColumnInfo> {
-        let info = self.info;
-        core::mem::forget(self);
-        info
+    /// `FreeLBColumnInfo`.
+    ///
+    /// # Safety
+    /// Something must free the array: nothing does at exit. The copies of
+    /// its titles are freed when the program ends or this library handle is
+    /// dropped, whichever is first: the array must be freed before then.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::ColumnInfo> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        let mut held = unsafe { core::ptr::read(&this.held) };
+        if held.titles.is_null() {
+            core::mem::forget(held.into_inner());
+        } else {
+            // The titles stay listed, as if their owner were forgotten: the
+            // array still points to them, and nothing else could free them.
+            held.info = core::ptr::null_mut();
+            core::mem::forget(held);
+        }
+        this.info
     }
 
     /// How many columns the array describes.
@@ -92,16 +133,11 @@ impl<'a> ColumnInfo<'a> {
     pub(crate) fn titled(&self) -> bool { self.titled }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
 impl Drop for ColumnInfo<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocLBColumnInfoA returned the array and it is no
-        // gadget's, or the gadget's object would own this guard; then the
-        // titles it pointed to are freed.
-        unsafe {
-            FreeLBColumnInfo(self.library.as_raw(), self.info.as_ptr());
-            crate::intuition::Kept::free(self.titles);
-        }
-    }
+    fn drop(&mut self) {}
 }
 
 /// What the methods of a level handle return for the library the handle
@@ -208,8 +244,8 @@ impl V45<'_> {
     ///
     /// `None` when the vector returns NULL (the Autodoc's BUGS section says
     /// the function is not implemented, while the library publishes it from
-    /// V45), without memory for the titles, for no columns or more than
-    /// 255, for a weight above 100, and before listbrowser.gadget V47 for
+    /// V45), without memory for the titles or to list the result, for no
+    /// columns or more than 255, for a weight above 100, and before listbrowser.gadget V47 for
     /// the three sorting tags, which that version introduced.
     ///
     /// ```no_run
@@ -240,7 +276,9 @@ impl V45<'_> {
         let mut none = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }];
         // SAFETY: the count is 1 to 255 and the tag list is empty.
         let info = core::ptr::NonNull::new(unsafe { AllocLBColumnInfoA(library.as_raw(), columns.len() as u32, none.as_mut_ptr()) })?;
-        let mut guard = ColumnInfo { library, info, columns: columns.len() as u16, titled: true, titles: core::ptr::null_mut() };
+        // SAFETY: the array is new, for this many columns, and no gadget's;
+        // whether each column has a title is worked out below.
+        let mut guard = unsafe { ColumnInfo::from_raw(library, info, columns.len() as u16, true) }?;
         for (number, column) in columns.iter().enumerate() {
             let mut tags = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }; TAGS + 1];
             tags[0] = t::TagItem { ti_Tag: t::LBCIA_Column, ti_Data: number as u32 };
@@ -251,8 +289,8 @@ impl V45<'_> {
                         // The guard frees the array if a title cannot be copied.
                         let copy = core::ptr::NonNull::new(crate::intuition::Kept::new(0, core::iter::once(title.to_bytes()), true))?;
                         // SAFETY: the block is new and joins the guard's chain.
-                        unsafe { (*copy.as_ptr()).next = guard.titles };
-                        guard.titles = copy.as_ptr();
+                        unsafe { (*copy.as_ptr()).next = guard.held.titles };
+                        guard.held.titles = copy.as_ptr();
                         titled = true;
                         t::TagItem { ti_Tag: t::LBCIA_Title, ti_Data: crate::intuition::Kept::bytes(copy.as_ptr()) as u32 }
                     }

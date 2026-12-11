@@ -10,18 +10,51 @@ fn name_ok(name: &core::ffi::CStr) -> bool {
     (1..=31).contains(&bytes.len()) && !bytes.iter().any(|&byte| byte == b'/' || byte == b':')
 }
 
-/// A copy of a stored item, from [`Library::GetCopyNV`], freed when dropped.
+/// What `GetCopyNV` or `GetNVList` returned, to free with `FreeNVData`,
+/// listed by [`crate::exit`].
+struct HeldData {
+    nv: Base,
+    data: *mut core::ffi::c_void,
+}
+
+impl Drop for HeldData {
+    fn drop(&mut self) {
+        // SAFETY: GetCopyNV or GetNVList returned this block and nothing else
+        // frees it; any task may free it.
+        unsafe { FreeNVData(self.nv, self.data) };
+    }
+}
+
+/// Lists a block from `GetCopyNV` or `GetNVList`. With no memory for that,
+/// the block is freed and the result is `None`.
+///
+/// # Safety
+/// `data` must be such a block of `nv`'s that nothing else frees, and its
+/// owner must not outlive `nv`.
+unsafe fn hold(nv: &Library, data: *mut core::ffi::c_void) -> Option<crate::exit::Tracked<HeldData>> {
+    // SAFETY: as the caller promises; an unlisted state frees the block when dropped.
+    unsafe { crate::exit::Tracked::with_parent(HeldData { nv: nv.as_raw(), data }, nv.parent()) }.ok()
+}
+
+/// A copy of a stored item, from [`Library::GetCopyNV`], freed when dropped,
+/// or when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct NVData<'a> {
-    nv: &'a Library,
+    nv: core::marker::PhantomData<&'a Library>,
     data: core::ptr::NonNull<u8>,
+    held: crate::exit::Tracked<HeldData>,
 }
 
 impl<'a> NVData<'a> {
-    /// Wraps data obtained elsewhere, which this value then owns.
+    /// Takes over data obtained elsewhere. With no memory to list it, the
+    /// data is freed and the result is `None`.
     ///
     /// # Safety
     /// `data` must be a result of the raw `GetCopyNV` that nothing else frees.
-    pub unsafe fn from_raw(nv: &'a Library, data: core::ptr::NonNull<u8>) -> Self { Self { nv, data } }
+    pub unsafe fn from_raw(nv: &'a Library, data: core::ptr::NonNull<u8>) -> Option<Self> {
+        // SAFETY: as the caller promises; the value borrows `nv`.
+        let held = unsafe { hold(nv, data.as_ptr().cast()) }?;
+        Some(Self { nv: core::marker::PhantomData, data, held })
+    }
 
     /// The first byte.
     pub fn as_ptr(&self) -> *mut u8 { self.data.as_ptr() }
@@ -45,43 +78,57 @@ impl<'a> NVData<'a> {
     }
 
     /// Gives up the data without freeing it; free it with the raw `FreeNVData`.
-    pub fn into_raw(self) -> core::ptr::NonNull<u8> {
-        let data = self.data;
-        core::mem::forget(self);
-        data
+    ///
+    /// # Safety
+    /// Something must free the data: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<u8> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.data
     }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
 impl Drop for NVData<'_> {
-    fn drop(&mut self) {
-        // SAFETY: GetCopyNV returned this block and nothing else frees it.
-        unsafe { FreeNVData(self.nv.as_raw(), self.data.as_ptr().cast()) };
-    }
+    fn drop(&mut self) {}
 }
 
 /// The items of one application, from [`Library::GetNVList`], freed when
-/// dropped.
+/// dropped, or when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct NVList<'a> {
-    nv: &'a Library,
+    nv: core::marker::PhantomData<&'a Library>,
     list: core::ptr::NonNull<t::MinList>,
+    held: crate::exit::Tracked<HeldData>,
 }
 
 impl<'a> NVList<'a> {
-    /// Wraps a list obtained elsewhere, which this value then owns.
+    /// Takes over a list obtained elsewhere. With no memory to list it, the
+    /// list is freed and the result is `None`.
     ///
     /// # Safety
     /// `list` must be a result of the raw `GetNVList` that nothing else frees
     /// or changes.
-    pub unsafe fn from_raw(nv: &'a Library, list: core::ptr::NonNull<t::MinList>) -> Self { Self { nv, list } }
+    pub unsafe fn from_raw(nv: &'a Library, list: core::ptr::NonNull<t::MinList>) -> Option<Self> {
+        // SAFETY: as the caller promises; the value borrows `nv`.
+        let held = unsafe { hold(nv, list.as_ptr().cast()) }?;
+        Some(Self { nv: core::marker::PhantomData, list, held })
+    }
 
     /// The list of `NVEntry` nodes, for raw access.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::MinList> { self.list }
 
     /// Gives up the list without freeing it; free it with the raw `FreeNVData`.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::MinList> {
-        let list = self.list;
-        core::mem::forget(self);
-        list
+    ///
+    /// # Safety
+    /// Something must free the list: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::MinList> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.list
     }
 
     /// The entries, in list order.
@@ -91,11 +138,9 @@ impl<'a> NVList<'a> {
     }
 }
 
+// As for `NVData`: the impl keeps what this value borrows alive until it is dropped.
 impl Drop for NVList<'_> {
-    fn drop(&mut self) {
-        // SAFETY: GetNVList returned this list and nothing else frees it.
-        unsafe { FreeNVData(self.nv.as_raw(), self.list.as_ptr().cast()) };
-    }
+    fn drop(&mut self) {}
 }
 
 /// One entry of an [`NVList`].
@@ -156,7 +201,8 @@ impl Library {
         }
         // SAFETY: the caller is a process and both names are NUL-terminated.
         let data = unsafe { GetCopyNV(self.as_raw(), appName.as_ptr().cast(), itemName.as_ptr().cast(), killRequesters as t::BOOL) };
-        Some(NVData { nv: self, data: core::ptr::NonNull::new(data.cast())? })
+        // SAFETY: the library returned the copy to this call.
+        unsafe { NVData::from_raw(self, core::ptr::NonNull::new(data.cast())?) }
     }
 
     /// Frees a copy of an item (`FreeNVData`), as dropping it does. An
@@ -228,7 +274,8 @@ impl Library {
         }
         // SAFETY: the caller is a process and the name is NUL-terminated.
         let list = unsafe { GetNVList(self.as_raw(), appName.as_ptr().cast(), killRequesters as t::BOOL) };
-        Some(NVList { nv: self, list: core::ptr::NonNull::new(list)? })
+        // SAFETY: the library returned the list to this call.
+        unsafe { NVList::from_raw(self, core::ptr::NonNull::new(list)?) }
     }
 
     /// Sets or clears an item's delete protection (`SetNVProtection`). The

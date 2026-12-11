@@ -29,19 +29,43 @@ pub fn check() -> crate::Check {
 
     // The binding lock nests in one task and is free once every guard is gone:
     // another task then gets it without waiting forever.
-    let outer = expansion.ObtainConfigBinding();
-    let inner = expansion.ObtainConfigBinding();
+    let binding = || expansion.ObtainConfigBinding().ok_or("no memory to list the binding lock");
+    let outer = binding()?;
+    let inner = binding()?;
     expansion.ReleaseConfigBinding(inner);
     drop(outer);
-    expansion.ObtainConfigBinding().into_raw();
+    // SAFETY: the raw call below releases the lock once.
+    unsafe { binding()?.into_raw() };
     // SAFETY: this task holds the lock from the guard given up above.
     unsafe { amiga_sys::expansion::ReleaseConfigBinding(expansion.as_raw()) };
     let other = std::thread::spawn(|| {
         let Ok(expansion) = Expansion::open(37) else { return false };
-        drop(expansion.ObtainConfigBinding());
-        true
+        expansion.ObtainConfigBinding().is_some()
     });
     ensure!(matches!(other.join(), Ok(true)));
+
+    // A forgotten lock is released when the handle it came from is dropped:
+    // a task that waits for it meanwhile gets it then, and not before.
+    let second = Expansion::open(37).map_err(|error| error.to_string())?;
+    std::mem::forget(second.ObtainConfigBinding().ok_or("no memory to list the binding lock")?);
+    let (got, obtained) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let Ok(expansion) = Expansion::open(37) else { return };
+        let held = expansion.ObtainConfigBinding();
+        let _ = got.send(held.is_some());
+    });
+    let early = obtained.recv_timeout(std::time::Duration::from_millis(500)).is_ok();
+    drop(second);
+    let late = obtained.recv_timeout(std::time::Duration::from_secs(5));
+    if late.is_err() && !early {
+        // Still held by this task: released here, so that the waiter ends.
+        // SAFETY: this task obtained the lock once for the forgotten guard.
+        unsafe { amiga_sys::expansion::ReleaseConfigBinding(expansion.as_raw()) };
+    }
+    let _ = waiter.join();
+    if early || late != Ok(true) {
+        return Err(format!("binding lock: obtained by another task before the handle was dropped {early}, after {late:?}"));
+    }
 
     // The current binding is copied out whole.
     let mut binding = t::CurrentBinding {
@@ -50,7 +74,7 @@ pub fn check() -> crate::Check {
         cb_ProductString: core::ptr::null_mut(),
         cb_ToolTypes: core::ptr::null_mut(),
     };
-    let guard = expansion.ObtainConfigBinding();
+    let guard = expansion.ObtainConfigBinding().ok_or("no memory to list the binding lock")?;
     ensure!(expansion.GetCurrentBinding(&mut binding) as usize == size_of::<t::CurrentBinding>());
     drop(guard);
     Ok(())

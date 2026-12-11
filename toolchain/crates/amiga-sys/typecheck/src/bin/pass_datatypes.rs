@@ -15,14 +15,16 @@ fn check(dos: &Dos, datatypes: &Datatypes) -> Result<(), amiga_sys::dos::Error> 
         datatypes.ReleaseDataType(kind);
     }
     let bytes = [0u8; 64];
-    let _ = datatypes.ObtainDataTypeA(DataSource::Memory(&bytes)).map(|kind| kind.into_raw());
+    // SAFETY: compile-only.
+    let _ = datatypes.ObtainDataTypeA(DataSource::Memory(&bytes)).map(|kind| unsafe { kind.into_raw() });
     if let Some(object) = datatypes.NewDTObjectA(c"S:Startup-Sequence", Some(t::GID_TEXT)) {
         let object: DTObject<'_> = object;
         let methods: &[u32] = datatypes.GetDTMethods(&object);
         let _: NonNull<t::Object> = object.as_raw();
         datatypes.DisposeDTObject(object);
     }
-    let _ = datatypes.NewDTObjectA(c"S:Startup-Sequence", None).map(|object| object.into_raw());
+    // SAFETY: compile-only.
+    let _ = datatypes.NewDTObjectA(c"S:Startup-Sequence", None).map(|object| unsafe { object.into_raw() });
     let _: Option<u32> = datatypes.v45().map(|v45| v45.GetDTTriggerMethodDataFlags(t::STM_PAUSE));
     let _: Option<&core::ffi::CStr> = datatypes.GetDTString(t::DTERROR_UNKNOWN_DATATYPE);
     Ok(())

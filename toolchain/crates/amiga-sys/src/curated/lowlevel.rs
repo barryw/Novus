@@ -4,22 +4,50 @@
 
 /// A joystick or mouse port to read with [`Library::ReadJoyPort`]. The first
 /// read makes the library claim the port's hardware; dropping this value
-/// gives it back (`SetJoyPortAttrsA` with `SJA_Reinitialize`). Keep one of
-/// these for a port: dropping one releases the port under any other, whose
-/// next read claims it again.
+/// gives it back (`SetJoyPortAttrsA` with `SJA_Reinitialize`), and so does
+/// the end of the program if it is forgotten (see [`crate::exit`]). Keep one
+/// of these for a port: dropping one releases the port under any other,
+/// whose next read claims it again.
 pub struct JoyPort<'a> {
-    lowlevel: &'a Library,
+    lowlevel: core::marker::PhantomData<&'a Library>,
     port: t::ULONG,
+    held: crate::exit::Tracked<HeldJoyPort>,
+}
+
+/// A port to give back, listed by [`crate::exit`].
+struct HeldJoyPort {
+    lowlevel: Base,
+    port: t::ULONG,
+    /// The port has been read, so the library has claimed its hardware.
     read: core::cell::Cell<bool>,
     /// An open of the library of this value's own: the library keeps the
-    /// port claimed if this value is forgotten, so it must then stay open.
+    /// port claimed until it is given back, so it must stay open until then,
+    /// also when the handle the port was made from is not the one that
+    /// opened it.
     pin: *mut t::Library,
+}
+
+impl Drop for HeldJoyPort {
+    fn drop(&mut self) {
+        let tags = crate::Tags::new().tag(t::SJA_Reinitialize, 0u32);
+        // SAFETY: `new` found the 40.27 vector and a port in range, and the
+        // list is terminated; the open is this value's own, closed once,
+        // after the port is released. The library keeps one reader at a
+        // time, not one task, so any task may give a port back.
+        unsafe {
+            if self.read.get() {
+                SetJoyPortAttrsA(self.lowlevel, self.port, tags.as_ptr());
+            }
+            crate::exec::CloseLibrary(crate::exec_base(), self.pin);
+        }
+    }
 }
 
 impl<'a> JoyPort<'a> {
     /// Port 0 to 3 of an open lowlevel.library. `None` for any other number,
-    /// and for a library older than version 40 revision 27, which has no
-    /// vector that releases a port: read it there with the raw `ReadJoyPort`.
+    /// for a library older than version 40 revision 27, which has no vector
+    /// that releases a port (read it there with the raw `ReadJoyPort`), and
+    /// without memory to list the result.
     pub fn new(lowlevel: &'a Library, port: t::ULONG) -> Option<Self> {
         // SAFETY: the base is open; its revision is read.
         let revision = unsafe { (*lowlevel.as_raw().cast::<t::Library>()).lib_Revision };
@@ -31,26 +59,21 @@ impl<'a> JoyPort<'a> {
         if pin.is_null() {
             return None;
         }
-        Some(Self { lowlevel, port, read: core::cell::Cell::new(false), pin })
+        let state = HeldJoyPort { lowlevel: lowlevel.as_raw(), port, read: core::cell::Cell::new(false), pin };
+        // SAFETY: the value borrows `lowlevel`; an unlisted state closes the pin when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, lowlevel.parent()) }.ok()?;
+        Some(Self { lowlevel: core::marker::PhantomData, port, held })
     }
 
     /// The port number.
     pub fn number(&self) -> t::ULONG { self.port }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and give the state back under it.
 impl Drop for JoyPort<'_> {
-    fn drop(&mut self) {
-        let tags = crate::Tags::new().tag(t::SJA_Reinitialize, 0u32);
-        // SAFETY: `new` found the 40.27 vector and a port in range, and the
-        // list is terminated; the open is this value's own, closed once,
-        // after the port is released.
-        unsafe {
-            if self.read.get() {
-                SetJoyPortAttrsA(self.lowlevel.as_raw(), self.port, tags.as_ptr());
-            }
-            crate::exec::CloseLibrary(crate::exec_base(), self.pin);
-        }
-    }
+    fn drop(&mut self) {}
 }
 
 impl Library {
@@ -71,7 +94,7 @@ impl Library {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn ReadJoyPort(&self, port: &JoyPort<'_>) -> t::ULONG {
-        port.read.set(true);
+        port.held.read.set(true);
         // SAFETY: the port is in range and the caller is a task, not an interrupt.
         unsafe { ReadJoyPort(self.as_raw(), port.port) }
     }

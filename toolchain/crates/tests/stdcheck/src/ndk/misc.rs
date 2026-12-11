@@ -26,7 +26,8 @@ pub fn check() -> crate::Check {
         let again = misc.AllocMiscResource(unit, name).map_err(|_| "a dropped unit stayed allocated")?;
         // So does FreeMiscResource.
         misc.FreeMiscResource(again);
-        let raw = misc.AllocMiscResource(unit, name).map_err(|_| "a freed unit stayed allocated")?.into_raw();
+        // SAFETY: the raw call below frees the unit.
+        let raw = unsafe { misc.AllocMiscResource(unit, name).map_err(|_| "a freed unit stayed allocated")?.into_raw() };
         // into_raw keeps the unit allocated until the raw vector frees it.
         ensure!(misc.AllocMiscResource(unit, name).is_err());
         // SAFETY: this task allocated the unit and frees it once.

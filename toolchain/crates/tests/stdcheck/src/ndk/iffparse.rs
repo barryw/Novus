@@ -188,6 +188,9 @@ pub fn check() -> Check {
         iffparse.CollectionChunk(&mut iff, TEST, MARK).map_err(iff_error)?;
     }
     ensure!(free() + 16 * 1024 > before);
+    // Handles forgotten are freed when the handle of the library they came from is dropped.
+    let second = Iffparse::open(37).map_err(|error| error.to_string())?;
+    super::exit::forgotten("iffparse handles", second, 100, |iffparse| iffparse.AllocIFF().map(std::mem::forget).is_some())?;
     clipboard(&iffparse, &dos)
 }
 
@@ -248,9 +251,10 @@ fn clipboard(iffparse: &Iffparse, dos: &Dos) -> Check {
     let text = &b"Novus copies this text to the clipboard."[..];
 
     // A guard taken apart and put together is closed once.
-    let raw = clip.into_raw();
+    // SAFETY: the guard below takes the handle over at once.
+    let raw = unsafe { clip.into_raw() };
     // SAFETY: into_raw gave up the handle, which this guard now owns.
-    let clip = unsafe { ClipboardHandle::from_raw(iffparse, raw) };
+    let clip = unsafe { ClipboardHandle::from_raw(iffparse, raw) }.ok_or("no memory to list the clipboard")?;
     ensure!(clip.as_raw() == raw);
     iffparse.CloseClipboard(clip);
 
@@ -341,7 +345,8 @@ fn clipboard(iffparse: &Iffparse, dos: &Dos) -> Check {
         iffparse.InitIFFasClip(&mut iff, clip).map_err(iff_error)?;
         write_form(iffparse, &mut iff, FTXT, &[(CHRS, text)]).map_err(iff_error)?;
         let clip = iff.clipboard().ok_or("no clipboard")?.as_raw();
-        let raw = iff.into_raw();
+        // SAFETY: the raw calls below close and free both.
+        let raw = unsafe { iff.into_raw() };
         // SAFETY: into_raw gave up the open handle and the clipboard it uses.
         unsafe {
             amiga_sys::iffparse::CloseIFF(iffparse.as_raw(), raw.as_ptr());
@@ -351,5 +356,35 @@ fn clipboard(iffparse: &Iffparse, dos: &Dos) -> Check {
     }
     // Nothing is left behind but the clip itself, of the same size each round.
     ensure!(before.abs_diff(free()) < 4 * 1024);
+
+    // Clipboards forgotten, alone or in an IFF handle, are closed when the
+    // handle of the library they came from is dropped: the device's open
+    // count and the signals of the ports each clipboard makes show it.
+    let exec = amiga_sys::Exec::open(37).map_err(|error| error.to_string())?;
+    let me = exec.FindTask(None).ok_or("FindTask(NULL) returned NULL")?;
+    let state = || {
+        let _forbidden = exec.Forbid();
+        // SAFETY: the device list cannot change under Forbid, and a clipboard
+        // is open, so clipboard.device is in it; the task is this one.
+        unsafe {
+            let list = &raw mut (*exec.as_raw()).DeviceList;
+            let device = amiga_sys::exec::FindName(exec.as_raw(), list, c"clipboard.device".as_ptr().cast());
+            ((*device.cast::<t::Library>()).lib_OpenCnt, (*me.as_ptr()).tc_SigAlloc)
+        }
+    };
+    let watched = iffparse.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?;
+    let before = state();
+    let second = Iffparse::open(37).map_err(|error| error.to_string())?;
+    std::mem::forget(second.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?);
+    let mut iff = second.AllocIFF().ok_or("AllocIFF failed")?;
+    second.InitIFFasClip(&mut iff, second.OpenClipboard(UNIT).ok_or("OpenClipboard failed")?).map_err(iff_error)?;
+    std::mem::forget(iff);
+    let held = state();
+    drop(second);
+    let after = state();
+    drop(watched);
+    if held.0 != before.0 + 2 || held.1 == before.1 || after != before {
+        return Err(format!("forgotten clipboards: opens {} before, {} held, {} after; signals {:#x} before, {:#x} held, {:#x} after", before.0, held.0, after.0, before.1, held.1, after.1));
+    }
     Ok(())
 }

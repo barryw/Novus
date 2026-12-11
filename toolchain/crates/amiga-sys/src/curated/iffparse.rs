@@ -96,24 +96,68 @@ pub struct Chunk {
 
 /// A clipboard unit from [`Library::OpenClipboard`]: the `ClipboardHandle`
 /// an `IFFHandle` reads and writes the clipboard through. It is closed
-/// (`CloseClipboard`) when dropped. [`Library::InitIFFasClip`] moves it into
+/// (`CloseClipboard`) when dropped, or when the program ends if it is
+/// forgotten (see [`crate::exit`]). [`Library::InitIFFasClip`] moves it into
 /// the IFF handle, which then closes it at the right moment; until then it
 /// does nothing by itself. It stays in the task that opened it.
 pub struct ClipboardHandle<'a> {
-    library: &'a Library,
+    library: core::marker::PhantomData<&'a Library>,
     handle: core::ptr::NonNull<t::ClipboardHandle>,
+    /// The clipboard while this value owns it; none for the view of one an
+    /// IFF handle owns, from [`Handle::clipboard`].
+    held: Option<crate::exit::Tracked<HeldClip>>,
+}
+
+/// A clipboard handle to close: listed by [`crate::exit`], or held by the
+/// IFF handle it was moved into.
+struct HeldClip {
+    library: Base,
+    handle: *mut t::ClipboardHandle,
+}
+
+impl HeldClip {
+    /// Makes both ports of the clipboard handle signal the calling task,
+    /// which is what its I/O waits in and what `CloseClipboard` frees their
+    /// signals in: at exit that may not be the task that opened it. False
+    /// when the calling task has no signal free for that.
+    fn adopt(&self) -> bool {
+        // SAFETY: OpenClipboard (V39) made both PA_SIGNAL ports, on which no
+        // other task waits: the handle cannot leave the task that opened it,
+        // and at exit no other task runs.
+        unsafe {
+            crate::exec::adopt_port(&raw mut (*self.handle).cbh_CBport)
+                && crate::exec::adopt_port(&raw mut (*self.handle).cbh_SatisfyPort)
+        }
+    }
+}
+
+impl Drop for HeldClip {
+    fn drop(&mut self) {
+        // With no signal free, closing would free two signals of this task's
+        // own: the handle is left open instead.
+        if self.adopt() {
+            // SAFETY: OpenClipboard returned the handle, nothing else closes
+            // it, and no open IFF handle uses it: one it was moved into
+            // closes first. Its ports signal this task.
+            unsafe { CloseClipboard(self.library, self.handle) };
+        }
+    }
 }
 
 impl<'a> ClipboardHandle<'a> {
-    /// Wraps a clipboard handle obtained elsewhere, which this value then owns.
+    /// Takes over a clipboard handle obtained elsewhere. With no memory to
+    /// list it, it is closed and the result is `None`.
     ///
     /// # Safety
     /// `handle` must come from `OpenClipboard` of an iffparse.library of
     /// version 39 or later, called by this task, which must be a process.
     /// Nothing else may close it, no `IFFHandle` may have it as its stream,
     /// and no I/O of the caller's may be under way on it.
-    pub unsafe fn from_raw(library: &'a Library, handle: core::ptr::NonNull<t::ClipboardHandle>) -> Self {
-        Self { library, handle }
+    pub unsafe fn from_raw(library: &'a Library, handle: core::ptr::NonNull<t::ClipboardHandle>) -> Option<Self> {
+        let state = HeldClip { library: library.as_raw(), handle: handle.as_ptr() };
+        // SAFETY: the value borrows `library`; an unlisted state closes the handle when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, library.parent()) }.ok()?;
+        Some(Self { library: core::marker::PhantomData, handle, held: Some(held) })
     }
 
     /// The `ClipboardHandle`, for raw vector calls and clipboard.device I/O
@@ -121,41 +165,88 @@ impl<'a> ClipboardHandle<'a> {
     pub fn as_raw(&self) -> core::ptr::NonNull<t::ClipboardHandle> { self.handle }
 
     /// Gives up the clipboard handle without closing it.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::ClipboardHandle> {
-        let handle = self.handle;
-        core::mem::forget(self);
-        handle
+    ///
+    /// # Safety
+    /// Something must close the clipboard handle: nothing does at exit.
+    pub unsafe fn into_raw(mut self) -> core::ptr::NonNull<t::ClipboardHandle> {
+        if let Some(held) = self.held.take() {
+            core::mem::forget(held.into_inner());
+        }
+        self.handle
     }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and close the state under it.
 impl Drop for ClipboardHandle<'_> {
-    fn drop(&mut self) {
-        // SAFETY: OpenClipboard returned the handle to this task (the guard
-        // cannot be sent to another), nothing else closes it, and no open
-        // IFFHandle uses it: the one it was moved into closes first.
-        unsafe { CloseClipboard(self.library.as_raw(), self.handle.as_ptr()) };
-    }
+    fn drop(&mut self) {}
 }
 
 /// An `IFFHandle` from [`Library::AllocIFF`], closed if open and freed when
-/// dropped. It remembers whether it has a stream and how it is open, and the
-/// methods that take it refuse, with [`Error::STATE`], what the Autodocs do
-/// not allow in that state.
+/// dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]). It remembers whether it has a stream and how it is
+/// open, and the methods that take it refuse, with [`Error::STATE`], what
+/// the Autodocs do not allow in that state.
 ///
 /// A handle on the clipboard owns its [`ClipboardHandle`]. Dropping it runs
 /// `CloseIFF` if it is open, then `CloseClipboard`, then `FreeIFF`.
 pub struct Handle<'a> {
-    library: &'a Library,
+    library: core::marker::PhantomData<&'a Library>,
     handle: core::ptr::NonNull<t::IFFHandle>,
     stream: bool,
-    open: Option<Mode>,
     ended: t::LONG,
-    /// The clipboard `iff_Stream` points to, if `InitIFFasClip` gave it one.
+    /// A view of the clipboard `iff_Stream` points to, if `InitIFFasClip`
+    /// gave it one: the held state owns it.
     clip: Option<ClipboardHandle<'a>>,
+    held: crate::exit::Tracked<HeldIff>,
+}
+
+/// An IFF handle to close and free, with the clipboard it owns, listed by
+/// [`crate::exit`].
+struct HeldIff {
+    library: Base,
+    handle: *mut t::IFFHandle,
+    /// How the handle is open, if it is.
+    open: Option<Mode>,
+    /// The clipboard `iff_Stream` points to, closed after the IFF context
+    /// that uses it and before the handle that points to it is freed.
+    clip: Option<HeldClip>,
+}
+
+impl HeldIff {
+    /// Ends the read or write (`CloseIFF`) if the handle is open. The one
+    /// way the handle is closed, by [`Library::CloseIFF`] and when dropped.
+    fn close(&mut self) {
+        if self.open.take().is_some() {
+            // SAFETY: OpenIFF opened the handle and its stream is still valid.
+            unsafe { CloseIFF(self.library, self.handle) };
+        }
+    }
+}
+
+impl Drop for HeldIff {
+    fn drop(&mut self) {
+        // Closing a handle on the clipboard writes to the clipboard and waits
+        // for the reply at its port, which must signal this task. With no
+        // signal free for that, the handle is left as it is rather than
+        // waited on forever.
+        if !self.clip.as_ref().is_none_or(HeldClip::adopt) {
+            // The clipboard is left open too, under the handle that uses it.
+            core::mem::forget(self.clip.take());
+            return;
+        }
+        self.close();
+        drop(self.clip.take());
+        // SAFETY: AllocIFF returned the handle, nothing else frees it, and it
+        // is closed, as FreeIFF requires. Any task may free it.
+        unsafe { FreeIFF(self.library, self.handle) };
+    }
 }
 
 impl<'a> Handle<'a> {
-    /// Wraps a handle obtained elsewhere, which this value then owns.
+    /// Takes over a handle obtained elsewhere. With no memory to list it, it
+    /// is freed and the result is `None`.
     ///
     /// # Safety
     /// `handle` must come from `AllocIFF`, be freed by nothing else, and not
@@ -163,8 +254,16 @@ impl<'a> Handle<'a> {
     /// `iff_Stream` set, or `InitIFFasClip` likewise) whose hook, file or
     /// clipboard handle stays valid while this value lives; if the stream
     /// calls DOS, the caller must be a process.
-    pub unsafe fn from_raw(library: &'a Library, handle: core::ptr::NonNull<t::IFFHandle>) -> Self {
-        Self { library, handle, stream: true, open: None, ended: 0, clip: None }
+    pub unsafe fn from_raw(library: &'a Library, handle: core::ptr::NonNull<t::IFFHandle>) -> Option<Self> {
+        Self::own(library, handle, true)
+    }
+
+    /// Lists a handle that is not open; with no memory for that, frees it.
+    fn own(library: &'a Library, handle: core::ptr::NonNull<t::IFFHandle>, stream: bool) -> Option<Self> {
+        let state = HeldIff { library: library.as_raw(), handle: handle.as_ptr(), open: None, clip: None };
+        // SAFETY: the value borrows `library`; an unlisted state frees the handle when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, library.parent()) }.ok()?;
+        Some(Self { library: core::marker::PhantomData, handle, stream, ended: 0, clip: None, held })
     }
 
     /// The `IFFHandle`, for raw vector calls.
@@ -177,29 +276,26 @@ impl<'a> Handle<'a> {
     /// Gives up the handle without closing or freeing it. A clipboard it
     /// owns is given up with it, still open and still its `iff_Stream`:
     /// close the handle, then that `ClipboardHandle`, then free the handle.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::IFFHandle> {
-        let handle = self.handle;
-        core::mem::forget(self);
-        handle
+    ///
+    /// # Safety
+    /// Something must do that: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::IFFHandle> {
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so its state is moved out once;
+        // forgetting it forgets the clipboard it holds.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
+        this.handle
     }
 
     /// How the handle is open, if it is.
-    pub fn mode(&self) -> Option<Mode> { self.open }
+    pub fn mode(&self) -> Option<Mode> { self.held.open }
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows, its stream among them, alive until
+// it is dropped, so neither can go first and leave the state without it.
 impl Drop for Handle<'_> {
-    fn drop(&mut self) {
-        if self.open.is_some() {
-            // SAFETY: OpenIFF opened the handle and its stream is still valid.
-            unsafe { CloseIFF(self.library.as_raw(), self.handle.as_ptr()) };
-        }
-        // The clipboard closes after the IFF context that used it and before
-        // the handle that points to it is freed.
-        drop(self.clip.take());
-        // SAFETY: AllocIFF returned the handle, nothing else frees it, and it
-        // is closed, as FreeIFF requires.
-        unsafe { FreeIFF(self.library.as_raw(), self.handle.as_ptr()) };
-    }
+    fn drop(&mut self) {}
 }
 
 /// The chunks [`Library::FindCollection`] found, most recent first.
@@ -279,7 +375,7 @@ impl Library {
     pub fn AllocIFF(&self) -> Option<Handle<'_>> {
         // SAFETY: AllocIFF takes no arguments.
         let handle = core::ptr::NonNull::new(unsafe { AllocIFF(self.as_raw()) })?;
-        Some(Handle { library: self, handle, stream: false, open: None, ended: 0, clip: None })
+        Handle::own(self, handle, false)
     }
 
     /// Closes the handle if it is open and frees it (`FreeIFF`), as dropping
@@ -294,7 +390,7 @@ impl Library {
     /// [`Error::STATE`] if the handle is open and [`Error::NOT_A_PROCESS`]
     /// if the caller is not a process. A clipboard the handle owned is closed.
     pub fn InitIFFasDOS<'a>(&self, iff: &mut Handle<'a>, file: &'a crate::dos::File<'_>) -> Result<(), Error> {
-        if iff.open.is_some() {
+        if iff.held.open.is_some() {
             return Err(Error::STATE);
         }
         if !crate::in_process() {
@@ -309,6 +405,7 @@ impl Library {
         iff.stream = true;
         // The handle is closed and no longer points to the clipboard.
         iff.clip = None;
+        iff.held.clip = None;
         Ok(())
     }
 
@@ -317,7 +414,8 @@ impl Library {
     /// to an IFF handle with [`Library::InitIFFasClip`].
     ///
     /// `None` when the device cannot be opened (it is loaded from `DEVS:`),
-    /// when the caller is not a process, and before iffparse.library V39,
+    /// when the caller is not a process, without memory to list the result,
+    /// and before iffparse.library V39,
     /// whose `OpenClipboard` damages the task when the device does not open
     /// and leaves the handle's ports uninitialised. The NDK does not give the
     /// range of unit numbers: this method takes 0 to 255, and the raw vector
@@ -350,7 +448,8 @@ impl Library {
         // SAFETY: from V39 the vector fails cleanly when the device does not
         // open, and the caller is a process, which loading a device needs.
         let handle = core::ptr::NonNull::new(unsafe { OpenClipboard(self.as_raw(), t::LONG::from(unitNumber)) })?;
-        Some(ClipboardHandle { library: self, handle })
+        // SAFETY: V39 opened the handle for this process just now.
+        unsafe { ClipboardHandle::from_raw(self, handle) }
     }
 
     /// Closes a clipboard unit (`CloseClipboard`), as dropping it does.
@@ -369,8 +468,8 @@ impl Library {
     ///
     /// Fails with [`Error::STATE`] if the handle is open; the clipboard
     /// handle is then closed.
-    pub fn InitIFFasClip<'a>(&self, iff: &mut Handle<'a>, clipHandle: ClipboardHandle<'a>) -> Result<(), Error> {
-        if iff.open.is_some() {
+    pub fn InitIFFasClip<'a>(&self, iff: &mut Handle<'a>, mut clipHandle: ClipboardHandle<'a>) -> Result<(), Error> {
+        if iff.held.open.is_some() {
             return Err(Error::STATE);
         }
         // SAFETY: the handle is allocated and closed; the clipboard handle is
@@ -381,7 +480,10 @@ impl Library {
             InitIFFasClip(self.as_raw(), iff.handle.as_ptr());
         }
         iff.stream = true;
-        // A clipboard the handle owned before is closed here.
+        // The IFF handle's state takes the clipboard's over, so that the two
+        // are given back in one, in the right order. A clipboard the handle
+        // owned before is closed here.
+        iff.held.clip = clipHandle.held.take().map(crate::exit::Tracked::into_inner);
         iff.clip = Some(clipHandle);
         Ok(())
     }
@@ -393,12 +495,12 @@ impl Library {
         if !iff.stream {
             return Err(Error::NOHOOK);
         }
-        if iff.open.is_some() {
+        if iff.held.open.is_some() {
             return Err(Error::STATE);
         }
         // SAFETY: the handle is allocated, closed, and has a stream that outlives it.
         checked(unsafe { OpenIFF(self.as_raw(), iff.handle.as_ptr(), rwMode as t::LONG) })?;
-        iff.open = Some(rwMode);
+        iff.held.open = Some(rwMode);
         iff.ended = 0;
         Ok(())
     }
@@ -406,10 +508,7 @@ impl Library {
     /// Ends the read or write (`CloseIFF`); the handle can be opened again.
     /// Does nothing if the handle is not open.
     pub fn CloseIFF(&self, iff: &mut Handle<'_>) {
-        if iff.open.take().is_some() {
-            // SAFETY: OpenIFF opened the handle and its stream is still valid.
-            unsafe { CloseIFF(self.as_raw(), iff.handle.as_ptr()) };
-        }
+        iff.held.close();
     }
 
     /// Parses on (`ParseIFF`) until `control` says to return. `Ok` means a
@@ -421,7 +520,7 @@ impl Library {
     /// Slices from `FindProp` and `FindCollection` end here: parsing can
     /// leave the context they belong to.
     pub fn ParseIFF(&self, iff: &mut Handle<'_>, control: Control) -> Result<(), Error> {
-        if iff.open != Some(Mode::Read) {
+        if iff.mode() != Some(Mode::Read) {
             return Err(Error::STATE);
         }
         if iff.ended == 0 {
@@ -440,7 +539,7 @@ impl Library {
     /// Fails with [`Error::STATE`] unless the handle is open for reading and
     /// in a chunk.
     pub fn ReadChunkBytes(&self, iff: &Handle<'_>, buf: &mut [u8]) -> Result<usize, Error> {
-        if iff.open != Some(Mode::Read) || !self.in_chunk(iff) {
+        if iff.mode() != Some(Mode::Read) || !self.in_chunk(iff) {
             return Err(Error::STATE);
         }
         let length = buf.len().min(i32::MAX as usize) as t::LONG;
@@ -455,7 +554,7 @@ impl Library {
     /// with a size and is full. Fails with [`Error::STATE`] unless the handle
     /// is open for writing and in a chunk.
     pub fn WriteChunkBytes(&self, iff: &Handle<'_>, buf: &[u8]) -> Result<usize, Error> {
-        if iff.open != Some(Mode::Write) || !self.in_chunk(iff) {
+        if iff.mode() != Some(Mode::Write) || !self.in_chunk(iff) {
             return Err(Error::STATE);
         }
         let length = buf.len().min(i32::MAX as usize) as t::LONG;
@@ -472,7 +571,7 @@ impl Library {
     /// Fails with [`Error::STATE`] unless the handle is open for writing;
     /// use the raw vector to push while reading.
     pub fn PushChunk(&self, iff: &mut Handle<'_>, type_: u32, id: u32, size: Option<u32>) -> Result<(), Error> {
-        if iff.open != Some(Mode::Write) {
+        if iff.mode() != Some(Mode::Write) {
             return Err(Error::STATE);
         }
         let size = size.map_or(t::IFFSIZE_UNKNOWN, |size| size.min(i32::MAX as u32) as t::LONG);
@@ -484,7 +583,7 @@ impl Library {
     /// with [`Error::STATE`] unless the handle is open for writing and in a
     /// chunk; use the raw vector to pop while reading.
     pub fn PopChunk(&self, iff: &mut Handle<'_>) -> Result<(), Error> {
-        if iff.open != Some(Mode::Write) || !self.in_chunk(iff) {
+        if iff.mode() != Some(Mode::Write) || !self.in_chunk(iff) {
             return Err(Error::STATE);
         }
         // SAFETY: the handle is open for writing, in a chunk, and its stream is valid.
@@ -537,7 +636,7 @@ impl Library {
     /// or the handle is not open. The slice borrows the handle, so it ends
     /// before the next call that can leave its context.
     pub fn FindProp<'h>(&self, iff: &'h Handle<'_>, type_: u32, id: u32) -> Option<&'h [u8]> {
-        iff.open?;
+        iff.mode()?;
         // SAFETY: the handle is open.
         let property = core::ptr::NonNull::new(unsafe { FindProp(self.as_raw(), iff.handle.as_ptr(), type_ as t::LONG, id as t::LONG) })?;
         // SAFETY: the property and its data stay valid until its context is
@@ -550,7 +649,7 @@ impl Library {
     /// none was met or the handle is not open. The slices borrow the handle
     /// as those of `FindProp` do.
     pub fn FindCollection<'h>(&self, iff: &'h Handle<'_>, type_: u32, id: u32) -> Collection<'h> {
-        let item = if iff.open.is_some() {
+        let item = if iff.mode().is_some() {
             // SAFETY: the handle is open.
             unsafe { FindCollection(self.as_raw(), iff.handle.as_ptr(), type_ as t::LONG, id as t::LONG) }
         } else {

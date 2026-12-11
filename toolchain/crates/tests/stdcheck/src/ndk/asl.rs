@@ -61,9 +61,10 @@ pub fn check() -> Check {
     // The screen mode requester came with V38.
     ensure!(asl.AllocAslRequest(RequestType::ScreenMode).is_some() == (asl.version() >= 38));
     // A requester taken out of its guard and put back is freed once.
-    let raw = file.into_raw();
+    // SAFETY: the guard below takes the requester over at once.
+    let raw = unsafe { file.into_raw() };
     // SAFETY: into_raw gave up the requester, which this guard now owns.
-    drop(unsafe { Request::from_raw(&asl, raw, RequestType::File) });
+    drop(unsafe { Request::from_raw(&asl, raw, RequestType::File) }.ok_or("no memory to list the requester")?);
 
     // Dropping frees: memory does not run down.
     let before = free();
@@ -72,6 +73,9 @@ pub fn check() -> Check {
         ensure!(asl.AllocAslRequest(RequestType::Font).is_some());
     }
     ensure!(before.saturating_sub(free()) < 16 * 1024);
+    // Requesters forgotten are freed when the handle they came from is dropped.
+    let second = Asl::open(37).map_err(|error| error.to_string())?;
+    super::exit::forgotten("asl requesters", second, 100, |asl| asl.AllocAslRequest(RequestType::File).map(std::mem::forget).is_some())?;
 
     // A real request. The Autodoc gives one case in which AslRequest returns
     // without a user: a screen mode requester with no mode to show fails
