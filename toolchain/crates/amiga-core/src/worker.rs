@@ -252,22 +252,28 @@ impl<T: Work + Send + 'static> Worker<T> {
     pub fn start(dos: &Dos, name: &'static CStr, data: T) -> Result<Self, WorkerError> {
         let base = exec_base();
         if !register_abort() { return Err(WorkerError::Handlers); }
-        let Some(node) = Reserved::<HeldWorker>::new() else { return Err(WorkerError::NoMemory) };
-        // SAFETY: replies belongs to this worker until it is stopped.
-        let replies = unsafe { exec::CreateMsgPort(base) };
-        if replies.is_null() { return Err(WorkerError::Port); }
-        let data = Box::into_raw(Box::new(data));
-        let shared = Box::into_raw(Box::new(Shared {
+        // The boxes come first: an allocation that fails ends the program,
+        // and nothing taken from the system may be held, untracked, then.
+        let data = Box::new(data);
+        let shared = Box::new(Shared {
             // SAFETY: Message fields accept zero as an initial value.
             message: unsafe { core::mem::zeroed() },
             operation: 0,
             commands: ptr::null_mut(),
-            data: data.cast(),
+            data: ptr::null_mut(),
             run: dispatch::<T>,
             task: ptr::null_mut(),
             frame: 0,
             panicked: false,
-        }));
+        });
+        let Some(node) = Reserved::<HeldWorker>::new() else { return Err(WorkerError::NoMemory) };
+        // SAFETY: replies belongs to this worker until it is stopped.
+        let replies = unsafe { exec::CreateMsgPort(base) };
+        if replies.is_null() { return Err(WorkerError::Port); }
+        let data = Box::into_raw(data);
+        let shared = Box::into_raw(shared);
+        // SAFETY: the block is this function's.
+        unsafe { (*shared).data = data.cast() };
         // Gives back what was made when the worker does not start.
         let fail = move |error| {
             // SAFETY: nothing else has the port, the data or the block.
