@@ -5,11 +5,14 @@
 //! answers, and stops. Given `probehandler` too, a `handler::serve` handler
 //! stops and refuses what is queued behind `ACTION_DIE`, a `serve` handler
 //! panics inside a packet, and a `handler::run` handler panics inside a
-//! `FileSystem` method while a client holds a lock. Every handler that ends
-//! must leave its image unloaded. Each check prints one PASS or FAIL line.
-//! A packet left unanswered fails its check after a while, with what the
-//! handler's process was doing, rather than leaving the probe waiting for
-//! ever.
+//! `FileSystem` method while a client holds a lock. A handler that cannot
+//! start for want of memory, and a second handler started from an image
+//! that already runs one, as two units mounted from one `FileSystem.resource`
+//! entry are, must refuse `ACTION_STARTUP` as `ReplyPkt` does. Every handler
+//! that ends must leave its image unloaded. Each check prints one PASS or
+//! FAIL line. A packet left unanswered fails its check after a while, with
+//! what the handler's process was doing, rather than leaving the probe
+//! waiting for ever.
 
 use amiga_core::Dos;
 use amiga_sys::{dos, exec, exec_base, types as t};
@@ -27,6 +30,13 @@ const RAW_LOCK: i32 = 0x1234;
 /// The error a stopped handler answers with.
 const REFUSED: i32 = t::ERROR_DEVICE_NOT_MOUNTED as i32;
 const NOT_KNOWN: i32 = t::ERROR_ACTION_NOT_KNOWN as i32;
+const NO_MEMORY: i32 = t::ERROR_NO_FREE_STORE as i32;
+const IN_USE: i32 = t::ERROR_OBJECT_IN_USE as i32;
+/// What a packet's results hold until a handler answers it: `ReplyPkt`
+/// writes both, `ReplyMsg` neither.
+const UNANSWERED: i32 = 0x7eed_0bad;
+/// The stack the startup code allocates for a handler: amiga-link's default.
+const HANDLER_STACK: u32 = 256 * 1024;
 /// The volume probehandler's `run` handler adds.
 const VOLUME: &CStr = c"HProbe";
 /// How long a handler has to answer a packet: ten seconds, in ticks.
@@ -45,7 +55,8 @@ fn main() {
         Err(message) => println!("FAIL handler {message}"),
     }
     let Some(target) = arguments.next() else { return };
-    let checks: [(&str, Check); 3] = [("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics)];
+    let checks: [(&str, Check); 5] = [("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
+        ("start without memory", starved_start), ("shared image", shared_image)];
     for (name, check) in checks {
         match check(&dos, &target) {
             Ok(()) => println!("PASS handler {name}"),
@@ -84,6 +95,8 @@ struct Handler {
     /// Leaked: a handler that does not end may still read it. The handler
     /// writes it, so it is only read through the pointer.
     node: *mut Node,
+    /// The loaded image.
+    segment: t::BPTR,
     /// Each hunk of the loaded image: where its contents start and end.
     hunks: Vec<(u32, u32)>,
     /// Bytes of the loaded image.
@@ -98,14 +111,20 @@ impl Handler {
     /// Loads `path`, starts it as process `name` from a node that holds the
     /// image, as a mount's does, and sends `ACTION_STARTUP`.
     fn start(dos: &Dos, path: &str, name: &'static CStr) -> Result<Self, String> {
+        let mut handler = Self::load(dos, path, name)?;
+        handler.launch()?;
+        Ok(handler)
+    }
+
+    /// Loads `path` into a node of its own, as a mount does, without
+    /// starting it. The image is handed to the handler, which has DOS unload
+    /// it when its process ends.
+    fn load(dos: &Dos, path: &str, name: &'static CStr) -> Result<Self, String> {
         let base = dos.raw();
         let path = CString::new(path).map_err(|_| "path contains NUL".to_string())?;
-        // SAFETY: an all-zero DosList is a node with nothing set.
-        let node: *mut Node = Box::leak(Box::new(Node(unsafe { core::mem::zeroed() })));
         // SAFETY: AvailMem only reads the memory lists.
         let before = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
-        // SAFETY: the name is NUL-terminated. The image is handed to the
-        // handler, which has DOS unload it when its process ends.
+        // SAFETY: the name is NUL-terminated.
         let segment = unsafe { dos::LoadSeg(base, path.as_ptr().cast()) };
         if segment.is_null() {
             return Err(format!("LoadSeg {path:?}"));
@@ -113,33 +132,56 @@ impl Handler {
         let hunks = hunks(segment);
         // Each hunk's memory also holds its size and the link to the next.
         let image = hunks.iter().map(|(start, end)| end - start + 8).sum();
-        // SAFETY: the node is the probe's; the handler variant is the one a device uses.
-        unsafe { (*node).0.dol_misc.dol_handler.dol_SegList = segment };
+        Ok(Self { dos: base, name, port: ptr::null_mut(), process: ptr::null_mut(), node: node(segment), segment, hunks, image,
+            before, unload: String::new() })
+    }
+
+    /// A second unit, process `name`, bound to this one's image, as two
+    /// units mounted from one `FileSystem.resource` entry are, or a mount
+    /// that reuses a live handler's segments.
+    fn share(&self, name: &'static CStr) -> Self {
+        Self { dos: self.dos, name, port: ptr::null_mut(), process: ptr::null_mut(), node: node(self.segment),
+            segment: self.segment, hunks: self.hunks.clone(), image: self.image, before: self.before, unload: String::new() }
+    }
+
+    /// Starts a process from the node's image and sends it `ACTION_STARTUP`:
+    /// what it answered.
+    fn begin(&mut self) -> Result<(i32, i32), String> {
         // SAFETY: CreateProc takes the live segment and starts a DOS process.
-        let port = unsafe { dos::CreateProc(base, name.as_ptr().cast(), 0, segment, 8192) };
+        let port = unsafe { dos::CreateProc(self.dos, self.name.as_ptr().cast(), 0, self.segment, 8192) };
         if port.is_null() {
             return Err("CreateProc".into());
         }
+        self.port = port;
         // SAFETY: CreateProc returns the port inside the new Process.
-        let process = unsafe { port.byte_sub(offset_of!(t::Process, pr_MsgPort)) }.cast::<t::Process>();
-        let mut handler = Self { dos: base, name, port, process, node, hunks, image, before, unload: String::new() };
-        let node_bptr = (node as usize >> 2) as i32;
-        let (started, error) = handler.send(t::ACTION_STARTUP as i32, [0, 0, node_bptr])?;
-        if started == 0 || handler.task() != port {
-            return Err(format!("startup {started} {error}, node task {:?}, port {port:?}", handler.task()));
+        self.process = unsafe { port.byte_sub(offset_of!(t::Process, pr_MsgPort)) }.cast::<t::Process>();
+        self.send(t::ACTION_STARTUP as i32, [0, 0, (self.node as usize >> 2) as i32])
+    }
+
+    /// [`Self::begin`], which must start the handler: the node points at it.
+    fn launch(&mut self) -> Result<(), String> {
+        let (started, error) = self.begin()?;
+        if started == 0 || self.task() != self.port {
+            return Err(format!("startup {started} {error}, node task {:?}, port {:?}", self.task(), self.port));
         }
         // SAFETY: the process is waiting for packets, so it and its segment
         // array are live; Forbid keeps it so while they are read.
         unsafe {
             exec::Forbid(exec_base());
-            let flags = (*process).pr_Flags;
-            let array = (((*process).pr_SegList.0 as u32) << 2) as usize as *const i32;
+            let flags = (*self.process).pr_Flags;
+            let array = (((*self.process).pr_SegList.0 as u32) << 2) as usize as *const i32;
             let (count, program) = (*array, *array.add(3));
             exec::Permit(exec_base());
-            handler.unload = format!("pr_Flags {flags:#x}, segment array entry 0 {count}, entry 3 {program:#x}, image {:#x}",
-                segment.0);
+            self.unload = format!("pr_Flags {flags:#x}, segment array entry 0 {count}, entry 3 {program:#x}, image {:#x}",
+                self.segment.0);
         }
-        Ok(handler)
+        Ok(())
+    }
+
+    /// Whether the process is still there.
+    fn alive(&self) -> bool {
+        // SAFETY: FindTask only compares names.
+        unsafe { exec::FindTask(exec_base(), self.name.as_ptr().cast()) == self.process.cast() }
     }
 
     /// The port the node points at.
@@ -167,6 +209,7 @@ impl Handler {
             }
             (*packet).dp_Type = action;
             ((*packet).dp_Arg1, (*packet).dp_Arg2, (*packet).dp_Arg3) = (arguments[0], arguments[1], arguments[2]);
+            ((*packet).dp_Res1, (*packet).dp_Res2) = (UNANSWERED, UNANSWERED);
             dos::SendPkt(base, packet, self.port, replies);
             let mut waited = 0;
             while exec::GetMsg(exec, replies).is_null() {
@@ -180,6 +223,9 @@ impl Handler {
             let answer = ((*packet).dp_Res1, (*packet).dp_Res2);
             dos::FreeDosObject(base, t::DOS_STDPKT, packet.cast());
             exec::DeleteMsgPort(exec, replies);
+            if answer == (UNANSWERED, UNANSWERED) {
+                return Err(format!("packet {action:#x} came back without results: replied as a message, not a packet"));
+            }
             Ok(answer)
         }
     }
@@ -238,6 +284,19 @@ impl Handler {
     /// image was unloaded with it: less than half of it is still missing
     /// from free memory.
     fn ended(&self) -> Result<(), String> {
+        self.gone()?;
+        // SAFETY: as in `load`.
+        let after = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
+        let kept = self.before.saturating_sub(after);
+        if kept >= self.image / 2 {
+            return Err(format!("image still loaded: {kept} bytes not given back (free {} before, {after} after; image {} bytes; {})",
+                self.before, self.image, self.unload));
+        }
+        Ok(())
+    }
+
+    /// Waits up to ten seconds for the process to end.
+    fn gone(&self) -> Result<(), String> {
         let mut waits = 0;
         // SAFETY: FindTask only compares names.
         while !unsafe { exec::FindTask(exec_base(), self.name.as_ptr().cast()) }.is_null() {
@@ -248,14 +307,71 @@ impl Handler {
             unsafe { dos::Delay(self.dos, 5) };
             waits += 1;
         }
-        // SAFETY: as in `start`.
-        let after = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
-        let kept = self.before.saturating_sub(after);
-        if kept >= self.image / 2 {
-            return Err(format!("image still loaded: {kept} bytes not given back (free {} before, {after} after; image {} bytes; {})",
-                self.before, self.image, self.unload));
-        }
         Ok(())
+    }
+}
+
+/// A node of the probe's that holds `segment`, as a device's does.
+fn node(segment: t::BPTR) -> *mut Node {
+    // SAFETY: an all-zero DosList is a node with nothing set.
+    let node: *mut Node = Box::leak(Box::new(Node(unsafe { core::mem::zeroed() })));
+    // SAFETY: the node is the probe's; the handler variant is the one a device uses.
+    unsafe { (*node).0.dol_misc.dol_handler.dol_SegList = segment };
+    node
+}
+
+/// Whether any of `hunks` lies in memory exec holds as free.
+fn freed(hunks: &[(u32, u32)]) -> bool {
+    let exec = exec_base();
+    // SAFETY: Forbid keeps the memory lists from changing while they are
+    // walked; nothing here allocates.
+    unsafe {
+        exec::Forbid(exec);
+        let mut found = false;
+        let mut header = (*exec).MemList.lh_Head.cast::<t::MemHeader>();
+        while !found && !(*header).mh_Node.ln_Succ.is_null() {
+            let mut chunk = (*header).mh_First;
+            while !found && !chunk.is_null() {
+                let (start, end) = (chunk as u32, chunk as u32 + (*chunk).mc_Bytes);
+                found = hunks.iter().any(|&(first, last)| first < end && start < last);
+                chunk = (*chunk).mc_Next;
+            }
+            header = (*header).mh_Node.ln_Succ.cast();
+        }
+        exec::Permit(exec);
+        found
+    }
+}
+
+/// Takes memory until no free block holds `bytes`, leaving the smaller
+/// blocks to everything else, and gives what it took to `taken`. Each block
+/// taken leaves less than `bytes / 2` of the one it came from. Nothing is
+/// taken beyond `taken`'s capacity, so it does not grow while memory is short.
+fn starve(bytes: u32, taken: &mut Vec<(t::APTR, u32)>) {
+    let exec = exec_base();
+    while taken.len() < taken.capacity() {
+        // SAFETY: AvailMem and AllocMem have no preconditions; each block is
+        // given back by `feed`.
+        unsafe {
+            let largest = exec::AvailMem(exec, t::MEMF_ANY | t::MEMF_LARGEST);
+            if largest < bytes {
+                return;
+            }
+            let size = largest - bytes / 2;
+            let block = exec::AllocMem(exec, size, t::MEMF_ANY);
+            if block.is_null() {
+                return;
+            }
+            taken.push((block, size));
+        }
+    }
+}
+
+/// Gives back what [`starve`] took.
+fn feed(taken: &mut Vec<(t::APTR, u32)>) {
+    for (block, size) in taken.drain(..) {
+        // SAFETY: AllocMem gave the block at this size.
+        unsafe { exec::FreeMem(exec_base(), block, size) };
     }
 }
 
@@ -427,4 +543,73 @@ fn run_panics(dos: &Dos, path: &str) -> Result<(), String> {
         return Err(format!("volume {VOLUME:?} still in the DOS list"));
     }
     Ok(())
+}
+
+/// A handler started while no free block holds its stack refuses
+/// `ACTION_STARTUP` with `ERROR_NO_FREE_STORE` and ends. It never ran, so
+/// its image starts once memory is back, and serves and stops as usual.
+fn starved_start(dos: &Dos, path: &str) -> Result<(), String> {
+    let mut handler = Handler::load(dos, path, c"serve starved")?;
+    let mut taken = Vec::with_capacity(64);
+    starve(HANDLER_STACK, &mut taken);
+    let answer = handler.begin();
+    feed(&mut taken);
+    let (result, error) = answer?;
+    if (result, error) != (0, NO_MEMORY) {
+        return Err(format!("start without memory for its stack answered {result} {error}, not 0 {NO_MEMORY}"));
+    }
+    handler.gone()?;
+    handler.launch().map_err(|message| format!("start once memory was back: {message}"))?;
+    let (stopped, error) = handler.send(t::ACTION_DIE as i32, [0; 3])?;
+    if stopped == 0 {
+        return Err(format!("stop {stopped} {error}"));
+    }
+    handler.ended()
+}
+
+/// Two units bound to one loaded image: the first serves; the second, which
+/// would run on the first's statics, refuses `ACTION_STARTUP` with
+/// `ERROR_OBJECT_IN_USE` and ends. The first then serves and stops as usual,
+/// and its image is unloaded once it has ended, not before.
+fn shared_image(dos: &Dos, path: &str) -> Result<(), String> {
+    let first = Handler::start(dos, path, c"serve shared 1")?;
+    let mut second = first.share(c"serve shared 2");
+    let (result, error) = second.begin()?;
+    if result != 0 {
+        // Two processes run on one image's statics. When the second ends,
+        // DOS may unload the image the first still runs; the first is left
+        // alone from here on, since its code may be gone.
+        // SAFETY: the process answered its startup, so it is live; Forbid
+        // keeps it so while its flags are read.
+        let flags = unsafe {
+            exec::Forbid(exec_base());
+            let flags = (*second.process).pr_Flags;
+            exec::Permit(exec_base());
+            flags
+        };
+        let unloads = if flags & t::PRF_FREESEGLIST as i32 != 0 { "unloads" } else { "keeps" };
+        let died = second.send(t::ACTION_DIE as i32, [0; 3]).map_or_else(|message| message, |(result, error)| format!("{result} {error}"));
+        let ended = if second.gone().is_ok() { "ended" } else { "did not end" };
+        let first_state = if first.alive() { "still runs" } else { "is gone" };
+        let image = if freed(&first.hunks) { "is free memory" } else { "is still loaded" };
+        return Err(format!("a second start from one loaded image answered {result} {error}, so two handlers ran on its \
+            statics; the second's end {unloads} the image (pr_Flags {flags:#x}); it answered ACTION_DIE with {died} and \
+            {ended}; the first {first_state}; the image {image}"));
+    }
+    if error != IN_USE {
+        return Err(format!("second start from one loaded image answered {result} {error}, not 0 {IN_USE}"));
+    }
+    second.gone()?;
+    if freed(&first.hunks) {
+        return Err("the refused start unloaded the image the first handler runs".into());
+    }
+    let (result, error) = first.send(UNKNOWN, [0; 3])?;
+    if (result, error) != (0, NOT_KNOWN) {
+        return Err(format!("first handler answered unknown with {result} {error}, not 0 {NOT_KNOWN}"));
+    }
+    let (stopped, error) = first.send(t::ACTION_DIE as i32, [0; 3])?;
+    if stopped == 0 {
+        return Err(format!("stop {stopped} {error}"));
+    }
+    first.ended()
 }

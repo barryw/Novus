@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory() as directory:
                 "rom-result.txt": "PASS ROM resource resident",
                 "handler-result.txt": "PASS DOS handler startup, dispatch, and stop\n"
                                       "PASS handler serve stop\nPASS handler serve panic\n"
-                                      "PASS handler run panic",
+                                      "PASS handler run panic\nPASS handler start without memory\n"
+                                      "PASS handler shared image",
                 "rom-panic-result.txt": "PASS ROM resident panic refused",
                 "class-panic-result.txt": "PASS class panic fails only its call",
             }
