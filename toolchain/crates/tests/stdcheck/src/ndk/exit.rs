@@ -368,17 +368,18 @@ pub fn check() -> Check {
     // back: the Shell goes on in the same task.
     let name = std::ffi::CString::new(program.to_str().ok_or("program name")?).map_err(crate::text)?;
     // SAFETY: the file is this program, as the linker wrote it.
-    let segments = unsafe { dos.LoadSeg(&name) }.map_err(crate::text)?;
+    let load = || unsafe { dos.LoadSeg(&name) }.map_err(crate::text);
     // SAFETY: ExecBase is valid; the counts read are this task's.
     let nesting = || unsafe { ((*exec.as_raw()).IDNestCnt, (*exec.as_raw()).TDNestCnt) };
     // SAFETY: this task is a process, as RunCommand needs; its fields are read only.
     let fields = || unsafe { ((*me.as_ptr().cast::<t::Process>()).pr_WindowPtr, (*me.as_ptr().cast::<t::Process>()).pr_CurrentDir) };
     let (before, fields_before) = (nesting(), fields());
-    // Runs this program in this process with `mode` and returns its result,
-    // or what it left changed in Forbid, Disable, the requester window or the
-    // current directory, which is put back first. Nothing is allocated on
-    // the way, so that the memory check below sees only the command's.
-    let nested = |mode: &str| -> Result<i32, String> {
+    // Runs the loaded program in this process with `mode` and returns its
+    // result, or what it left changed in Forbid, Disable, the requester
+    // window or the current directory, which is put back first. Nothing is
+    // allocated on the way, so that the memory check below sees only the
+    // command's.
+    let run = |segments: t::BPTR, mode: &str| -> Result<i32, String> {
         const PREFIX: &[u8] = b"--novus-child-nest ";
         let mut line = [b'\n'; 64];
         line[..PREFIX.len()].copy_from_slice(PREFIX);
@@ -386,7 +387,7 @@ pub fn check() -> Check {
         let length = PREFIX.len() + mode.len() + 1;
         // SAFETY: the segments are this program, which returns to RunCommand
         // when it ends; the line ends with a newline, as RunCommand wants.
-        let result = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), length as t::LONG) };
+        let result = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments, 65_536, line.as_ptr(), length as t::LONG) };
         let (after, fields_after) = (nesting(), fields());
         // What a failing command left is undone at once, so that the check
         // can report it and the Shell can go on.
@@ -412,6 +413,25 @@ pub fn check() -> Check {
         }
         Ok(result)
     };
+    // Loads the program again for each run, as the Shell does: UnLoadSeg
+    // gives back the whole image, so the memory checks still see only the
+    // command's.
+    let nested = |mode: &str| -> Result<i32, String> {
+        let segments = load()?;
+        run(segments.as_raw(), mode)
+    };
+    // A loaded program starts once: its statics, such as the arguments std
+    // keeps, hold the first run's values, so a second start from the same
+    // segments (a Resident added with FORCE) ends at once with code 20
+    // instead of running on them.
+    {
+        let segments = load()?;
+        match (run(segments.as_raw(), "disable-exit"), run(segments.as_raw(), "disable-exit")) {
+            (Ok(3), Ok(20)) => (),
+            (Ok(first), Ok(second)) => failures.push(format!("two starts from one LoadSeg: codes {first} and {second}, not 3 and 20")),
+            (Err(failure), _) | (_, Err(failure)) => failures.push(failure),
+        }
+    }
     // The requester check ends inside std's own without_requesters, which
     // std::env::temp_dir runs only when T: is there.
     if env::temp_dir() != Path::new("T:") {
@@ -484,7 +504,6 @@ pub fn check() -> Check {
             Err(failure) => failures.push(failure),
         }
     }
-    drop(segments);
     let _ = fs::remove_file("T:novus-exit");
     let _ = fs::remove_file("T:novus-exit.info");
     for index in 0..24 {
