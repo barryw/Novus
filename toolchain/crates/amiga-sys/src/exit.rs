@@ -648,28 +648,40 @@ pub fn release_spares() {
     }
 }
 
+/// The state [`release_all`] is dropping, null between drops. A drop that
+/// ends the program again brings the startup code back to `release_all`
+/// with this set; the state was taken off the list first, so it is never
+/// the newest then unless the list is broken.
+static mut DROPPING: *mut Link = null_mut();
+
 /// Drops every state still listed, the newest first, then frees the spares.
-/// The startup code calls it once, when the program ends.
+/// The startup code calls it when the program ends, and again each time a
+/// drop here ends the program again, which goes on with the states left.
 unsafe extern "C" fn release_all() {
     let exec = crate::exec_base();
     let spares = (&raw mut SPARE).cast::<*mut Link>();
     // SAFETY: the list is held under Forbid; each state is taken off it
     // before it is dropped, and each spare out of its slot before it is
     // freed, so a fault in one is not retried. No other task runs: a spare
-    // still busy is one whose owner's drop the end cut short.
+    // still busy is one whose owner's drop the end cut short, so no owner
+    // made since has its node.
     unsafe {
         loop {
             forbid(exec);
             let link = NEWEST;
-            if link.is_null() {
+            // The state whose drop ended the program, newest still: taking it
+            // off did not, and it would be dropped again without end.
+            if link.is_null() || link == DROPPING {
                 break;
             }
             detach(link);
             if !(*link).parent.is_null() {
                 (*(*link).parent).children -= 1;
             }
+            DROPPING = link;
             permit(exec);
             ((*link).release)(link);
+            DROPPING = null_mut();
         }
         for index in 0..SPARES {
             let link = *spares.add(index);

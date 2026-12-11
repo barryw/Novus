@@ -516,7 +516,72 @@ pub fn check() -> Check {
         let _ = fs::remove_file(format!("T:novus-exit-dir/f{index:02}"));
     }
     let _ = fs::remove_dir("T:novus-exit-dir");
+    if let Err(failure) = drops_that_end(&program) {
+        failures.push(failure);
+    }
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
+}
+
+/// The file the oldest state of [`ends`] deletes when it is dropped.
+const WITNESS: &CStr = c"T:novus-exit-witness";
+/// States in [`ends`] whose drop ends the program again: more than the
+/// sixteen times the startup code once went back to the list.
+const ENDS: u32 = 20;
+
+/// A child whose forgotten states each end the program again while the end
+/// of the program drops them still drops every state, the oldest last.
+fn drops_that_end(program: &Path) -> Check {
+    let witness = WITNESS.to_str().map_err(crate::text)?;
+    fs::write(witness, b"listed").map_err(crate::text)?;
+    let status = Command::new(program).arg("--novus-child-ends").status().map_err(crate::text)?;
+    let kept = fs::metadata(witness).is_ok();
+    let _ = fs::remove_file(witness);
+    if status.code() != Some(9) {
+        return Err(format!("drops that end the program: the child returned {:?}, not 9", status.code()));
+    }
+    if kept {
+        return Err(format!("drops that end the program: the oldest of {ENDS} states was never dropped"));
+    }
+    Ok(())
+}
+
+/// Deletes [`WITNESS`] when dropped, through a dos.library open of its own.
+struct Witness(*mut t::Library);
+
+impl Drop for Witness {
+    fn drop(&mut self) {
+        // SAFETY: the open is this value's, closed once after the call; the
+        // name is NUL-terminated.
+        unsafe {
+            amiga_sys::dos::DeleteFile(self.0.cast(), WITNESS.as_ptr().cast());
+            amiga_sys::exec::CloseLibrary(amiga_sys::exec_base(), self.0);
+        }
+    }
+}
+
+/// Ends the program again when dropped, as `process::exit` in a `Drop` does.
+struct Ends;
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        std::process::exit(9);
+    }
+}
+
+/// The child of [`drops_that_end`]: lists a [`Witness`], then [`ENDS`]
+/// states that end the program, forgets them all and returns.
+pub fn ends() {
+    // SAFETY: ExecBase is valid and the name NUL-terminated.
+    let dos = unsafe { amiga_sys::exec::OpenLibrary(amiga_sys::exec_base(), c"dos.library".as_ptr().cast(), 37) };
+    if dos.is_null() {
+        std::process::exit(30);
+    }
+    let Ok(witness) = amiga_sys::exit::Tracked::new(Witness(dos)) else { std::process::exit(31) };
+    std::mem::forget(witness);
+    for _ in 0..ENDS {
+        let Ok(end) = amiga_sys::exit::Tracked::new(Ends) else { std::process::exit(32) };
+        std::mem::forget(end);
+    }
 }
 
 /// Makes `count` owners from `handle`, a second handle of a library, with

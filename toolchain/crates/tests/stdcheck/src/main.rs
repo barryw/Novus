@@ -4031,6 +4031,10 @@ fn main() {
         owners::hold(args.get(2).map_or("", String::as_str), args.get(3).map_or("0", String::as_str));
         return;
     }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-ends") {
+        ndk::exit::ends();
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-lowlevel") {
         ndk::lowlevel::hold(args.get(2).map_or("", String::as_str));
         return;

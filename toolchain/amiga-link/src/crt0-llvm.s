@@ -29,7 +29,6 @@
     .set STACK_GUARD, 0xDEADC0DE
     .set STACK_GUARD_LONGS, 16
     .set RETURN_FAIL, 20
-    .set MAX_RELEASE_ENTRIES, 16
     .set MIN_KICKSTART, 37
     .set LIB_VERSION, 20
     .set ATTN_FLAGS, 296
@@ -483,18 +482,15 @@ return_to_dos:
     rts
 
 ; Drops what the program still holds (amiga_sys::exit). The slot is zero
-; when nothing was listed. A fault while releasing ends the program again and
-; comes back here; each state is unlisted before it is dropped, so the next
-; entry goes on with the rest. Entries are limited in case the list is broken.
+; when nothing was listed. A drop that ends the program again (an exit or a
+; panic in it) comes back here; each state is unlisted before it is dropped,
+; so each entry goes on with fewer, and the hook stops at a list that
+; brings back the state it was dropping. A fault while releasing is the
+; system's: the trap code was given back above.
 release_resources:
     move.l  __amiga_release_hook,%d0
     cmpi.l  #1,%d0
     bls     .release_done
-    cmpi.l  #MAX_RELEASE_ENTRIES,release_entries
-    bcc     .release_done
-    move.l  release_entries,%d1
-    add.l   #1,%d1
-    move.l  %d1,release_entries
     movem.l %d0-%d7/%a0-%a6,-(%sp)
     move.l  %d0,%a0
     jsr     (%a0)
@@ -790,8 +786,6 @@ __amiga_release_hook:
 ; A handler's: the error that refuses ACTION_STARTUP if the program ends
 ; before it takes the packet; zero once it has (amiga_core::handler).
 __amiga_startup_refusal:
-    .space 4*    1
-release_entries:
     .space 4*    1
 exit_handler_count:
     .space 4*    1
