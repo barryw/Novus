@@ -3188,7 +3188,7 @@ fn freed_name() {
         (*library).lib_Version = 1;
         amiga_sys::exec::AddLibrary(exec, library);
         amiga_sys::exec::FreeMem(exec, name.cast(), NAME_SIZE);
-        gutted();
+        gutted(false);
         amiga_sys::exec::Forbid(exec);
         amiga_sys::exec::Remove(exec, library.cast());
         amiga_sys::exec::Permit(exec);
@@ -3200,8 +3200,8 @@ fn freed_name() {
 /// its name, or the code its Open, Close or Expunge vector jumps to is in
 /// free memory, or its name is not text, as when its code was unloaded
 /// while it stayed listed. The next call through it runs whatever is there.
-/// Returns how many it listed.
-fn gutted() -> usize {
+/// Returns how many it listed. With `all`, lists every node, gutted or not.
+fn gutted(all: bool) -> usize {
     /// Base in free memory, name in free memory, a vector into free memory,
     /// name not text.
     const WHY: [&str; 4] = ["base", "name", "Open, Close or Expunge code", "name not text"];
@@ -3218,7 +3218,7 @@ fn gutted() -> usize {
     let exec = amiga_sys::exec_base();
     let base = exec as *const t::ExecBase;
     // Room made before Forbid: nothing is allocated while the free lists are walked.
-    let mut found: Vec<Found> = Vec::with_capacity(64);
+    let mut found: Vec<Found> = Vec::with_capacity(128);
     let mut checked = 0;
     // SAFETY: under Forbid exec's lists and free lists hold still, and
     // nothing here allocates; every node read is listed, and a gutted one's
@@ -3267,7 +3267,7 @@ fn gutted() -> usize {
                 }
                 why |= u8::from(!readable) << 3;
                 checked += 1;
-                if why != 0 {
+                if why != 0 || all {
                     let (version, revision, open, flags) = ((*library).lib_Version, (*library).lib_Revision, (*library).lib_OpenCnt, (*library).lib_Flags);
                     found.push(Found { node: node as usize, kind, version, revision, open, flags, name: text, why });
                 }
@@ -3279,6 +3279,7 @@ fn gutted() -> usize {
     for entry in &found {
         let name: String = entry.name.iter().take_while(|&&byte| byte != 0).map(|&byte| if (0x20..0x7f).contains(&byte) { byte as char } else { '.' }).collect();
         let why: Vec<&str> = (0..4).filter(|bit| entry.why & (1 << bit) != 0).map(|bit| WHY[bit]).collect();
+        let why = if why.is_empty() { "whole".to_string() } else { why.join(", ") };
         println!(
             "memdiff: gutted: {} {:08x} {name:?} {}.{} open {} flags {:#04x}: {}",
             entry.kind,
@@ -3287,11 +3288,12 @@ fn gutted() -> usize {
             entry.revision,
             entry.open,
             entry.flags,
-            why.join(", ")
+            why
         );
     }
-    println!("memdiff: gutted: {} of {checked} listed", found.len());
-    found.len()
+    let count = found.iter().filter(|entry| entry.why != 0).count();
+    println!("memdiff: gutted: {count} of {checked} listed");
+    count
 }
 
 /// Writes what was free in `then` and is allocated in `now`.
@@ -3667,8 +3669,8 @@ fn main() {
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
         ["leak"] => leak(),
         ["freed-name"] => freed_name(),
-        ["gutted"] => {
-            if gutted() != 0 {
+        ["gutted", ref rest @ ..] if rest.is_empty() || rest == ["all"] => {
+            if gutted(!rest.is_empty()) != 0 {
                 std::process::exit(20);
             }
         }
