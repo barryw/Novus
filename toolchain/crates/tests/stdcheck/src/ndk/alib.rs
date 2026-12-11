@@ -407,6 +407,21 @@ fn parallel() -> Check {
         println!("ndk: alib: parallel port BUSY: ddebug output not checked");
         return Ok(());
     }
+    // An 8520 reads back the levels its output pins drive. Minimig-based
+    // cores (the Miggy1200 among them) return the parallel joystick lines
+    // from port B whatever its direction, so what was sent cannot be seen.
+    let reads_back = [0x5a, 0xa5].into_iter().all(|probe| {
+        // SAFETY: port B is the parallel data port; ddebug sets it to output too.
+        unsafe {
+            (0xbf_e301 as *mut u8).write_volatile(0xff);
+            (0xbf_e101 as *mut u8).write_volatile(probe);
+        }
+        sent() == probe
+    });
+    if !reads_back {
+        println!("ndk: alib: parallel port does not read back its output: ddebug output not checked");
+        return Ok(());
+    }
     // SAFETY: the port takes the output.
     unsafe {
         let puts: [unsafe extern "C" fn(t::LONG); 5] = [ddebug::DPutChar, ddebug::dputchar, ddebug::dputch, ddebug::DPutCh, ddebug::dputc];
