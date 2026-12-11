@@ -1,6 +1,6 @@
 use super::Dos;
 use amiga_sys::{self as sys, types as t};
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::fmt;
 
@@ -11,7 +11,8 @@ pub enum FileError {
     Open,
     /// File seek failed.
     Seek,
-    /// File exceeds the caller's size limit or DOS count range.
+    /// File exceeds the caller's size limit, the DOS count range, or the
+    /// memory free to read it into.
     Size,
     /// File read failed or ended early.
     Read,
@@ -78,7 +79,11 @@ impl Dos {
                 let length = sys::Seek(base, handle, 0, t::OFFSET_BEGINNING);
                 if length < 0 { return Err(FileError::Seek); }
                 if length as usize > max_bytes { return Err(FileError::Size); }
-                let mut bytes = vec![0; length as usize];
+                // A failed allocation would end the program with the file
+                // still open, and locked against writers until a reboot.
+                let mut bytes = Vec::new();
+                if bytes.try_reserve_exact(length as usize).is_err() { return Err(FileError::Size); }
+                bytes.resize(length as usize, 0);
                 let mut offset = 0;
                 while offset < bytes.len() {
                     let count = sys::Read(base, handle, bytes.as_mut_ptr().add(offset).cast(),

@@ -2,9 +2,11 @@
 # Editing an RDB
 
 This module manipulates Amiga Rigid Disk Blocks without depending on AmigaOS.
-[`Disk`] supplies 512-byte block I/O and segment allocation. On Amiga,
-`amiga_core::blockdev::BlockDevice` implements that trait. [`RdbSession`] owns both
-the model and loaded filesystem segments; dropping it releases them.
+[`Disk`] supplies 512-byte block I/O. On Amiga,
+`amiga_core::blockdev::BlockDevice` implements that trait. A [`Model`] owns
+its filesystem images in the program's heap: `init`, `parse`, replacing a
+header and dropping the model free them, and the heap gives them back when
+the program ends however it ends. [`RdbSession`] keeps a model with its disk.
 
 ## Example: validate a layout without touching a disk
 
@@ -58,7 +60,6 @@ assert_eq!(env[0], 16); // Table size expected by MakeDosNode.
 
 `split_equal` clears the partition table before attempting a split; do not
 call it on a model you need to preserve unless you have a backup copy.
-Filesystem segments are owned by [`RdbSession`]; use its
-`add_filesystem_image`, `copy_filesystem`, and `remove_filesystem` methods so
-allocation and cleanup use the same `Disk`. A hunk header is required for
-an image, and duplicate DosTypes are rejected.
+Add, copy and remove filesystem images with `add_filesystem_image`,
+`copy_filesystem` and `remove_filesystem`. A hunk header is required for an
+image, and duplicate DosTypes are rejected.

@@ -1,5 +1,5 @@
 use super::{parse_read_capacity10, synth_chs};
-use crate::{IoDevice, sized_alloc, sized_free};
+use crate::IoDevice;
 use crate::rdb::{Block, Disk};
 use amiga_sys::types as t;
 use core::ffi::{CStr, c_void};
@@ -27,6 +27,11 @@ pub struct Geometry {
 struct Aligned<const N: usize>([u8; N]);
 
 /// An open disk unit. Block I/O is limited to 512-byte sectors.
+///
+/// Closed when dropped, or when the program ends if it is forgotten (see
+/// [`amiga_sys::exit`]). Once a block has been read or written, closing it
+/// first writes out what the device buffered and stops its motor, as
+/// trackdisk.device leaves both to the program.
 pub struct BlockDevice {
     io: IoDevice,
     block_bytes: u32,
@@ -140,6 +145,7 @@ impl BlockDevice {
         }
         // Refuse rather than wrap the 32-bit byte offset onto the start of the disk.
         let Some(offset) = block.checked_mul(512) else { return true };
+        self.io.flush_on_close();
         // SAFETY: callers pass a 512-byte block buffer.
         unsafe { self.io.do_io(command, buf, 512, offset).0 != 0 }
     }
@@ -152,13 +158,5 @@ impl Disk for BlockDevice {
     fn write(&mut self, block: u32, buf: &Block) -> bool {
         // The device only reads this buffer for CMD_WRITE.
         self.transfer(t::CMD_WRITE, block, (buf as *const Block).cast_mut().cast())
-    }
-    fn seg_alloc(&mut self, n: u32) -> *mut u8 {
-        // SAFETY: the trait's caller frees what it keeps with seg_free.
-        unsafe { sized_alloc(n) }
-    }
-    unsafe fn seg_free(&mut self, p: *mut u8) {
-        // SAFETY: forwarded from the trait's contract.
-        unsafe { sized_free(p) }
     }
 }

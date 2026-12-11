@@ -1,6 +1,6 @@
-use alloc::boxed::Box;
 use crate::{Dos, Library};
-use amiga_sys::{dos, types as t};
+use amiga_sys::exit::{Reserved, Tracked};
+use amiga_sys::{dos, exec, exec_base, types as t};
 use core::{arch::asm, ffi::{CStr, c_char}, marker::PhantomData, net::Ipv4Addr, ptr::{null, null_mut}};
 
 const AF_INET: u32 = 2;
@@ -95,9 +95,13 @@ pub enum Ipv4Status {
 }
 
 /// Open `bsdsocket.library` for one AmigaDOS worker process.
+///
+/// Closed when dropped, or when the program ends if it is forgotten (see
+/// [`amiga_sys::exit`]); a [`TcpStream`] made from it that is forgotten is
+/// closed first. Errors are read with `Errno()`, so the library is given no
+/// program memory to write an error code into.
 pub struct SocketLibrary<'d> {
     library: Library,
-    _errno: Box<i32>,
     dos: &'d Dos,
     _local: PhantomData<*mut ()>,
 }
@@ -106,10 +110,7 @@ impl<'d> SocketLibrary<'d> {
     /// Open `bsdsocket.library` version 3 or newer.
     pub fn open(dos: &'d Dos) -> Result<Self, SocketError> {
         let library = Library::open(c"bsdsocket.library", 3).ok_or(SocketError::Unavailable)?;
-        let mut errno = Box::new(0);
-        // SAFETY: Roadshow retains this pointer until the library closes; Box keeps it stable.
-        unsafe { raw_set_errno_ptr(library.raw() as u32, &mut errno); }
-        Ok(Self { library, _errno: errno, dos, _local: PhantomData })
+        Ok(Self { library, dos, _local: PhantomData })
     }
 
     fn base(&self) -> u32 { self.library.raw() as u32 }
@@ -187,9 +188,16 @@ impl<'d> SocketLibrary<'d> {
         }
         let address = self.resolve(host)?;
         let deadline = self.ticks().wrapping_add(timeout_ticks);
+        let node = Reserved::<HeldSocket>::new().ok_or(SocketError::Open)?;
         let fd = unsafe { raw_socket(self.base(), SOCK_STREAM) };
         if fd < 0 { return Err(SocketError::Open); }
-        let stream = TcpStream { socket: self, fd, deadline };
+        // SAFETY: FindTask(NULL) only reads. The stream borrows this library,
+        // so it cannot outlive the parent named.
+        let held = unsafe {
+            let task = exec::FindTask(exec_base(), null());
+            node.list(HeldSocket { base: self.base(), fd, task }, self.library.parent())
+        };
+        let stream = TcpStream { socket: self, fd, deadline, _held: held };
         if fd >= FD_SETSIZE { return Err(SocketError::TooManySockets); }
         if reserved {
             let mut bound = false;
@@ -218,8 +226,39 @@ impl<'d> SocketLibrary<'d> {
     }
 }
 
-/// Connected TCP socket. Closing occurs on drop, including failed exchanges.
-pub struct TcpStream<'a> { socket: &'a SocketLibrary<'a>, fd: i32, deadline: u32 }
+/// Connected TCP socket, closed when dropped, including after failed
+/// exchanges, or when its library is closed or the program ends if it is
+/// forgotten (see [`amiga_sys::exit`]).
+pub struct TcpStream<'a> { socket: &'a SocketLibrary<'a>, fd: i32, deadline: u32, _held: Tracked<HeldSocket> }
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for TcpStream<'_> {
+    fn drop(&mut self) {}
+}
+
+/// One socket, closed once by the process that made it. A library base
+/// serves only the process that opened it, so on another (the program's end,
+/// for a stream a worker forgot) the socket is left to closing the library,
+/// which frees every socket made from it (Autodocs: CloseSocket).
+struct HeldSocket {
+    base: u32,
+    fd: i32,
+    task: *mut t::Task,
+}
+
+impl Drop for HeldSocket {
+    fn drop(&mut self) {
+        // SAFETY: FindTask(NULL) only reads. The socket was made from this
+        // base, which is still open: it is the parent, closed after this.
+        unsafe {
+            if exec::FindTask(exec_base(), null()) == self.task {
+                raw_close(self.base, self.fd);
+            }
+        }
+    }
+}
 
 impl TcpStream<'_> {
     fn wait(&self, writing: bool) -> Result<(), SocketError> {
@@ -259,13 +298,6 @@ impl TcpStream<'_> {
             bytes = &mut bytes[amount as usize..];
         }
         Ok(())
-    }
-}
-
-impl Drop for TcpStream<'_> {
-    fn drop(&mut self) {
-        // SAFETY: `fd` was opened by this same library and is closed once.
-        unsafe { raw_close(self.socket.base(), self.fd); }
     }
 }
 
@@ -337,12 +369,6 @@ unsafe fn raw_gethostid(base: u32) -> u32 {
     unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-288, %a6)", "move.l (%sp)+, %a6",
         base = in(reg) base, lateout("d0") result, lateout("d1") _, lateout("a0") _, lateout("a1") _); }
     result
-}
-
-unsafe fn raw_set_errno_ptr(base: u32, errno: &mut i32) {
-    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-168, %a6)", "move.l (%sp)+, %a6",
-        base = in(reg) base, inlateout("a0") errno as *mut _ as u32 => _,
-        inlateout("d0") 4u32 => _, lateout("d1") _, lateout("a1") _); }
 }
 
 unsafe fn raw_close(base: u32, fd: i32) {

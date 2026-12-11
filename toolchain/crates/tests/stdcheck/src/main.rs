@@ -42,6 +42,7 @@ macro_rules! ensure {
 
 // After `ensure!`, which its checks use.
 mod ndk;
+mod owners;
 
 fn text<E: std::fmt::Display>(error: E) -> String {
     format!("{error}")
@@ -3510,6 +3511,7 @@ fn merged_return_registers() -> Check {
 
 fn core_helpers() -> Check {
     merged_return_registers()?;
+    owners::check()?;
     struct CountWake(AtomicI32);
     impl Wake for CountWake {
         fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
@@ -3789,6 +3791,10 @@ fn main() {
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-display") {
         ndk::display::hold(args.get(2).map_or("", String::as_str));
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-hold-core") {
+        owners::hold(args.get(2).map_or("", String::as_str), args.get(3).map_or("0", String::as_str));
         return;
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-nest") {

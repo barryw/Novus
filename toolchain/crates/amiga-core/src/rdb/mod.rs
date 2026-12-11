@@ -18,8 +18,9 @@
 //!    `ERR_INCOMPLETE` instead of destroying what parse skipped.
 #![doc = include_str!("guide.md")]
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
+use core::mem::ManuallyDrop;
 use core::ptr;
 
 /// Size of each RDB metadata block in bytes.
@@ -130,9 +131,9 @@ impl fmt::Display for RdbError {
     }
 }
 
-/// Owns an RDB model and its segment allocations alongside the backing disk.
+/// An RDB model with the disk it was read from or will be saved to.
 ///
-/// Segment memory is released through [`Disk::seg_free`] when the session drops.
+/// The model owns its filesystem images; see [`Model`].
 pub struct RdbSession<D: Disk> {
     model: Box<Model>,
     disk: D,
@@ -140,16 +141,12 @@ pub struct RdbSession<D: Disk> {
 
 impl<D: Disk> RdbSession<D> {
     /// Reads the existing RDB, returning a code if parsing fails.
-    ///
-    /// Any partially allocated filesystem segments are released on failure.
     pub fn read(mut disk: D) -> Result<Self, RdbError> {
         let mut model = Box::new(Model::zeroed());
-        let rc = model.parse(&mut disk);
-        if rc != OK {
-            model.free_segments(&mut disk);
-            return Err(RdbError(rc));
+        match model.parse(&mut disk) {
+            OK => Ok(Self { model, disk }),
+            rc => Err(RdbError(rc)),
         }
-        Ok(Self { model, disk })
     }
 
     /// Starts a new RDB model for the supplied disk geometry.
@@ -181,7 +178,7 @@ impl<D: Disk> RdbSession<D> {
     ///
     /// Returns the index of its new filesystem header.
     pub fn add_filesystem_image(&mut self, image: &[u8], name: &[u8], dos_type: u32, version: u32) -> Result<usize, RdbError> {
-        let result = self.model.add_filesystem_image(&mut self.disk, image, name, dos_type, version);
+        let result = self.model.add_filesystem_image(image, name, dos_type, version);
         if result < 0 { Err(RdbError(result)) } else { Ok(result as usize) }
     }
 
@@ -189,22 +186,16 @@ impl<D: Disk> RdbSession<D> {
     ///
     /// Returns the new header index.
     pub fn copy_filesystem(&mut self, source: &FileSys) -> Result<usize, RdbError> {
-        let result = self.model.copy_filesystem(&mut self.disk, source);
+        let result = self.model.copy_filesystem(source);
         if result < 0 { Err(RdbError(result)) } else { Ok(result as usize) }
     }
 
-    /// Removes one filesystem header and frees its segment memory.
+    /// Removes one filesystem header and frees its image.
     pub fn remove_filesystem(&mut self, index: usize) -> Result<(), RdbError> {
-        match self.model.remove_filesystem(&mut self.disk, index) {
+        match self.model.remove_filesystem(index) {
             OK => Ok(()),
             rc => Err(RdbError(rc)),
         }
-    }
-}
-
-impl<D: Disk> Drop for RdbSession<D> {
-    fn drop(&mut self) {
-        self.model.free_segments(&mut self.disk);
     }
 }
 
@@ -245,18 +236,62 @@ const SUMMED: u32 = 64;
 const ENV: usize = 128;
 const CHAIN_GUARD: u32 = 4096;
 
-/// Block device plus segment heap. Read/write return `true` on failure,
-/// matching C's `BlockIO`. `seg_free` must accept null.
+/// Block device. Read/write return `true` on failure, matching C's `BlockIO`.
 pub trait Disk {
     /// Reads `block` into `buf`; returns `true` on failure.
     fn read(&mut self, block: u32, buf: &mut Block) -> bool;
     /// Writes `buf` to `block`; returns `true` on failure.
     fn write(&mut self, block: u32, buf: &Block) -> bool;
-    /// Allocates `n` bytes for a filesystem segment or returns null.
-    fn seg_alloc(&mut self, n: u32) -> *mut u8;
-    /// # Safety
-    /// `p` is null or came from this disk's `seg_alloc` and is not used again.
-    unsafe fn seg_free(&mut self, p: *mut u8);
+}
+
+/// A filesystem image in the program's heap, freed when dropped. The heap is
+/// given back when the program ends, so an image whose model is forgotten,
+/// or held when the program panics or exits, is freed then. All zero bytes
+/// is no image, so a zeroed [`FileSys`] or [`Model`] is valid.
+#[repr(C)]
+struct Seg {
+    data: *mut u8,
+    len: usize,
+    cap: usize,
+}
+
+impl Seg {
+    const NONE: Seg = Seg { data: ptr::null_mut(), len: 0, cap: 0 };
+
+    /// Takes over `image`'s memory; no image when it has none.
+    fn new(image: Vec<u8>) -> Self {
+        if image.capacity() == 0 {
+            return Self::NONE;
+        }
+        let mut image = ManuallyDrop::new(image);
+        Self { data: image.as_mut_ptr(), len: image.len(), cap: image.capacity() }
+    }
+
+    /// Copies `bytes`; `None` when there is no memory for them.
+    fn copy(bytes: &[u8]) -> Option<Self> {
+        let mut image = Vec::new();
+        image.try_reserve_exact(bytes.len()).ok()?;
+        image.extend_from_slice(bytes);
+        Some(Self::new(image))
+    }
+
+    fn bytes(&self) -> &[u8] {
+        if self.data.is_null() {
+            return &[];
+        }
+        // SAFETY: `data` holds `len` bytes, taken from a Vec in `new`.
+        unsafe { core::slice::from_raw_parts(self.data, self.len) }
+    }
+}
+
+impl Drop for Seg {
+    fn drop(&mut self) {
+        if !self.data.is_null() {
+            // SAFETY: the parts of the Vec `new` took over, given back once:
+            // whatever replaces this value owns its own image.
+            drop(unsafe { Vec::from_raw_parts(self.data, self.len, self.cap) });
+        }
+    }
 }
 
 // repr(C), scalars first: LLVM's m68k backend spends a scratch register and six
@@ -296,6 +331,8 @@ pub struct Partition {
 }
 
 /// The first ten longs are FSHD offsets 32..72, in order.
+///
+/// Owns its filesystem image: replacing or dropping a header frees it.
 #[repr(C)]
 pub struct FileSys {
     /// Filesystem DosType matched against partitions.
@@ -320,8 +357,7 @@ pub struct FileSys {
     pub dn_startup: u32,
     /// Device-node global vector from the FSHD.
     pub dn_globalvec: u32,
-    seg_len: u32,
-    seg_data: *mut u8,
+    seg: Seg,
     /// NUL-terminated display name for this filesystem entry.
     pub name: [u8; NAME_LEN],
     /// Image provenance: [`FS_EMBEDDED`], [`FS_FILE`], or [`FS_COPIED`].
@@ -337,34 +373,38 @@ impl FileSys {
         unsafe { core::mem::MaybeUninit::zeroed().assume_init() }
     }
 
-    /// Sets the hunk image stored in this filesystem header.
-    ///
-    /// # Safety
-    /// `p` must be valid for `len` bytes for as long as this model uses it.
-    /// The model does not own a segment supplied through this method unless it
-    /// was allocated by the same [`Disk`] that will later free it.
-    pub unsafe fn set_seg(&mut self, p: *mut u8, len: u32) {
-        self.seg_data = p;
-        self.seg_len = len;
+    /// Replaces the hunk image stored in this header with a copy of `image`,
+    /// freeing the old one. [`ERR_IO`] when there is no memory for it,
+    /// [`ERR_BAD_IMAGE`] when it is larger than an RDB can describe.
+    pub fn set_seg(&mut self, image: &[u8]) -> Result<(), RdbError> {
+        if u32::try_from(image.len()).is_err() {
+            return Err(RdbError(ERR_BAD_IMAGE));
+        }
+        self.seg = Seg::copy(image).ok_or(RdbError(ERR_IO))?;
+        Ok(())
     }
     /// Borrows the image bytes, or an empty slice when no segment is set.
     pub fn seg(&self) -> &[u8] {
-        if self.seg_data.is_null() {
-            return &[];
-        }
-        // SAFETY: set_seg's contract, or a buffer filled by parse.
-        unsafe { core::slice::from_raw_parts(self.seg_data, self.seg_len as usize) }
+        self.seg.bytes()
     }
     /// Returns the segment pointer for interoperability with RDB loaders.
     pub fn seg_ptr(&self) -> *mut u8 {
-        self.seg_data
+        self.seg.data
+    }
+    /// The image's length; [`FileSys::set_seg`], `push_filesystem` and
+    /// parse keep it within 32 bits.
+    fn seg_len(&self) -> u32 {
+        self.seg.len as u32
     }
 }
 
 #[repr(C)]
 /// Editable RDB geometry, partitions, filesystems, and preserved disk fields.
 ///
-/// Use [`RdbSession`] when a disk-backed model also owns filesystem segments.
+/// The model owns every filesystem image in [`Self::fs`], whether or not
+/// [`Self::num_fs`] counts it: [`Self::init`] and [`Self::parse`] free them,
+/// as does replacing a header or dropping the model, and the program's heap
+/// gives them back when the program ends if the model is forgotten.
 pub struct Model {
     // On-disk order at RDSK offset 64.
     /// Total cylinder count reported in RDSK.
@@ -639,14 +679,19 @@ impl Model {
     }
 
     fn clear(&mut self) {
-        // SAFETY: as in `zeroed`.
+        for fs in &mut self.fs {
+            fs.seg = Seg::NONE;
+        }
+        // SAFETY: as in `zeroed`; every image was freed above, so the zeroes
+        // write over no memory the model still owns.
         unsafe { ptr::write_bytes(self as *mut Self, 0, 1) }
         self.bad_block_list = NULL_BLOCK;
         self.drive_init = NULL_BLOCK;
     }
 
     #[inline(never)]
-    /// Replaces this model with an empty RDB using the supplied geometry.
+    /// Replaces this model with an empty RDB using the supplied geometry,
+    /// freeing the images it held.
     ///
     /// Reserves at least two cylinders for metadata; call [`Self::serialize`]
     /// to write the result.
@@ -710,10 +755,9 @@ impl Model {
     }
 
 
-    /// Copies a validated handler image into RDB-owned segment memory.
+    /// Copies a validated handler image into memory the model owns.
     pub fn add_filesystem_image(
         &mut self,
-        d: &mut dyn Disk,
         image: &[u8],
         name: &[u8],
         dos_type: u32,
@@ -738,58 +782,57 @@ impl Model {
         fs.dn_globalvec = u32::MAX;
         fs.name[..name.len()].copy_from_slice(name);
         fs.source = FS_FILE;
-        self.push_filesystem(d, &fs, image, FS_FILE)
+        self.push_filesystem(&fs, image, FS_FILE)
     }
 
     /// Preserves handler fields while copying an embedded filesystem from another disk.
-    pub fn copy_filesystem(&mut self, d: &mut dyn Disk, source: &FileSys) -> i32 {
+    pub fn copy_filesystem(&mut self, source: &FileSys) -> i32 {
         if source.seg().is_empty() || !crate::hunk::has_hunk_header(source.seg()) {
             return ERR_BAD_IMAGE;
         }
-        self.push_filesystem(d, source, source.seg(), FS_COPIED)
+        self.push_filesystem(source, source.seg(), FS_COPIED)
     }
 
-    fn push_filesystem(&mut self, d: &mut dyn Disk, source: &FileSys, image: &[u8], kind: u8) -> i32 {
+    fn push_filesystem(&mut self, source: &FileSys, image: &[u8], kind: u8) -> i32 {
         if self.num_fs >= MAX_FS {
             return ERR_TOO_MANY;
         }
         if self.filesystems().iter().any(|fs| fs.dos_type == source.dos_type) {
             return ERR_DUP_FS;
         }
-        let Ok(len) = u32::try_from(image.len()) else { return ERR_BAD_IMAGE };
-        let data = d.seg_alloc(len);
-        if data.is_null() {
-            return ERR_IO;
+        if u32::try_from(image.len()).is_err() {
+            return ERR_BAD_IMAGE;
         }
-        // SAFETY: d.seg_alloc returned len writable bytes; source slice remains live.
-        unsafe { ptr::copy_nonoverlapping(image.as_ptr(), data, image.len()) };
+        let Some(seg) = Seg::copy(image) else { return ERR_IO };
         let target = &mut self.fs[self.num_fs];
-        // SAFETY: FileSys has no Drop and target is outside live prefix.
-        unsafe { ptr::copy_nonoverlapping(source, target, 1) };
-        target.seg_data = data;
-        target.seg_len = len;
+        // An entry past the live count may still hold an image; this frees it.
+        *target = FileSys::zeroed();
+        // SAFETY: the copy duplicates the source's image pointer in `seg`,
+        // which is overwritten without being dropped, so no image is owned
+        // twice; every other field is plain data.
+        unsafe {
+            ptr::copy_nonoverlapping(source, target, 1);
+            ptr::write(&mut target.seg, seg);
+        }
         target.source = kind;
         target.has_raw = false;
         self.num_fs += 1;
         self.num_fs as i32 - 1
     }
 
-    /// Removes a filesystem header and frees its segment via `d`.
+    /// Removes a filesystem header and frees its image.
     ///
     /// Returns [`ERR_RANGE`] for an invalid index; does not write the disk.
-    pub fn remove_filesystem(&mut self, d: &mut dyn Disk, index: usize) -> i32 {
-        if index >= self.num_fs.min(MAX_FS) {
+    pub fn remove_filesystem(&mut self, index: usize) -> i32 {
+        let live = self.num_fs.min(MAX_FS);
+        if index >= live {
             return ERR_RANGE;
         }
-        // SAFETY: selected buffer belongs to this disk's segment allocator.
-        unsafe { d.seg_free(self.fs[index].seg_data) };
-        let remaining = self.num_fs - index - 1;
-        // SAFETY: FileSys has no Drop; overlapping copy moves ownership left.
-        unsafe {
-            ptr::copy(self.fs.as_ptr().add(index + 1), self.fs.as_mut_ptr().add(index), remaining);
-            ptr::write_bytes(self.fs.as_mut_ptr().add(self.num_fs - 1), 0, 1);
+        for i in index..live - 1 {
+            self.fs.swap(i, i + 1);
         }
-        self.num_fs -= 1;
+        self.fs[live - 1] = FileSys::zeroed();
+        self.num_fs = live - 1;
         OK
     }
 
@@ -1298,7 +1341,7 @@ impl Model {
         let rdsk = self.rdsk_block;
         let mut high = rdsk.wrapping_add(nparts);
         for fs in self.filesystems() {
-            high = high.wrapping_add(1).wrapping_add(lseg_block_count(fs.seg_len));
+            high = high.wrapping_add(1).wrapping_add(lseg_block_count(fs.seg_len()));
         }
         if (self.num_fs > 0 || self.has_raw) && high > self.rdb_blocks_hi {
             return ERR_NO_RDB_SPACE;
@@ -1330,7 +1373,7 @@ impl Model {
         let mut cur = rdsk + 1 + nparts;
         let count = self.filesystems().len();
         for (i, fs) in self.filesystems().iter().enumerate() {
-            let nseg = lseg_block_count(fs.seg_len);
+            let nseg = lseg_block_count(fs.seg_len());
             let fshd = cur;
             cur = cur.wrapping_add(1 + nseg);
             let next = if i + 1 < count { cur } else { NULL_BLOCK };
@@ -1354,12 +1397,12 @@ impl Model {
             let (mut s, mut off) = (0, 0u32);
             while s < nseg {
                 let blk = fshd + 1 + s;
-                let chunk = (fs.seg_len - off).min(LSEG_PAYLOAD);
+                let chunk = (fs.seg_len() - off).min(LSEG_PAYLOAD);
                 let longs = 5 + (chunk + 3) / 4;
                 start_block(&mut b, ID_LSEG, longs, if s + 1 < nseg { blk + 1 } else { NULL_BLOCK });
-                // SAFETY: off + chunk <= seg_len (FileSys contract); chunk <= 492.
+                // SAFETY: off + chunk <= the image's length; chunk <= 492.
                 unsafe {
-                    ptr::copy_nonoverlapping(fs.seg_data.add(off as usize), b.as_mut_ptr().add(20), chunk as usize);
+                    ptr::copy_nonoverlapping(fs.seg_ptr().add(off as usize), b.as_mut_ptr().add(20), chunk as usize);
                 }
                 set_checksum(&mut b, longs, 8);
                 if d.write(blk, &b) {
@@ -1387,8 +1430,8 @@ impl Model {
                 break;
             }
             let fs = &mut self.fs[self.num_fs & (MAX_FS - 1)];
-            // SAFETY: all-zero is a valid FileSys.
-            unsafe { ptr::write_bytes(fs as *mut FileSys, 0, 1) };
+            // An entry past the live count may still hold an image; this frees it.
+            *fs = FileSys::zeroed();
             // SAFETY: as in serialize.
             unsafe { get_longs(b, 32, (fs as *mut FileSys).cast(), 10) };
             fs.dn_globalvec = be(b, 76);
@@ -1399,7 +1442,8 @@ impl Model {
             let next_fshd = be(b, 16);
             let mut seg = be(b, 72);
 
-            let (mut buf, mut cap, mut off, mut g, mut ok) = (ptr::null_mut::<u8>(), 0u32, 0u32, 0, true);
+            // At most CHAIN_GUARD blocks of 492 bytes: well within 32 bits.
+            let (mut image, mut g, mut ok) = (Vec::new(), 0, true);
             while seg != NULL_BLOCK && seg != 0 {
                 g += 1;
                 if g >= CHAIN_GUARD {
@@ -1407,8 +1451,6 @@ impl Model {
                     break;
                 }
                 if d.read(seg, b) {
-                    // SAFETY: buf is null or ours.
-                    unsafe { d.seg_free(buf) };
                     return ERR_IO;
                 }
                 if be(b, 0) != ID_LSEG || !checksum_ok(b, be(b, 4)) {
@@ -1416,42 +1458,18 @@ impl Model {
                     break;
                 }
                 let summed = be(b, 4);
-                let n = if summed >= 5 { ((summed - 5) * 4).min(LSEG_PAYLOAD) } else { 0 };
-                if n != 0 {
-                    if off + n > cap {
-                        let mut nc = if cap != 0 { cap } else { 4096 };
-                        while nc < off + n {
-                            nc <<= 1;
-                        }
-                        let nb = d.seg_alloc(nc);
-                        if nb.is_null() {
-                            // SAFETY: buf is null or ours.
-                            unsafe { d.seg_free(buf) };
-                            return ERR_IO;
-                        }
-                        if !buf.is_null() {
-                            // SAFETY: both hold at least `off` bytes.
-                            unsafe {
-                                ptr::copy_nonoverlapping(buf, nb, off as usize);
-                                d.seg_free(buf);
-                            }
-                        }
-                        buf = nb;
-                        cap = nc;
-                    }
-                    // SAFETY: off + n <= cap; n <= 492 from offset 20.
-                    unsafe { ptr::copy_nonoverlapping(b.as_ptr().add(20), buf.add(off as usize), n as usize) };
-                    off += n;
+                let n = if summed >= 5 { ((summed - 5) * 4).min(LSEG_PAYLOAD) } else { 0 } as usize;
+                if image.try_reserve(n).is_err() {
+                    return ERR_IO;
                 }
+                // SAFETY: n <= 492, so 20 + n is inside the block.
+                image.extend_from_slice(unsafe { b.get_unchecked(20..20 + n) });
                 seg = be(b, 16);
             }
             if ok {
-                fs.seg_data = buf;
-                fs.seg_len = off;
+                fs.seg = Seg::new(image);
                 self.num_fs += 1;
             } else {
-                // SAFETY: buf is null or ours.
-                unsafe { d.seg_free(buf) };
                 self.incomplete = true;
             }
             fshd = next_fshd;
@@ -1462,29 +1480,13 @@ impl Model {
         OK
     }
 
-    /// Releases every parsed `seg_data`. Do not call for caller-owned segments.
     #[inline(never)]
-    pub fn free_segments(&mut self, d: &mut dyn Disk) {
-        let n = self.num_fs.min(MAX_FS);
-        let mut i = 0;
-        while i < n {
-            let fs = &mut self.fs[i];
-            // SAFETY: seg_data is null or came from this disk's seg_alloc.
-            unsafe { d.seg_free(fs.seg_data) };
-            fs.seg_data = ptr::null_mut();
-            i += 1;
-        }
-        self.num_fs = 0;
-    }
-
-    #[inline(never)]
-    /// Reads the first valid RDSK and its partition and filesystem chains.
+    /// Replaces this model with the first valid RDSK on `d` and its partition
+    /// and filesystem chains, freeing the images it held.
     ///
     /// Returns [`OK`], [`ERR_NO_RDB`], or [`ERR_IO`]. Invalid or truncated
     /// chains set [`Self::incomplete`], causing a later save to fail with
     /// [`ERR_INCOMPLETE`] instead of silently discarding unread metadata.
-    /// Parsed filesystem segments must later be released with
-    /// [`Self::free_segments`], or managed through [`RdbSession`].
     pub fn parse(&mut self, d: &mut dyn Disk) -> i32 {
         let mut b = Block::ZERO;
         self.clear();

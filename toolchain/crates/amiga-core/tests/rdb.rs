@@ -15,10 +15,6 @@ impl Disk for Ram {
     fn write(&mut self, b: u32, buf: &Block) -> bool {
         match self.0.get_mut(b as usize) { Some(s) => { *s = *buf; false } None => true }
     }
-    fn seg_alloc(&mut self, n: u32) -> *mut u8 {
-        Box::leak(vec![0u8; n.max(1) as usize].into_boxed_slice()).as_mut_ptr()
-    }
-    unsafe fn seg_free(&mut self, _: *mut u8) {} // ponytail: test heap leaks by design
 }
 
 fn g32(b: &Block, o: usize) -> u32 { u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) }
@@ -32,37 +28,36 @@ fn name(p: &Partition) -> &[u8] {
     let n = p.name.iter().position(|&c| c == 0).unwrap();
     &p.name[..n]
 }
-fn fake_seg(n: u32) -> *mut u8 {
-    let v = Box::leak(vec![0u8; n.max(4) as usize].into_boxed_slice());
+fn fake_seg(n: u32) -> Vec<u8> {
+    let mut v = vec![0u8; n.max(4) as usize];
     v[..4].copy_from_slice(&[0, 0, 3, 0xF3]);
     for i in 4..n as usize { v[i] = (i as u32).wrapping_mul(7).wrapping_add(1) as u8; }
-    v.as_mut_ptr()
+    v.truncate(n as usize);
+    v
 }
 fn with_fs(m: &mut Model, dos: u32, len: u32) {
     m.num_fs = 1;
     m.fs[0].dos_type = dos;
-    unsafe { m.fs[0].set_seg(fake_seg(len), len) };
+    m.fs[0].set_seg(&fake_seg(len)).unwrap();
 }
 
 #[test]
 fn filesystem_image_add_copy_remove() {
-    let mut disk = Ram::new();
     let mut source = model(996, 16, 63);
     let image = b"\0\0\x03\xf3handler";
-    assert_eq!(source.add_filesystem_image(&mut disk, b"bad", b"PFS", 0x50465303, 0), ERR_BAD_IMAGE);
-    assert_eq!(source.add_filesystem_image(&mut disk, image, b"PFS", 0x50465303, 0x10002), 0);
+    assert_eq!(source.add_filesystem_image(b"bad", b"PFS", 0x50465303, 0), ERR_BAD_IMAGE);
+    assert_eq!(source.add_filesystem_image(image, b"PFS", 0x50465303, 0x10002), 0);
     assert_eq!(source.filesystems()[0].seg(), image);
     assert_eq!(source.filesystems()[0].source, FS_FILE);
     assert_eq!(source.filesystems()[0].patch_flags, FS_PATCH_DEFAULT);
-    assert_eq!(source.add_filesystem_image(&mut disk, image, b"PFS2", 0x50465303, 0), ERR_DUP_FS);
+    assert_eq!(source.add_filesystem_image(image, b"PFS2", 0x50465303, 0), ERR_DUP_FS);
     let mut copied = model(996, 16, 63);
-    assert_eq!(copied.copy_filesystem(&mut disk, &source.filesystems()[0]), 0);
+    assert_eq!(copied.copy_filesystem(&source.filesystems()[0]), 0);
     assert_eq!(copied.filesystems()[0].seg(), image);
     assert_eq!(copied.filesystems()[0].source, FS_COPIED);
-    assert_eq!(copied.remove_filesystem(&mut disk, 0), OK);
+    assert_eq!(copied.remove_filesystem(0), OK);
     assert!(copied.filesystems().is_empty());
-    assert_eq!(copied.remove_filesystem(&mut disk, 0), ERR_RANGE);
-    source.free_segments(&mut disk);
+    assert_eq!(copied.remove_filesystem(0), ERR_RANGE);
 }
 
 #[test]
@@ -70,13 +65,11 @@ fn filesystem_image_serialization_pads_last_longword() {
     let mut disk = Ram::new();
     let mut source = model(996, 16, 63);
     let image = b"\0\0\x03\xf3handler";
-    assert_eq!(source.add_filesystem_image(&mut disk, image, b"PFS", 0x50465303, 0x10002), 0);
+    assert_eq!(source.add_filesystem_image(image, b"PFS", 0x50465303, 0x10002), 0);
     assert_eq!(source.serialize(&mut disk), OK);
     let mut saved = Box::new(Model::zeroed());
     assert_eq!(saved.parse(&mut disk), OK);
     assert_eq!(saved.filesystems()[0].seg(), b"\0\0\x03\xf3handler\0");
-    source.free_segments(&mut disk);
-    saved.free_segments(&mut disk);
 }
 
 #[test]
@@ -404,7 +397,7 @@ fn fs_roundtrip_and_last_block_summedlongs() {
     let mut r = Box::new(Model::zeroed());
     assert_eq!(r.parse(&mut d), OK);
     assert_eq!((r.num_fs, r.fs[0].dos_type, r.fs[0].version), (1, 0x50465303, (53 << 16) | 3));
-    assert_eq!(r.fs[0].seg(), unsafe { core::slice::from_raw_parts(fake_seg(1000), 1000) });
+    assert_eq!(r.fs[0].seg(), fake_seg(1000));
     // Re-save: bytes identical.
     let mut d2 = Ram::new();
     assert_eq!(r.serialize(&mut d2), OK);
@@ -534,8 +527,7 @@ fn golden_with_filesystem() {
     m.num_fs = 1;
     let f = &mut m.fs[0];
     (f.dos_type, f.version, f.dn_stack, f.dn_pri, f.dn_globalvec) = (FFS, 0x10000, 4096, 10, NULL_BLOCK);
-    let img = Box::leak(Box::new(HUNK));
-    unsafe { f.set_seg(img.as_mut_ptr(), 40) };
+    f.set_seg(&HUNK).unwrap();
     assert_eq!(m.serialize(&mut d), OK);
     assert!(d.0[0] == gold_header(0xADBBA47A, 3, 4));
     assert!(d.0[3] == gold_fshd(0x755C53E6, 4));
@@ -633,8 +625,7 @@ fn disk_with_foreign_fields() -> Ram {
     let mut m = gold_model();
     m.num_fs = 1;
     m.fs[0].dos_type = FFS;
-    let img = Box::leak(Box::new(HUNK));
-    unsafe { m.fs[0].set_seg(img.as_mut_ptr(), 40) };
+    m.fs[0].set_seg(&HUNK).unwrap();
     assert_eq!(m.serialize(&mut d), OK);
     p32(&mut d.0[0], 12, 3); // HostID
     p32(&mut d.0[0], 20, 0x12); // Flags

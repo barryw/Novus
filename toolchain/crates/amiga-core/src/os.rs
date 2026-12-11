@@ -51,7 +51,7 @@ impl Library {
     pub fn raw(&self) -> *mut t::Library { self.base }
 
     /// What is made from this library is given back before it is closed.
-    fn parent(&self) -> Parent<'_> {
+    pub(crate) fn parent(&self) -> Parent<'_> {
         self.held.as_ref().map_or(Parent::NONE, Tracked::parent)
     }
 }
@@ -443,13 +443,34 @@ pub struct IoDevice {
     held: Tracked<HeldDevice>,
 }
 
-/// A reply port, a request on it, and whether the device is open on it and
-/// whether a command is in progress; each given back once.
+/// A reply port, a request on it, and whether the device is open on it,
+/// whether a command is in progress, and whether the disk behind it must be
+/// written out and stopped before it is closed; each given back once.
 struct HeldDevice {
     port: *mut t::MsgPort,
     request: *mut t::IOStdReq,
     open: bool,
     busy: bool,
+    flush: bool,
+}
+
+impl HeldDevice {
+    /// Takes the request's reply. At the program's end the port may signal
+    /// a task that has ended: it is made to signal this one, or polled when
+    /// this task has no free signal.
+    ///
+    /// # Safety
+    /// The request is live and was sent, and nothing else waits on its port.
+    unsafe fn wait(&self) {
+        let exec = exec_base();
+        // SAFETY: as the caller promises.
+        unsafe {
+            if !sys::exec::adopt_port(self.port) {
+                while sys::CheckIO(exec, self.request.cast()).is_null() {}
+            }
+            sys::WaitIO(exec, self.request.cast());
+        }
+    }
 }
 
 impl Drop for HeldDevice {
@@ -458,17 +479,33 @@ impl Drop for HeldDevice {
         // SAFETY: each part was made by `IoDevice::open` and is given back
         // once, newest first. A command is in progress only when the task
         // doing it was stopped inside DoIO, at the program's end: it is
-        // aborted and its reply taken, on a port made to signal this task.
+        // aborted and its reply taken. The request is idle when the disk's
+        // two commands are sent.
         unsafe {
             if !self.request.is_null() {
                 if self.busy {
                     sys::AbortIO(exec, self.request.cast());
-                    if !sys::exec::adopt_port(self.port) {
-                        while sys::CheckIO(exec, self.request.cast()).is_null() {}
-                    }
-                    sys::WaitIO(exec, self.request.cast());
+                    self.wait();
                 }
-                if self.open { sys::CloseDevice(exec, self.request.cast()) }
+                if self.open {
+                    if self.flush {
+                        // trackdisk.device writes a changed track only when
+                        // asked or when another track is wanted, and leaves
+                        // its motor to the program to stop (Autodocs:
+                        // CMD_UPDATE, TD_MOTOR). Other disks write out their
+                        // cache and turn off their light.
+                        for command in [t::CMD_UPDATE, t::TD_MOTOR] {
+                            let r = self.request;
+                            (*r).io_Command = command as u16;
+                            (*r).io_Flags = 0;
+                            (*r).io_Data = null_mut();
+                            (*r).io_Length = 0;
+                            sys::SendIO(exec, r.cast());
+                            self.wait();
+                        }
+                    }
+                    sys::CloseDevice(exec, self.request.cast());
+                }
                 sys::DeleteIORequest(exec, self.request.cast());
             }
             if !self.port.is_null() { sys::exec::delete_port(self.port) }
@@ -484,7 +521,7 @@ impl IoDevice {
     pub fn open(name: &CStr, unit: u32) -> Option<Self> {
         let exec = exec_base();
         let node = Reserved::<HeldDevice>::new()?;
-        let mut held = HeldDevice { port: null_mut(), request: null_mut(), open: false, busy: false };
+        let mut held = HeldDevice { port: null_mut(), request: null_mut(), open: false, busy: false, flush: false };
         // SAFETY: each part is in `held` as soon as it exists, which gives
         // back what was made if a later step fails.
         unsafe {
@@ -526,38 +563,11 @@ impl IoDevice {
             (err, (*r).io_Actual)
         }
     }
-}
 
-/// Allocates zeroed public memory that remembers its size, for buffers whose
-/// ownership moves into a longer-lived structure.
-///
-/// # Safety
-/// The caller frees a non-null result once with [`sized_free`], or hands it
-/// to something that does.
-pub(crate) unsafe fn sized_alloc(n: u32) -> *mut u8 {
-    let Some(total) = n.checked_add(4) else { return null_mut() };
-    // SAFETY: the allocation holds the size header plus `n` bytes.
-    unsafe {
-        let p = sys::AllocMem(exec_base(), total, t::MEMF_PUBLIC | t::MEMF_CLEAR).cast::<u32>();
-        if p.is_null() {
-            return null_mut();
-        }
-        p.write(total);
-        p.add(1).cast()
-    }
-}
-
-/// Frees a `sized_alloc` buffer. Null is ignored.
-///
-/// # Safety
-/// `p` is null or came from `sized_alloc` and is not used again.
-pub(crate) unsafe fn sized_free(p: *mut u8) {
-    if p.is_null() {
-        return;
-    }
-    // SAFETY: the header sits immediately before the buffer.
-    unsafe {
-        let head = p.cast::<u32>().sub(1);
-        sys::FreeMem(exec_base(), head.cast(), head.read());
+    /// Has the disk behind this device write out what it buffered and stop
+    /// its motor before it is closed, however the program ends. For disk
+    /// devices only: other devices give those command numbers other meanings.
+    pub(crate) fn flush_on_close(&mut self) {
+        self.held.flush = true;
     }
 }
