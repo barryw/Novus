@@ -54,13 +54,13 @@ pub fn check() -> Check {
     let signals = || unsafe { (*task.as_ptr()).tc_SigAlloc };
     // SAFETY: IntuitionBase is read under its lock, and nothing else is called while it is held.
     let screen_listed = |screen: std::ptr::NonNull<t::Screen>| unsafe {
-        let lock = intuition.LockIBase();
+        let Some(lock) = intuition.LockIBase() else { return None };
         let mut listed = (*intuition.as_raw()).FirstScreen;
         while !listed.is_null() && listed != screen.as_ptr() {
             listed = (*listed).NextScreen;
         }
         intuition.UnlockIBase(lock);
-        !listed.is_null()
+        Some(!listed.is_null())
     };
 
     // Vectors marked safe.
@@ -146,7 +146,7 @@ pub fn check() -> Check {
                 let raw = screen.as_raw();
                 // SAFETY: the screen is open; its bitmap's depth is read. Kickstart 3.0 opens depth 0 with its default.
                 ensure!(depth == 0 || unsafe { (*raw.as_ptr()).BitMap.Depth } == depth);
-                ensure!(intuition.CloseScreen(screen).is_ok() && !screen_listed(raw));
+                ensure!(intuition.CloseScreen(screen).is_ok() && screen_listed(raw) == Some(false));
             }
             Err(code) => println!("ndk: intuition: depth {depth} refused with {code}"),
         }
@@ -165,7 +165,7 @@ pub fn check() -> Check {
                     // SAFETY: the screen is open; its bitmap's depth is read.
                     ensure!(unsafe { (*raw.as_ptr()).BitMap.Depth } == depth);
                     dos.Delay(2);
-                    ensure!(intuition.CloseScreen(screen).is_ok() && !screen_listed(raw));
+                    ensure!(intuition.CloseScreen(screen).is_ok() && screen_listed(raw) == Some(false));
                     results += " open";
                 }
                 Err(code) => results += &format!(" {code}"),
@@ -179,7 +179,7 @@ pub fn check() -> Check {
     {
         let full = intuition.OpenScreenTagList(&[ScreenTag::Behind(true); 64]).map_err(|code| format!("64 tags refused: {code}"))?;
         let raw = full.as_raw();
-        ensure!(intuition.CloseScreen(full).is_ok() && !screen_listed(raw));
+        ensure!(intuition.CloseScreen(full).is_ok() && screen_listed(raw) == Some(false));
     }
     for odd in [
         [ScreenTag::Depth(0), ScreenTag::Behind(true)],
@@ -193,7 +193,7 @@ pub fn check() -> Check {
         match intuition.OpenScreenTagList(&tags) {
             Ok(screen) => {
                 let raw = screen.as_raw();
-                ensure!(intuition.CloseScreen(screen).is_ok() && !screen_listed(raw));
+                ensure!(intuition.CloseScreen(screen).is_ok() && screen_listed(raw) == Some(false));
             }
             Err(code) => println!("ndk: intuition: odd screen refused with {code}"),
         }
@@ -212,7 +212,7 @@ pub fn check() -> Check {
     let given_at = given.as_ptr();
     spoil(given);
     let raw_screen = screen.as_raw();
-    ensure!(screen_listed(raw_screen));
+    ensure!(screen_listed(raw_screen) == Some(true));
     // SAFETY: the screen is open; one field is read.
     ensure!(unsafe { (*raw_screen.as_ptr()).DefaultTitle }.cast_const().cast() != given_at);
     // Topaz from ROM as the screen's font, whatever the user prefers.
@@ -345,14 +345,15 @@ pub fn check() -> Check {
     // Only a window taken out of its guard can be open then; it is the caller's to close.
     // Its title is a copy that stays with it (and is never freed), not the text given.
     let given = c"given up".to_owned();
-    let kept = intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Title(&given), WindowTag::Width(100), WindowTag::Height(40)]).ok_or("window failed")?.into_raw();
+    // SAFETY: the window is closed below, through the raw vector.
+    let kept = unsafe { intuition.OpenWindowTagList(&[WindowTag::Screen(&screen), WindowTag::Title(&given), WindowTag::Width(100), WindowTag::Height(40)]).ok_or("window failed")?.into_raw() };
     spoil(given);
     // SAFETY: the window is open; its title is read.
     ensure!(unsafe { title_text((*kept.as_ptr()).Title) } == Some(c"given up"));
     let Err(screen) = intuition.CloseScreen(screen) else {
         return Err("a screen with a window closed".into());
     };
-    ensure!(screen.as_raw() == raw_screen && screen_listed(raw_screen));
+    ensure!(screen.as_raw() == raw_screen && screen_listed(raw_screen) == Some(true));
     // SAFETY: into_raw gave up the open window, which is closed here once.
     unsafe { amiga_sys::intuition::CloseWindow(intuition.as_raw(), kept.as_ptr()) };
 
@@ -659,7 +660,8 @@ pub fn check() -> Check {
     })?;
     // Out of its guard and back: the same object, disposed of once.
     let object = intuition.NewObjectA(Class::public(c"rootclass").ok_or("no rootclass")?, []).ok_or("no object")?;
-    let raw = object.into_raw();
+    // SAFETY: the next line takes it back.
+    let raw = unsafe { object.into_raw() };
     // SAFETY: the object is this task's, owned by nothing else, and of a class in ROM.
     let object = unsafe { Object::from_raw(&intuition, raw, ClassKind::Other) }.ok_or("no memory")?;
     ensure!(object.as_raw() == raw);
@@ -688,13 +690,13 @@ pub fn check() -> Check {
     intuition.CloseWindow(window);
     // SAFETY: the screen is open; its window list is read.
     ensure!(signals() == signals_before && unsafe { (*raw_screen.as_ptr()).FirstWindow.is_null() });
-    ensure!(intuition.CloseScreen(screen).is_ok() && !screen_listed(raw_screen));
+    ensure!(intuition.CloseScreen(screen).is_ok() && screen_listed(raw_screen) == Some(false));
     // A dropped screen is closed too.
     let dropped = intuition.OpenScreenTagList(&[ScreenTag::Behind(true)]).map_err(|code| format!("default screen failed: {code}"))?;
     let raw_dropped = dropped.as_raw();
-    ensure!(screen_listed(raw_dropped));
+    ensure!(screen_listed(raw_dropped) == Some(true));
     drop(dropped);
-    ensure!(!screen_listed(raw_dropped) && visitors(raw_workbench)? == held - 1);
+    ensure!(screen_listed(raw_dropped) == Some(false) && visitors(raw_workbench)? == held - 1);
     drawing(&intuition, &exec, &dos)
 }
 

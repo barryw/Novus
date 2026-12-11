@@ -338,7 +338,7 @@ enum Kind {
 
 /// An AppWindow, AppIcon or AppMenuItem to remove, listed by [`crate::exit`]
 /// as made from its port, with what the program lent Workbench for it.
-struct HeldApp {
+pub(crate) struct HeldApp {
     /// An open of workbench.library of this state's own (see [`pin`]).
     workbench: *mut t::Library,
     kind: Kind,
@@ -356,6 +356,10 @@ struct HeldApp {
     image: Option<(crate::icon::HeldDiskObject, t::UBYTE)>,
     /// An open of icon.library of this state's own, to free the image with, or NULL.
     icon: *mut t::Library,
+    /// For an AppWindow, the state of its window while both are listed, or
+    /// NULL. The two are listed under different parents, so either can go
+    /// first: whichever does unlinks the other.
+    window: Cell<*const crate::intuition::HeldWindow>,
 }
 
 impl HeldApp {
@@ -372,6 +376,7 @@ impl HeldApp {
             text: core::ptr::null_mut(),
             image: None,
             icon: core::ptr::null_mut(),
+            window: Cell::new(core::ptr::null()),
         };
         if let Some(text) = text {
             state.text = copy_text(text);
@@ -387,16 +392,20 @@ impl HeldApp {
         unsafe { (*self.users).set((*self.users).get() + 1) };
     }
 
+    /// Links an AppWindow's state to its window's, or unlinks it with NULL.
+    pub(crate) fn set_window(&self, window: *const crate::intuition::HeldWindow) { self.window.set(window) }
+
     /// Asks Workbench to remove the object, unless it has; true once it is
     /// removed. Messages for it can still be waiting at the port.
-    fn remove(&self) -> bool {
+    pub(crate) fn remove(&self) -> bool {
         if !self.removed.get() {
             self.asked.set(true);
             // SAFETY: Workbench added the object and has not removed it, and
             // workbench.library is open with this state's own open. An
-            // AppWindow's window is open: it removes its AppWindow before it
-            // closes, and at exit the AppWindow, listed after its window
-            // opened, goes first.
+            // AppWindow's window is open: its state, linked to this one,
+            // removes the AppWindow before the window closes, also when the
+            // window goes first; and if this state goes first it unlinks
+            // itself from the window's.
             let removed = unsafe {
                 match self.kind {
                     Kind::Window => RemoveAppWindow(self.workbench, self.object.cast()),
@@ -419,6 +428,12 @@ impl Drop for HeldApp {
         let exec = crate::exec_base();
         if !self.asked.get() {
             self.remove();
+        }
+        let window = self.window.replace(core::ptr::null());
+        if !window.is_null() {
+            // SAFETY: a window's state is live while this one names it: it
+            // unlinks itself before it goes.
+            unsafe { (*window).app_gone(self.removed.get()) };
         }
         if !self.removed.get() {
             // Workbench keeps the object, and with it the text and the image,
@@ -451,7 +466,8 @@ impl Drop for HeldApp {
 /// [`Library::AddAppWindowA`]. It lives in its window:
 /// [`Window::app_window`] reads it, and [`Library::RemoveAppWindow`] or
 /// closing the window removes it. Should the window be forgotten, the
-/// AppWindow is removed when its port goes or the program ends (see
+/// AppWindow is removed when the first of these goes: the window, as when
+/// what it was made from is dropped, its port, or the program (see
 /// [`crate::exit`]).
 pub struct AppWindow<'p> {
     app: NonNull<t::AppWindow>,
@@ -474,6 +490,9 @@ impl AppWindow<'_> {
     /// `RemoveAppWindow`; true if Workbench removed it, after which this
     /// value must go unused but for being dropped.
     pub(crate) fn remove(&self) -> bool { self.held.remove() }
+
+    /// Its state, for its window's state to link to.
+    pub(crate) fn state(&self) -> &HeldApp { &self.held }
 }
 
 /// An icon on the Workbench backdrop from [`Library::AddAppIconA`], removed

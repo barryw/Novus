@@ -30,7 +30,8 @@ fn screens<'a>(intuition: &'a Intuition, title: &'a core::ffi::CStr) -> Result<(
     match intuition.CloseScreen(screen) {
         Ok(()) => {}
         Err(still_open) => {
-            let _: NonNull<t::Screen> = still_open.into_raw();
+            // SAFETY: compile-only.
+            let _: NonNull<t::Screen> = unsafe { still_open.into_raw() };
         }
     }
     // A public screen, by name or the default, unlocked by a call or a drop.
@@ -40,7 +41,7 @@ fn screens<'a>(intuition: &'a Intuition, title: &'a core::ffi::CStr) -> Result<(
         intuition.UnlockPubScreen(default);
     }
     // SAFETY: compile-only.
-    let _: Option<Screen<'_>> = public.map(|public| unsafe { Screen::from_raw(intuition, public.into_raw(), false) });
+    let _: Option<Screen<'_>> = public.and_then(|public| unsafe { Screen::from_raw(intuition, public.into_raw(), false) });
     Ok(())
 }
 
@@ -95,7 +96,7 @@ fn windows<'a>(intuition: &'a Intuition, exec: &Exec, title: &'a core::ffi::CStr
     let _: Result<i32, BadFormat> = intuition.EasyRequestArgs(&window, &text, &mut events);
     let _ = intuition.EasyRequestArgs(None, &EasyStruct { title: Some(title), ..text }, None);
     // SAFETY: compile-only.
-    let again: Window<'_> = unsafe { Window::from_raw(intuition, window.into_raw()) };
+    let again: Window<'_> = unsafe { Window::from_raw(intuition, window.into_raw()) }?;
     intuition.CloseWindow(again);
     Some(())
 }
@@ -154,8 +155,10 @@ fn rest(intuition: &Intuition) {
     let _: (bool, bool, bool, u32) = (intuition.DoubleClick(0, 0, 0, 1), intuition.WBenchToFront(), intuition.WBenchToBack(), intuition.OpenWorkBench());
     let _: (Option<NonNull<t::View>>, i32, i32) = (intuition.ViewAddress(), intuition.RethinkDisplay(), intuition.RemakeDisplay());
     // SAFETY: compile-only.
-    let lock: IBaseLock<'_> = unsafe { intuition.LockIBase() };
-    intuition.UnlockIBase(lock);
+    let lock: Option<IBaseLock<'_>> = unsafe { intuition.LockIBase() };
+    if let Some(lock) = lock {
+        intuition.UnlockIBase(lock);
+    }
 }
 
 fn boopsi<'a>(exec: &'a Exec, intuition: &'a Intuition, windows: &'a amiga_sys::Window, layout: &'a amiga_sys::Layout, button: &'a amiga_sys::Button, chooser: &'a amiga_sys::Chooser, menus: amiga_sys::gadtools::Menus<'a>) -> Option<()> {
@@ -238,7 +241,8 @@ fn requests(intuition: &Intuition, window: &Window<'_>) -> Result<(), amiga_sys:
     let _: Option<i32> = intuition.SysReqHandler(&request, &mut idcmp, false);
     let _: Option<i32> = intuition.SysReqHandler(&request, None, true);
     intuition.FreeSysRequest(request);
-    if let Some(raw) = intuition.BuildEasyRequestArgs(None, &text, 0)?.into_raw() {
+    // SAFETY: compile-only; the requester is taken back below.
+    if let Some(raw) = unsafe { intuition.BuildEasyRequestArgs(None, &text, 0)?.into_raw() } {
         // SAFETY: compile-only.
         drop(unsafe { SysRequest::from_raw(intuition, raw) });
     }

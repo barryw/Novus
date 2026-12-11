@@ -257,6 +257,31 @@ value_tags! { ScreenTag<'_>:
     WorkbenchFont(bool) = SA_SysFont;
 }
 
+/// The tags [`WindowTag::Screen`] makes, which no `WA_` tag shares: their
+/// data is the address of the screen guard's tracked state, so that the
+/// window can be listed as made from the screen. [`screen_of`] turns them
+/// into `WA_CustomScreen` and `WA_PubScreen` before Intuition sees them.
+const SCREEN_OWN: t::Tag = t::TAG_USER | 0x4E56_0001;
+const SCREEN_VISITOR: t::Tag = t::TAG_USER | 0x4E56_0002;
+
+/// The `WA_CustomScreen` or `WA_PubScreen` tag a tag of
+/// [`WindowTag::Screen`] stands for, and the screen guard's state; `None`
+/// for any other tag.
+///
+/// # Safety
+/// The tag must come from a `WindowTag` whose borrow of the screen guard is
+/// live, and the result must not be used after it ends.
+unsafe fn screen_of<'s>(tag: &t::TagItem) -> Option<(t::TagItem, &'s crate::exit::Tracked<HeldScreen>)> {
+    let id = match tag.ti_Tag {
+        SCREEN_OWN => t::WA_CustomScreen,
+        SCREEN_VISITOR => t::WA_PubScreen,
+        _ => return None,
+    };
+    // SAFETY: the caller's; `WindowTag::Screen` stored the address of the guard's state.
+    let held = unsafe { &*(tag.ti_Data as *const crate::exit::Tracked<HeldScreen>) };
+    Some((t::TagItem { ti_Tag: id, ti_Data: held.screen as u32 }, held))
+}
+
 /// One attribute of a window to open, for [`Library::OpenWindowTagList`].
 /// Each constructor is the `WA_` tag of the same name with a value that
 /// cannot be wrong for it; the tags that take pointers to other structures
@@ -290,7 +315,7 @@ impl<'s, 'c> WindowTag<'s, 'c> {
     /// opened, `WA_PubScreen` (a visitor window) for a locked public screen.
     /// The screen guard stays borrowed while the window is open.
     pub fn Screen(screen: &'s Screen<'_>) -> Self {
-        Self::new(if screen.owned { t::WA_CustomScreen } else { t::WA_PubScreen }, screen.screen.as_ptr() as u32)
+        Self::new(if screen.owned() { SCREEN_OWN } else { SCREEN_VISITOR }, &raw const screen.held as u32)
     }
 
     /// `WA_PubScreenName`: open as a visitor on the public screen of this
@@ -421,25 +446,89 @@ impl Title<'_> {
 ///
 /// The guard owns the copy of the title Intuition shows. The copy is freed
 /// once the screen has closed, and stays with a screen that is left open.
+///
+/// The screen is closed or unlocked when the guard is dropped, or when the
+/// program ends if the guard is forgotten (see [`crate::exit`]). What was
+/// made from it through this crate (windows, `DrawInfo`, `VisualInfo`, pens
+/// of its colour map) goes first. A screen that a window of another program
+/// is still open on cannot be closed: it is left open, with its title, as
+/// waiting for that program could take for ever.
 pub struct Screen<'a> {
     intuition: &'a Library,
     screen: NonNull<t::Screen>,
+    held: crate::exit::Tracked<HeldScreen>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for Screen<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A screen to close or unlock, listed by [`crate::exit`].
+struct HeldScreen {
+    intuition: Base,
+    screen: *mut t::Screen,
+    /// Opened by this program, so closed; otherwise locked, so unlocked.
     owned: bool,
     /// The copy of `SA_Title` the open screen points to, or NULL.
     title: *mut u8,
 }
 
+impl HeldScreen {
+    /// Closes or unlocks; false if the screen would not close.
+    fn release(&self) -> bool {
+        // SAFETY: the state owns the screen or the lock, and is not used again after a true result.
+        unsafe {
+            if self.owned {
+                let closed = CloseScreen(self.intuition, self.screen) != 0;
+                if closed {
+                    // The screen is gone, and with it the only user of its title.
+                    free_title(self.title);
+                }
+                closed
+            } else {
+                UnlockPubScreen(self.intuition, core::ptr::null(), self.screen);
+                true
+            }
+        }
+    }
+}
+
+impl Drop for HeldScreen {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl<'a> Screen<'a> {
-    /// Wraps a screen obtained elsewhere.
+    /// Lists a screen. `None`, with the screen closed or unlocked, when
+    /// there is no memory to list it.
+    fn held(intuition: &'a Library, screen: NonNull<t::Screen>, owned: bool, title: *mut u8) -> Option<Self> {
+        let state = HeldScreen { intuition: intuition.as_raw(), screen: screen.as_ptr(), owned, title };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, intuition.parent()) }.ok()?;
+        Some(Self { intuition, screen, held })
+    }
+
+    /// Takes a screen obtained elsewhere. `None`, with the screen closed or
+    /// unlocked, when there is no memory to list it for [`crate::exit`].
     ///
     /// # Safety
     /// With `owned`, `screen` must be a screen this task opened, that nothing
     /// else closes, and whose title strings live for `'a`. Without, it must
     /// be a screen locked by `LockPubScreen`, and the guard takes over that
     /// one lock.
-    pub unsafe fn from_raw(intuition: &'a Library, screen: NonNull<t::Screen>, owned: bool) -> Self {
-        Self { intuition, screen, owned, title: core::ptr::null_mut() }
+    pub unsafe fn from_raw(intuition: &'a Library, screen: NonNull<t::Screen>, owned: bool) -> Option<Self> {
+        Self::held(intuition, screen, owned, core::ptr::null_mut())
     }
+
+    /// For what is made from the screen and must go before it closes.
+    pub(crate) fn parent(&self) -> crate::exit::Parent<'_> { self.held.parent() }
+
+    /// True for a screen this program opened; false for a locked public screen.
+    fn owned(&self) -> bool { self.held.owned }
 
     /// The screen, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Screen> { self.screen }
@@ -447,9 +536,12 @@ impl<'a> Screen<'a> {
     /// Gives up the screen without closing or unlocking it. The copy of its
     /// title is never freed, so the screen stays valid for as long as it is
     /// open.
-    pub fn into_raw(self) -> NonNull<t::Screen> {
-        let screen = self.screen;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must close or unlock it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::Screen> {
+        let (held, screen) = crate::exit::take!(self, held, screen);
+        core::mem::forget(held.into_inner());
         screen
     }
 
@@ -550,7 +642,7 @@ impl<'a> Screen<'a> {
     pub fn rport<'r>(&'r self, gfx: &'r crate::graphics::Library) -> Option<crate::graphics::RastPort<'r>> {
         // SAFETY: the screen is open while its guard is borrowed, and its
         // RastPort names the bitmap it displays.
-        unsafe { crate::graphics::RastPort::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned) }
+        unsafe { crate::graphics::RastPort::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned()) }
     }
 
     /// The bitmap the screen displays (`Screen.RastPort.BitMap`, which the
@@ -565,17 +657,18 @@ impl<'a> Screen<'a> {
     /// than this system's blitter handles.
     pub fn bitmap<'r>(&'r self, gfx: &'r crate::graphics::Library) -> Option<crate::graphics::BitMap<'r>> {
         // SAFETY: as for `rport`.
-        unsafe { crate::graphics::BitMap::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned) }
+        unsafe { crate::graphics::BitMap::of_screen(gfx, NonNull::new((*self.screen.as_ptr()).RastPort.BitMap)?, !self.owned()) }
     }
 
     /// The colour map of the screen's ViewPort (`ViewPort.ColorMap`),
     /// borrowed: for `GetRGB4`, `GetRGB32`, `FindColor`, and its length.
-    /// `None` if the ViewPort has none.
+    /// `None` if the ViewPort has none. Pens obtained from it are released
+    /// before the screen closes, also when their guards are forgotten.
     pub fn color_map<'r>(&'r self, gfx: &'r crate::graphics::Library) -> Option<crate::graphics::ColorMap<'r>> {
         // SAFETY: the screen is open while its guard is borrowed; Intuition
         // made its colour map with `GetColorMap` and frees it only when the
-        // screen closes. The guard does not own it.
-        unsafe { Some(crate::graphics::ColorMap::from_raw(gfx, NonNull::new((*self.screen.as_ptr()).ViewPort.ColorMap)?, false)) }
+        // screen, whose state is the owner, closes. The guard does not own it.
+        unsafe { Some(crate::graphics::ColorMap::of(gfx, NonNull::new((*self.screen.as_ptr()).ViewPort.ColorMap)?, self.parent())) }
     }
 
     /// `BarHeight`: the height of the screen's title bar, less one.
@@ -608,38 +701,37 @@ impl<'a> Screen<'a> {
         unsafe { (*self.screen.as_ptr()).WBorBottom }
     }
 
-    /// Closes or unlocks; false if the screen would not close.
-    fn release(&self) -> bool {
-        // SAFETY: the guard owns the screen or the lock, and is not used again after a true result.
-        unsafe {
-            if self.owned {
-                let closed = CloseScreen(self.intuition.as_raw(), self.screen.as_ptr()) != 0;
-                if closed {
-                    // The screen is gone, and with it the only user of its title.
-                    free_title(self.title);
-                }
-                closed
-            } else {
-                UnlockPubScreen(self.intuition.as_raw(), core::ptr::null(), self.screen.as_ptr());
-                true
-            }
-        }
-    }
-}
-
-impl Drop for Screen<'_> {
-    fn drop(&mut self) {
-        self.release();
-    }
 }
 
 /// A screen's rendering information from [`Library::GetScreenDrawInfo`],
-/// given back when dropped. It keeps its screen guard borrowed.
+/// given back when dropped, or when the program ends if it is forgotten
+/// (see [`crate::exit`]); always before its screen closes. It keeps its
+/// screen guard borrowed.
 pub struct DrawInfo<'s> {
-    intuition: &'s Library,
-    screen: NonNull<t::Screen>,
+    _life: core::marker::PhantomData<&'s ()>,
     info: NonNull<t::DrawInfo>,
-    borrowed: PhantomData<&'s ()>,
+    _held: crate::exit::Tracked<HeldDrawInfo>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for DrawInfo<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A `DrawInfo` to give back, listed by [`crate::exit`] as made from its screen.
+struct HeldDrawInfo {
+    intuition: Base,
+    screen: *mut t::Screen,
+    info: *mut t::DrawInfo,
+}
+
+impl Drop for HeldDrawInfo {
+    fn drop(&mut self) {
+        // SAFETY: GetScreenDrawInfo returned this structure for this screen, still open.
+        unsafe { FreeScreenDrawInfo(self.intuition, self.screen, self.info) };
+    }
 }
 
 impl DrawInfo<'_> {
@@ -669,13 +761,6 @@ impl DrawInfo<'_> {
     }
 }
 
-impl Drop for DrawInfo<'_> {
-    fn drop(&mut self) {
-        // SAFETY: GetScreenDrawInfo returned this structure for this screen, still open.
-        unsafe { FreeScreenDrawInfo(self.intuition.as_raw(), self.screen.as_ptr(), self.info.as_ptr()) };
-    }
-}
-
 /// A window from [`Library::OpenWindowTagList`], closed when dropped. It can
 /// only be used by the task that opened it.
 ///
@@ -691,45 +776,331 @@ impl Drop for DrawInfo<'_> {
 ///
 /// What a gadget list and menus borrow must outlive the window: get the
 /// screen first, then its `VisualInfo`, then open the window.
+///
+/// A window this program opened is closed when the guard is dropped, or
+/// when the program ends if the guard is forgotten (see [`crate::exit`]),
+/// with everything attached to it detached first, and always before its
+/// screen closes. A gadget list, menus or a font that goes first, as when
+/// its library handle is dropped while the window's guard is forgotten,
+/// takes itself out of the window before it is freed.
 pub struct Window<'a> {
     intuition: &'a Library,
     window: NonNull<t::Window>,
-    /// False for a window of someone else's ([`Window::borrow_raw`]), which is not closed.
-    owned: bool,
-    /// The copy the window's `Title` points to, or NULL.
-    title: Cell<*mut u8>,
-    /// The copy the window's `ScreenTitle` points to, or NULL.
-    screen_title: Cell<*mut u8>,
-    /// The font the window's RastPort had when the guard was made.
-    font: *mut t::TextFont,
+    // What is attached is dropped before `held` closes the window.
     /// The font [`Window::set_font`] gave the window's RastPort in its place.
     kept: Option<crate::graphics::TextFont<'a>>,
-    /// `IN_REFRESH` and `REFRESHED`.
-    pub(crate) state: Cell<u8>,
-    /// The GadTools gadget list in the window, and how many Intuition gadgets it had when added.
+    /// The GadTools gadget list in the window.
     gadgets: Option<crate::gadtools::GadgetList<'a>>,
-    gadget_count: t::WORD,
     /// The window's menu strip.
     menus: Option<crate::gadtools::Menus<'a>>,
     /// Workbench's AppWindow for the window.
     app_window: Option<crate::wb::AppWindow<'a>>,
-    /// The chip memory copy of the sprite [`Library::SetPointer`] gave the window, or NULL.
-    pointer: Cell<*mut u8>,
+    held: crate::exit::Tracked<HeldWindow>,
 }
 
-/// [`Window::state`]: `GT_BeginRefresh` was called and `GT_EndRefresh` not yet.
+/// A window to close, or to leave as it was found, listed by [`crate::exit`].
+pub(crate) struct HeldWindow {
+    intuition: Base,
+    window: *mut t::Window,
+    /// False for a window of someone else's ([`Window::borrow_raw`]), which is not closed.
+    owned: bool,
+    /// The copy the window's `Title` points to, or NULL; for a borrowed
+    /// window `KEEP_TITLE` until one is set through the guard.
+    title: Cell<*mut u8>,
+    /// The copy the window's `ScreenTitle` points to, as for `title`.
+    screen_title: Cell<*mut u8>,
+    /// The titles a borrowed window had when its guard was made, set back
+    /// in place of the copies when the guard goes.
+    original: Cell<(*mut u8, *mut u8)>,
+    /// The chip memory copy of the sprite [`Library::SetPointer`] gave the window, or NULL.
+    pointer: Cell<*mut u8>,
+    /// `IN_REFRESH` and `REFRESHED`.
+    pub(crate) state: Cell<u8>,
+    /// The window's fonts.
+    font: crate::graphics::FontSlot,
+    /// The state of the gadget list in the window, or NULL, and how many
+    /// Intuition gadgets it had when added.
+    gadgets: Cell<*const crate::gadtools::HeldGadgets>,
+    gadget_count: Cell<t::WORD>,
+    /// The state of the window's menu strip, or NULL.
+    menus: Cell<*const crate::gadtools::HeldMenus>,
+    /// The state of Workbench's AppWindow for the window, or NULL. It is
+    /// listed as made from its port, so either can go first: whichever
+    /// does unlinks the other.
+    app: Cell<*const crate::wb::HeldApp>,
+    /// Workbench would not remove the AppWindow: the window must stay open.
+    listed: Cell<bool>,
+    /// GadTools, opened once more for the messages taken through it, which
+    /// are given back through it; NULL until the first.
+    gadtools: Cell<*mut t::Library>,
+    /// The window's owner closed it behind the guard's back ([`HeldWindow::lost`]).
+    gone: Cell<bool>,
+}
+
+impl HeldWindow {
+    /// Notes that the owner of a borrowed window has closed it, as
+    /// window.class does when its user iconifies it: nothing of the window
+    /// is touched again. The gadget list, menus and font attached through
+    /// the guard are unlinked from it, to be freed by their own guards.
+    pub(crate) fn lost(&self) {
+        let gadgets = self.gadgets.replace(core::ptr::null());
+        if !gadgets.is_null() {
+            // SAFETY: the list's state is live while the window names it.
+            unsafe { (*gadgets).set_window(core::ptr::null()) };
+        }
+        let menus = self.menus.replace(core::ptr::null());
+        if !menus.is_null() {
+            // SAFETY: as for the gadgets.
+            unsafe { (*menus).set_window(core::ptr::null()) };
+        }
+        self.font.close();
+        self.state.set(0);
+        self.gone.set(true);
+    }
+
+    /// GadTools, kept open until the window's state goes, after the
+    /// messages listed as made from it: a GadTools handle dropped while
+    /// such a message is forgotten does not unload what gives it back.
+    /// `None` if it cannot be opened.
+    pub(crate) fn keep_gadtools(&self) -> Option<*mut t::Library> {
+        if self.gadtools.get().is_null() {
+            // SAFETY: ExecBase is valid and the name is NUL-terminated; any version will do.
+            let base = unsafe { crate::exec::OpenLibrary(crate::exec_base(), crate::gadtools::NAME.as_ptr().cast(), 0) };
+            self.gadtools.set(base);
+        }
+        let base = self.gadtools.get();
+        (!base.is_null()).then_some(base)
+    }
+
+    /// Gives back what [`HeldWindow::keep_gadtools`] opened.
+    fn close_gadtools(&self) {
+        let base = self.gadtools.replace(core::ptr::null_mut());
+        if !base.is_null() {
+            // SAFETY: `keep_gadtools` opened it once; the messages taken through it are replied.
+            unsafe { crate::exec::CloseLibrary(crate::exec_base(), base) };
+        }
+    }
+
+    /// Ends a refresh whose guard was forgotten, so that the window's layers
+    /// do not stay locked.
+    pub(crate) fn end_stale_refresh(&self) {
+        if self.state.get() & IN_REFRESH != 0 {
+            // SAFETY: the window is open and in the refresh state `GT_BeginRefresh` put it in.
+            unsafe { EndRefresh(self.intuition, self.window, 1) };
+            self.state.set(self.state.get() & !IN_REFRESH);
+        }
+    }
+
+    /// Takes the gadget list out of the window (`RemoveGList`), replies the
+    /// queued messages that name one of its gadgets, and unlinks the list's
+    /// state. Nothing for a window without one.
+    pub(crate) fn detach_gadgets(&self) {
+        self.end_stale_refresh();
+        let gadgets = self.gadgets.replace(core::ptr::null());
+        if gadgets.is_null() {
+            return;
+        }
+        let window = self.window;
+        // SAFETY: the window is open and these gadgets were added to it by
+        // `AddGList` and not removed since; their state is live while the
+        // window names it. As many are removed as were added, and
+        // RemoveGList ends their chain with NULL. With task switching
+        // forbidden nothing else changes the port's list; the messages on it
+        // are IntuiMessages from Intuition, and one whose `IAddress` is a
+        // gadget of the chain is taken off and replied, as nothing must look
+        // at that gadget again.
+        unsafe {
+            let head = (*gadgets).head();
+            RemoveGList(self.intuition, window, head, self.gadget_count.get());
+            let exec = crate::exec_base();
+            crate::exec::Forbid(exec);
+            let port = (*window).UserPort;
+            let mut node = if port.is_null() { core::ptr::null_mut() } else { (*port).mp_MsgList.lh_Head };
+            while !node.is_null() && !(*node).ln_Succ.is_null() {
+                let next = (*node).ln_Succ;
+                let address = (*node.cast::<t::IntuiMessage>()).IAddress.cast::<t::Gadget>();
+                let mut gadget = head;
+                while !gadget.is_null() && gadget != address {
+                    gadget = (*gadget).NextGadget;
+                }
+                if !gadget.is_null() {
+                    crate::exec::Remove(exec, node);
+                    crate::exec::ReplyMsg(exec, node.cast());
+                }
+                node = next;
+            }
+            crate::exec::Permit(exec);
+            (*gadgets).set_window(core::ptr::null());
+        }
+        self.state.set(self.state.get() & !REFRESHED);
+    }
+
+    /// Clears the window's menu strip (`ClearMenuStrip`) and unlinks the
+    /// menus' state. Nothing for a window without one.
+    pub(crate) fn detach_menus(&self) {
+        self.end_stale_refresh();
+        let menus = self.menus.replace(core::ptr::null());
+        if !menus.is_null() {
+            // SAFETY: the window is open and has this strip, whose state is
+            // live while the window names it; clearing may wait for the user.
+            unsafe {
+                ClearMenuStrip(self.intuition, self.window);
+                (*menus).set_window(core::ptr::null());
+            }
+        }
+    }
+
+    /// Takes the window off Workbench's list of AppWindows through the
+    /// AppWindow's state; false if Workbench would not, and the window must
+    /// then stay open.
+    fn remove_app(&self) -> bool {
+        let app = self.app.get();
+        if app.is_null() {
+            return true;
+        }
+        // SAFETY: the AppWindow's state is live while this one names it: it
+        // unlinks itself before it goes.
+        let removed = unsafe { (*app).remove() };
+        if !removed {
+            self.listed.set(true);
+        }
+        removed
+    }
+
+    /// Unlinks the AppWindow's state, so that it never names this one again.
+    fn unlink_app(&self) {
+        let app = self.app.replace(core::ptr::null());
+        if !app.is_null() {
+            // SAFETY: as for `remove_app`.
+            unsafe { (*app).set_window(core::ptr::null()) };
+        }
+    }
+
+    /// Notes that the AppWindow's state goes first, as when its port is
+    /// dropped while the window is forgotten: if Workbench would not remove
+    /// the AppWindow, the window must stay open.
+    pub(crate) fn app_gone(&self, removed: bool) {
+        self.app.set(core::ptr::null());
+        if !removed {
+            self.listed.set(true);
+        }
+    }
+}
+
+impl Drop for HeldWindow {
+    fn drop(&mut self) {
+        // The window's messages, listed as made from its state, are replied.
+        self.close_gadtools();
+        if self.gone.get() {
+            self.unlink_app();
+            // SAFETY: the window is closed, and with it the only user of the copies.
+            unsafe {
+                free_title(self.title.get());
+                free_title(self.screen_title.get());
+                crate::exec::FreeVec(crate::exec_base(), self.pointer.get().cast());
+            }
+            return;
+        }
+        self.detach_menus();
+        self.detach_gadgets();
+        // Workbench must let go of the window before it closes. A window
+        // Workbench will not take off its list of AppWindows stays open.
+        let stays = !self.owned || self.listed.get() || !self.remove_app();
+        self.unlink_app();
+        if stays {
+            // The window stays open: it gets its first font and the default
+            // pointer back.
+            // SAFETY: the window is open; its first font stays open with it.
+            unsafe { self.font.unkeep() };
+            self.font.close();
+            if !self.pointer.get().is_null() {
+                // SAFETY: the window is open; the sprite copy goes after Intuition has let go of it.
+                unsafe {
+                    ClearPointer(self.intuition, self.window);
+                    crate::exec::FreeVec(crate::exec_base(), self.pointer.replace(core::ptr::null_mut()).cast());
+                }
+            }
+            if !self.owned {
+                // A borrowed window gets back the titles it had, and the
+                // copies it showed in their place are freed. One of this
+                // program's own that Workbench keeps shows its copies for good.
+                // A title still `KEEP_TITLE` was never set through the guard.
+                let (title, screen_title) = (self.title.replace(KEEP_TITLE), self.screen_title.replace(KEEP_TITLE));
+                let (old, old_screen) = self.original.get();
+                let pick = |set: *mut u8, old: *mut u8| if set == KEEP_TITLE { KEEP_TITLE } else { old };
+                // SAFETY: the window is open and its owner's titles live
+                // while it is; after the call no window shows the copies.
+                unsafe {
+                    if title != KEEP_TITLE || screen_title != KEEP_TITLE {
+                        SetWindowTitles(self.intuition, self.window, pick(title, old), pick(screen_title, old_screen));
+                    }
+                    free_title(title);
+                    free_title(screen_title);
+                }
+            }
+            return;
+        }
+        self.font.close();
+        // DOS requesters on this window (`dos::requesters_on`) do not outlive it.
+        crate::dos::forget_window(self.window.cast());
+        // SAFETY: the state owns the open window; what was made from it, its
+        // messages among them, went first. Intuition frees those still queued.
+        unsafe { CloseWindow(self.intuition, self.window) };
+        // SAFETY: the window is closed, and its screen shows its own title again.
+        unsafe {
+            free_title(self.title.get());
+            free_title(self.screen_title.get());
+            crate::exec::FreeVec(crate::exec_base(), self.pointer.get().cast());
+        }
+    }
+}
+
+/// [`HeldWindow::state`]: `GT_BeginRefresh` was called and `GT_EndRefresh` not yet.
 pub(crate) const IN_REFRESH: u8 = 4;
-/// [`Window::state`]: `GT_RefreshWindow` was called for the gadget list in the window.
+/// [`HeldWindow::state`]: `GT_RefreshWindow` was called for the gadget list in the window.
 pub(crate) const REFRESHED: u8 = 8;
 
 impl<'a> Window<'a> {
-    fn new(intuition: &'a Library, window: NonNull<t::Window>, owned: bool, title: *mut u8, screen_title: *mut u8) -> Self {
-        // SAFETY: the window is open and has a RastPort, whose font pointer is read.
-        let font = unsafe { (*(*window.as_ptr()).RPort).Font };
-        Self { intuition, window, owned, title: Cell::new(title), screen_title: Cell::new(screen_title), font, kept: None, state: Cell::new(0), gadgets: None, gadget_count: 0, menus: None, app_window: None, pointer: Cell::new(core::ptr::null_mut()) }
+    /// Lists a window, made from `parent`. `None`, with the window closed if
+    /// it is `owned`, when there is no memory to list it.
+    ///
+    /// # Safety
+    /// The window must be open and this task's, and the guard must not
+    /// outlive what `parent` names.
+    unsafe fn held(intuition: &'a Library, window: NonNull<t::Window>, owned: bool, title: *mut u8, screen_title: *mut u8, parent: crate::exit::Parent<'_>) -> Option<Self> {
+        let state = HeldWindow {
+            intuition: intuition.as_raw(),
+            window: window.as_ptr(),
+            owned,
+            title: Cell::new(title),
+            screen_title: Cell::new(screen_title),
+            original: Cell::new((core::ptr::null_mut(), core::ptr::null_mut())),
+            pointer: Cell::new(core::ptr::null_mut()),
+            state: Cell::new(0),
+            // SAFETY: the window is open and has a RastPort.
+            font: unsafe { crate::graphics::FontSlot::new((*window.as_ptr()).RPort) },
+            gadgets: Cell::new(core::ptr::null()),
+            gadget_count: Cell::new(0),
+            menus: Cell::new(core::ptr::null()),
+            app: Cell::new(core::ptr::null()),
+            listed: Cell::new(false),
+            gadtools: Cell::new(core::ptr::null_mut()),
+            gone: Cell::new(false),
+        };
+        // SAFETY: the caller's.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, parent) }.ok()?;
+        Some(Self { intuition, window, kept: None, gadgets: None, menus: None, app_window: None, held })
     }
 
-    /// Wraps a window obtained elsewhere, which this value then owns.
+    /// The window's tracked state, for gadget lists, menus and messages.
+    pub(crate) fn state(&self) -> &HeldWindow { &self.held }
+
+    /// For what is made from the window and must go before it closes.
+    pub(crate) fn parent(&self) -> crate::exit::Parent<'_> { self.held.parent() }
+
+    /// Takes a window obtained elsewhere, which this value then owns.
+    /// `None`, with the window closed, when there is no memory to list it
+    /// for [`crate::exit`].
     ///
     /// # Safety
     /// `window` must be a window this task opened and nothing else closes,
@@ -738,15 +1109,18 @@ impl<'a> Window<'a> {
     /// title strings and a screen that live for `'a`, and with the font its
     /// RastPort has now staying open while the window is. The guard does
     /// not free the titles the window has now.
-    pub unsafe fn from_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Self {
-        Self::new(intuition, window, true, core::ptr::null_mut(), core::ptr::null_mut())
+    pub unsafe fn from_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Option<Self> {
+        // SAFETY: the caller's; the guard borrows the handle.
+        unsafe { Self::held(intuition, window, true, core::ptr::null_mut(), core::ptr::null_mut(), intuition.parent()) }
     }
 
     /// Wraps a window that someone else owns and closes, such as the one a
     /// window.class object opened (`WINDOW_Window`). Dropping the guard
     /// leaves the window open; it only takes out the gadget list and the
-    /// menus that were attached through it. Title copies made by
-    /// [`Library::SetWindowTitles`] through it are never freed.
+    /// menus that were attached through it, and gives the window back its
+    /// titles, font and pointer, freeing the copies
+    /// [`Library::SetWindowTitles`] and [`Library::SetPointer`] made through
+    /// it. `None` when there is no memory to list it for [`crate::exit`].
     ///
     /// # Safety
     /// Until the guard is dropped, `window` must stay open on its screen and
@@ -760,20 +1134,66 @@ impl<'a> Window<'a> {
     ///
     /// The guard must be dropped before the owner closes the window: in a
     /// struct, put the guard in a field before the value that closes it.
-    pub unsafe fn borrow_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Self {
-        Self::new(intuition, window, false, core::ptr::null_mut(), core::ptr::null_mut())
+    pub unsafe fn borrow_raw(intuition: &'a Library, window: NonNull<t::Window>) -> Option<Self> {
+        // SAFETY: the caller's.
+        unsafe { Self::borrow_from(intuition, window, intuition.parent()) }
+    }
+
+    /// [`Window::borrow_raw`] for a window that what `parent` names closes,
+    /// such as a window.class object: the guard's state goes before it.
+    ///
+    /// # Safety
+    /// As for [`Window::borrow_raw`], and the guard must not outlive what `parent` names.
+    pub(crate) unsafe fn borrow_from(intuition: &'a Library, window: NonNull<t::Window>, parent: crate::exit::Parent<'_>) -> Option<Self> {
+        // SAFETY: the caller's. The titles the window has now are its owner's,
+        // and `KEEP_TITLE` marks a title the guard has not set.
+        unsafe {
+            let titles = ((*window.as_ptr()).Title, (*window.as_ptr()).ScreenTitle);
+            let guard = Self::held(intuition, window, false, KEEP_TITLE, KEEP_TITLE, parent)?;
+            guard.held.original.set(titles);
+            Some(guard)
+        }
     }
 
     /// The window, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Window> { self.window }
 
     /// Gives up the window without closing it. The copies of its titles and
-    /// pointer are never freed and a font it keeps is never closed, so the
-    /// window stays valid for as long as it is open.
-    pub fn into_raw(self) -> NonNull<t::Window> {
-        let window = self.window;
-        core::mem::forget(self);
-        window
+    /// pointer are never freed, and the gadget list, menus and font
+    /// attached to it stay attached and are never freed, so the window
+    /// stays valid for as long as it is open. Its AppWindow, if it has one,
+    /// stays on Workbench's list until its port goes or the program ends:
+    /// close the window only after that.
+    ///
+    /// # Safety
+    /// Something must close it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::Window> {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // What is attached stays with the window, given up as it is.
+        if let Some(gadgets) = this.gadgets.take() {
+            // SAFETY: the list is in the window, which keeps it for good.
+            unsafe { gadgets.into_attached() };
+        }
+        if let Some(menus) = this.menus.take() {
+            // SAFETY: as for the gadgets.
+            unsafe { menus.into_attached() };
+        }
+        if let Some(font) = this.kept.take() {
+            // SAFETY: the window shows the font for good.
+            unsafe { font.into_raw() };
+        }
+        // The AppWindow's state, listed as made from its port, must not name
+        // the window's state, which goes now.
+        this.held.unlink_app();
+        core::mem::forget(this.app_window.take());
+        // SAFETY: the field is read once, and the value is not dropped.
+        let held = unsafe { core::ptr::read(&this.held) };
+        // Forgotten messages of the window are replied first; then only
+        // GadTools' extra opening is given back, and the rest is kept.
+        let state = core::mem::ManuallyDrop::new(held.into_inner());
+        state.close_gadtools();
+        state.font.close();
+        this.window
     }
 
     /// The window's RastPort as a guard the graphics handle's drawing
@@ -784,18 +1204,20 @@ impl<'a> Window<'a> {
     /// the same. The window's own font is the one it opened with, or the
     /// one [`Window::set_font`] gave it to keep.
     pub fn rport<'r>(&'r self, gfx: &'r crate::graphics::Library) -> crate::graphics::RastPort<'r> {
-        let font = self.kept.as_ref().map_or(self.font, |font| font.as_raw().as_ptr());
         // SAFETY: the window is open and this task's while it is borrowed;
-        // `font` is the font the window keeps open, or what its RastPort
-        // had when the guard was made, which stays open with the window.
-        unsafe { crate::graphics::RastPort::of_window(gfx, self.rast_port(), font) }
+        // its slot names the font the window keeps open, or what its
+        // RastPort had when the guard was made, which stays open with the window.
+        unsafe { crate::graphics::RastPort::of_window(gfx, self.rast_port(), &self.held.font) }
     }
 
     /// Gives the window's RastPort a font that stays (graphics.library
     /// `SetFont` on the window's `RPort`, as in C): every guard from
     /// [`Window::rport`] then draws text in it without setting it again.
-    /// The window owns the font from here on and closes it after it has
-    /// closed itself; the font the window kept before is returned.
+    /// The window owns the font from here on, and gets the font it opened
+    /// with back before it closes the font; the font the window kept before
+    /// is returned. Should the font be closed first, as when its library
+    /// handle is dropped while the window's guard is forgotten, the window
+    /// gets its first font back then.
     ///
     /// ```no_run
     /// let (intuition, gfx) = (amiga_sys::Intuition::open(37)?, amiga_sys::Graphics::open(37)?);
@@ -809,8 +1231,9 @@ impl<'a> Window<'a> {
     pub fn set_font(&mut self, font: crate::graphics::TextFont<'a>) -> Option<crate::graphics::TextFont<'a>> {
         // SAFETY: the window is open and this task's; no guard of its
         // RastPort lives while the window is borrowed exclusively; the font
-        // is open and the window keeps it so until the RastPort has another.
-        unsafe { crate::graphics::SetFont(font.base(), self.rast_port().as_ptr(), font.as_raw().as_ptr()) };
+        // is open and the window holds it until it is taken back or the
+        // window's first font is set back.
+        unsafe { self.held.font.keep(&font) };
         self.kept.replace(font)
     }
 
@@ -822,13 +1245,7 @@ impl<'a> Window<'a> {
         // SAFETY: as for `set_font`; the font the window opened with stays
         // open with the window, and the RastPort is given it before the
         // other can be closed. A RastPort that had no font has none again.
-        unsafe {
-            if self.font.is_null() {
-                (*self.rast_port().as_ptr()).Font = self.font;
-            } else {
-                crate::graphics::SetFont(font.base(), self.rast_port().as_ptr(), self.font);
-            }
-        }
+        unsafe { self.held.font.unkeep() };
         Some(font)
     }
 
@@ -850,16 +1267,24 @@ impl<'a> Window<'a> {
 
     /// Gives the window its AppWindow to keep; it has none.
     pub(crate) fn set_app_window(&mut self, app: crate::wb::AppWindow<'a>) {
+        // The two states are linked, so that if the guard is forgotten the
+        // AppWindow is removed before the window closes, whichever goes first.
+        app.state().set_window(&raw const *self.held);
+        self.held.app.set(app.state());
         self.app_window = Some(app);
     }
 
     /// Takes the window off Workbench's list of AppWindows
     /// (`RemoveAppWindow`). `None` for a window that is not on it, and
-    /// false when Workbench did not remove it: the window keeps it then.
+    /// false when Workbench did not remove it: the window keeps it then,
+    /// and is left open when it is dropped.
     pub(crate) fn remove_app_window(&mut self) -> Option<bool> {
         let removed = self.app_window.as_ref()?.remove();
         if removed {
+            self.held.unlink_app();
             self.app_window = None;
+        } else {
+            self.held.listed.set(true);
         }
         Some(removed)
     }
@@ -911,9 +1336,10 @@ impl<'a> Window<'a> {
             return None;
         }
         let port = self.user_port()?;
-        // SAFETY: the port is the window's; only Intuition sends to it, and it sends IntuiMessages.
-        let message = NonNull::new(unsafe { crate::exec::GetMsg(crate::exec_base(), port.as_ptr()) })?;
-        Some(IntuiMessage { message: message.cast(), window: PhantomData })
+        // SAFETY: the port is the window's; only Intuition sends to it, and it
+        // sends IntuiMessages. The message borrows the window's guard.
+        let (message, held) = unsafe { HeldMessage::take(port, self.parent()) }?;
+        Some(IntuiMessage { message, _held: held, _life: core::marker::PhantomData })
     }
 
     /// The window's left edge on its screen now.
@@ -1001,57 +1427,24 @@ impl<'a> Window<'a> {
     /// Ends a refresh whose guard was forgotten, so that the window's layers
     /// do not stay locked. A live refresh borrows the window exclusively, so
     /// whoever has the window finds only a stale one.
-    pub(crate) fn end_stale_refresh(&self) {
-        if self.state.get() & IN_REFRESH != 0 {
-            // SAFETY: the window is open and in the refresh state `GT_BeginRefresh` put it in.
-            unsafe { EndRefresh(self.intuition.as_raw(), self.window.as_ptr(), 1) };
-            self.state.set(self.state.get() & !IN_REFRESH);
-        }
-    }
+    pub(crate) fn end_stale_refresh(&self) { self.held.end_stale_refresh() }
 
     /// Begins a refresh with Intuition's `BeginRefresh`, for a window without GadTools gadgets.
     pub(crate) fn begin_refresh(&self) {
         // SAFETY: the window is open; `end_stale_refresh` ends the refresh.
         unsafe { BeginRefresh(self.intuition.as_raw(), self.window.as_ptr()) };
-        self.state.set(self.state.get() | IN_REFRESH);
+        self.held.state.set(self.held.state.get() | IN_REFRESH);
     }
+
+    /// `IN_REFRESH` and `REFRESHED`.
+    pub(crate) fn refresh_state(&self) -> &Cell<u8> { &self.held.state }
 
     /// Takes the gadget list out of the window (`RemoveGList`) and replies
     /// the queued messages that name one of its gadgets.
     fn take_gadgets(&mut self) -> Option<crate::gadtools::GadgetList<'a>> {
         self.end_stale_refresh();
         let list = self.gadgets.take()?;
-        let window = self.window.as_ptr();
-        // SAFETY: the window is open and these gadgets were added to it by
-        // `AddGList` and not removed since; as many are removed as were
-        // added, and RemoveGList ends their chain with NULL. With task
-        // switching forbidden nothing else changes the port's list; the
-        // messages on it are IntuiMessages from Intuition, and one whose
-        // `IAddress` is a gadget of the chain is taken off and replied, as
-        // nothing must look at that gadget again.
-        unsafe {
-            RemoveGList(self.intuition.as_raw(), window, list.head(), self.gadget_count);
-            let exec = crate::exec_base();
-            crate::exec::Forbid(exec);
-            let port = (*window).UserPort;
-            let mut node = if port.is_null() { core::ptr::null_mut() } else { (*port).mp_MsgList.lh_Head };
-            while !node.is_null() && !(*node).ln_Succ.is_null() {
-                let next = (*node).ln_Succ;
-                let address = (*node.cast::<t::IntuiMessage>()).IAddress.cast::<t::Gadget>();
-                let mut gadget = list.head();
-                while !gadget.is_null() && gadget != address {
-                    gadget = (*gadget).NextGadget;
-                }
-                if !gadget.is_null() {
-                    crate::exec::Remove(exec, node);
-                    crate::exec::ReplyMsg(exec, node.cast());
-                }
-                node = next;
-            }
-            crate::exec::Permit(exec);
-        }
-        list.release();
-        self.state.set(self.state.get() & !REFRESHED);
+        self.held.detach_gadgets();
         Some(list)
     }
 
@@ -1059,49 +1452,64 @@ impl<'a> Window<'a> {
     fn take_menus(&mut self) -> Option<crate::gadtools::Menus<'a>> {
         self.end_stale_refresh();
         let menus = self.menus.take()?;
-        // SAFETY: the window is open and has this strip; clearing may wait for the user.
-        unsafe { ClearMenuStrip(self.intuition.as_raw(), self.window.as_ptr()) };
-        menus.release();
+        self.held.detach_menus();
         Some(menus)
     }
 }
 
 impl Drop for Window<'_> {
     fn drop(&mut self) {
-        // Detached now, freed when this returns: after the window has closed.
-        let (_menus, _gadgets) = (self.take_menus(), self.take_gadgets());
-        // A window that stays open gets its font back; the font the guard
-        // kept is closed when this returns.
-        let _font = if self.owned { self.kept.take() } else { self.take_font() };
-        // Workbench must let go of the window before it closes. A window
-        // Workbench will not take off its list of AppWindows stays open.
-        let listed = self.remove_app_window() == Some(false);
-        if self.owned && !listed {
-            // DOS requesters on this window (`dos::requesters_on`) do not
-            // outlive it.
-            crate::dos::forget_window(self.window.as_ptr().cast());
-            // SAFETY: the guard owns the open window; no message of its port is
-            // held, each borrows the guard. Intuition frees those still queued.
-            unsafe { CloseWindow(self.intuition.as_raw(), self.window.as_ptr()) };
-            // SAFETY: the window is closed, and its screen shows its own title again.
-            unsafe {
-                free_title(self.title.get());
-                free_title(self.screen_title.get());
-                crate::exec::FreeVec(crate::exec_base(), self.pointer.get().cast());
-            }
-        } else if !self.pointer.get().is_null() {
-            // The window stays open: it gets the default pointer back first.
-            self.intuition.ClearPointer(self);
-        }
+        // Workbench's AppWindow is removed through its guard, which counts
+        // the users of its port; a window Workbench keeps on its list stays
+        // open. The fields then go in order: the font, gadget list and menus
+        // take themselves out of the window, and the window's state closes it.
+        self.remove_app_window();
     }
 }
 
 /// An IDCMP message from [`Window::get_msg`], replied when dropped. It keeps
 /// its window borrowed: the window cannot be closed, nor its events changed,
-/// before the message has gone back.
+/// before the message has gone back. A message that is forgotten is replied
+/// before its window closes, or when the program ends (see [`crate::exit`]).
 pub struct IntuiMessage<'w> {
+    _life: core::marker::PhantomData<&'w ()>,
     message: NonNull<t::IntuiMessage>,
-    window: PhantomData<&'w ()>,
+    _held: crate::exit::Tracked<HeldMessage>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for IntuiMessage<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A message to reply, listed by [`crate::exit`] as made from its window.
+pub(crate) struct HeldMessage(*mut t::Message);
+
+impl Drop for HeldMessage {
+    fn drop(&mut self) {
+        // SAFETY: GetMsg returned this message, it is replied once, and its
+        // window, listed before it, is still open.
+        unsafe { crate::exec::ReplyMsg(crate::exec_base(), self.0) };
+    }
+}
+
+impl HeldMessage {
+    /// Takes the next message from a window's port, listed as made from the
+    /// window. `None` when there is none, and when there is no memory to list
+    /// one, which then stays queued.
+    ///
+    /// # Safety
+    /// `port` must be the open window's `UserPort`, to which only Intuition
+    /// sends, and the result must not outlive the window's guard.
+    pub(crate) unsafe fn take(port: NonNull<t::MsgPort>, window: crate::exit::Parent<'_>) -> Option<(NonNull<t::IntuiMessage>, crate::exit::Tracked<Self>)> {
+        let node = crate::exit::Reserved::new()?;
+        // SAFETY: the caller's.
+        let message = NonNull::new(unsafe { crate::exec::GetMsg(crate::exec_base(), port.as_ptr()) })?;
+        // SAFETY: the caller's.
+        Some((message.cast(), unsafe { node.list(Self(message.as_ptr()), window) }))
+    }
 }
 
 impl IntuiMessage<'_> {
@@ -1142,12 +1550,6 @@ impl IntuiMessage<'_> {
     }
 }
 
-impl Drop for IntuiMessage<'_> {
-    fn drop(&mut self) {
-        // SAFETY: GetMsg returned this message and it is replied once.
-        unsafe { crate::exec::ReplyMsg(crate::exec_base(), self.message.as_ptr().cast()) };
-    }
-}
 
 /// A font by name and size: the NDK's `TextAttr` with a name that cannot
 /// dangle. [`Screen::font`] gives the screen's; GadTools' `NewGadget` takes one.
@@ -1185,16 +1587,38 @@ pub const fn SHIFTSUB(n: t::UWORD) -> t::UWORD { (n & 0x1F) << 11 }
 /// and `NOSUB` select the whole menu, `NOSUB` alone the item.
 pub const fn FULLMENUNUM(menu: t::UWORD, item: t::UWORD, sub: t::UWORD) -> t::UWORD { SHIFTSUB(sub) | SHIFTITEM(item) | SHIFTMENU(menu) }
 
-/// Intuition's own lock from [`Library::LockIBase`], surrendered when dropped.
+/// Intuition's own lock from [`Library::LockIBase`], surrendered when
+/// dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]) and the task that took it is the one that ends the
+/// program: a lock of a thread that has gone cannot be surrendered by
+/// another task.
 pub struct IBaseLock<'a> {
-    intuition: &'a Library,
-    lock: t::ULONG,
+    _life: core::marker::PhantomData<&'a ()>,
+    _held: crate::exit::Tracked<HeldIBaseLock>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
 impl Drop for IBaseLock<'_> {
+    fn drop(&mut self) {}
+}
+
+/// Intuition's lock to surrender, listed by [`crate::exit`].
+struct HeldIBaseLock {
+    intuition: Base,
+    lock: t::ULONG,
+    /// The task that took it, the only one that may surrender it.
+    task: *mut t::Task,
+}
+
+impl Drop for HeldIBaseLock {
     fn drop(&mut self) {
-        // SAFETY: LockIBase returned this lock to this task and it is surrendered once.
-        unsafe { UnlockIBase(self.intuition.as_raw(), self.lock) };
+        // SAFETY: FindTask(NULL) only reads the running task.
+        if unsafe { crate::exec::FindTask(crate::exec_base(), core::ptr::null()) } == self.task {
+            // SAFETY: LockIBase returned this lock to this task and it is surrendered once.
+            unsafe { UnlockIBase(self.intuition, self.lock) };
+        }
     }
 }
 
@@ -1267,7 +1691,7 @@ impl Library {
         let name = name.into().map_or(core::ptr::null(), |name| name.as_ptr().cast());
         // SAFETY: the name is NUL-terminated or NULL and only read during the call.
         let screen = NonNull::new(unsafe { LockPubScreen(self.as_raw(), name) })?;
-        Some(Screen { intuition: self, screen, owned: false, title: core::ptr::null_mut() })
+        Screen::held(self, screen, false, core::ptr::null_mut())
     }
 
     /// Releases a public screen lock (`UnlockPubScreen`), as dropping it
@@ -1382,7 +1806,8 @@ impl Library {
         // The palette is set; the tables have no user.
         drop((table, table32));
         match screen {
-            Some(screen) => Ok(Screen { intuition: self, screen, owned: true, title }),
+            // Without memory to list it, the screen is closed again and its title freed.
+            Some(screen) => Screen::held(self, screen, true, title).ok_or(t::OSERR_NOMEM),
             None => {
                 // SAFETY: no screen was made to use the copy.
                 unsafe { free_title(title) };
@@ -1392,14 +1817,25 @@ impl Library {
     }
 
     /// Closes a screen (`CloseScreen`) and reports whether it closed. A
-    /// screen with a window still open on it stays open and is handed back.
-    /// A public screen lock is released.
+    /// screen with a window still open on it stays open and is handed back,
+    /// as it is when there is no memory to keep it listed for
+    /// [`crate::exit`] should it stay open. A public screen lock is
+    /// released. What was made from the screen through this crate and
+    /// forgotten goes first.
     pub fn CloseScreen<'a>(&self, screen: Screen<'a>) -> Result<(), Screen<'a>> {
-        if screen.release() {
-            core::mem::forget(screen);
+        // The memory to list the screen again, should it stay open, is taken first.
+        let Some(node) = crate::exit::Reserved::new() else { return Err(screen) };
+        let (intuition, screen, held) = crate::exit::take!(screen, intuition, screen, held);
+        // Unlisting drops the forgotten windows, DrawInfos and pens made from
+        // the screen, which must go before it closes.
+        let state = held.into_inner();
+        if state.release() {
+            core::mem::forget(state);
             Ok(())
         } else {
-            Err(screen)
+            // SAFETY: the guard borrows the handle, so it cannot outlive it.
+            let held = unsafe { node.list(state, intuition.parent()) };
+            Err(Screen { intuition, screen, held })
         }
     }
 
@@ -1441,7 +1877,10 @@ impl Library {
     pub fn GetScreenDrawInfo<'s>(&'s self, screen: &'s Screen<'_>) -> Option<DrawInfo<'s>> {
         // SAFETY: the screen is open and stays so while the result borrows its guard.
         let info = NonNull::new(unsafe { GetScreenDrawInfo(self.as_raw(), screen.screen.as_ptr()) })?;
-        Some(DrawInfo { intuition: self, screen: screen.screen, info, borrowed: PhantomData })
+        let state = HeldDrawInfo { intuition: self.as_raw(), screen: screen.screen.as_ptr(), info: info.as_ptr() };
+        // SAFETY: the result borrows the screen guard, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, screen.parent()) }.ok()?;
+        Some(DrawInfo { info, _held: held, _life: core::marker::PhantomData })
     }
 
     /// Gives back a screen's rendering information (`FreeScreenDrawInfo`), as
@@ -1451,7 +1890,8 @@ impl Library {
     }
 
     /// Opens a window (`OpenWindowTagList` without a `NewWindow`), closed
-    /// when the result is dropped. With no tags it opens on the default
+    /// when the result is dropped, or when the program ends if it is
+    /// forgotten (see [`crate::exit`]). With no tags it opens on the default
     /// public screen. `None` if it cannot be opened: no memory, no free
     /// signal for its port, or a position and size its screen cannot hold.
     /// A width or height that is not 1 to 32767, of the window or of its
@@ -1499,9 +1939,11 @@ impl Library {
         if tags.iter().any(refused) {
             return None;
         }
+        // SAFETY: the tags are borrowed for the screen guard's lifetime, past this call.
+        let screen = tags.iter().find_map(|tag| unsafe { screen_of(tag) });
         if tags.iter().any(|tag| matches!(tag.ti_Tag, t::WA_DetailPen | t::WA_BlockPen)) {
-            let screen = tags.iter().find(|tag| matches!(tag.ti_Tag, t::WA_CustomScreen | t::WA_PubScreen))?.ti_Data as *mut t::Screen;
-            // SAFETY: only `WindowTag::Screen` makes these tags, from a guard
+            let screen = screen?.0.ti_Data as *mut t::Screen;
+            // SAFETY: only `WindowTag::Screen` names a screen, from a guard
             // of an open screen; its DrawInfo is valid until it is freed.
             let depth = unsafe {
                 let info = NonNull::new(GetScreenDrawInfo(self.as_raw(), screen))?;
@@ -1514,6 +1956,15 @@ impl Library {
             }
         }
         let mut list = tag_list(tags)?;
+        for item in &mut list {
+            // SAFETY: as above.
+            if let Some((tag, _)) = unsafe { screen_of(item) } {
+                *item = tag;
+            }
+        }
+        // A window on a screen of a guard goes before the screen; any other
+        // goes before this handle closes Intuition.
+        let parent = screen.map_or(self.parent(), |(_, held)| held.parent());
         // SAFETY: only `WindowTag::Title` and `WindowTag::ScreenTitle` make
         // these tags, from strings borrowed past this call.
         let title = unsafe { own_title(&mut list, t::WA_Title) }.ok()?;
@@ -1528,7 +1979,9 @@ impl Library {
         // zoom box and a name only read now, and screens whose guards stay
         // borrowed while the window is open.
         match NonNull::new(unsafe { OpenWindowTagList(self.as_raw(), core::ptr::null(), list.as_ptr()) }) {
-            Some(window) => Some(Window::new(self, window, true, title, screen_title)),
+            // SAFETY: the window is open and this task's; the result borrows
+            // the screen guard, if there is one, and this handle.
+            Some(window) => unsafe { Window::held(self, window, true, title, screen_title, parent) },
             None => {
                 // SAFETY: no window was made to use the copies.
                 unsafe {
@@ -1567,8 +2020,11 @@ impl Library {
         // gadgets ending in NULL, in no window, and the window keeps it,
         // valid and out of other lists, until it is removed.
         unsafe { AddGList(self.as_raw(), window.window.as_ptr(), gadget.head(), position, count, core::ptr::null_mut()) };
-        gadget.hold();
-        (window.gadgets, window.gadget_count) = (Some(gadget), count);
+        // Each names the other, so that whichever state goes first takes the list out of the window.
+        gadget.state().set_window(window.state());
+        window.held.gadgets.set(gadget.state());
+        window.held.gadget_count.set(count);
+        window.gadgets = Some(gadget);
         Ok(())
     }
 
@@ -1593,7 +2049,7 @@ impl Library {
         if let Some(list) = &window.gadgets {
             // SAFETY: the gadgets are in the open window, `gadget_count` of
             // them, and no refresh is under way: a live one borrows the window exclusively.
-            unsafe { RefreshGList(self.as_raw(), list.head(), window.window.as_ptr(), core::ptr::null_mut(), window.gadget_count) };
+            unsafe { RefreshGList(self.as_raw(), list.head(), window.window.as_ptr(), core::ptr::null_mut(), window.held.gadget_count.get()) };
         }
     }
 
@@ -1649,7 +2105,9 @@ impl Library {
                 SetMenuStrip(self.as_raw(), window.window.as_ptr(), menu.as_raw().as_ptr());
             }
         }
-        menu.hold();
+        // As for a gadget list, each names the other.
+        menu.attach(window.state());
+        window.held.menus.set(menu.held());
         window.menus = Some(menu);
         Ok(())
     }
@@ -1758,7 +2216,7 @@ impl Library {
         // SAFETY: the window is open; each title is 0, -1 or a NUL-terminated
         // copy the guard keeps until the window has another or has closed.
         unsafe { SetWindowTitles(self.as_raw(), window.window.as_ptr(), window_title, screen_title) };
-        for (owned, new) in [(&window.title, window_title), (&window.screen_title, screen_title)] {
+        for (owned, new) in [(&window.held.title, window_title), (&window.held.screen_title, screen_title)] {
             if new != KEEP_TITLE {
                 // SAFETY: Intuition changes both titles at once ("immediately"),
                 // so it has the new pointer and the old copy has no user.
@@ -1852,7 +2310,7 @@ impl Library {
         unsafe { ClearPointer(self.as_raw(), window.window.as_ptr()) };
         // SAFETY: AllocVec made the sprite SetPointer gave the window, or it is
         // NULL; the window no longer uses it.
-        unsafe { crate::exec::FreeVec(crate::exec_base(), window.pointer.replace(core::ptr::null_mut()).cast()) };
+        unsafe { crate::exec::FreeVec(crate::exec_base(), window.held.pointer.replace(core::ptr::null_mut()).cast()) };
     }
 
     /// Gives a window a pointer of its own, shown while the window is active
@@ -1892,7 +2350,7 @@ impl Library {
         // next ClearPointer, SetPointer or CloseWindow.
         unsafe { SetPointer(self.as_raw(), window.window.as_ptr(), sprite.cast(), lines as t::WORD, width as t::WORD, xOffset, yOffset) };
         // SAFETY: the window now shows the new sprite, not the one it had.
-        unsafe { crate::exec::FreeVec(crate::exec_base(), window.pointer.replace(sprite.cast()).cast()) };
+        unsafe { crate::exec::FreeVec(crate::exec_base(), window.held.pointer.replace(sprite.cast()).cast()) };
         true
     }
 
@@ -1990,6 +2448,8 @@ impl Library {
     /// Takes Intuition's own lock (`LockIBase` with lock number zero), so
     /// that the lists of screens and windows in `IntuitionBase` do not
     /// change while they are read. Surrendered when the result is dropped.
+    /// `None`, with nothing locked, without the little memory it takes to
+    /// list the lock for [`crate::exit`].
     ///
     /// # Safety
     /// While the lock is held the task must call no function of Intuition,
@@ -1998,9 +2458,16 @@ impl Library {
     /// lock is dropped. It must not be taken while a layer or `Layer_Info`
     /// lock is held, nor between `BeginRefresh` and `EndRefresh`.
     #[must_use]
-    pub unsafe fn LockIBase(&self) -> IBaseLock<'_> {
+    pub unsafe fn LockIBase(&self) -> Option<IBaseLock<'_>> {
+        // The memory is taken before the lock, while the task may still allocate.
+        let node = crate::exit::Reserved::new()?;
+        // SAFETY: FindTask(NULL) only reads the running task.
+        let task = unsafe { crate::exec::FindTask(crate::exec_base(), core::ptr::null()) };
         // SAFETY: the caller keeps the rules above.
-        IBaseLock { intuition: self, lock: unsafe { LockIBase(self.as_raw(), 0) } }
+        let lock = unsafe { LockIBase(self.as_raw(), 0) };
+        // SAFETY: the result borrows the handle, so it cannot outlive it.
+        let held = unsafe { node.list(HeldIBaseLock { intuition: self.as_raw(), lock, task }, self.parent()) };
+        Some(IBaseLock { _held: held, _life: core::marker::PhantomData })
     }
 
     /// Surrenders Intuition's lock (`UnlockIBase`), as dropping it does.
@@ -3008,6 +3475,25 @@ impl<'a> Record<'a> {
             crate::exec::FreeVec(crate::exec_base(), record.cast());
         }
     }
+
+    /// Frees a record of an object whose owner was forgotten, leaving the
+    /// label list, column information and port it holds to their own
+    /// tracking: each is listed by [`crate::exit`] on its own and, made
+    /// before the object, goes after it; the library handle it borrowed may
+    /// already be gone, so it is not dropped here.
+    ///
+    /// # Safety
+    /// As for [`Record::free`].
+    unsafe fn free_forgotten(record: *mut Self) {
+        // SAFETY: the caller's; each owner is read once and not dropped.
+        unsafe {
+            core::mem::forget(core::ptr::read(&(*record).labels));
+            core::mem::forget(core::ptr::read(&(*record).columns));
+            core::mem::forget(core::ptr::read(&(*record).port));
+            Kept::free((*record).texts);
+            crate::exec::FreeVec(crate::exec_base(), record.cast());
+        }
+    }
 }
 
 /// An object of an [`Object`]: itself, or one it owns. A copyable handle
@@ -3045,16 +3531,70 @@ impl Handle {
 ///
 /// What the objects borrow must outlive the `Object`: open the libraries
 /// and get the screen first.
+///
+/// The object is disposed of when the value is dropped, or when the program
+/// ends if it is forgotten (see [`crate::exit`]), and when the Intuition
+/// handle is dropped while it is forgotten. The label lists, column
+/// information and port of a forgotten object are then left to their own
+/// tracking, which gives them back after it.
 pub struct Object<'a> {
     intuition: &'a Library,
     /// The object's own record, followed by those of the objects it owns.
     records: NonNull<Record<'a>>,
-    /// The window of a window.class object, while it is open.
+    /// The window of a window.class object, while it is open; its state is
+    /// listed as made from the object's, so it goes first.
     window: Option<Window<'a>>,
+    held: crate::exit::Tracked<HeldObject>,
+}
+
+/// An object to dispose of, listed by [`crate::exit`].
+struct HeldObject {
+    intuition: Base,
+    /// The records, as in [`Object`]. Their lifetime is erased: what they
+    /// borrow is only dropped when the owner was, while it was still borrowed.
+    records: *mut Record<'static>,
+    /// The owner was dropped, so what the records own is alive and goes with them.
+    dropped: bool,
+}
+
+impl Drop for HeldObject {
+    fn drop(&mut self) {
+        // SAFETY: the object is alive, this state's, owned by no other
+        // object and in no gadget list of the program's making; disposing
+        // of it closes its window, whose guard went first, and disposes of
+        // the objects it owns. Only then is what they pointed to freed.
+        unsafe {
+            let mut record = self.records;
+            DisposeObject(self.intuition, (*record).object);
+            while !record.is_null() {
+                let next = (*record).next;
+                if self.dropped {
+                    Record::free(record);
+                } else {
+                    Record::free_forgotten(record);
+                }
+                record = next;
+            }
+        }
+    }
 }
 
 impl<'a> Object<'a> {
-    /// Wraps an object obtained elsewhere, which this value then owns.
+    /// Lists a made object with its record. `None`, with the object
+    /// disposed of and the record freed, without memory to list it.
+    ///
+    /// # Safety
+    /// The record's object must be made and this task's, owned by nothing
+    /// else, and the result must not outlive `intuition`.
+    unsafe fn held(intuition: &'a Library, records: NonNull<Record<'a>>) -> Option<Self> {
+        let state = HeldObject { intuition: intuition.as_raw(), records: records.as_ptr().cast(), dropped: true };
+        // SAFETY: the caller's.
+        let mut held = unsafe { crate::exit::Tracked::with_parent(state, intuition.parent()) }.ok()?;
+        held.dropped = false;
+        Some(Self { intuition, records, window: None, held })
+    }
+
+    /// Takes an object obtained elsewhere, which this value then owns.
     /// `None` without memory, with the object not disposed of.
     ///
     /// # Safety
@@ -3063,10 +3603,14 @@ impl<'a> Object<'a> {
     /// window's or requester's gadget list, with no window open, and its
     /// class and everything it points to must stay valid for `'a`.
     pub unsafe fn from_raw(intuition: &'a Library, object: NonNull<core::ffi::c_void>, kind: ClassKind) -> Option<Self> {
+        let node = crate::exit::Reserved::new()?;
         let records = NonNull::new(Record::new(kind, 0))?;
         // SAFETY: the record is new.
         unsafe { (*records.as_ptr()).object = object.as_ptr() };
-        Some(Self { intuition, records, window: None })
+        let state = HeldObject { intuition: intuition.as_raw(), records: records.as_ptr().cast(), dropped: false };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { node.list(state, intuition.parent()) };
+        Some(Self { intuition, records, window: None, held })
     }
 
     /// The object, for raw vector calls.
@@ -3075,9 +3619,16 @@ impl<'a> Object<'a> {
     /// Gives up the object without disposing of it. What it was given
     /// through this value is never freed, so the object stays valid; a
     /// window it has open stays open.
-    pub fn into_raw(self) -> NonNull<core::ffi::c_void> {
+    ///
+    /// # Safety
+    /// Something must dispose of it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<core::ffi::c_void> {
         let object = self.as_raw();
-        core::mem::forget(self);
+        let mut this = core::mem::ManuallyDrop::new(self);
+        // The window's guard gives the window back as it found it.
+        this.window = None;
+        // SAFETY: the field is read once, and the value is not dropped.
+        core::mem::forget(unsafe { core::ptr::read(&this.held) }.into_inner());
         object
     }
 
@@ -3113,7 +3664,11 @@ impl<'a> Object<'a> {
     /// disposes of `child` when it is disposed of itself, as after a raw
     /// tag or method gave it the object.
     pub unsafe fn adopt(&mut self, child: Object<'a>) {
-        let child = core::mem::ManuallyDrop::new(child);
+        let mut child = core::mem::ManuallyDrop::new(child);
+        child.window = None;
+        // The child is no longer listed on its own: its records go with this value's.
+        // SAFETY: the field is read once, and the value is not dropped.
+        core::mem::forget(unsafe { core::ptr::read(&child.held) }.into_inner());
         // SAFETY: both chains are alive and end in NULL; the child's records
         // join this value's, which frees them after its own object is disposed of.
         unsafe {
@@ -3122,6 +3677,25 @@ impl<'a> Object<'a> {
                 last = (*last).next;
             }
             (*last).next = child.records.as_ptr();
+        }
+    }
+
+    /// Frees the records and what they own without disposing of the object:
+    /// for a child a failed `NewObjectA` was given, which the class may have
+    /// disposed of already.
+    fn give_up(self) {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        this.window = None;
+        // SAFETY: the field is read once, and the value is not dropped.
+        let state = core::mem::ManuallyDrop::new(unsafe { core::ptr::read(&this.held) }.into_inner());
+        let mut record = state.records;
+        // SAFETY: the records are this value's; their object is not read again.
+        unsafe {
+            while !record.is_null() {
+                let next = (*record).next;
+                Record::free(record);
+                record = next;
+            }
         }
     }
 
@@ -3235,13 +3809,15 @@ impl<'a> Object<'a> {
     /// a method that may have closed or opened it.
     fn sync_window(&mut self) {
         let now = self.get(self.handle(), t::WINDOW_Window, !0).unwrap_or(0) as *mut t::Window;
-        if self.window.as_ref().is_some_and(|window| window.as_raw().as_ptr() != now) {
-            // The window the guard names is gone: nothing of it is touched again.
-            core::mem::forget(self.window.take());
+        if let Some(window) = self.window.take_if(|window| window.as_raw().as_ptr() != now) {
+            // The window the guard names is gone: nothing of it is touched
+            // again, and what was attached through the guard is freed.
+            window.held.lost();
         }
         if let (None, Some(window)) = (&self.window, NonNull::new(now)) {
-            // SAFETY: as in `WM_OPEN`: the object's open window, which only the object closes.
-            self.window = Some(unsafe { Window::borrow_raw(self.intuition, window) });
+            // SAFETY: as in `WM_OPEN`: the object's open window, which only
+            // the object closes; the guard goes before the object's state.
+            self.window = unsafe { Window::borrow_from(self.intuition, window, self.held.parent()) };
         }
     }
 
@@ -3270,8 +3846,9 @@ impl<'a> Object<'a> {
             // messages inside WM_HANDLEINPUT, so none is held between calls;
             // the font is the one the window opened with.
             let window = NonNull::new(unsafe { self.method(record, &mut [t::WM_OPEN]) } as *mut t::Window)?;
-            // SAFETY: as above.
-            self.window = Some(unsafe { Window::borrow_raw(self.intuition, window) });
+            // SAFETY: as above; the guard goes before the object's state.
+            // Without memory for it the window stays open, and is not lent.
+            self.window = unsafe { Window::borrow_from(self.intuition, window, self.held.parent()) };
         }
         self.window.as_ref()
     }
@@ -3411,19 +3988,9 @@ impl Drop for Object<'_> {
     fn drop(&mut self) {
         // The strip attached through the window's guard is cleared while the window is open.
         self.forget_window();
-        // SAFETY: the object is alive, this value's, owned by no other
-        // object and in no gadget list of the program's making; disposing
-        // of it closes its window and disposes of the objects it owns. Only
-        // then is what they pointed to freed.
-        unsafe {
-            let mut record = self.records.as_ptr();
-            DisposeObject(self.intuition.as_raw(), (*record).object);
-            while !record.is_null() {
-                let next = (*record).next;
-                Record::free(record);
-                record = next;
-            }
-        }
+        // What the records own is alive while the value is: the state that
+        // disposes of the object, when the value's fields go, frees it too.
+        self.held.dropped = true;
     }
 }
 
@@ -3541,10 +4108,12 @@ impl<'a> Prepared<'a, '_> {
     /// After a `NewObjectA` that failed: the Autodocs do not say whether a
     /// class that fails to make an object disposes of the objects it was
     /// given, so those are given up, not disposed of a second time.
+    /// What the children's records own is freed; the objects themselves are
+    /// disposed of by the class or lost, and nothing uses them again.
     fn fail(&mut self) {
         for tag in self.tags.iter_mut().filter_map(Option::take) {
             if let Carried::Child(child) = tag.carried {
-                core::mem::forget(child);
+                child.give_up();
             }
         }
     }
@@ -3761,10 +4330,15 @@ impl Library {
             unsafe { Record::free(record.as_ptr()) };
             return None;
         };
-        // SAFETY: the record is new; the object was given the list.
+        // SAFETY: the record is new; the object was given the list. Without
+        // memory to list it, the object is disposed of with the children it
+        // was given, and only their records are left to free.
         unsafe {
             (*record.as_ptr()).object = object.as_ptr();
-            let mut made = Object { intuition: self, records: record, window: None };
+            let Some(mut made) = Object::held(self, record) else {
+                prepared.fail();
+                return None;
+            };
             prepared.commit(&mut made, record.as_ptr());
             Some(made)
         }
@@ -3889,28 +4463,66 @@ impl EasyStruct<'_> {
 
 /// A requester from [`Library::BuildEasyRequestArgs`], which the program
 /// handles itself with [`Library::SysReqHandler`]; removed when dropped
-/// (`FreeSysRequest`). It keeps its reference window borrowed, and owns
-/// copies of its texts.
+/// (`FreeSysRequest`), or when the program ends if it is forgotten (see
+/// [`crate::exit`]), before its reference window closes. It keeps its
+/// reference window borrowed, and owns copies of its texts.
 ///
 /// Intuition may return 0 or 1 in place of a window when it cannot show
 /// the requester: the guard then holds that answer, which
 /// [`SysRequest::answer`] and `SysReqHandler` give, and no window.
 pub struct SysRequest<'r> {
-    intuition: &'r Library,
+    _life: core::marker::PhantomData<&'r ()>,
     /// The requester's window, or the answer Intuition gave in its place.
     window: Result<NonNull<t::Window>, t::LONG>,
+    held: crate::exit::Tracked<HeldSysRequest>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for SysRequest<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A requester to free, listed by [`crate::exit`] as made from its
+/// reference window, or from the Intuition handle without one.
+struct HeldSysRequest {
+    intuition: Base,
+    /// The requester's window, or NULL when Intuition answered in its place.
+    window: *mut t::Window,
     /// The `EasyStruct` and its strings.
     texts: *mut Kept,
 }
 
+impl Drop for HeldSysRequest {
+    fn drop(&mut self) {
+        // SAFETY: BuildEasyRequestArgs returned this window, it is freed
+        // once, and no message of its port is held: SysReqHandler replies
+        // them. Then nothing reads the texts.
+        unsafe {
+            if !self.window.is_null() {
+                FreeSysRequest(self.intuition, self.window);
+            }
+            Kept::free(self.texts);
+        }
+    }
+}
+
 impl<'r> SysRequest<'r> {
-    /// Wraps a requester obtained elsewhere, which this value then frees.
+    /// Takes a requester obtained elsewhere, which this value then frees.
+    /// `None`, with the requester freed, when there is no memory to list it
+    /// for [`crate::exit`].
     ///
     /// # Safety
     /// `window` must be a window the raw `BuildEasyRequestArgs` or
     /// `BuildSysRequest` returned to this task, not 0 or 1, that nothing
     /// else frees, and what it was built from must stay valid for `'r`.
-    pub unsafe fn from_raw(intuition: &'r Library, window: NonNull<t::Window>) -> Self { Self { intuition, window: Ok(window), texts: core::ptr::null_mut() } }
+    pub unsafe fn from_raw(intuition: &'r Library, window: NonNull<t::Window>) -> Option<Self> {
+        let state = HeldSysRequest { intuition: intuition.as_raw(), window: window.as_ptr(), texts: core::ptr::null_mut() };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, intuition.parent()) }.ok()?;
+        Some(Self { window: Ok(window), held, _life: core::marker::PhantomData })
+    }
 
     /// The requester's window, for raw vector calls; `None` when Intuition
     /// gave an answer in its place. Never close it: drop the guard.
@@ -3918,10 +4530,13 @@ impl<'r> SysRequest<'r> {
 
     /// Gives up the requester without freeing it; free it with the raw
     /// `FreeSysRequest`. The copies of its texts are never freed.
-    pub fn into_raw(self) -> Option<NonNull<t::Window>> {
-        let window = self.window.ok();
-        core::mem::forget(self);
-        window
+    ///
+    /// # Safety
+    /// Something must free it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> Option<NonNull<t::Window>> {
+        let (held, window) = crate::exit::take!(self, held, window);
+        core::mem::forget(held.into_inner());
+        window.ok()
     }
 
     /// The answer Intuition gave in place of a requester it could not show:
@@ -3940,19 +4555,6 @@ impl<'r> SysRequest<'r> {
     }
 }
 
-impl Drop for SysRequest<'_> {
-    fn drop(&mut self) {
-        // SAFETY: BuildEasyRequestArgs returned this window, it is freed
-        // once, and no message of its port is held: SysReqHandler replies
-        // them. Then nothing reads the texts.
-        unsafe {
-            if let Ok(window) = self.window {
-                FreeSysRequest(self.intuition.as_raw(), window.as_ptr());
-            }
-            Kept::free(self.texts);
-        }
-    }
-}
 
 impl Library {
     /// Shows a requester without waiting for the answer
@@ -3988,6 +4590,9 @@ impl Library {
     pub fn BuildEasyRequestArgs<'r, 'w: 'r>(&'r self, window: impl Into<Option<&'r Window<'w>>>, easyStruct: &EasyStruct<'_>, idcmp: t::ULONG) -> Result<SysRequest<'r>, BadFormat> {
         let window = window.into();
         easyStruct.check(window)?;
+        // The memory to list the requester is taken first: a requester
+        // cannot be taken down again before it has been handled.
+        let node = crate::exit::Reserved::new().ok_or(BadFormat)?;
         // The Autodoc does not say when Intuition stops reading the
         // structure and its strings: copies live as long as the requester.
         let head = [0u8; core::mem::size_of::<t::EasyStruct>()];
@@ -4012,11 +4617,23 @@ impl Library {
             // until the requester is freed; the formats take no arguments.
             BuildEasyRequestArgs(self.as_raw(), window, easy, idcmp & !IDCMP_PRIVATE, core::ptr::null())
         };
-        let window = match built as usize {
+        let window_or_answer = match built as usize {
             answer @ (0 | 1) => Err(answer as t::LONG),
-            _ => Ok(NonNull::new(built).ok_or(BadFormat)?),
+            _ => match NonNull::new(built) {
+                Some(built) => Ok(built),
+                None => {
+                    // SAFETY: no requester was made to read the copies.
+                    unsafe { Kept::free(texts) };
+                    return Err(BadFormat);
+                }
+            },
         };
-        Ok(SysRequest { intuition: self, window, texts })
+        let state = HeldSysRequest { intuition: self.as_raw(), window: window_or_answer.map_or(core::ptr::null_mut(), NonNull::as_ptr), texts };
+        // A requester on a window goes before the window closes.
+        let parent = window.map_or(self.parent(), Window::parent);
+        // SAFETY: the result borrows the window's guard, if any, and this handle.
+        let held = unsafe { node.list(state, parent) };
+        Ok(SysRequest { window: window_or_answer, held, _life: core::marker::PhantomData })
     }
 
     /// Handles the input of a requester (`SysReqHandler`) and returns the

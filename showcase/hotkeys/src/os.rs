@@ -278,7 +278,7 @@ pub fn pop_window(exec: &Exec, intuition: &Intuition, title: &[u8]) -> bool {
         // and windows in IntuitionBase do not change, and a window's title
         // is NULL or a NUL-terminated string.
         unsafe {
-            let _lock = intuition.LockIBase();
+            let Some(_lock) = intuition.LockIBase() else { return false };
             let mut found = None;
             let mut screen = (*intuition.as_raw()).FirstScreen;
             while found.is_none() && !screen.is_null() {

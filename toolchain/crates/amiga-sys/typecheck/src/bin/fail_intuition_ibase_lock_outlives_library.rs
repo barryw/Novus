@@ -5,7 +5,7 @@ use amiga_sys::{Dos, Exec, Graphics, Intuition, Tags};
 use amiga_sys::intuition::{BadFormat, DrawInfo, EasyStruct, IBaseLock, IntuiMessage, Overscan, Screen, ScreenTag, Title, Window, WindowTag};
 use core::ptr::NonNull;
 
-fn check() -> IBaseLock<'static> {
+fn check() -> Option<IBaseLock<'static>> {
     let intuition = Intuition::open(37).unwrap();
     // SAFETY: compile-only.
     unsafe { intuition.LockIBase() }
