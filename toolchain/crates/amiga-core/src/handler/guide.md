@@ -124,3 +124,10 @@ fn main() -> Result<(), amiga_core::handler::HandlerError> {
 The seven arguments in [`Request`] are raw packet words. Some encode BPTRs
 or buffers; inspect the NDK contract for each action and validate pointers
 before dereferencing.
+
+A handler that takes its packets with `amiga_sys` alone, without `serve`
+or `run`, must take `ACTION_STARTUP` with
+`amiga_sys::dos::take_startup_packet`, not `WaitPkt`. The startup code
+answers that packet for a handler that ends before taking it, so that DOS
+does not wait; taken with `WaitPkt`, the startup code still waits for it
+at the program's end, and the handler never ends.

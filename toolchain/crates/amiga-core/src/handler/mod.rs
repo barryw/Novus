@@ -17,29 +17,6 @@ use amiga_sys::{dos, exec, exec_base, types as t};
 #[cfg(target_arch = "m68k")]
 use core::ptr;
 
-#[cfg(target_arch = "m68k")]
-unsafe extern "C" {
-    /// The error crt0 refuses `ACTION_STARTUP` with if the program ends
-    /// before taking it; zero once taken.
-    static mut __amiga_startup_refusal: i32;
-}
-
-/// Waits for the `ACTION_STARTUP` packet DOS sends a handler. Once it is
-/// here the caller answers it, so crt0 no longer does at the program's end.
-#[cfg(target_arch = "m68k")]
-unsafe fn take_startup(dos: dos::Base) -> *mut t::DosPacket {
-    // SAFETY: the caller is a DOS process, so WaitPkt reads its port. The
-    // startup code wrote the refusal before main, and this process alone
-    // reads it.
-    unsafe {
-        let packet = dos::WaitPkt(dos);
-        if !packet.is_null() {
-            (&raw mut __amiga_startup_refusal).write_volatile(0);
-        }
-        packet
-    }
-}
-
 /// Makes DOS load `dn_Handler` again for the next start of this device: a
 /// restart from this image would find its statics as this run left them.
 /// When the image is this process's alone, DOS is also told to unload it
@@ -174,7 +151,7 @@ pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), Handle
     let dos = Dos::startup().ok_or(HandlerError::DosUnavailable)?;
     let base = dos.raw();
     // SAFETY: this function runs inside a DOS process.
-    let startup = unsafe { take_startup(base) };
+    let startup = unsafe { dos::take_startup_packet(base) };
     if startup.is_null() { return Err(HandlerError::NoStartupPacket); }
     // SAFETY: the startup packet is live until ReplyPkt. The DOS node and
     // process are checked before either field is dereferenced. Every later

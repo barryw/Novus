@@ -56,9 +56,10 @@ fn main() {
         Err(message) => println!("FAIL handler {message}"),
     }
     let Some(target) = arguments.next() else { return };
-    let checks: [(&str, Check); 7] =[("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
+    let checks: [(&str, Check); 8] = [("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
         ("start without memory", starved_start), ("shared image", shared_image),
-        ("restart of a unit with no handler name", unnamed_restart), ("second mount with an image", second_mount)];
+        ("restart of a unit with no handler name", unnamed_restart), ("second mount with an image", second_mount),
+        ("sys stop", sys_stops)];
     for (name, check) in checks {
         match check(&dos, &target) {
             Ok(()) => println!("PASS handler {name}"),
@@ -821,4 +822,21 @@ fn second_mount(dos: &Dos, path: &str) -> Result<(), String> {
         }
     };
     stop_probe(dos, FIRST, first_node, &first).and(outcome)
+}
+
+/// A handler on `amiga_sys` alone, which takes `ACTION_STARTUP` with
+/// `take_startup_packet`, ends once it has answered `ACTION_DIE`. Had it
+/// taken the packet with `WaitPkt`, its startup code would wait at the
+/// program's end for a startup packet that never comes.
+fn sys_stops(dos: &Dos, path: &str) -> Result<(), String> {
+    let handler = Handler::start(dos, path, c"sys stop")?;
+    let (stopped, error) = handler.send(t::ACTION_DIE as i32, [0; 3])?;
+    if stopped == 0 {
+        return Err(format!("stop {stopped} {error}"));
+    }
+    handler.gone()?;
+    // SAFETY: no process runs the image now, and nothing told DOS to
+    // unload it.
+    unsafe { dos::UnLoadSeg(dos.raw(), handler.segment) };
+    Ok(())
 }

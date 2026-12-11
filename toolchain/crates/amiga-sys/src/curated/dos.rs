@@ -348,6 +348,42 @@ fn with_window_ptr<R>(to: t::APTR, run: impl FnOnce() -> R) -> R {
     run()
 }
 
+unsafe extern "C" {
+    /// The error a program's startup code answers `ACTION_STARTUP` with when
+    /// a handler ends before taking that packet; zero once it is taken.
+    /// Resident startups do not define it.
+    static mut __amiga_startup_refusal: t::LONG;
+}
+
+/// Takes the `ACTION_STARTUP` packet, the first DOS sends a handler: the
+/// first packet a handler program (linked with `--handler`) takes must be
+/// taken with this, not [`WaitPkt`].
+///
+/// A handler that ends before it has taken the packet, as one that cannot
+/// start does, has the startup code answer it with `DOSFALSE` and an error,
+/// so that DOS does not wait for it. This tells the startup code that the
+/// packet is taken: the handler now answers it with [`ReplyPkt`]. Taken
+/// with [`WaitPkt`] instead, the startup code at the program's end waits
+/// for a startup packet that never comes, and the handler never ends.
+///
+/// # Safety
+/// As [`WaitPkt`]: the caller must be the handler's process, and every
+/// message that can arrive at its `pr_MsgPort` must be a DOS packet. The
+/// program must be linked with `--handler`, whose startup code defines
+/// what this writes, and must not have taken `ACTION_STARTUP` before.
+#[inline]
+pub unsafe fn take_startup_packet(dos: Base) -> *mut t::DosPacket {
+    // SAFETY: the caller's contract. The startup code wrote the refusal
+    // before `main`, and only this process reads it, at its end.
+    unsafe {
+        let packet = WaitPkt(dos);
+        if !packet.is_null() {
+            (&raw mut __amiga_startup_refusal).write_volatile(0);
+        }
+        packet
+    }
+}
+
 /// The current directory a process had before [`Library::CurrentDir`],
 /// made current again when its scope ends, or when the program ends inside
 /// it (see [`crate::exit`]). A command runs in the Shell's process, whose
