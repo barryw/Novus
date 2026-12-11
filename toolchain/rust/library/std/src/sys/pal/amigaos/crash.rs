@@ -344,6 +344,98 @@ fn write_address(out: &mut impl Write, address: u32) -> io::Result<()> {
     }
 }
 
+/// Offsets of exec's lists of resources, devices and libraries in ExecBase.
+const EXEC_LISTS: [usize; 3] = [336, 350, 378];
+
+/// Whether `node` is on the exec list whose header is at `list`.
+///
+/// # Safety
+/// `list` must be an exec list header, which must not change meanwhile.
+unsafe fn listed(list: usize, node: usize) -> bool {
+    // SAFETY: the caller's list is valid and stays so; each node links to
+    // the next, and the tail's successor is NULL.
+    unsafe {
+        let mut current = with_exposed_provenance::<u32>(list).read() as usize;
+        for _ in 0..4096 {
+            let next = with_exposed_provenance::<u32>(current).read() as usize;
+            if next == 0 {
+                return false;
+            }
+            if current == node {
+                return true;
+            }
+            current = next;
+        }
+    }
+    false
+}
+
+/// The text at `address` if it is a short, printable, NUL-terminated name
+/// in memory exec knows of or in ROM.
+fn readable_name(address: u32) -> Option<&'static [u8]> {
+    let in_rom = (0x00E0_0000..0x00E8_0000).contains(&address) || (0x00F0_0000..0x0100_0000).contains(&address);
+    // SAFETY: TypeOfMem accepts any address.
+    if address == 0 || !(in_rom || unsafe { sys::type_of_mem(address) } != 0) {
+        return None;
+    }
+    // SAFETY: the bytes are in RAM or ROM; at most 64 are read.
+    let byte = |index: usize| unsafe { with_exposed_provenance::<u8>(address as usize + index).read() };
+    let length = (0..64).find(|&index| byte(index) == 0)?;
+    // SAFETY: the `length` bytes before the NUL were just read.
+    let name = unsafe { crate::slice::from_raw_parts(with_exposed_provenance::<u8>(address as usize), length) };
+    (length > 0 && name.iter().all(|&byte| (0x20..0x7F).contains(&byte))).then_some(name)
+}
+
+/// Names the library, device or resource whose base a register holds. One
+/// on exec's lists is named with its version; one no longer listed is named
+/// from what is left of it, as a crash in the Close vector of a library
+/// closed once too often, and so expunged, leaves it.
+fn write_base(out: &mut impl Write, register: &str, base: u32) -> io::Result<()> {
+    // SAFETY: TypeOfMem accepts any address.
+    if base & 1 != 0 || unsafe { sys::type_of_mem(base) } == 0 {
+        return Ok(());
+    }
+    // SAFETY: the base is in RAM exec knows of; a node's type is at 8 and
+    // its name at 10.
+    let (kind, name) = unsafe {
+        (
+            with_exposed_provenance::<u8>(base as usize + 8).read(),
+            with_exposed_provenance::<u32>(base as usize + 10).read(),
+        )
+    };
+    // NT_DEVICE, NT_RESOURCE, NT_LIBRARY.
+    let Some(name) = readable_name(name).filter(|_| matches!(kind, 3 | 8 | 9)) else { return Ok(()) };
+    let exec = with_exposed_provenance::<u32>(4);
+    // SAFETY: ExecBase is at 4; under Forbid exec's lists do not change.
+    let on_list = unsafe {
+        let exec = exec.read() as usize;
+        sys::forbid();
+        let found = EXEC_LISTS.iter().any(|&offset| listed(exec + offset, base as usize));
+        sys::permit();
+        found
+    };
+    write!(out, "{register} ")?;
+    if on_list {
+        out.write_all(b"is ")?;
+        out.write_all(name)?;
+        if kind != 8 {
+            // SAFETY: a listed library or device has its version at 20 and revision at 22.
+            let (version, revision) = unsafe {
+                (
+                    with_exposed_provenance::<u16>(base as usize + 20).read(),
+                    with_exposed_provenance::<u16>(base as usize + 22).read(),
+                )
+            };
+            write!(out, " {version}.{revision}")?;
+        }
+        writeln!(out)
+    } else {
+        out.write_all(b"was ")?;
+        out.write_all(name)?;
+        writeln!(out, ", no longer listed: closed once too often and expunged?")
+    }
+}
+
 fn write_report(out: &mut impl Write, info: &CrashInfo) -> io::Result<()> {
     let probe = __amiga_stack_probe as unsafe extern "C" fn() as usize as u32
         ..__amiga_stack_probe_end as unsafe extern "C" fn() as usize as u32;
@@ -371,6 +463,13 @@ fn write_report(out: &mut impl Write, info: &CrashInfo) -> io::Result<()> {
         let (kind, number) = if index < 8 { ('D', index) } else { ('A', index - 8) };
         let separator = if index % 4 == 3 { "\n" } else { " " };
         write!(out, "{kind}{number} ${value:08X}{separator}")?;
+    }
+    // A library's code runs with its base in A6, and exec's OpenLibrary and
+    // CloseLibrary take one in A1.
+    let (a1, a6) = (info.registers[9], info.registers[14]);
+    write_base(out, "A6", a6)?;
+    if a1 != a6 {
+        write_base(out, "A1", a1)?;
     }
 
     writeln!(out, "Likely callers:")?;

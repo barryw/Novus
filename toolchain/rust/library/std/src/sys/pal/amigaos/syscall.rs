@@ -156,6 +156,7 @@ library_functions! { exec_base:
     alloc_mem = "-198" (size: "d0", requirements: "d1");
     free_mem = "-210" (block: "a1", size: "d0");
     find_task = "-294" (name: "a1");
+    type_of_mem = "-534" (address: "a1");
     set_task_pri = "-300" (task: "a1", priority: "d0");
     set_signal = "-306" (new_signals: "d0", mask: "d1");
     wait = "-318" (signals: "d0");
