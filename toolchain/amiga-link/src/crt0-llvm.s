@@ -86,6 +86,15 @@ _start:
     ; hunk of its own with room after it (llvm-amiga-hunk): move the data up
     ; to its alignment and correct the addresses that point into it.
     movem.l %d0-%d7/%a0-%a6,-(%sp)
+    .ifndef HANDLER_MODE
+    ; A loaded program starts once: its statics keep what the first run left
+    ; (std's arguments among them) and nothing sets them up again. A second
+    ; start from the same segments, as a Resident added with FORCE gives,
+    ; ends here. One instruction, so two tasks cannot both see it clear.
+    lea     __amiga_started,%a5
+    bset    #0,(%a5)
+    bne     .second_start
+    .endif
     lea     __amiga_rebase_metadata,%a5
     move.l  (%a5),%d1
     beq     .start_in_place
@@ -139,7 +148,14 @@ _start:
     ; A program run again from this segment list finds its data in place.
     move.l  #0,(%a5)
     bra     .start_in_place
+.second_start:
+    lea     second_start_error,%a4
+    move.l  #second_start_error_end-second_start_error,%d4
+    bra     .start_failed
 .rebase_failed:
+    lea     rebase_error,%a4
+    move.l  #rebase_error_end-rebase_error,%d4
+.start_failed:
     move.l  4,%a6
     lea     dos_name,%a1
     moveq   #MIN_KICKSTART,%d0
@@ -150,9 +166,8 @@ _start:
     jsr     (LVO_OUTPUT,%a6)
     move.l  %d0,%d1
     beq     .close_failed_dos
-    lea     rebase_error,%a0
-    move.l  %a0,%d2
-    move.l  #rebase_error_end-rebase_error,%d3
+    move.l  %a4,%d2
+    move.l  %d4,%d3
     jsr     (LVO_WRITE,%a6)
 .close_failed_dos:
     move.l  4,%a6
@@ -663,6 +678,12 @@ rebase_error:
     .ascii   "Novus: program hunk is not on eight bytes"
     .byte    10
 rebase_error_end:
+second_start_error:
+    .ascii   "Novus: this program is not pure; load it again to run it again"
+    .byte    10
+second_start_error_end:
+__amiga_started:
+    .byte    0
     ; Written by llvm-amiga-hunk: the alignment of the over-aligned hunk, or
     ; zero when there is nothing to align; that hunk (LoadSeg relocates it);
     ; the bytes to move; the table's offset from _start; the counts of its

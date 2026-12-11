@@ -175,6 +175,11 @@ particular editor. The analyzer reports one false error in
 
 Generating `amiga-sys` needs no `rustfmt`: bindings are formatted in-process.
 
+Programs are not pure. Their statics, std's arguments among them, keep what
+a run left, so one loaded copy runs once: a second start from the same
+segments, as `Resident ... ADD FORCE` would give, prints `Novus: this
+program is not pure; load it again to run it again` and ends with code 20.
+
 Stacks. The main thread and spawned threads get 256 KiB each;
 `-C link-arg=--stack=BYTES` sets the main thread's and
 `std::thread::Builder::stack_size` a thread's. AmigaOS has no guard pages, so
