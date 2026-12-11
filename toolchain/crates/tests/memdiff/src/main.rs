@@ -548,12 +548,38 @@ fn signal(signals: u32) {
     }
 }
 
+/// The Shell line that gives the command `words` as its arguments: a word
+/// that is empty or holds a space, tab or quote goes in quotes, with `*` and
+/// `"` escaped as the Shell reads them. Other words go as they are, so a
+/// redirection such as `>NIL:` still works.
+fn shell_line(words: &[&str]) -> String {
+    let mut line = String::new();
+    for word in words {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        if word.is_empty() || word.contains([' ', '\t', '"']) {
+            line.push('"');
+            for c in word.chars() {
+                if matches!(c, '"' | '*') {
+                    line.push('*');
+                }
+                line.push(c);
+            }
+            line.push('"');
+        } else {
+            line.push_str(word);
+        }
+    }
+    line
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["watch", path] => watch(path),
         ["take"] => signal(t::SIGBREAKF_CTRL_F),
-        ["run", ref command @ ..] if !command.is_empty() => run(&command.join(" ")),
+        ["run", ref command @ ..] if !command.is_empty() => run(&shell_line(command)),
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
         ["who", start, length] => match (u32::from_str_radix(start, 16), length.parse()) {
             (Ok(start), Ok(length)) => who(start, length),
