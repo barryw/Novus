@@ -3707,8 +3707,37 @@ fn merged_return_registers() -> Check {
     Ok(())
 }
 
+/// Static data aligned beyond the eight bytes of a Hunk allocation. The
+/// startup code moves it to its alignment, then corrects the addresses of it
+/// held in the program image and in the data itself.
+#[repr(C, align(64))]
+struct OverAligned {
+    words: [u32; 4],
+    own: &'static u32,
+    image: &'static u32,
+}
+
+static IMAGE_WORD: u32 = 0x0bad_cafe;
+static OVER_ALIGNED: OverAligned = OverAligned {
+    words: [0x1234_5678, 0x9abc_def0, 0x0f1e_2d3c, 0x4b5a_6978],
+    own: &OVER_ALIGNED.words[2],
+    image: &IMAGE_WORD,
+};
+static TO_OVER_ALIGNED: &u32 = &OVER_ALIGNED.words[3];
+
+fn over_aligned_statics() -> Check {
+    let data = std::hint::black_box(&OVER_ALIGNED);
+    ensure!((&raw const *data).addr() % 64 == 0);
+    ensure!(data.words == [0x1234_5678, 0x9abc_def0, 0x0f1e_2d3c, 0x4b5a_6978]);
+    ensure!(std::ptr::eq(data.own, &data.words[2]));
+    ensure!(*data.image == 0x0bad_cafe);
+    ensure!(std::ptr::eq(*std::hint::black_box(&TO_OVER_ALIGNED), &data.words[3]));
+    Ok(())
+}
+
 fn core_helpers() -> Check {
     merged_return_registers()?;
+    over_aligned_statics()?;
     owners::check()?;
     struct CountWake(AtomicI32);
     impl Wake for CountWake {
