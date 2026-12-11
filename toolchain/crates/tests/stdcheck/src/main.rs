@@ -3787,6 +3787,10 @@ fn main() {
         ndk::exit::hold(args.get(2).map_or("", String::as_str));
         return;
     }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-display") {
+        ndk::display::hold(args.get(2).map_or("", String::as_str));
+        return;
+    }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-nest") {
         ndk::exit::nest(args.get(2).map_or("", String::as_str));
         return;

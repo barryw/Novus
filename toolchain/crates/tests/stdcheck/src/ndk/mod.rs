@@ -17,6 +17,7 @@ mod commodities;
 mod datatypes;
 mod datebrowser;
 mod diskfont;
+pub mod display;
 mod dos;
 mod exec;
 pub mod exit;
@@ -64,6 +65,7 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("datatypes", datatypes::check),
     ("datebrowser", datebrowser::check),
     ("diskfont", diskfont::check),
+    ("display", display::check),
     ("dos", dos::check),
     ("exec", exec::check),
     ("exit", exit::check),
