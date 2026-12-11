@@ -219,7 +219,9 @@ impl Command {
         let with_environment = set_error || inherit.is_some() || !variables.is_empty();
         let mut tags = vec![
             0x8000_03fa, 1,       // NP_Cli
-            0x8000_03f3, 65_536,  // NP_StackSize
+            // The program's own stack, or with the entry stub, which runs it
+            // on a stack RunCommand makes, the stub's.
+            0x8000_03f3, if with_environment { STUB_STACK } else { CHILD_STACK },  // NP_StackSize
             0x8000_03fc, addr(command_name.as_ptr()), // NP_CommandName
             0x8000_03f8, home_dir, // NP_HomeDir
             0x8000_03f9, 0,       // NP_CopyVars
@@ -805,6 +807,16 @@ struct ChildState {
 
 #[cfg(target_os = "amigaos")]
 const SIGBREAKF_CTRL_C: u32 = 1 << 12;
+/// The stack a child program runs on.
+#[cfg(target_os = "amigaos")]
+const CHILD_STACK: u32 = 65_536;
+/// The stack of the process that runs the entry stub: the stub, SetVar,
+/// FindVar, RunCommand until it changes stacks, a failed launch's message
+/// and the exit callback. They used at most 532 bytes on AmigaOS 3.2,
+/// measured with a filled stack across the command, spawn, env, process
+/// and memory checks; the rest is margin.
+#[cfg(target_os = "amigaos")]
+const STUB_STACK: u32 = 4_096;
 #[cfg(target_os = "amigaos")]
 static ACTIVE_CHILDREN: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "amigaos")]
@@ -879,7 +891,7 @@ extern "C" fn __rust_amiga_child_entry() -> i32 {
     let result = unsafe {
         sys::run_command(
             launch.segment,
-            65_536,
+            CHILD_STACK,
             addr(launch.arguments.as_ptr()),
             (launch.arguments.len() - 1) as u32,
         ) as i32
