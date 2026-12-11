@@ -82,6 +82,10 @@ struct M68kISelAddressMode {
 
   unsigned char SymbolFlags; // M68kII::MO_*
 
+  // Whether a M68kISD::WrapperPC symbol may become the PC base of this
+  // address. Cleared to match the wrapper as a register instead.
+  bool AllowPCSymbol = true;
+
   M68kISelAddressMode(AddrType AT)
       : AM(AT), BaseType(Base::RegBase), Disp(0), BaseFrameIndex(0), IndexReg(),
         Scale(1), GV(nullptr), CP(nullptr), BlockAddr(nullptr), ES(nullptr),
@@ -301,6 +305,7 @@ private:
 
   bool matchLoadInAddress(LoadSDNode *N, M68kISelAddressMode &AM);
   bool matchAddress(SDValue N, M68kISelAddressMode &AM);
+  bool matchNonPCAddress(SDNode *Parent, SDValue N, M68kISelAddressMode &AM);
   bool matchAddressBase(SDValue N, M68kISelAddressMode &AM);
   bool matchAddressRecursively(SDValue N, M68kISelAddressMode &AM,
                                unsigned Depth);
@@ -656,6 +661,36 @@ bool M68kDAGToDAGISel::matchAddress(SDValue N, M68kISelAddressMode &AM) {
   return matchAddressRecursively(N, AM, 0);
 }
 
+/// Match an address for a mode that has no PC-relative form (ARI, ARID, ARII,
+/// AL). The 68k has no PC-relative destination, so the address of a store,
+/// read-modify-write or atomic operation cannot keep a (symbol,PC) base.
+/// Those addresses are matched again with the PC-relative symbol as a plain
+/// register, which selects to LEA, and the displacement or index folds on top
+/// of it. A load that PCD or PCI can take is left PC-relative: the caller
+/// rejects the mode and the PC-relative selector matches it instead.
+bool M68kDAGToDAGISel::matchNonPCAddress(SDNode *Parent, SDValue N,
+                                         M68kISelAddressMode &AM) {
+  M68kISelAddressMode Initial = AM;
+  if (!matchAddress(N, AM))
+    return false;
+  if (!AM.isPCRelative())
+    return true;
+
+  // Without a parent (inline asm) the PC-relative selectors are tried next.
+  if (!Parent)
+    return true;
+  if (Parent->getOpcode() == ISD::LOAD ||
+      Parent->getOpcode() == ISD::ATOMIC_LOAD) {
+    SDValue Disp, Index;
+    if (SelectPCD(Parent, N, Disp) || SelectPCI(Parent, N, Disp, Index))
+      return true;
+  }
+
+  AM = Initial;
+  AM.AllowPCSymbol = false;
+  return matchAddress(N, AM);
+}
+
 bool M68kDAGToDAGISel::matchADD(SDValue &N, M68kISelAddressMode &AM,
                                 unsigned Depth) {
   // Add an artificial use to this node so that we can keep track of
@@ -704,6 +739,8 @@ bool M68kDAGToDAGISel::matchWrapper(SDValue N, M68kISelAddressMode &AM) {
   SDValue N0 = N.getOperand(0);
 
   if (N.getOpcode() == M68kISD::WrapperPC) {
+    if (!AM.AllowPCSymbol)
+      return false;
 
     // If cannot match here just restore the old version
     M68kISelAddressMode Backup = AM;
@@ -955,7 +992,7 @@ bool M68kDAGToDAGISel::SelectARID(SDNode *Parent, SDValue N, SDValue &Disp,
   LLVM_DEBUG(dbgs() << "Selecting AddrType::ARID: ");
   M68kISelAddressMode AM(M68kISelAddressMode::AddrType::ARID);
 
-  if (!matchAddress(N, AM))
+  if (!matchNonPCAddress(Parent, N, AM))
     return false;
 
   if (AM.isPCRelative()) {
@@ -1049,7 +1086,7 @@ bool M68kDAGToDAGISel::SelectARII(SDNode *Parent, SDValue N, SDValue &Disp,
                   !M68k::tuningOff(M68k::TuneScaledIndex);
   LLVM_DEBUG(dbgs() << "Selecting AddrType::ARII: ");
 
-  if (!matchAddress(N, AM))
+  if (!matchNonPCAddress(Parent, N, AM))
     return false;
 
   if (AM.isPCRelative()) {
@@ -1113,7 +1150,7 @@ bool M68kDAGToDAGISel::SelectAL(SDNode *Parent, SDValue N, SDValue &Sym) {
   LLVM_DEBUG(dbgs() << "Selecting AddrType::AL: ");
   M68kISelAddressMode AM(M68kISelAddressMode::AddrType::AL);
 
-  if (!matchAddress(N, AM)) {
+  if (!matchNonPCAddress(Parent, N, AM)) {
     LLVM_DEBUG(dbgs() << "REJECT: Match failed\n");
     return false;
   }
@@ -1223,7 +1260,7 @@ bool M68kDAGToDAGISel::SelectARI(SDNode *Parent, SDValue N, SDValue &Base) {
   LLVM_DEBUG(dbgs() << "Selecting AddrType::ARI: ");
   M68kISelAddressMode AM(M68kISelAddressMode::AddrType::ARI);
 
-  if (!matchAddress(N, AM)) {
+  if (!matchNonPCAddress(Parent, N, AM)) {
     LLVM_DEBUG(dbgs() << "REJECT: Match failed\n");
     return false;
   }
