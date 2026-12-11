@@ -1239,8 +1239,10 @@ unsafe extern "C" fn munge_free_mem() {
         "beq 8f",
         "9:",
         "add.b #1,({nest},%a6)",
-        // A public port or semaphore still listed in the block: the block is
-        // reported and kept as it is, so that the list stays whole.
+        // A public port or semaphore, a library or a device still listed in
+        // the block, or whose name is in it, as a disk library's is in its
+        // code: the block is reported and kept as it is, so that the list
+        // and what it points to stay whole.
         "moveq #0,%d1",
         "lea ({port_list},%a6),%a0",
         "13:",
@@ -1252,14 +1254,24 @@ unsafe extern "C" fn munge_free_mem() {
         "sub.l %d2,%d0",
         "cmp.l %d3,%d0",
         "bcs 16f",
+        "move.l ({ln_name},%a0),%d0",
+        "sub.l %d2,%d0",
+        "cmp.l %d3,%d0",
+        "bcs 16f",
         "move.l %d4,%a0",
         "bra 14b",
         "15:",
-        "tst.l %d1",
-        "bne 1f",
-        "moveq #1,%d1",
+        "addq.l #1,%d1",
         "lea ({semaphore_list},%a6),%a0",
-        "bra 13b",
+        "cmpi.l #1,%d1",
+        "beq 13b",
+        "lea ({lib_list},%a6),%a0",
+        "cmpi.l #2,%d1",
+        "beq 13b",
+        "lea ({device_list},%a6),%a0",
+        "cmpi.l #3,%d1",
+        "beq 13b",
+        "bra 1f",
         "16:",
         "move.l ({lists},%a2),%d4",
         "addq.l #1,%d4",
@@ -1397,6 +1409,8 @@ unsafe extern "C" fn munge_free_mem() {
         yields = const core::mem::offset_of!(Munge, yields),
         sys_flags = const core::mem::offset_of!(t::ExecBase, SysFlags),
         semaphore_list = const core::mem::offset_of!(t::ExecBase, SemaphoreList),
+        lib_list = const core::mem::offset_of!(t::ExecBase, LibList),
+        device_list = const core::mem::offset_of!(t::ExecBase, DeviceList),
         lists = const core::mem::offset_of!(Munge, lists),
         listed = const core::mem::offset_of!(Munge, listed),
         report_max = const REPORTS,
@@ -2305,9 +2319,12 @@ fn munge_name(entry: &[u32; 12]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// A munge report of a block freed with a public port or semaphore listed in it.
+/// A munge report of a block freed with a public port or semaphore, a
+/// library or a device listed in it, or with such a node's name in it.
 fn listed_line(entry: &[u32; 8], at: &dyn Fn(u32) -> String) -> String {
     let [block, size, node, list, task, caller, name, _] = *entry;
+    let kind = ["port", "semaphore", "library", "device"].get(list as usize).copied().unwrap_or("node");
+    let what = if node.wrapping_sub(block) < size { "" } else { "the name of " };
     // SAFETY: the block was kept, so a name inside it is as it was; one
     // elsewhere may have gone, and is read for 31 bytes at most.
     let name = if name == 0 {
@@ -2317,9 +2334,8 @@ fn listed_line(entry: &[u32; 8], at: &dyn Fn(u32) -> String) -> String {
         String::from_utf8_lossy(&bytes[..bytes.iter().position(|&byte| byte == 0).unwrap_or(31)]).into_owned()
     };
     format!(
-        "block {block:08x} of {size} bytes freed by task {task:08x} from {} with {} {node:08x} {name:?} still listed",
+        "block {block:08x} of {size} bytes freed by task {task:08x} from {} with {what}{kind} {node:08x} {name:?} still listed",
         at(caller),
-        if list == 0 { "port" } else { "semaphore" }
     )
 }
 
@@ -3142,6 +3158,142 @@ fn leak() {
     }
 }
 
+/// Frees the block holding a listed library's name, as a disk library whose
+/// code is unloaded while it is still on exec's list leaves it: what `munge`
+/// reports as freed while listed, and `gutted` lists.
+fn freed_name() {
+    const NAME: &[u8] = b"novus-freed-name.library\0";
+    const NAME_SIZE: u32 = 32;
+    const SIZE: u32 = size_of::<t::Library>() as u32;
+    let exec = amiga_sys::exec_base();
+    // SAFETY: the library is complete enough for AddLibrary and FindName, is
+    // taken off the list before it is freed, and is never opened; each block
+    // is freed once with the size it was made with.
+    unsafe {
+        let name = amiga_sys::exec::AllocMem(exec, NAME_SIZE, t::MEMF_ANY).cast::<u8>();
+        let library = amiga_sys::exec::AllocMem(exec, SIZE, t::MEMF_CLEAR).cast::<t::Library>();
+        if name.is_null() || library.is_null() {
+            println!("memdiff: freed-name: an allocation failed");
+            if !name.is_null() {
+                amiga_sys::exec::FreeMem(exec, name.cast(), NAME_SIZE);
+            }
+            if !library.is_null() {
+                amiga_sys::exec::FreeMem(exec, library.cast(), SIZE);
+            }
+            return;
+        }
+        core::ptr::copy_nonoverlapping(NAME.as_ptr(), name, NAME.len());
+        (*library).lib_Node.ln_Type = t::NT_LIBRARY as _;
+        (*library).lib_Node.ln_Name = name.cast();
+        (*library).lib_Version = 1;
+        amiga_sys::exec::AddLibrary(exec, library);
+        amiga_sys::exec::FreeMem(exec, name.cast(), NAME_SIZE);
+        gutted();
+        amiga_sys::exec::Forbid(exec);
+        amiga_sys::exec::Remove(exec, library.cast());
+        amiga_sys::exec::Permit(exec);
+        amiga_sys::exec::FreeMem(exec, library.cast(), SIZE);
+    }
+}
+
+/// Lists each library or device on exec's lists that is gutted: its base,
+/// its name, or the code its Open, Close or Expunge vector jumps to is in
+/// free memory, or its name is not text, as when its code was unloaded
+/// while it stayed listed. The next call through it runs whatever is there.
+/// Returns how many it listed.
+fn gutted() -> usize {
+    /// Base in free memory, name in free memory, a vector into free memory,
+    /// name not text.
+    const WHY: [&str; 4] = ["base", "name", "Open, Close or Expunge code", "name not text"];
+    struct Found {
+        node: usize,
+        kind: &'static str,
+        version: u16,
+        revision: u16,
+        open: u16,
+        flags: u8,
+        name: [u8; 24],
+        why: u8,
+    }
+    let exec = amiga_sys::exec_base();
+    let base = exec as *const t::ExecBase;
+    // Room made before Forbid: nothing is allocated while the free lists are walked.
+    let mut found: Vec<Found> = Vec::with_capacity(64);
+    let mut checked = 0;
+    // SAFETY: under Forbid exec's lists and free lists hold still, and
+    // nothing here allocates; every node read is listed, and a gutted one's
+    // memory is still RAM.
+    unsafe {
+        amiga_sys::exec::Forbid(exec);
+        let free = |address: usize| {
+            let mut header = (*base).MemList.lh_Head as *const t::MemHeader;
+            while !(*header).mh_Node.ln_Succ.is_null() {
+                let mut chunk = (*header).mh_First as *const t::MemChunk;
+                while !chunk.is_null() {
+                    if address.wrapping_sub(chunk as usize) < (*chunk).mc_Bytes as usize {
+                        return true;
+                    }
+                    chunk = (*chunk).mc_Next;
+                }
+                header = (*header).mh_Node.ln_Succ as *const t::MemHeader;
+            }
+            false
+        };
+        for (list, kind) in [(&raw const (*base).LibList, "library"), (&raw const (*base).DeviceList, "device")] {
+            let mut node = (*list).lh_Head;
+            while !(*node).ln_Succ.is_null() && found.len() < found.capacity() {
+                let library = node as *const t::Library;
+                let name = (*node).ln_Name as usize;
+                let mut text = [0u8; 24];
+                let mut readable = name != 0;
+                for (index, byte) in text.iter_mut().enumerate() {
+                    if name == 0 {
+                        break;
+                    }
+                    *byte = *(name as *const u8).add(index);
+                    if *byte == 0 {
+                        readable &= index > 0;
+                        break;
+                    }
+                    readable &= (0x20..0x7f).contains(byte);
+                }
+                let mut why = u8::from(free(library as usize));
+                why |= u8::from(name != 0 && free(name)) << 1;
+                for vector in 1..=3 {
+                    let entry = library as usize - 6 * vector;
+                    if usize::from((*library).lib_NegSize) >= 6 * vector && *(entry as *const u16) == 0x4ef9 && free((*((entry + 2) as *const u32)) as usize) {
+                        why |= 4;
+                    }
+                }
+                why |= u8::from(!readable) << 3;
+                checked += 1;
+                if why != 0 {
+                    let (version, revision, open, flags) = ((*library).lib_Version, (*library).lib_Revision, (*library).lib_OpenCnt, (*library).lib_Flags);
+                    found.push(Found { node: node as usize, kind, version, revision, open, flags, name: text, why });
+                }
+                node = (*node).ln_Succ;
+            }
+        }
+        amiga_sys::exec::Permit(exec);
+    }
+    for entry in &found {
+        let name: String = entry.name.iter().take_while(|&&byte| byte != 0).map(|&byte| if (0x20..0x7f).contains(&byte) { byte as char } else { '.' }).collect();
+        let why: Vec<&str> = (0..4).filter(|bit| entry.why & (1 << bit) != 0).map(|bit| WHY[bit]).collect();
+        println!(
+            "memdiff: gutted: {} {:08x} {name:?} {}.{} open {} flags {:#04x}: {}",
+            entry.kind,
+            entry.node,
+            entry.version,
+            entry.revision,
+            entry.open,
+            entry.flags,
+            why.join(", ")
+        );
+    }
+    println!("memdiff: gutted: {} of {checked} listed", found.len());
+    found.len()
+}
+
 /// Writes what was free in `then` and is allocated in `now`.
 /// What the switch hooks keep while `time` runs a program.
 struct Clock {
@@ -3514,6 +3666,12 @@ fn main() {
         ["run", ref command @ ..] if !command.is_empty() => run(&shell_line(command)),
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
         ["leak"] => leak(),
+        ["freed-name"] => freed_name(),
+        ["gutted"] => {
+            if gutted() != 0 {
+                std::process::exit(20);
+            }
+        }
         ["loads", rounds, every, kinds, file] => match (rounds.parse::<u32>(), every.parse::<u32>()) {
             (Ok(rounds), Ok(every)) if every > 0 && !kinds.is_empty() && kinds.chars().all(|kind| "lfr".contains(kind)) => loads(rounds, every, kinds, file),
             _ => {
