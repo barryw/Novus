@@ -1656,11 +1656,25 @@ fn environment() -> Check {
     let (value, enumerated) = worker.join().map_err(|_| "thread panicked")?;
     ensure!(value.is_err() && !enumerated);
     mark("threads share one environment");
-    // In a child, where NOVUS_ENV_BASE is a local variable before the program starts.
-    let status = process::Command::new(env::current_exe().map_err(text)?)
-        .arg("--novus-child-env-threads").env("NOVUS_ENV_BASE", "base").status().map_err(text)?;
-    ensure!(status.code() == Some(15));
+    // In a child, where NOVUS_ENV_BASE is a local variable before the program
+    // starts, with an alias and a binary variable whose lv_Flags are the
+    // application's, which the child must get as they are here.
     let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    let status = unsafe {
+        ensure!(dos::SetVar(dos.raw(), ENV_ALIAS.as_ptr().cast(), c"Echo alias-ok".as_ptr().cast(), -1,
+            (t::LV_ALIAS | t::GVF_LOCAL_ONLY) as i32) != 0);
+        ensure!(dos::SetVar(dos.raw(), ENV_BINARY.as_ptr().cast(), ENV_BINARY_VALUE.as_ptr().cast(),
+            ENV_BINARY_VALUE.len() as i32, (t::LV_VAR | t::GVF_LOCAL_ONLY) as i32) != 0);
+        let binary = dos::FindVar(dos.raw(), ENV_BINARY.as_ptr().cast(), t::LV_VAR);
+        ensure!(!binary.is_null());
+        (*binary).lv_Flags = ENV_BINARY_FLAGS;
+        let status = process::Command::new(env::current_exe().map_err(text)?)
+            .arg("--novus-child-env-threads").env("NOVUS_ENV_BASE", "base").status().map_err(text);
+        dos::DeleteVar(dos.raw(), ENV_ALIAS.as_ptr().cast(), t::LV_ALIAS | t::GVF_LOCAL_ONLY);
+        dos::DeleteVar(dos.raw(), ENV_BINARY.as_ptr().cast(), t::LV_VAR | t::GVF_LOCAL_ONLY);
+        status?
+    };
+    ensure!(status.code() == Some(15));
     let flags = t::LDF_ASSIGNS | t::LDF_VOLUMES | t::LDF_READ;
     let t_present = unsafe {
         let list = dos::LockDosList(dos.raw(), flags);
@@ -1691,27 +1705,55 @@ fn environment() -> Check {
     Ok(())
 }
 
+const ENV_ALIAS: &std::ffi::CStr = c"NovusEnvAlias";
+const ENV_BINARY: &std::ffi::CStr = c"NovusEnvBinary";
+const ENV_BINARY_VALUE: &[u8] = b"a\nb\0c";
+const ENV_BINARY_FLAGS: u16 = 0x5a5a;
+
+/// What a command prints to standard output, by line.
+fn command_lines(command: &str, file: &str) -> Result<Vec<String>, String> {
+    let output = fs::File::create(file).map_err(text)?;
+    let status = process::Command::new(command).stdout(output).status().map_err(text)?;
+    let listing = fs::read_to_string(file).map_err(text)?;
+    let _ = fs::remove_file(file);
+    ensure!(status.success());
+    Ok(listing.lines().map(str::to_owned).collect())
+}
+
+/// The NOVUS_ENV_ local variables a command started now gets, sorted, and
+/// its `ENV_ALIAS` alias, as the Shell's internal `Set` and `Alias` list them.
+/// A third copy of this program would not fit in the smallest setup.
+fn env_command(file: &str) -> Result<(Vec<(String, String)>, Option<String>), String> {
+    let mut variables: Vec<_> = command_lines("Set", file)?.iter().filter_map(|line| {
+        let (name, value) = line.split_once(char::is_whitespace)?;
+        Some((name.to_owned(), value.trim().to_owned()))
+    }).filter(|(name, _)| name.starts_with("NOVUS_ENV_")).collect();
+    variables.sort();
+    let alias = command_lines("Alias", file)?.iter().find(|line| line.starts_with("NovusEnvAlias"))
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
+    Ok((variables, alias))
+}
+
 /// Run as a child with NOVUS_ENV_BASE among its process's local variables:
 /// every thread sees that variable and every change any thread makes, and so
-/// does a command started on any thread.
+/// does a command started on any thread. The parent's alias and binary
+/// variable are here as they are there.
 fn env_threads() -> Check {
-    // The Shell's internal `Set` lists a command's local variables; a third
-    // copy of this program would not fit in the memory of the smallest setup.
-    let command = |file: &str| -> Result<Vec<(String, String)>, String> {
-        let output = fs::File::create(file).map_err(text)?;
-        let status = process::Command::new("Set").stdout(output).status().map_err(text)?;
-        let listing = fs::read_to_string(file).map_err(text)?;
-        let _ = fs::remove_file(file);
-        ensure!(status.success());
-        Ok(listing.lines().filter_map(|line| {
-            let (name, value) = line.split_once(char::is_whitespace)?;
-            Some((name.to_owned(), value.trim().to_owned()))
-        }).filter(|(name, _)| name.starts_with("NOVUS_ENV_")).collect())
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    // SAFETY: this process's own entries, which nothing changes meanwhile.
+    let (alias, binary) = unsafe {
+        let read = |entry: *mut t::LocalVar| (!entry.is_null()).then(|| ((*entry).lv_Flags,
+            std::slice::from_raw_parts((*entry).lv_Value.cast::<u8>(), (*entry).lv_Len as usize).to_vec()));
+        (read(dos::FindVar(dos.raw(), ENV_ALIAS.as_ptr().cast(), t::LV_ALIAS)),
+            read(dos::FindVar(dos.raw(), ENV_BINARY.as_ptr().cast(), t::LV_VAR)))
     };
+    println!("env threads: alias {alias:?}, binary {binary:?}");
+    ensure!(alias.is_some_and(|(_, value)| value == b"Echo alias-ok"));
+    ensure!(binary == Some((ENV_BINARY_FLAGS, ENV_BINARY_VALUE.to_vec())));
     let all: Vec<(String, String)> = [("NOVUS_ENV_AFTER", "after"), ("NOVUS_ENV_BASE", "base"),
         ("NOVUS_ENV_BEFORE", "before"), ("NOVUS_ENV_THREAD", "thread")]
         .map(|(name, value)| (name.to_owned(), value.to_owned())).into();
-    let sorted = |mut listing: Vec<(String, String)>| { listing.sort(); listing };
+    let all = (all, Some("NovusEnvAlias Echo alias-ok".to_owned()));
     ensure!(env::var("NOVUS_ENV_BASE").map_err(text)? == "base");
     // SAFETY: no other thread exists yet.
     unsafe { env::set_var("NOVUS_ENV_BEFORE", "before") };
@@ -1725,14 +1767,14 @@ fn env_threads() -> Check {
         let after = env::var("NOVUS_ENV_AFTER").ok();
         // SAFETY: the main thread waits in join and touches no variable.
         unsafe { env::set_var("NOVUS_ENV_THREAD", "thread") };
-        (seen, after, command("RAM:novus-env-thread.txt").map(sorted))
+        (seen, after, env_command("RAM:novus-env-thread.txt"))
     });
     ready_rx.recv().map_err(text)?;
     // SAFETY: the thread waits for `go` and reads nothing meanwhile.
     unsafe { env::set_var("NOVUS_ENV_AFTER", "after") };
     go_tx.send(()).map_err(text)?;
     let (seen, after, thread_command) = worker.join().map_err(|_| "thread panicked")?;
-    let main_command = command("RAM:novus-env-main.txt").map(sorted);
+    let main_command = env_command("RAM:novus-env-main.txt");
     println!("env threads: thread saw {seen:?}, after {after:?}, its command {thread_command:?}; \
         main sees {:?}, its command {main_command:?}", env::var("NOVUS_ENV_THREAD").ok());
     ensure!(seen == (Some("base".into()), Some("before".into()), true));
@@ -3544,8 +3586,8 @@ fn memory() -> Check {
 
 /// dos.library 47's `CreateNewProc` that cannot copy the caller's local
 /// variables returns NULL and keeps the process and its stack (OS_DEFECTS.md).
-/// A `std` thread and an `amiga-core` worker ask for no copy, so with a local
-/// variable too large to copy, starting one must lose nothing.
+/// A `std` thread, an `amiga-core` worker and a `std` command ask for no copy,
+/// so with a local variable too large to copy, starting one must lose nothing.
 fn process_start_without_copy() -> Check {
     struct Idle;
     impl amiga::Work for Idle {
@@ -3575,18 +3617,29 @@ fn process_start_without_copy() -> Check {
     let thread = || thread::Builder::new().name("NovusCopyVarsThread".into())
         .stack_size(STACK as usize).spawn(|| ()).is_ok_and(|handle| handle.join().is_ok());
     let worker = || amiga::Worker::start(&dos, WORKER, Idle).is_ok();
-    // The bytes a start lost, and whether it started.
-    let lost = |start: &dyn Fn() -> bool, name: &std::ffi::CStr| -> Result<(i64, bool), String> {
+    // The Shell's internal `Set`, which runs no code of its own.
+    let command = || process::Command::new("Set").stdout(process::Stdio::null())
+        .stderr(process::Stdio::null()).status().is_ok_and(|status| status.success());
+    // The bytes a start lost, and whether it started. A command's process has
+    // no name of its own: its end is awaited by the memory coming back.
+    let lost = |start: &dyn Fn() -> bool, name: Option<&std::ffi::CStr>| -> Result<(i64, bool), String> {
         unsafe { dos::Delay(dos.raw(), 5) };
         expunge();
         let before = free(t::MEMF_ANY);
         let started = start();
-        ensure!(gone(name));
-        unsafe { dos::Delay(dos.raw(), 5) };
-        Ok((i64::from(before) - i64::from(free(t::MEMF_ANY)), started))
+        ensure!(name.is_none_or(|name| gone(name)));
+        let mut lost = 0;
+        for _ in 0..25 {
+            unsafe { dos::Delay(dos.raw(), 5) };
+            lost = i64::from(before) - i64::from(free(t::MEMF_ANY));
+            if lost == 0 || name.is_some() {
+                break;
+            }
+        }
+        Ok((lost, started))
     };
     // What a first start keeps for good is not counted.
-    ensure!(thread() && worker());
+    ensure!(thread() && worker() && command());
     // A variable of SIZE, then every free block of SIZE or more cut down to
     // half of it: no block can hold a copy, and the halves hold a process.
     const SIZE: u32 = 512 * 1024;
@@ -3611,11 +3664,13 @@ fn process_start_without_copy() -> Check {
         }
         let largest = free(t::MEMF_ANY | t::MEMF_LARGEST);
         ensure!(largest >= STACK + 65_536);
-        let (thread_lost, thread_started) = lost(&thread, THREAD)?;
-        let (worker_lost, worker_started) = lost(&worker, WORKER)?;
+        let (thread_lost, thread_started) = lost(&thread, Some(THREAD))?;
+        let (worker_lost, worker_started) = lost(&worker, Some(WORKER))?;
+        let (command_lost, command_started) = lost(&command, None)?;
         println!("process start without copy: variable {SIZE}, largest block {largest}: \
-            thread started {thread_started}, lost {thread_lost}; worker started {worker_started}, lost {worker_lost}");
-        ensure!(thread_lost == 0 && worker_lost == 0);
+            thread started {thread_started}, lost {thread_lost}; worker started {worker_started}, lost {worker_lost}; \
+            command on main started {command_started}, lost {command_lost}");
+        ensure!(thread_lost == 0 && worker_lost == 0 && command_lost == 0);
         Ok(())
     })();
     unsafe {
