@@ -145,7 +145,7 @@ pub fn open_font<'l>(libs: &'l Libs, name: &str, size: u16, designed: bool) -> O
     }
     let Some(diskfont) = &libs.diskfont else { return libs.gfx.OpenFont(&name, size, 0, 0) };
     if designed {
-        return Some(diskfont.OpenDiskFont(&name, size, 0, 0)?.into_text_font(&libs.gfx));
+        return diskfont.OpenDiskFont(&name, size, 0, 0)?.into_text_font(&libs.gfx);
     }
     if !amiga_sys::in_process() || name.to_bytes().split(|&byte| byte == b'/' || byte == b':').any(|part| part.len() > 30) {
         return None;
@@ -159,7 +159,7 @@ pub fn open_font<'l>(libs: &'l Libs, name: &str, size: u16, designed: bool) -> O
     // returns is open for this caller, and only the guard closes it.
     unsafe {
         let font = NonNull::new(amiga_sys::diskfont::OpenDiskFont(diskfont.as_raw(), &mut attr))?;
-        Some(TextFont::from_raw(&libs.gfx, font))
+        TextFont::from_raw(&libs.gfx, font)
     }
 }
 

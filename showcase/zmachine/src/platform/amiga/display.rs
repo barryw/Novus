@@ -561,7 +561,8 @@ impl Surface for Display<'_, '_> {
         let font = diskfont
             .OpenDiskFont(&path, size, 0, 0)
             .ok_or_else(|| format!("cannot open {name} {size}"))?
-            .into_text_font(self.gfx);
+            .into_text_font(self.gfx)
+            .ok_or_else(|| format!("cannot open {name} {size}"))?;
         let whole = self.gfx.FontExtent(&font);
         let (height, baseline) = (whole.te_Height as usize, -whole.te_Extent.MinY);
         // Ink up to 8 pixels left of a character's origin (helvetica's

@@ -3,23 +3,69 @@
 // Reviewed against the NDK 3.2 diskfont.doc Autodocs.
 
 /// A font from [`Library::OpenDiskFont`], closed with graphics.library
-/// `CloseFont` when dropped. [`Font::into_text_font`] makes it the font
+/// `CloseFont` when dropped, or when the program ends if it is forgotten
+/// (see [`crate::exit`]). [`Font::into_text_font`] makes it the font
 /// guard the graphics handle's methods take. With the raw graphics vectors
 /// (`SetFont`) it is used through [`Font::as_raw`]; a `RastPort` it was set
 /// in must be given another font before this value is dropped.
 pub struct Font<'a> {
     diskfont: core::marker::PhantomData<&'a Library>,
     font: core::ptr::NonNull<t::TextFont>,
+    held: crate::exit::Tracked<HeldFont>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for Font<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A font to close, listed by [`crate::exit`], with the opening of
+/// graphics.library that closes it: diskfont.library does not close fonts.
+struct HeldFont {
+    graphics: *mut t::Library,
+    font: *mut t::TextFont,
+}
+
+impl HeldFont {
+    /// Gives back the opening of graphics.library.
+    fn close_graphics(&self) {
+        // SAFETY: the state took this opening and gives it back once.
+        unsafe { crate::exec::CloseLibrary(crate::exec_base(), self.graphics) };
+    }
+}
+
+impl Drop for HeldFont {
+    fn drop(&mut self) {
+        // SAFETY: OpenDiskFont returned this font and nothing else closes it;
+        // the state holds graphics.library open to close it.
+        unsafe { crate::graphics::CloseFont(self.graphics.cast(), self.font) };
+        self.close_graphics();
+    }
+}
+
+/// Opens graphics.library for a font's state. It is in ROM on every system
+/// this crate supports, so this does not fail in practice.
+fn open_graphics() -> Option<*mut t::Library> {
+    // SAFETY: the name is NUL-terminated; any version closes fonts.
+    let graphics = unsafe { crate::exec::OpenLibrary(crate::exec_base(), crate::graphics::NAME.as_ptr().cast(), 37) };
+    (!graphics.is_null()).then_some(graphics)
 }
 
 impl<'a> Font<'a> {
-    /// Wraps an open font obtained elsewhere, which this value then owns.
+    /// Takes an open font obtained elsewhere, which this value then owns.
+    /// `None`, with the font closed, when there is no memory to list it for
+    /// [`crate::exit`]; the font stays open only if graphics.library cannot
+    /// be opened to close it.
     ///
     /// # Safety
     /// `font` must be an open `TextFont` that nothing else closes.
-    pub unsafe fn from_raw(diskfont: &'a Library, font: core::ptr::NonNull<t::TextFont>) -> Self {
-        let _ = diskfont;
-        Self { diskfont: core::marker::PhantomData, font }
+    pub unsafe fn from_raw(diskfont: &'a Library, font: core::ptr::NonNull<t::TextFont>) -> Option<Self> {
+        let state = HeldFont { graphics: open_graphics()?, font: font.as_ptr() };
+        // SAFETY: the value borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, diskfont.parent()) }.ok()?;
+        Some(Self { diskfont: core::marker::PhantomData, font, held })
     }
 
     /// The font, for raw vector calls.
@@ -28,47 +74,69 @@ impl<'a> Font<'a> {
     /// Makes the font a graphics.library `TextFont`, which the graphics
     /// handle's `SetFont` and `FontExtent` and `intuition::Window::set_font`
     /// take, and which closes it when dropped. The result borrows both
-    /// libraries.
-    pub fn into_text_font(self, gfx: &'a crate::graphics::Library) -> crate::graphics::TextFont<'a> {
-        // SAFETY: OpenDiskFont returned the font open for this value, which gives it up here.
+    /// libraries. `None`, with the font closed, when there is no memory to
+    /// list it for [`crate::exit`].
+    pub fn into_text_font(self, gfx: &'a crate::graphics::Library) -> Option<crate::graphics::TextFont<'a>> {
+        // SAFETY: OpenDiskFont returned the font open for this value, which
+        // gives it up here to the result, which closes it.
         unsafe { crate::graphics::TextFont::from_raw(gfx, self.into_raw()) }
     }
 
     /// Gives up the font without closing it; close it with graphics.library
     /// `CloseFont`.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::TextFont> {
-        let font = self.font;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must close it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::TextFont> {
+        let (held, font) = crate::exit::take!(self, held, font);
+        let state = core::mem::ManuallyDrop::new(held.into_inner());
+        state.close_graphics();
         font
     }
 }
 
-impl Drop for Font<'_> {
+/// The font contents of one font from [`Library::NewFontContents`], freed
+/// when dropped, or when the program ends if they are forgotten (see
+/// [`crate::exit`]): a `FontContentsHeader` followed by its entries.
+pub struct FontContents<'a> {
+    diskfont: core::marker::PhantomData<&'a Library>,
+    header: core::ptr::NonNull<t::FontContentsHeader>,
+    held: crate::exit::Tracked<HeldContents>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for FontContents<'_> {
+    fn drop(&mut self) {}
+}
+
+/// Font contents to dispose of, listed by [`crate::exit`].
+struct HeldContents {
+    diskfont: Base,
+    header: *mut t::FontContentsHeader,
+}
+
+impl Drop for HeldContents {
     fn drop(&mut self) {
-        // graphics.library is in ROM on every system this crate supports, so
-        // opening it does not fail; if it did the font would stay open.
-        if let Ok(graphics) = crate::graphics::Library::open(37) {
-            // SAFETY: OpenDiskFont returned this font and nothing else closes it.
-            unsafe { crate::graphics::CloseFont(graphics.as_raw(), self.font.as_ptr()) };
-        }
+        // SAFETY: NewFontContents returned this header and nothing else disposes of it.
+        unsafe { DisposeFontContents(self.diskfont, self.header) };
     }
 }
 
-/// The font contents of one font from [`Library::NewFontContents`], freed
-/// when dropped: a `FontContentsHeader` followed by its entries.
-pub struct FontContents<'a> {
-    diskfont: &'a Library,
-    header: core::ptr::NonNull<t::FontContentsHeader>,
-}
-
 impl<'a> FontContents<'a> {
-    /// Wraps font contents obtained elsewhere, which this value then owns.
+    /// Takes font contents obtained elsewhere, which this value then owns.
+    /// `None`, with them disposed of, when there is no memory to list them
+    /// for [`crate::exit`].
     ///
     /// # Safety
     /// `header` must come from `NewFontContents` of this library and nothing
     /// else may dispose of it.
-    pub unsafe fn from_raw(diskfont: &'a Library, header: core::ptr::NonNull<t::FontContentsHeader>) -> Self {
-        Self { diskfont, header }
+    pub unsafe fn from_raw(diskfont: &'a Library, header: core::ptr::NonNull<t::FontContentsHeader>) -> Option<Self> {
+        let state = HeldContents { diskfont: diskfont.as_raw(), header: header.as_ptr() };
+        // SAFETY: the value borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, diskfont.parent()) }.ok()?;
+        Some(Self { diskfont: core::marker::PhantomData, header, held })
     }
 
     /// The header, for raw vector calls and for reading the entries.
@@ -84,17 +152,13 @@ impl<'a> FontContents<'a> {
     pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// Gives up the contents without freeing them.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::FontContentsHeader> {
-        let header = self.header;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must dispose of them: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::FontContentsHeader> {
+        let (held, header) = crate::exit::take!(self, held, header);
+        core::mem::forget(held.into_inner());
         header
-    }
-}
-
-impl Drop for FontContents<'_> {
-    fn drop(&mut self) {
-        // SAFETY: NewFontContents returned this header and nothing else disposes of it.
-        unsafe { DisposeFontContents(self.diskfont.as_raw(), self.header.as_ptr()) };
     }
 }
 
@@ -145,9 +209,19 @@ impl Library {
             return None;
         }
         let mut attr = t::TextAttr { ta_Name: name.as_ptr().cast_mut().cast(), ta_YSize: ySize, ta_Style: style & !(t::FSF_TAGGED as u8), ta_Flags: flags | t::FPF_DESIGNED as u8 };
+        // The node and graphics.library come first, so that a font once
+        // open can always be closed and listed.
+        let node = crate::exit::Reserved::new()?;
+        let graphics = open_graphics()?;
         // SAFETY: the attributes are a plain TextAttr with a NUL-terminated name, valid during the call, that asks for no scaling, and the caller is a process.
-        let font = core::ptr::NonNull::new(unsafe { OpenDiskFont(self.as_raw(), &mut attr) })?;
-        Some(Font { diskfont: core::marker::PhantomData, font })
+        let Some(font) = core::ptr::NonNull::new(unsafe { OpenDiskFont(self.as_raw(), &mut attr) }) else {
+            // SAFETY: gives back the opening just taken.
+            unsafe { crate::exec::CloseLibrary(crate::exec_base(), graphics) };
+            return None;
+        };
+        // SAFETY: the font borrows the handle, so it cannot outlive it.
+        let held = unsafe { node.list(HeldFont { graphics, font: font.as_ptr() }, self.parent()) };
+        Some(Font { diskfont: core::marker::PhantomData, font, held })
     }
 
     /// Fills `buffer` with an `AvailFontsHeader` followed by an `AvailFonts`
@@ -209,7 +283,8 @@ impl Library {
         }
         // SAFETY: the lock is held for the call, the name is NUL-terminated and the caller is a process.
         let header = core::ptr::NonNull::new(unsafe { NewFontContents(self.as_raw(), fontsLock.as_raw(), fontName.as_ptr().cast()) })?;
-        Some(FontContents { diskfont: self, header })
+        // SAFETY: NewFontContents made them for this caller.
+        unsafe { FontContents::from_raw(self, header) }
     }
 
     /// Frees font contents (`DisposeFontContents`), as dropping them does.

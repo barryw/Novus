@@ -27,7 +27,7 @@ pub fn check() -> Check {
     ensure!(accessors() == before);
     // As a graphics.library font it is measured with, and closed once.
     if let Ok(gfx) = amiga_sys::Graphics::open(37) {
-        let font = diskfont.OpenDiskFont(c"topaz.font", 8, 0, 0).ok_or("no third topaz 8")?.into_text_font(&gfx);
+        let font = diskfont.OpenDiskFont(c"topaz.font", 8, 0, 0).ok_or("no third topaz 8")?.into_text_font(&gfx).ok_or("no graphics")?;
         ensure!(font.as_raw() == topaz.as_raw() && accessors() == before + 1);
         {
             let ruler = gfx.InitRastPort(None).ok_or("InitRastPort failed")?;
