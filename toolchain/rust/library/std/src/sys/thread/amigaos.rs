@@ -44,6 +44,7 @@ const NP_ERROR: u32 = 0x8000_03F0;
 const NP_CLOSE_ERROR: u32 = 0x8000_03F1;
 const NP_STACK_SIZE: u32 = 0x8000_03F3;
 const NP_NAME: u32 = 0x8000_03F4;
+const NP_COPY_VARS: u32 = 0x8000_03F9;
 const NP_CLI: u32 = 0x8000_03FA;
 
 /// One thread's state, reachable through `tc_UserData`.
@@ -659,11 +660,15 @@ impl Thread {
         // stream handles stay owned by the caller because the close tags are false.
         unsafe {
             (*control).init = Some(init);
-            let mut tags: [[u32; 2]; 11] = [
+            // No copy of the local variables: `std::env` gives every thread the
+            // program's, and dos.library 47 loses the new process and its stack
+            // when it cannot make the copy (toolchain/OS_DEFECTS.md).
+            let mut tags: [[u32; 2]; 12] = [
                 [NP_ENTRY, __amiga_thread_entry as unsafe extern "C" fn() as usize as u32],
                 [NP_NAME, name],
                 [NP_STACK_SIZE, stack.max(MIN_STACK_SIZE) as u32],
                 [NP_CLI, 0],
+                [NP_COPY_VARS, 0],
                 [NP_INPUT, 0],
                 [NP_CLOSE_INPUT, 0],
                 [NP_OUTPUT, 0],
@@ -674,12 +679,12 @@ impl Thread {
             ];
             if is_process {
                 let current = sys::find_task(0) as usize;
-                tags[4][1] = sys::input();
-                tags[6][1] = sys::output();
-                tags[8][1] = read_long(current + PR_CES);
+                tags[5][1] = sys::input();
+                tags[7][1] = sys::output();
+                tags[9][1] = read_long(current + PR_CES);
             } else {
                 // CreateNewProc uses NIL: streams and no inherited DOS locks for Tasks.
-                tags[4] = [TAG_DONE, 0];
+                tags[5] = [TAG_DONE, 0];
             }
             let process = sys::create_new_proc(addr(tags.as_ptr()));
             if process == 0 {

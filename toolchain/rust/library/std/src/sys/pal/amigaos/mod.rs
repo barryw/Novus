@@ -197,6 +197,7 @@ pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
     // no thread's. Record the one the main thread keeps from now on.
     // SAFETY: called once more, still before any other thread exists.
     unsafe { crate::thread::main_thread::set(crate::thread::current_id()) };
+    crate::sys::env::record_starting_variables();
     crate::sys::args::init_args();
     crate::sys::paths::init_current_exe();
     register_exit_handler();

@@ -2,7 +2,8 @@ use crate::ffi::{CStr, OsStr, OsString};
 use crate::ptr::{with_exposed_provenance, with_exposed_provenance_mut};
 use crate::sys::pal::syscall::{self as sys, addr};
 use crate::sys::pal::{ERROR_OBJECT_NOT_FOUND, from_native, to_native};
-use crate::sync::Mutex;
+use crate::sync::{Mutex, OnceLock};
+use crate::sys::thread::is_main;
 use crate::{fmt, fs, io};
 
 const LV_VAR: u32 = 0;
@@ -14,7 +15,22 @@ const LOCAL_VAR_TYPE: usize = 8;
 const LOCAL_VAR_NAME: usize = 10;
 const NO_REQUESTERS: u32 = u32::MAX;
 
+/// A local variable's native name and value, each NUL-ended.
+type Native = (Vec<u8>, Vec<u8>);
+
+/// Every change `set_var` and `remove_var` made, on any thread. The program
+/// has one environment: these changes over its local variables, over the
+/// global `ENV:` variables.
 static CHANGES: Mutex<Vec<(OsString, Option<OsString>)>> = Mutex::new(Vec::new());
+
+/// The main process's local variables as the program started, which every
+/// other thread sees under [`CHANGES`]. A thread's or worker's process gets
+/// no copy of them: `CreateNewProc` that cannot make the copy loses the new
+/// process and its stack (dos.library 47, `toolchain/OS_DEFECTS.md`), and a
+/// copy would not see later changes. The main thread reads its own process's
+/// variables as they are now, so it also sees what it sets through
+/// dos.library directly; other threads do not.
+static STARTING: OnceLock<Vec<Native>> = OnceLock::new();
 
 /// Each local variable of the main process that `set_var` or `remove_var`
 /// changed, by its native name, with the value it had before (NUL-ended), or
@@ -61,16 +77,15 @@ impl Iterator for Env {
     }
 }
 
-pub fn env() -> Env {
+/// The calling process's local variables (not its aliases), from its own
+/// list, which only it changes. A name `GetVar` could not be given is left out.
+fn process_variables() -> Vec<Native> {
     let mut values = Vec::new();
     if !crate::sys::thread::is_dos_process() {
-        values.extend(CHANGES.lock().unwrap().iter().filter_map(|(name, value)| {
-            value.as_ref().map(|value| (name.clone(), value.clone()))
-        }));
-        return Env { values: values.into_iter() };
+        return values;
     }
-    // SAFETY: the current DOS process owns this list. SetVar/DeleteVar are
-    // unsafe with concurrent readers, and every live LocalVar has a name.
+    // SAFETY: the current DOS process owns this list, and every live LocalVar
+    // has a name. GetVar does not change the list.
     unsafe {
         let process = sys::find_task(0) as usize;
         let tail = process + PROCESS_LOCAL_VARS + 4;
@@ -80,22 +95,44 @@ pub fn env() -> Env {
             if with_exposed_provenance::<u8>(node + LOCAL_VAR_TYPE).read() == LV_VAR as u8 {
                 let name = with_exposed_provenance::<u32>(node + LOCAL_VAR_NAME).read() as usize;
                 if name != 0 {
-                    let name = CStr::from_ptr(with_exposed_provenance(name));
-                    let name = from_native(name.to_bytes());
-                    if let Some(value) = getenv(&name) {
-                        values.push((name, value));
+                    let name = CStr::from_ptr(with_exposed_provenance(name)).to_bytes();
+                    if let Ok(name) = native_var_name(&from_native(name)) {
+                        if let Some(value) = read_native(&name, LV_VAR | GVF_LOCAL_ONLY | GVF_BINARY_VAR) {
+                            values.push((name, value));
+                        }
                     }
                 }
             }
             node = next;
         }
     }
+    values
+}
 
+/// Records the main process's local variables for the other threads. Called
+/// once by `init`, on the main task, before any other thread exists.
+pub(crate) fn record_starting_variables() {
+    let _ = STARTING.set(process_variables());
+}
+
+fn from_native_pair((name, value): &Native) -> (OsString, OsString) {
+    (from_native(&name[..name.len() - 1]), from_native(&value[..value.len() - 1]))
+}
+
+pub fn env() -> Env {
+    let mut values: Vec<_> = if is_main() {
+        process_variables().iter().map(from_native_pair).collect()
+    } else {
+        STARTING.get().map_or(Vec::new(), |starting| starting.iter().map(from_native_pair).collect())
+    };
     for (name, value) in CHANGES.lock().unwrap().iter() {
         values.retain(|(key, _)| !same_name(key, name));
         if let Some(value) = value {
             values.push((name.clone(), value.clone()));
         }
+    }
+    if !crate::sys::thread::is_dos_process() {
+        return Env { values: values.into_iter() };
     }
 
     // Global variables are files under ENV:. Apply local changes first so a
@@ -160,7 +197,32 @@ pub fn getenv(name: &OsStr) -> Option<OsString> {
         Some(None) => return getvar(name, GVF_GLOBAL_ONLY | GVF_BINARY_VAR),
         None => {}
     }
-    getvar(name, GVF_BINARY_VAR)
+    if is_main() {
+        return getvar(name, GVF_BINARY_VAR);
+    }
+    let native = native_var_name(name).ok()?;
+    let starting = STARTING.get().and_then(|starting| {
+        starting.iter().find(|(key, _)| key.eq_ignore_ascii_case(&native))
+    });
+    match starting {
+        Some((_, value)) => Some(from_native(&value[..value.len() - 1])),
+        None => getvar(name, GVF_GLOBAL_ONLY | GVF_BINARY_VAR),
+    }
+}
+
+/// The local variables a child started by `Command` is given before the
+/// command's own, by native name; `None` deletes the child's copy. `copied`
+/// says the OS copies the caller's variables to the child: on the main
+/// thread they hold all but other threads' changes.
+pub(crate) fn for_child(copied: bool) -> io::Result<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
+    let mut variables: Vec<_> = match STARTING.get() {
+        Some(starting) if !copied => starting.iter().map(|(name, value)| (name.clone(), Some(value.clone()))).collect(),
+        _ => Vec::new(),
+    };
+    for (name, value) in CHANGES.lock().unwrap().iter() {
+        variables.push((native_var_name(name)?, value.as_deref().map(to_native).transpose()?));
+    }
+    Ok(variables)
 }
 
 fn getvar(name: &OsStr, flags: u32) -> Option<OsString> {
@@ -204,11 +266,8 @@ fn read_native(name: &[u8], flags: u32) -> Option<Vec<u8>> {
 
 /// Records the local value of the variable named by the NUL-ended `name`
 /// before the main thread first changes it, for [`put_back_variables`].
-/// A worker's variables are its own process's, which ends with it.
+/// Called on the main thread only.
 fn remember_variable(name: &[u8]) {
-    if !crate::sys::thread::is_main() {
-        return;
-    }
     crate::sys::pal::register_exit_handler();
     // SAFETY: only the main thread uses the list.
     let variables = unsafe { &mut *(&raw mut SHELL_VARIABLES) };
@@ -238,40 +297,39 @@ pub(crate) fn put_back_variables() {
     }
 }
 
+// The main thread also changes its process's own variables, which the OS
+// copies to what it starts from it; another thread's process has none.
+
 pub unsafe fn setenv(name: &OsStr, value: &OsStr) -> io::Result<()> {
-    if !crate::sys::thread::is_dos_process() {
-        return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS variables require a DOS process"));
-    }
     let native_name = native_var_name(name)?;
     let native_value = to_native(value)?;
-    remember_variable(&native_name);
-    // SAFETY: both strings are valid. The value length excludes its NUL.
-    let succeeded = unsafe {
-        sys::set_var(addr(native_name.as_ptr()), addr(native_value.as_ptr()), native_value.len() as u32 - 1, LV_VAR | GVF_LOCAL_ONLY)
-    } != 0;
-    if succeeded {
-        record_change(name, Some(value));
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    if is_main() {
+        remember_variable(&native_name);
+        // SAFETY: both strings are valid. The value length excludes its NUL.
+        let succeeded = unsafe {
+            sys::set_var(addr(native_name.as_ptr()), addr(native_value.as_ptr()), native_value.len() as u32 - 1, LV_VAR | GVF_LOCAL_ONLY)
+        } != 0;
+        if !succeeded {
+            return Err(io::Error::last_os_error());
+        }
     }
+    record_change(name, Some(value));
+    Ok(())
 }
 
 pub unsafe fn unsetenv(name: &OsStr) -> io::Result<()> {
-    if !crate::sys::thread::is_dos_process() {
-        return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS variables require a DOS process"));
-    }
     let native_name = native_var_name(name)?;
-    remember_variable(&native_name);
-    // SAFETY: `name` is a valid NUL-terminated string.
-    unsafe {
-        if sys::delete_var(addr(native_name.as_ptr()), LV_VAR | GVF_LOCAL_ONLY) != 0
-            || sys::io_err() == ERROR_OBJECT_NOT_FOUND
-        {
-            record_change(name, None);
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+    if is_main() {
+        remember_variable(&native_name);
+        // SAFETY: `name` is a valid NUL-terminated string.
+        unsafe {
+            if sys::delete_var(addr(native_name.as_ptr()), LV_VAR | GVF_LOCAL_ONLY) == 0
+                && sys::io_err() != ERROR_OBJECT_NOT_FOUND
+            {
+                return Err(io::Error::last_os_error());
+            }
         }
     }
+    record_change(name, None);
+    Ok(())
 }

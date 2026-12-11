@@ -125,11 +125,16 @@ impl Command {
         if !crate::sys::thread::is_dos_process() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS process launch requires a DOS process"));
         }
-        // A child starts with a copy of this process's local variables. Removal
-        // deletes the child's copy; clearing starts it with none. Global `ENV:`
-        // variables are files shared by every process and stay visible.
+        // A child starts with the program's local variables: on the main
+        // thread the OS copies the main process's, and other threads' changes
+        // are given on top; elsewhere all are given, as a copy of this
+        // thread's process (which has none) could fail and lose the child
+        // (toolchain/OS_DEFECTS.md). Removal deletes the child's copy;
+        // clearing starts it with none. Global `ENV:` variables are files
+        // shared by every process and stay visible.
         let clear = self.env.does_clear();
-        let mut variables = Vec::new();
+        let copied = !clear && crate::sys::thread::is_main();
+        let mut variables = if clear { Vec::new() } else { crate::sys::env::for_child(copied)? };
         for (key, value) in self.env.iter() {
             let name = crate::sys::env::native_var_name(key)?;
             match value {
@@ -203,11 +208,11 @@ impl Command {
                 launch.home.list(home_dir, held::unlock);
             }
         }
-        self.spawn_segment(segment, &arguments, &command_name, home_dir, resident, &default, variables, &mut launch)
+        self.spawn_segment(segment, &arguments, &command_name, home_dir, resident, &default, copied, variables, &mut launch)
     }
 
     #[cfg(target_os = "amigaos")]
-    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, launch: &mut Launch) -> io::Result<(Process, StdioPipes)> {
+    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, copied: bool, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, launch: &mut Launch) -> io::Result<(Process, StdioPipes)> {
         let mut files = Vec::new();
         let mut pipes = StdioPipes { stdin: None, stdout: None, stderr: None };
         // Before V47 `NP_Error` does not work, so the child entry stub sets `pr_CES` itself.
@@ -220,7 +225,7 @@ impl Command {
             0x8000_03fc, addr(command_name.as_ptr()), // NP_CommandName
             0x8000_03f8, home_dir, // NP_HomeDir
         ];
-        if self.env.does_clear() {
+        if !copied {
             tags.extend_from_slice(&[0x8000_03f9, 0]); // NP_CopyVars
         }
         if with_environment {
