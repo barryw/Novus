@@ -26,6 +26,33 @@ fn divide_by_zero() {
     unsafe { asm!(".short 0x80fc, 0x0000", out("d0") _) };
 }
 
+/// Traps with `base` in A6, as a crash inside a library call leaves it.
+#[inline(never)]
+fn illegal_with_base(base: u32) -> ! {
+    // SAFETY: the instruction traps, and the test expects the program to end here.
+    unsafe { asm!("move.l {base}, %a6", ".short 0x4afc", base = in(reg) base, options(noreturn)) }
+}
+
+/// A library node exec does not list, as one expunged leaves its base behind.
+#[repr(C, align(4))]
+struct GoneLibrary {
+    succ: u32,
+    pred: u32,
+    kind: u8,
+    pri: i8,
+    name: *const u8,
+    rest: [u8; 24],
+}
+
+static GONE_NAME: &[u8] = b"novus-gone.library\0";
+
+/// Traps inside a call to a library that is no longer listed, as a close
+/// after one close too many does once the library has been expunged.
+fn crash_in_unlisted_library() -> ! {
+    let gone = Box::new(GoneLibrary { succ: 0, pred: 0, kind: 9, pri: 0, name: GONE_NAME.as_ptr(), rest: [0; 24] });
+    illegal_with_base(Box::into_raw(gone).addr() as u32)
+}
+
 /// Some 68020-compatible cores execute from odd addresses instead of raising an
 /// address error. Read from either alignment, every word here traps immediately.
 static TRAP_PAD: [u16; 8] = [0x4AFC; 8];
@@ -74,6 +101,12 @@ fn main() -> Result<(), AmigaError> {
         "panic" => panic!("deliberate panic"),
         "illegal" => illegal_instruction(),
         "divide" => divide_by_zero(),
+        "library" => {
+            // SAFETY: the name is NUL-terminated; the program ends at the trap.
+            let dos = unsafe { exec::OpenLibrary(exec_base(), c"dos.library".as_ptr().cast(), 37) };
+            illegal_with_base(dos.addr() as u32)
+        }
+        "unlisted-library" => crash_in_unlisted_library(),
         "odd" => jump_to_odd_address(),
         "overflow" => damage_stack_guard(),
         "window-panic" => fail_with_open_window(|| panic!("deliberate window panic"))?,
