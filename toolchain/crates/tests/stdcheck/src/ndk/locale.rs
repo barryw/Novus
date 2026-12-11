@@ -11,14 +11,7 @@ pub fn check() -> Check {
         return Ok(());
     };
     // No "please insert volume" requester while this check looks for files.
-    // SAFETY: the caller is a process; the field is restored below.
-    let process = unsafe { amiga_sys::exec::FindTask(amiga_sys::exec_base(), std::ptr::null()) }.cast::<t::Process>();
-    // SAFETY: as above.
-    let window = unsafe { std::ptr::replace(&raw mut (*process).pr_WindowPtr, usize::MAX as t::APTR) };
-    let result = checks(&locale);
-    // SAFETY: as above.
-    unsafe { (*process).pr_WindowPtr = window };
-    result
+    amiga_sys::dos::without_requesters(|| checks(&locale))
 }
 
 fn checks(locale: &amiga_sys::Locale) -> Check {

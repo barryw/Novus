@@ -4,6 +4,7 @@
 //! dropped.
 
 use crate::Check;
+use amiga_core::args::{ArgKind, ArgSpec, ArgValues, ReadArgs};
 use amiga_sys::dos::{Access, ExAllControl, ExAllType, NotifyBy};
 use amiga_sys::types as t;
 use amiga_sys::commodities::{BrokerError, NewBroker};
@@ -11,8 +12,12 @@ use amiga_sys::misc::Unit;
 use amiga_sys::{Commodities, Dos, Exec, Icon, Iffparse, Misc, Rexxsyslib};
 use amiga_sys::rexxsyslib::{Arrived, Port};
 use amiga_sys::timer::{Command as TimerCommand, Unit as TimerUnit};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::CStr;
+use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -26,6 +31,99 @@ const UNITS: [Unit; 4] = [Unit::ParallelBits, Unit::SerialBits, Unit::ParallelPo
 const BROKER: &CStr = c"novus exit";
 /// The volumes in the DOS list, locked for reading by the child.
 const VOLUMES: u32 = t::LDF_VOLUMES;
+/// Local variables a nested command makes, changes and deletes.
+const VARIABLES: [&CStr; 3] = [c"NOVUS_EXIT_NEW", c"NOVUS_EXIT_CHANGED", c"NOVUS_EXIT_DELETED"];
+/// The length of the argument a nested command parses: an allocation of
+/// this size is made only when the parsed value is copied out.
+const ARGUMENT: usize = 4000;
+
+/// The allocator of this program: the system's, which [`arm`] makes end the
+/// program at a chosen allocation. A command nested in this process uses it
+/// to end inside a call that changed something for its length, where
+/// nothing else would end it.
+struct Trap;
+
+#[global_allocator]
+static ALLOCATOR: Trap = Trap;
+
+/// The size of the allocation that ends the program: zero for any size,
+/// `usize::MAX` for none.
+static TRAP_SIZE: AtomicUsize = AtomicUsize::new(usize::MAX);
+static TRAP_CODE: AtomicI32 = AtomicI32::new(0);
+
+/// Ends the program with `code` at the next allocation of `size` bytes, or
+/// of any size when `size` is zero.
+fn arm(size: usize, code: i32) {
+    TRAP_CODE.store(code, Ordering::Relaxed);
+    TRAP_SIZE.store(size, Ordering::Release);
+}
+
+fn spring(size: usize) {
+    let armed = TRAP_SIZE.load(Ordering::Acquire);
+    if armed != usize::MAX && (armed == 0 || armed == size) {
+        TRAP_SIZE.store(usize::MAX, Ordering::Relaxed);
+        std::process::exit(TRAP_CODE.load(Ordering::Relaxed));
+    }
+}
+
+// SAFETY: every call is passed on to the system allocator unchanged.
+unsafe impl GlobalAlloc for Trap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        spring(layout.size());
+        // SAFETY: as the caller promises.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        spring(layout.size());
+        // SAFETY: as the caller promises.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        spring(size);
+        // SAFETY: as the caller promises.
+        unsafe { System.realloc(pointer, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: as the caller promises.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+/// One string, the rest of the line, read by amiga-core's `ReadArgs`.
+struct Line;
+
+impl ReadArgs for Line {
+    fn arg_specs() -> &'static [ArgSpec] {
+        &[ArgSpec { name: "LINE", aliases: &[], kind: ArgKind::String, required: true, keyword: false, rest: true }]
+    }
+
+    fn arg_help() -> Option<&'static str> {
+        None
+    }
+
+    fn from_arg_values(values: &mut ArgValues) -> Self {
+        let _ = values.string(0);
+        Line
+    }
+}
+
+/// A Workbench start message naming `name`, for `ArgArrayInit`, which
+/// reads only its one argument.
+fn startup(argument: &mut t::WBArg) -> t::WBStartup {
+    // SAFETY: a WBStartup of zeros is valid.
+    let mut startup: t::WBStartup = unsafe { core::mem::zeroed() };
+    startup.sm_NumArgs = 1;
+    startup.sm_ArgList = argument;
+    startup
+}
+
+/// The argument naming FILE, whose icon `ArgArrayInit` reads.
+fn file_argument() -> t::WBArg {
+    t::WBArg { wa_Lock: t::BPTR::NULL, wa_Name: FILE.as_ptr().cast_mut().cast() }
+}
 
 pub fn check() -> Check {
     let exec = Exec::open(37).map_err(crate::text)?;
@@ -212,6 +310,42 @@ pub fn check() -> Check {
         fs::write("T:novus-exit", b"changed").map_err(crate::text)?;
     }
 
+    // The checks below report every failure, not only the first.
+    let mut failures = Vec::new();
+
+    // ArgArrayDone frees what the calling task's own ArgArrayInit made: one
+    // task's call does not free another's, and after both nothing is held.
+    if icon.is_some() {
+        let before = icon_opens();
+        let mut argument = file_argument();
+        let mut start = startup(&mut argument);
+        // SAFETY: the start message and its argument outlive the call; the array is not read.
+        unsafe { amiga_sys::alib::ArgArrayInit(0, (&raw mut start).cast()) };
+        let (made, made_there) = mpsc::channel();
+        let (finish, finish_there) = mpsc::channel::<()>();
+        let other = thread::spawn(move || {
+            let mut argument = file_argument();
+            let mut start = startup(&mut argument);
+            // SAFETY: as above, on this thread's own task.
+            unsafe { amiga_sys::alib::ArgArrayInit(0, (&raw mut start).cast()) };
+            let _ = made.send(());
+            let _ = finish_there.recv();
+            // SAFETY: this task's ArgArrayInit made an array, which is not read.
+            unsafe { amiga_sys::alib::ArgArrayDone() };
+        });
+        made_there.recv().map_err(crate::text)?;
+        let both = icon_opens();
+        // SAFETY: this task's ArgArrayInit made an array, which is not read.
+        unsafe { amiga_sys::alib::ArgArrayDone() };
+        let mine = icon_opens();
+        let _ = finish.send(());
+        other.join().map_err(|_| "the ArgArrayInit thread panicked")?;
+        let after = icon_opens();
+        if both != before + 2 || mine != before + 1 || after != before {
+            failures.push(format!("ArgArrayInit on two tasks: icon.library opens {before} before, {both} with both arrays, {mine} after this task's ArgArrayDone, {after} after the other's"));
+        }
+    }
+
     // A command run in this process, as the Shell runs one, that ends inside
     // Forbid or Disable gives them back, and one that ends inside a call that
     // changed the process's requester window or current directory puts them
@@ -224,13 +358,22 @@ pub fn check() -> Check {
     // SAFETY: this task is a process, as RunCommand needs; its fields are read only.
     let fields = || unsafe { ((*me.as_ptr().cast::<t::Process>()).pr_WindowPtr, (*me.as_ptr().cast::<t::Process>()).pr_CurrentDir) };
     let (before, fields_before) = (nesting(), fields());
-    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3), ("requesters-panic", 20), ("directory-exit", 4)] {
-        let line = format!("--novus-child-nest {mode}\n");
+    // Runs this program in this process with `mode` and returns its result,
+    // or what it left changed in Forbid, Disable, the requester window or the
+    // current directory, which is put back first. Nothing is allocated on
+    // the way, so that the memory check below sees only the command's.
+    let nested = |mode: &str| -> Result<i32, String> {
+        const PREFIX: &[u8] = b"--novus-child-nest ";
+        let mut line = [b'\n'; 64];
+        line[..PREFIX.len()].copy_from_slice(PREFIX);
+        line[PREFIX.len()..PREFIX.len() + mode.len()].copy_from_slice(mode.as_bytes());
+        let length = PREFIX.len() + mode.len() + 1;
         // SAFETY: the segments are this program, which returns to RunCommand
         // when it ends; the line ends with a newline, as RunCommand wants.
-        let result = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), line.len() as t::LONG) };
+        let result = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), length as t::LONG) };
         let (after, fields_after) = (nesting(), fields());
-        // What the command left is undone at once, so the check can report it.
+        // What a failing command left is undone at once, so that the check
+        // can report it and the Shell can go on.
         // SAFETY: each call undoes one Disable or Forbid of this task's.
         unsafe {
             while nesting().0 > before.0 {
@@ -240,15 +383,66 @@ pub fn check() -> Check {
                 amiga_sys::exec::Permit(exec.as_raw());
             }
         }
-        // SAFETY: this process's own fields, put back as they were before the command.
-        unsafe {
-            let process = me.as_ptr().cast::<t::Process>();
-            (*process).pr_WindowPtr = fields_before.0;
-            (*process).pr_CurrentDir = fields_before.1;
+        if fields_after != fields_before {
+            // SAFETY: this process's own fields, put back as they were before the command.
+            unsafe {
+                let process = me.as_ptr().cast::<t::Process>();
+                (*process).pr_WindowPtr = fields_before.0;
+                (*process).pr_CurrentDir = fields_before.1;
+            }
         }
-        if after != before || result != code || fields_after != fields_before {
+        if after != before || fields_after != fields_before {
             return Err(format!("{mode}: nesting {after:?} after the command, {before:?} before, code {result}; window and directory {fields_after:?} after, {fields_before:?} before"));
         }
+        Ok(result)
+    };
+    // The requester check ends inside std's own without_requesters, which
+    // std::env::temp_dir runs only when T: is there.
+    if env::temp_dir() != Path::new("T:") {
+        failures.push(format!("std's temp_dir is {:?}, not T:, which the requester check needs", env::temp_dir()));
+    }
+    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3), ("requesters-panic", 20), ("directory-exit", 4), ("std-requesters-exit", 6), ("std-directory-exit", 6)] {
+        match nested(mode) {
+            Ok(result) if result != code => failures.push(format!("{mode}: the command returned {result}, not {code}")),
+            Ok(_) => (),
+            Err(failure) => failures.push(failure),
+        }
+    }
+
+    // A command's local variables are the Shell's, so what it changes in
+    // them with std::env is put back when it ends.
+    let variable = |name: &CStr| {
+        let mut value = [0u8; 16];
+        dos.GetVar(name, &mut value, t::GVF_LOCAL_ONLY).ok().map(|length| String::from_utf8_lossy(&value[..length]).into_owned())
+    };
+    let _ = dos.DeleteVar(VARIABLES[0], t::GVF_LOCAL_ONLY);
+    for name in &VARIABLES[1..] {
+        dos.SetVar(name, b"parent", t::GVF_LOCAL_ONLY).map_err(crate::text)?;
+    }
+    let result = nested("std-variables");
+    let seen = VARIABLES.map(variable);
+    for name in VARIABLES {
+        let _ = dos.DeleteVar(name, t::GVF_LOCAL_ONLY);
+    }
+    let parent = Some(String::from("parent"));
+    match result {
+        Ok(8) if seen == [None, parent.clone(), parent] => (),
+        Ok(code) => failures.push(format!("std-variables: code {code}, not 8; local variables new, changed and deleted are {seen:?} after the command, not [None, Some(\"parent\"), Some(\"parent\")]")),
+        Err(failure) => failures.push(failure),
+    }
+
+    // A command that ends while amiga-core's ReadArgs holds what dos.library
+    // parsed frees it. The first run brings in what stays in memory; the
+    // second gives back all it took.
+    let free = || i64::from(exec.AvailMem(t::MEMF_ANY));
+    let first = nested("args-exit");
+    let before_parse = free();
+    let second = nested("args-exit");
+    let after_parse = free();
+    match (first, second) {
+        (Ok(6), Ok(6)) if after_parse + (ARGUMENT as i64) / 2 >= before_parse => (),
+        (Ok(first), Ok(second)) => failures.push(format!("args-exit: codes {first} and {second}, not 6; {before_parse} bytes free before the second run, {after_parse} after")),
+        (Err(failure), _) | (_, Err(failure)) => failures.push(failure),
     }
     drop(segments);
     let _ = fs::remove_file("T:novus-exit");
@@ -257,7 +451,7 @@ pub fn check() -> Check {
         let _ = fs::remove_file(format!("T:novus-exit-dir/f{index:02}"));
     }
     let _ = fs::remove_dir("T:novus-exit-dir");
-    Ok(())
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
 /// Makes `count` owners from `handle`, a second handle of a library, with
@@ -307,6 +501,39 @@ pub fn nest(mode: &str) {
             // nothing here waits for an interrupt.
             let _disabled = unsafe { exec.Disable() };
             std::process::exit(3);
+        }
+        // Ends at the first allocation inside std's without_requesters,
+        // where std::env::temp_dir looks at T:.
+        "std-requesters-exit" => {
+            arm(0, 6);
+            let _ = env::temp_dir();
+            std::process::exit(33);
+        }
+        // Ends at the first allocation inside a std::fs::Dir call, which runs
+        // with the directory as the process's current one. RAM: is locked, as
+        // std keeps a Dir's lock when the program ends inside a call.
+        "std-directory-exit" => {
+            let Ok(directory) = fs::Dir::open("RAM:") else { std::process::exit(34) };
+            arm(0, 6);
+            let _ = directory.metadata("novus-no-such-file");
+            std::process::exit(33);
+        }
+        "std-variables" => {
+            // SAFETY: no other thread reads or changes the environment.
+            unsafe {
+                env::set_var("NOVUS_EXIT_NEW", "child");
+                env::set_var("NOVUS_EXIT_CHANGED", "child");
+                env::remove_var("NOVUS_EXIT_DELETED");
+            }
+            std::process::exit(8);
+        }
+        // Ends while amiga-core's ReadArgs copies out the long argument,
+        // with the arguments dos.library parsed still held.
+        "args-exit" => {
+            let line = "x".repeat(ARGUMENT);
+            arm(ARGUMENT, 6);
+            let _ = Line::parse_args(&line);
+            std::process::exit(33);
         }
         _ => std::process::exit(31),
     }
