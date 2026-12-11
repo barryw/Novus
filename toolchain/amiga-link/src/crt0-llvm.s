@@ -66,6 +66,7 @@
     .set LVO_FORBID, -132
     .set LVO_ENABLE, -126
     .set LVO_PERMIT, -138
+    .set LVO_WAIT, -318
     .set LVO_ALLOC_MEM, -198
     .set LVO_FREE_MEM, -210
     .set LVO_FIND_TASK, -294
@@ -290,6 +291,30 @@ _start:
 
 finish:
     move.l  %d0,%d7
+    ; The program ends on its main task only. Another task that gets here
+    ; (an exit or a panic in a process the program started without std) is
+    ; offered to the abort handlers, which end a task they own; one that
+    ; nobody owns waits for ever rather than ending the program on its stack.
+    move.l  4,%a6
+    move.l  (EXEC_THIS_TASK,%a6),%d0
+    lea     this_task,%a0
+    cmp.l   (%a0),%d0
+    beq     .main_finish
+    move.l  exit_handler_count,%d6
+    beq     .park_task
+    lea     exit_handlers,%a5
+.offer_task:
+    move.l  8(%a5),%a0
+    jsr     (%a0)
+    adda.l  #12,%a5
+    sub.l   #1,%d6
+    bne     .offer_task
+.park_task:
+    move.l  4,%a6
+    moveq   #0,%d0
+    jsr     (LVO_WAIT,%a6)
+    bra     .park_task
+.main_finish:
     move.l  stack_top,%sp
     ; A Shell command runs in the Shell's process: one that ends inside
     ; Forbid or Disable (a panic, exit or Ctrl-C within a guard's scope, or
@@ -304,12 +329,17 @@ finish:
     jsr     (LVO_ENABLE,%a6)
     bra     .give_back_disable
 .give_back_forbid:
+    .ifndef HANDLER_MODE
+    ; A DOS handler is its own process, started by DOS: it ends inside
+    ; Forbid on purpose, so that no packet reaches its port between the
+    ; last one it drains and the end of the process.
     lea     start_nest,%a0
     move.b  (EXEC_TD_NEST,%a6),%d0
     cmp.b   (1,%a0),%d0
     ble     .nesting_given_back
     jsr     (LVO_PERMIT,%a6)
     bra     .give_back_forbid
+    .endif
 .nesting_given_back:
     ; Shell commands share the Shell's process, so the handler must not outlive them.
     move.l  original_trap_code,%d0
