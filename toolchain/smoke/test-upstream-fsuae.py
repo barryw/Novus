@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from fsuae_kick import kick
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -67,6 +68,7 @@ with tempfile.TemporaryDirectory() as directory:
     drive = directory / "dh0"
     (drive / "S").mkdir(parents=True)
     shutil.copy2(args.program, drive / "testsuite")
+    kick_line = kick(drive)
     if socket_library:
         (drive / "Libs").mkdir()
         shutil.copy2(socket_library, drive / "Libs/bsdsocket.library")
@@ -106,6 +108,7 @@ with tempfile.TemporaryDirectory() as directory:
                     path.unlink()
         (drive / "S/Startup-Sequence").write_text(
             "FailAt 200\n"
+            + kick_line
             # Kickstart 3.2 already lists PIPE: and only needs L:Queue-Handler;
             # Mount then reports "already mounted", which is harmless.
             + ("SYS:C/Mount >NIL: PIPE: FROM SYS:DEVS/Mountlist\n" if args.queue_handler_root else "")
@@ -223,7 +226,8 @@ with tempfile.TemporaryDirectory() as directory:
                     count, batch_ignored = boot(commands, batch)
                 except TimeoutError as error:
                     # FS-UAE's directory drive sometimes stops answering, even for a Startup-Sequence
-                    # of plain Echo redirects. A stalled test gets one more boot; two stalls fail.
+                    # of plain Echo redirects; hostdir-kick answers that, and this stays as a backstop.
+                    # A stalled test gets one more boot; two stalls fail.
                     count, batch_ignored = error.progress
                     if batch[count] == stalled:
                         raise

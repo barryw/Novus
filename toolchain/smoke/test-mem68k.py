@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from fsuae_kick import kick
 
 llvm_bin = Path(sys.argv[1])
 root = Path(__file__).resolve().parents[1]
@@ -54,7 +55,7 @@ with tempfile.TemporaryDirectory() as temporary:
             (drive / "S").mkdir(parents=True)
             shutil.copy2(hunk, drive / "memtest")
             (drive / "S/Startup-Sequence").write_text(
-                "FailAt 200\nmemtest\nEcho $RC >SYS:mem-result.txt\n")
+                "FailAt 200\n" + kick(drive, llvm_bin) + "memtest\nEcho $RC >SYS:mem-result.txt\n")
             config = directory / f"{cpu}.fs-uae"
             config.write_text((root / "smoke/fsuae-profiles" / f"{cpu}.fs-uae").read_text()
                               + f"base_dir = {directory / f'base-{cpu}'}\n"

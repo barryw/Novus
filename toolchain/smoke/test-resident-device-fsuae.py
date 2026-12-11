@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from runpy import run_path
 
+from fsuae_kick import assemble, kick
 
 root = Path(__file__).resolve().parents[1]
 builder = run_path(str(root / "build-resident-llvm.py"))
@@ -37,18 +38,11 @@ with tempfile.TemporaryDirectory() as directory:
     client_source = directory / "client.s"
     default_name = "device-stub.device" if kind == "device" else "boopsi-stub.image"
     client_source.write_text(source.read_text().replace(default_name, artifact.name))
-    object_file = directory / "client.o"
-    elf = directory / "client.elf"
     client = f"resident-{'device' if kind == 'device' else 'class'}-client"
-    hunk = drive / client
-    subprocess.run([llvm / "llvm-mc", "-triple=m68k", "-mcpu=M68020",
-                    "-filetype=obj", "-o", object_file, client_source], check=True)
-    subprocess.run([llvm / "ld.lld", "-m", "m68kelf", "--emit-relocs",
-                    "--gc-sections", "-T", root / "amiga-link/amiga.ld",
-                    "-o", elf, object_file], check=True)
-    subprocess.run([llvm / "llvm-amiga-hunk", elf, hunk], check=True)
+    assemble(client_source, directory / "client", llvm)
+    shutil.copy2(directory / "client", drive / client)
     (drive / "S/Startup-Sequence").write_text(
-        f"{client} >SYS:resident-result.txt\n"
+        kick(drive, llvm) + f"{client} >SYS:resident-result.txt\n"
     )
     config = directory / "test.fs-uae"
     config.write_text(

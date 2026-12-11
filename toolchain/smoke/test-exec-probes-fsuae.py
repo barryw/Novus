@@ -7,6 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from fsuae_kick import kick
 
 root = Path(__file__).resolve().parents[1]
 binaries = root / "crates/target/m68020-unknown-amigaos/release"
@@ -32,7 +33,8 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copy2(binaries / "handler-stub.handler", drive / "L/handler-stub.handler")
     shutil.copy2(binaries / "probehandler.handler", drive / "L/probehandler.handler")
     (drive / "S/Startup-Sequence").write_text(
-        "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image >SYS:class-result.txt\n"
+        kick(drive)
+        + "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image >SYS:class-result.txt\n"
         "romprobe SYS:rom-stub.rommod rom-stub.resource >SYS:rom-result.txt\n"
         "handlerprobe SYS:L/handler-stub.handler SYS:L/probehandler.handler >SYS:handler-result.txt\n"
         # Last: a panic that is not caught hangs the machine here.

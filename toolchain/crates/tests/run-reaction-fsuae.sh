@@ -76,8 +76,10 @@ if [ "$mode" = datatype ] || [ "$mode" = qoi ]; then
         printf 'RUSTDT\000\002\000\002\377\000\000' > "$work/dh0/broken.rdt"
     fi
 fi
-awk -v mode="$mode" -v commodity="$commodity_name" -v workbench="$workbench_name" -v datatype="$datatype_name" '
-    BEGIN { print "Echo boot >SYS:stage-boot.txt" }
+# hostdir-kick answers FS-UAE's lost directory-drive replies (OS_DEFECTS.md); NOVUS_NO_KICK=1 leaves it out.
+kick=$(python3 ../smoke/fsuae_kick.py "$work/dh0")
+awk -v kick="$kick" -v mode="$mode" -v commodity="$commodity_name" -v workbench="$workbench_name" -v datatype="$datatype_name" '
+    BEGIN { if (kick != "") print kick; print "Echo boot >SYS:stage-boot.txt" }
     { print }
     /^LoadWB$/ {
         print "Wait 5"

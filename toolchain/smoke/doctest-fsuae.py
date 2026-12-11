@@ -21,6 +21,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from fsuae_kick import kick
+
 store = Path(os.environ.get("NOVUS_DOCTEST_DIR", ""))
 if not os.environ.get("NOVUS_DOCTEST_DIR"):
     sys.exit("NOVUS_DOCTEST_DIR is not set")
@@ -50,7 +52,7 @@ def run() -> None:
                 shutil.copy2(hunks / name, drive / f"d{index}")
             # NOVUS_DOCTEST_SETUP: extra Shell lines, for example "Stack 400000".
             setup = os.environ.get("NOVUS_DOCTEST_SETUP", "")
-            (drive / "S/Startup-Sequence").write_text("FailAt 200\n" + (setup + "\n" if setup else "") + "".join(
+            (drive / "S/Startup-Sequence").write_text("FailAt 200\n" + kick(drive) + (setup + "\n" if setup else "") + "".join(
                 f"d{index} <NIL: >SYS:o{index} *>SYS:e{index}\nEcho >SYS:r{index} $RC\n" for index in range(len(batch))
             ))
             config = directory / "test.fs-uae"
