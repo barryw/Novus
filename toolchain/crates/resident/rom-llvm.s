@@ -18,6 +18,7 @@ module_init:
     move.l #module_name,-(%sp)
     jsr rust_rom_init
     adda.l #4,%sp
+    move.l %a0,%d0              ; C returns the resource pointer in A0; InitResident reads D0
     rts
 
 module_name:

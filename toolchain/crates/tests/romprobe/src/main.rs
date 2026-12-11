@@ -30,6 +30,11 @@ fn check(path: &str, name: &str) -> Result<(), String> {
         return Err("InitResident failed".into());
     }
     let found = unsafe { exec::OpenResource(exec_base(), name.as_ptr().cast()) };
+    if found != result {
+        // Leave both in place: removing or freeing a pointer the resident did
+        // not publish corrupts memory.
+        return Err(format!("InitResident returned {result:?}, but the published resource is {found:?}"));
+    }
     let value = if found.is_null() {
         None
     } else {
@@ -64,6 +69,11 @@ fn check_panic(path: &str, name: &str) -> Result<(), String> {
     // Twice: the first load settles DOS's one-time allocations.
     let mut outcome = Ok(());
     for run in 0..2 {
+        let stale = unsafe { exec::OpenResource(exec_base(), name.as_ptr().cast()) };
+        if !stale.is_null() {
+            outcome = Err(format!("resource {stale:?} was published before run {run}"));
+            break;
+        }
         let before = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
         let segment = unsafe { dos::LoadSeg(dos_base.raw(), path.as_ptr().cast()) };
         if segment.is_null() {
