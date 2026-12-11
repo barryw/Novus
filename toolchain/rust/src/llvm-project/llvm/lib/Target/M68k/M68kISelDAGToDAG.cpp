@@ -864,7 +864,7 @@ void M68kDAGToDAGISel::PreprocessISelDAG() {
         SDLoc DL(&N);
         SDValue Sub = CurDAG->getNode(
             M68kISD::SUB, DL, N.getVTList(), N.getOperand(0),
-            CurDAG->getConstant(-C->getSExtValue(), DL, N.getValueType(0)));
+            CurDAG->getSignedConstant(-C->getSExtValue(), DL, N.getValueType(0)));
         --I;
         CurDAG->ReplaceAllUsesOfValueWith(SDValue(&N, 0), Sub.getValue(0));
         CurDAG->ReplaceAllUsesOfValueWith(SDValue(&N, 1), Sub.getValue(1));

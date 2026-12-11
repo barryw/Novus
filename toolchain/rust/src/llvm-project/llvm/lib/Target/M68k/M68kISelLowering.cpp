@@ -1943,7 +1943,7 @@ SDValue M68kTargetLowering::LowerXALUO(SDValue Op, SelectionDAG &DAG) const {
                                    DAG.getConstant(Max, DL, MVT::i32),
                                    ISD::SETGT);
       SDValue Below = DAG.getSetCC(DL, N->getValueType(1), Product,
-                                   DAG.getConstant(-Max - 1, DL, MVT::i32),
+                                   DAG.getSignedConstant(-Max - 1, DL, MVT::i32),
                                    ISD::SETLT);
       Overflow = DAG.getNode(ISD::OR, DL, N->getValueType(1), Above, Below);
     }
