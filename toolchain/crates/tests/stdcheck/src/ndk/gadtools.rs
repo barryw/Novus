@@ -512,7 +512,7 @@ impl<'v> App<'v> {
             let gadget_before = raw(&owner, |window| window.FirstGadget as usize);
             {
                 // SAFETY: `owner` stays open and is not used while this guard lives.
-                let mut borrowed = unsafe { Window::borrow_raw(intuition, owner.as_raw()) };
+                let mut borrowed = unsafe { Window::borrow_raw(intuition, owner.as_raw()) }.ok_or("no memory")?;
                 let mut menus = gadtools.CreateMenusA(&MENU, &[]).map_err(|code| format!("CreateMenusA: {code}"))?;
                 ensure!(gadtools.LayoutMenusA(&mut menus, vi, &[]) && intuition.SetMenuStrip(&mut borrowed, menus).is_ok() && strip(&borrowed) != 0);
                 let mut list = gadtools.CreateContext().ok_or("no context")?;

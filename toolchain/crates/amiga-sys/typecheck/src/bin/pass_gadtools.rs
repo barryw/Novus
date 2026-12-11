@@ -250,7 +250,7 @@ fn menus<'a>(intuition: &Intuition, gadtools: &'a Gadtools, vi: &'a VisualInfo<'
 /// A window someone else closes, such as a window.class object's.
 unsafe fn borrowed(intuition: &Intuition, gadtools: &Gadtools, vi: &VisualInfo<'_>, raw: NonNull<t::Window>) -> Option<()> {
     // SAFETY: the caller's.
-    let mut window = unsafe { Window::borrow_raw(intuition, raw) };
+    let mut window = unsafe { Window::borrow_raw(intuition, raw) }?;
     let mut menus = gadtools.CreateMenusA(&MENU, &[]).ok()?;
     gadtools.LayoutMenusA(&mut menus, vi, &[]).then_some(())?;
     intuition.SetMenuStrip(&mut window, menus).ok()?;

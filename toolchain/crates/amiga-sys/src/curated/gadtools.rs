@@ -102,55 +102,70 @@ fn copy_label_list(rows: &[&CStr]) -> *mut u8 {
     block
 }
 
-/// Notes that gadgets or menus made with `visual` went into a window:
-/// GadTools is opened once more and the VisualInfo marked. A window whose
-/// guard is forgotten keeps them for ever, and then neither goes.
-fn hold(visual: Option<&VisualInfo<'_>>) {
-    // SAFETY: ExecBase is valid and NAME is NUL-terminated; the library is open already.
-    unsafe { crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), 0) };
-    if let Some(visual) = visual {
-        visual.pins.set(visual.pins.get() + 1);
-    }
-}
-
-/// Undoes [`hold`] once the gadgets or menus have left their window.
-fn release(gadtools: &Library, visual: Option<&VisualInfo<'_>>) {
-    if let Some(visual) = visual {
-        visual.pins.set(visual.pins.get() - 1);
-    }
-    // SAFETY: gives back the one opening `hold` took.
-    unsafe { crate::exec::CloseLibrary(crate::exec_base(), gadtools.as_raw().cast()) };
-}
-
 /// GadTools' drawing information for a screen from
-/// [`Library::GetVisualInfoA`], freed when dropped (`FreeVisualInfo`). It
-/// keeps its screen guard borrowed, and every gadget list and menu made with
-/// it keeps it borrowed in turn, as does the window they are attached to:
-/// get it before the window is opened.
+/// [`Library::GetVisualInfoA`], freed when dropped (`FreeVisualInfo`), or
+/// when the program ends if it is forgotten (see [`crate::exit`]); always
+/// before its screen goes. It keeps its screen guard borrowed, and every
+/// gadget list and menu made with it keeps it borrowed in turn, as does the
+/// window they are attached to: get it before the window is opened. A
+/// gadget list made with it that is still alive when it goes, in a window
+/// whose guard was forgotten, is taken out of that window and freed first.
 pub struct VisualInfo<'s> {
-    gadtools: &'s Library,
+    _life: core::marker::PhantomData<&'s ()>,
     info: NonNull<core::ffi::c_void>,
     screen: NonNull<t::Screen>,
-    /// How many gadget lists and menus made with it are in windows. Above
-    /// zero when it is dropped only if a window's guard was forgotten: it is
-    /// then never freed.
-    pins: Cell<u32>,
+    held: crate::exit::Tracked<HeldVisual>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for VisualInfo<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A `VisualInfo` to free, listed by [`crate::exit`] as made from its screen.
+struct HeldVisual {
+    /// GadTools, opened once more by [`pin`].
+    gadtools: Base,
+    info: *mut core::ffi::c_void,
+}
+
+impl Drop for HeldVisual {
+    fn drop(&mut self) {
+        // SAFETY: GetVisualInfoA returned it for a screen that is still open
+        // or locked; the gadget lists made with it, listed as made from it,
+        // are gone. The opening `pin` took is given back after.
+        unsafe {
+            FreeVisualInfo(self.gadtools, self.info);
+            unpin(self.gadtools);
+        }
+    }
+}
+
+/// Opens GadTools once more, for a state that is listed as made from
+/// something other than the GadTools handle, such as a screen or a window,
+/// and frees through GadTools: that state may go after the handle has
+/// closed the library, which this opening keeps loaded. `None` if it cannot
+/// be opened.
+fn pin() -> Option<Base> {
+    // SAFETY: ExecBase is valid and NAME is NUL-terminated; any version will do.
+    let base = unsafe { crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), 0) };
+    (!base.is_null()).then_some(base)
+}
+
+/// Gives back the opening [`pin`] took.
+///
+/// # Safety
+/// `base` must be what `pin` returned, given back once, after its last use.
+unsafe fn unpin(base: Base) {
+    // SAFETY: the caller's.
+    unsafe { crate::exec::CloseLibrary(crate::exec_base(), base) };
 }
 
 impl VisualInfo<'_> {
     /// The private data, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<core::ffi::c_void> { self.info }
-}
-
-impl Drop for VisualInfo<'_> {
-    fn drop(&mut self) {
-        if self.pins.get() == 0 {
-            // SAFETY: GetVisualInfoA returned it for a screen that is still
-            // open or locked; every gadget list and menu made with it
-            // borrowed it and is gone.
-            unsafe { FreeVisualInfo(self.gadtools.as_raw(), self.info.as_ptr()) };
-        }
-    }
 }
 
 /// The kind of a GadTools gadget, for [`Library::CreateGadgetA`].
@@ -545,20 +560,90 @@ struct Record {
 /// window, which owns it until `RemoveGList` gives it back. A new set of
 /// gadgets for the same window, as after a change of its size, is another
 /// list: remove this one, free it, create and add the other.
+///
+/// The list is freed when dropped, or when the program ends if it is
+/// forgotten (see [`crate::exit`]), and before the `VisualInfo` its gadgets
+/// were made with. A list that is freed while it is in a window, whose guard
+/// was forgotten, is taken out of the window first.
 pub struct GadgetList<'v> {
-    gadtools: &'v Library,
-    /// Where `CreateContext` stored the head: Exec memory of the list's own.
-    slot: NonNull<*mut t::Gadget>,
     /// The gadget the next one is created after.
     last: *mut t::Gadget,
-    records: *mut Record,
     /// The `VisualInfo` of the list's gadgets, once it has one.
     visual: Option<&'v VisualInfo<'v>>,
     /// A `CreateGadgetA` failed in GadTools; the list can only be freed.
     failed: bool,
+    held: crate::exit::Tracked<HeldGadgets>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for GadgetList<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A gadget list to free, listed by [`crate::exit`] as made from its
+/// `VisualInfo` once it has one.
+pub(crate) struct HeldGadgets {
+    gadtools: Base,
+    /// Where `CreateContext` stored the head: Exec memory of the list's own.
+    slot: *mut *mut t::Gadget,
+    records: *mut Record,
+    /// The state of the window the list is in, or NULL.
+    window: Cell<*const crate::intuition::HeldWindow>,
+}
+
+impl HeldGadgets {
+    /// The first gadget of the list.
+    pub(crate) fn head(&self) -> *mut t::Gadget {
+        // SAFETY: the slot is the list's own memory, written by `CreateContext`.
+        unsafe { self.slot.read() }
+    }
+
+    /// Notes the window the list went into, or NULL when it left it.
+    pub(crate) fn set_window(&self, window: *const crate::intuition::HeldWindow) { self.window.set(window) }
+}
+
+impl Drop for HeldGadgets {
+    fn drop(&mut self) {
+        let window = self.window.get();
+        if !window.is_null() {
+            // SAFETY: the window is open while it names this state, which it
+            // does until the list leaves it; this takes the list out.
+            unsafe { (*window).detach_gadgets() };
+        }
+        // SAFETY: the head is the one `CreateContext` stored, freed once; the
+        // gadgets are in no window. Only then is what the gadgets pointed to
+        // freed, and after that the opening `pin` took is given back.
+        unsafe {
+            FreeGadgets(self.gadtools, self.head());
+            let mut record = self.records;
+            while !record.is_null() {
+                let next = (*record).next;
+                for block in [(*record).label, (*record).font, (*record).text, (*record).labels, record.cast()] {
+                    free(block);
+                }
+                record = next;
+            }
+            free(self.slot.cast());
+            unpin(self.gadtools);
+        }
+    }
 }
 
 impl GadgetList<'_> {
+    /// The list's state, for the window it goes into.
+    pub(crate) fn state(&self) -> &HeldGadgets { &self.held }
+
+    /// Gives up a list that stays in its window for good, for
+    /// `intuition::Window::into_raw`.
+    ///
+    /// # Safety
+    /// The window must keep the list until something else frees it.
+    pub(crate) unsafe fn into_attached(self) {
+        core::mem::forget(crate::exit::take!(self, held).into_inner());
+    }
+
     /// The first gadget of the list (the context gadget), for raw vector
     /// calls. It belongs to the list.
     pub fn as_raw(&self) -> NonNull<t::Gadget> {
@@ -570,7 +655,7 @@ impl GadgetList<'_> {
     /// one created first. A program that rebuilds its gadgets can find them
     /// again this way instead of keeping the handles.
     pub fn gadget(&self, id: t::UWORD) -> Option<Gadget> {
-        let (mut found, mut record) = (None, self.records);
+        let (mut found, mut record) = (None, self.held.records);
         // SAFETY: the records are the list's own, linked until it is
         // dropped, and a gadget that is not NULL lives as long.
         unsafe {
@@ -584,10 +669,7 @@ impl GadgetList<'_> {
         found
     }
 
-    pub(crate) fn head(&self) -> *mut t::Gadget {
-        // SAFETY: the slot is the list's own memory, written by `CreateContext`.
-        unsafe { self.slot.as_ptr().read() }
-    }
+    pub(crate) fn head(&self) -> *mut t::Gadget { self.held.head() }
 
     /// How many Intuition gadgets the list has, if it may be added to a
     /// window: not after a `CreateGadgetA` failed.
@@ -609,16 +691,10 @@ impl GadgetList<'_> {
         self.visual.is_none_or(|visual| visual.screen == screen)
     }
 
-    /// The list went into a window.
-    pub(crate) fn hold(&self) { hold(self.visual) }
-
-    /// The list left its window.
-    pub(crate) fn release(&self) { release(self.gadtools, self.visual) }
-
     /// The record of a handle, if it is one of this list's gadgets.
     // ponytail: walks the list; a table if a window ever has thousands of gadgets
     fn find(&self, gadget: &Gadget) -> Option<NonNull<Record>> {
-        let mut record = self.records;
+        let mut record = self.held.records;
         // SAFETY: the records are the list's own, linked until it is dropped;
         // the handle's pointers are only compared.
         unsafe {
@@ -631,7 +707,7 @@ impl GadgetList<'_> {
 
     /// The handle of the gadget at this address, if `CreateGadgetA` returned it for this list.
     fn at(&self, address: *mut t::Gadget) -> Option<Gadget> {
-        let mut record = self.records;
+        let mut record = self.held.records;
         // SAFETY: as for `find`; a record that matches has a live gadget.
         unsafe {
             while !record.is_null() && ((*record).gadget != address || address.is_null()) {
@@ -645,26 +721,6 @@ impl GadgetList<'_> {
     pub(crate) fn activatable(&self, gadget: &Gadget) -> bool {
         // SAFETY: a handle the list knows has a live gadget, whose flags are read.
         self.find(gadget).is_some() && matches!(gadget.kind, Kind::String | Kind::Integer) && unsafe { (*gadget.gadget.as_ptr()).Flags } & t::GFLG_DISABLED as u16 == 0
-    }
-}
-
-impl Drop for GadgetList<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the head is the one `CreateContext` stored, freed once; the
-        // gadgets are in no window, or the window would own the list. Only
-        // then is what the gadgets pointed to freed.
-        unsafe {
-            FreeGadgets(self.gadtools.as_raw(), self.head());
-            let mut record = self.records;
-            while !record.is_null() {
-                let next = (*record).next;
-                for block in [(*record).label, (*record).font, (*record).text, (*record).labels, record.cast()] {
-                    free(block);
-                }
-                record = next;
-            }
-            free(self.slot.as_ptr().cast());
-        }
     }
 }
 
@@ -850,13 +906,43 @@ unsafe fn copy_out(text: *const u8, most: usize, buffer: &mut [u8]) -> Option<us
 
 /// A message from [`Library::GT_GetIMsg`], given back when dropped
 /// (`GT_ReplyIMsg`). It keeps the window borrowed: its gadgets cannot leave
-/// it, nor the window close, before the message has gone back.
+/// it, nor the window close, before the message has gone back. A message
+/// that is forgotten is given back before its window closes, or when the
+/// program ends (see [`crate::exit`]).
 pub struct IMsg<'m> {
-    gadtools: &'m Library,
     message: NonNull<t::IntuiMessage>,
     window: &'m Window<'m>,
-    /// False for a message of a window without a gadget list, which GadTools never saw.
-    filtered: bool,
+    _held: crate::exit::Tracked<HeldIMsg>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for IMsg<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A message to give back, listed by [`crate::exit`] as made from its window.
+struct HeldIMsg {
+    /// GadTools, kept open by the window, or NULL for a message of a window
+    /// without a gadget list, which GadTools never saw.
+    gadtools: Base,
+    message: *mut t::IntuiMessage,
+}
+
+impl Drop for HeldIMsg {
+    fn drop(&mut self) {
+        // SAFETY: GT_GetIMsg or GetMsg returned this message and it is
+        // replied once, the same way, while its window, listed before it,
+        // is still open and keeps GadTools open.
+        unsafe {
+            if self.gadtools.is_null() {
+                crate::exec::ReplyMsg(crate::exec_base(), self.message.cast());
+            } else {
+                GT_ReplyIMsg(self.gadtools, self.message);
+            }
+        }
+    }
 }
 
 impl IMsg<'_> {
@@ -902,20 +988,6 @@ impl IMsg<'_> {
     }
 }
 
-impl Drop for IMsg<'_> {
-    fn drop(&mut self) {
-        // SAFETY: GT_GetIMsg or GetMsg returned this message and it is
-        // replied once, the same way, while its window is still open.
-        unsafe {
-            if self.filtered {
-                GT_ReplyIMsg(self.gadtools.as_raw(), self.message.as_ptr());
-            } else {
-                crate::exec::ReplyMsg(crate::exec_base(), self.message.as_ptr().cast());
-            }
-        }
-    }
-}
-
 /// A refresh begun by [`Library::GT_BeginRefresh`], ended when dropped
 /// (`GT_EndRefresh` with TRUE). It keeps the window borrowed exclusively:
 /// until it ends, the window can only be drawn into, through
@@ -937,10 +1009,10 @@ impl Drop for Refresh<'_> {
     fn drop(&mut self) {
         if self.plain {
             self.window.end_stale_refresh();
-        } else if self.window.state.get() & IN_REFRESH != 0 {
+        } else if self.window.refresh_state().get() & IN_REFRESH != 0 {
             // SAFETY: the window is open and GT_BeginRefresh was called for it by this guard.
             unsafe { GT_EndRefresh(self.gadtools.as_raw(), self.window.as_raw().as_ptr(), 1) };
-            self.window.state.set(self.window.state.get() & !IN_REFRESH);
+            self.window.refresh_state().set(self.window.refresh_state().get() & !IN_REFRESH);
         }
     }
 }
@@ -1069,18 +1141,72 @@ const WAS_SET: u8 = 4;
 /// into a window, which owns them until `ClearMenuStrip` gives them back;
 /// they are changed ([`Menus::item_mut`]) only while detached, as Intuition
 /// demands.
+///
+/// They are freed when dropped, or when the program ends if they are
+/// forgotten (see [`crate::exit`]), and when the GadTools handle is dropped
+/// while they are forgotten: menus that are then a window's strip, of a
+/// window whose guard was forgotten too, are cleared from it first.
 pub struct Menus<'a> {
-    gadtools: &'a Library,
     menu: NonNull<t::Menu>,
-    /// The copy of the array and its strings.
-    strings: *mut u8,
     visual: Option<&'a VisualInfo<'a>>,
     state: Cell<u8>,
+    held: crate::exit::Tracked<HeldMenus>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for Menus<'_> {
+    fn drop(&mut self) {}
+}
+
+/// Menus to free, listed by [`crate::exit`] as made from the GadTools handle.
+pub(crate) struct HeldMenus {
+    gadtools: Base,
+    menu: *mut t::Menu,
+    /// The copy of the array and its strings.
+    strings: *mut u8,
+    /// The state of the window whose strip the menus are, or NULL.
+    window: Cell<*const crate::intuition::HeldWindow>,
+}
+
+impl HeldMenus {
+    /// Notes the window whose strip the menus became, or NULL when they left it.
+    pub(crate) fn set_window(&self, window: *const crate::intuition::HeldWindow) { self.window.set(window) }
+}
+
+impl Drop for HeldMenus {
+    fn drop(&mut self) {
+        let window = self.window.get();
+        if !window.is_null() {
+            // SAFETY: the window is open while it names this state, which it
+            // does until the menus leave it; this clears its strip.
+            unsafe { (*window).detach_menus() };
+        }
+        // SAFETY: CreateMenusA returned these menus, freed once and no
+        // window's strip; their strings go after them.
+        unsafe {
+            FreeMenus(self.gadtools, self.menu);
+            free(self.strings);
+        }
+    }
 }
 
 impl Menus<'_> {
     /// The first `Menu`, for raw vector calls. It belongs to this value.
     pub fn as_raw(&self) -> NonNull<t::Menu> { self.menu }
+
+    /// The menus' state, for the window whose strip they become.
+    pub(crate) fn held(&self) -> &HeldMenus { &self.held }
+
+    /// Gives up menus that stay a window's strip for good, for
+    /// `intuition::Window::into_raw`.
+    ///
+    /// # Safety
+    /// The window must keep the menus until something else frees them.
+    pub(crate) unsafe fn into_attached(self) {
+        core::mem::forget(crate::exit::take!(self, held).into_inner());
+    }
 
     /// True if the menus may become the strip of a window on this screen.
     pub(crate) fn ready(&self, screen: NonNull<t::Screen>) -> bool {
@@ -1090,14 +1216,11 @@ impl Menus<'_> {
     /// True if `SetMenuStrip` took the menus since they were laid out.
     pub(crate) fn was_set(&self) -> bool { self.state.get() & WAS_SET != 0 }
 
-    /// The menus became a window's strip.
-    pub(crate) fn hold(&self) {
+    /// The menus became the strip of the window with this state.
+    pub(crate) fn attach(&self, window: &crate::intuition::HeldWindow) {
         self.state.set(self.state.get() | WAS_SET);
-        hold(self.visual);
+        self.held.set_window(window);
     }
-
-    /// The menus left their window.
-    pub(crate) fn release(&self) { release(self.gadtools, self.visual) }
 
     /// The menu a menu number selects and, unless the number has `NOITEM`,
     /// its item or sub-item. `None` for what the menus do not have.
@@ -1152,17 +1275,6 @@ impl Menus<'_> {
     /// no item.
     pub fn item_mut(&mut self, menuNumber: t::UWORD) -> Option<MenuItemMut<'_>> {
         Some(MenuItemMut { item: self.locate(menuNumber)?.1?, borrowed: PhantomData })
-    }
-}
-
-impl Drop for Menus<'_> {
-    fn drop(&mut self) {
-        // SAFETY: CreateMenusA returned these menus, freed once and no
-        // window's strip, or the window would own them; their strings go after them.
-        unsafe {
-            FreeMenus(self.gadtools.as_raw(), self.menu.as_ptr());
-            free(self.strings);
-        }
     }
 }
 
@@ -1321,9 +1433,18 @@ impl Library {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn GetVisualInfoA<'s>(&'s self, screen: &'s Screen<'_>) -> Option<VisualInfo<'s>> {
+        let gadtools = pin()?;
         // SAFETY: the screen is open or locked and stays so while the result borrows its guard; no tags.
-        let info = NonNull::new(unsafe { GetVisualInfoA(self.as_raw(), screen.as_raw().as_ptr(), core::ptr::null()) })?;
-        Some(VisualInfo { gadtools: self, info, screen: screen.as_raw(), pins: Cell::new(0) })
+        let Some(info) = NonNull::new(unsafe { GetVisualInfoA(gadtools, screen.as_raw().as_ptr(), core::ptr::null()) }) else {
+            // SAFETY: nothing was made through the opening.
+            unsafe { unpin(gadtools) };
+            return None;
+        };
+        // Dropping the state on failure frees the info and gives back the opening.
+        let state = HeldVisual { gadtools, info: info.as_ptr() };
+        // SAFETY: the result borrows the screen guard, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, screen.parent()) }.ok()?;
+        Some(VisualInfo { info, screen: screen.as_raw(), held, _life: core::marker::PhantomData })
     }
 
     /// Frees a screen's drawing information (`FreeVisualInfo`), as dropping
@@ -1335,16 +1456,34 @@ impl Library {
     /// Starts a list of gadgets (`CreateContext`), freed with its gadgets
     /// when the result is dropped. The gadget pointer `CreateContext` writes
     /// through is the list's own. `None` without memory.
+    ///
+    /// The list is freed when dropped, or when the program ends if it is
+    /// forgotten (see [`crate::exit`]); once it has a gadget it goes with
+    /// its `VisualInfo`, and until then with this handle.
     pub fn CreateContext(&self) -> Option<GadgetList<'_>> {
-        let slot = NonNull::new(alloc(size_of::<*mut t::Gadget>()).cast::<*mut t::Gadget>())?;
+        // Once listed as made from the VisualInfo, the list may be freed
+        // after this handle has closed GadTools; it keeps GadTools open itself.
+        let gadtools = pin()?;
+        let Some(slot) = NonNull::new(alloc(size_of::<*mut t::Gadget>()).cast::<*mut t::Gadget>()) else {
+            // SAFETY: nothing was made through the opening.
+            unsafe { unpin(gadtools) };
+            return None;
+        };
         // SAFETY: the slot is writable, holds NULL and stays where it is until FreeGadgets.
-        let context = unsafe { CreateContext(self.as_raw(), slot.as_ptr()) };
+        let context = unsafe { CreateContext(gadtools, slot.as_ptr()) };
         if context.is_null() {
-            // SAFETY: nothing was made that could point to the slot.
-            unsafe { free(slot.as_ptr().cast()) };
+            // SAFETY: nothing was made that could point to the slot, nor through the opening.
+            unsafe {
+                free(slot.as_ptr().cast());
+                unpin(gadtools);
+            }
             return None;
         }
-        Some(GadgetList { gadtools: self, slot, last: context, records: core::ptr::null_mut(), visual: None, failed: false })
+        // Dropping the state on failure frees the context and gives back the opening.
+        let state = HeldGadgets { gadtools, slot: slot.as_ptr(), records: core::ptr::null_mut(), window: Cell::new(core::ptr::null()) };
+        // SAFETY: the list borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, self.parent()) }.ok()?;
+        Some(GadgetList { last: context, visual: None, failed: false, held })
     }
 
     /// Frees a list and its gadgets (`FreeGadgets`), as dropping it does.
@@ -1558,6 +1697,19 @@ impl Library {
             }
         }
         let (text, labels) = self.settle(true, kind, &mut limits, &wanted, &mut out)?;
+        if gad.visual.is_none() {
+            // The first gadget names the VisualInfo: from here on the list is
+            // listed as made from it, so that it is freed before it.
+            let node = crate::exit::Reserved::new()?;
+            // SAFETY: the field is read once and written back at once, and
+            // nothing between can unwind. Nothing is made from the list, and
+            // it is in no window, which would own it. It borrows the
+            // VisualInfo, so it cannot outlive it.
+            unsafe {
+                let state = core::ptr::read(&gad.held).into_inner();
+                core::ptr::write(&mut gad.held, node.list(state, ng.ng_VisualInfo.held.parent()));
+            }
+        }
         let record = alloc(size_of::<Record>()).cast::<Record>();
         let label = ng.ng_GadgetText.map_or(core::ptr::null_mut(), |text| copy_text(text.to_bytes()));
         let name = ng.ng_TextAttr.ta_Name.to_bytes();
@@ -1596,8 +1748,8 @@ impl Library {
         // SAFETY: the record block is new and large enough. It is linked
         // even after a failure: what GadTools left of the gadget may point
         // to the blocks, which are then freed after FreeGadgets.
-        unsafe { record.write(Record { next: gad.records, gadget, serial: SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed), kind, limits, label, font, text, labels }) };
-        gad.records = record;
+        unsafe { record.write(Record { next: gad.held.records, gadget, serial: SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed), kind, limits, label, font, text, labels }) };
+        gad.held.records = record;
         gad.visual = Some(ng.ng_VisualInfo);
         if gadget.is_null() {
             gad.failed = true;
@@ -1615,7 +1767,7 @@ impl Library {
     fn ready(&self, win: &Window<'_>, gad: Option<&Gadget>) -> Option<(*mut t::Window, Option<NonNull<Record>>)> {
         // A live refresh borrows the window exclusively, so one still marked is stale.
         win.end_stale_refresh();
-        let list = win.gadgets().filter(|_| win.state.get() & REFRESHED != 0)?;
+        let list = win.gadgets().filter(|_| win.refresh_state().get() & REFRESHED != 0)?;
         let record = match gad {
             Some(gad) => Some(list.find(gad)?),
             None => None,
@@ -1698,7 +1850,7 @@ impl Library {
         if win.gadgets().is_some() {
             // SAFETY: the window is open and has the GadTools gadgets `AddGList` gave it; no requester.
             unsafe { GT_RefreshWindow(self.as_raw(), win.as_raw().as_ptr(), core::ptr::null_mut()) };
-            win.state.set(win.state.get() | REFRESHED);
+            win.refresh_state().set(win.refresh_state().get() | REFRESHED);
         }
     }
 
@@ -1720,17 +1872,23 @@ impl Library {
     pub fn GT_GetIMsg<'m>(&'m self, iport: &'m Window<'_>) -> Option<IMsg<'m>> {
         iport.end_stale_refresh();
         let port = iport.user_port()?;
-        let filtered = iport.gadgets().is_some();
-        let message = if !filtered {
+        let node = crate::exit::Reserved::new()?;
+        let (gadtools, message) = if iport.gadgets().is_none() {
             // SAFETY: the port is the window's; only Intuition sends to it, and it sends IntuiMessages.
-            unsafe { crate::exec::GetMsg(crate::exec_base(), port.as_ptr()) }.cast()
-        } else if iport.state.get() & REFRESHED != 0 {
+            (core::ptr::null_mut(), unsafe { crate::exec::GetMsg(crate::exec_base(), port.as_ptr()) }.cast())
+        } else if iport.refresh_state().get() & REFRESHED != 0 {
+            // The message is given back through GadTools, which the window
+            // keeps open so that it can be after this handle is gone.
+            let gadtools = iport.state().keep_gadtools()?;
             // SAFETY: the port is the UserPort of an open window that has GadTools gadgets.
-            unsafe { GT_GetIMsg(self.as_raw(), port.as_ptr()) }
+            (gadtools, unsafe { GT_GetIMsg(gadtools, port.as_ptr()) })
         } else {
-            core::ptr::null_mut()
+            return None;
         };
-        Some(IMsg { gadtools: self, message: NonNull::new(message)?, window: iport, filtered })
+        let message = NonNull::new(message)?;
+        // SAFETY: the message borrows the window's guard, whose state is the parent.
+        let held = unsafe { node.list(HeldIMsg { gadtools, message: message.as_ptr() }, iport.parent()) };
+        Some(IMsg { message, window: iport, _held: held })
     }
 
     /// Gives a message back (`GT_ReplyIMsg`), as dropping it does.
@@ -1762,7 +1920,7 @@ impl Library {
             // SAFETY: the window is open; GT_EndRefresh follows when the guard
             // is dropped, or Intuition's EndRefresh from the window's guard if it is forgotten.
             unsafe { GT_BeginRefresh(self.as_raw(), window.as_raw().as_ptr()) };
-            window.state.set(window.state.get() | IN_REFRESH);
+            window.refresh_state().set(window.refresh_state().get() | IN_REFRESH);
         }
         Refresh { gadtools: self, window, plain }
     }
@@ -1896,7 +2054,13 @@ impl Library {
         // entries and bars; its strings are copies the menus own until after
         // FreeMenus. The tags end in TAG_DONE and the error is a zeroed, writable ULONG.
         match NonNull::new(unsafe { CreateMenusA(self.as_raw(), strings.cast(), list.as_mut_ptr()) }) {
-            Some(menu) => Ok(Menus { gadtools: self, menu, strings, visual: None, state: Cell::new(0) }),
+            Some(menu) => {
+                // Dropping the state on failure frees the menus and their strings.
+                let state = HeldMenus { gadtools: self.as_raw(), menu: menu.as_ptr(), strings, window: Cell::new(core::ptr::null()) };
+                // SAFETY: the menus borrow the handle, so they cannot outlive it.
+                let held = unsafe { crate::exit::Tracked::with_parent(state, self.parent()) }.map_err(|_| t::GTMENU_NOMEM)?;
+                Ok(Menus { menu, visual: None, state: Cell::new(0), held })
+            }
             None => {
                 // SAFETY: no menus were made to point to the copies.
                 unsafe { free(strings) };
