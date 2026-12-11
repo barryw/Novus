@@ -153,6 +153,10 @@ impl<T: 'static> Tracked<T> {
 /// Memory for a [`Tracked`] node, taken before a resource is acquired when
 /// acquiring it uses up something that could not be given back if listing
 /// it then failed.
+///
+/// The memory is listed at once, holding nothing, so that it is freed if
+/// the program ends before the state is listed in it: by a panic, an
+/// allocation that fails, `process::exit` from another thread or Ctrl-C.
 pub struct Reserved<T: 'static> {
     node: NonNull<Node<T>>,
 }
@@ -161,9 +165,28 @@ impl<T: 'static> Reserved<T> {
     /// The memory, or `None` when there is none.
     pub fn new() -> Option<Self> {
         const { assert!(align_of::<Node<T>>() <= 8, "AllocMem aligns to eight bytes") };
-        // SAFETY: AllocMem takes any size; the node is written before it is read.
-        let node = unsafe { crate::exec::AllocMem(crate::exec_base(), size_of::<Node<T>>() as u32, 0) };
-        NonNull::new(node.cast()).map(|node| Self { node })
+        let exec = crate::exec_base();
+        // SAFETY: AllocMem takes any size; the link is written before it is
+        // listed and the state before it is read.
+        let node = NonNull::new(unsafe { crate::exec::AllocMem(exec, size_of::<Node<T>>() as u32, 0) }.cast::<Node<T>>())?;
+        let link = node.as_ptr().cast::<Link>();
+        // SAFETY: the memory is this value's; the list and the slot change
+        // only under Forbid.
+        unsafe {
+            link.write(Link {
+                newer: null_mut(),
+                older: null_mut(),
+                parent: null_mut(),
+                children: 0,
+                bytes: size_of::<Node<T>>() as u32,
+                release: release_empty,
+                listed: false,
+            });
+            crate::exec::Forbid(exec);
+            push(link);
+            crate::exec::Permit(exec);
+        }
+        Some(Self { node })
     }
 
     /// Lists `state` in this memory, made from `parent`.
@@ -173,35 +196,22 @@ impl<T: 'static> Reserved<T> {
     pub unsafe fn list(self, state: T, parent: Parent<'_>) -> Tracked<T> {
         let (exec, node) = (crate::exec_base(), self.node);
         core::mem::forget(self);
-        // SAFETY: the node is memory of its size and alignment that nothing
-        // else uses; the list and the slot change only under Forbid, and a
-        // parent is live while its `Parent` is borrowed.
+        let link = node.as_ptr().cast::<Link>();
+        // SAFETY: the node is this value's; the list and the slot change only
+        // under Forbid, and a parent is live while its `Parent` is borrowed.
+        // The node moves to the newest place, so that it goes before what it
+        // was made from, whenever that was listed.
         unsafe {
-            node.as_ptr().write(Node {
-                link: Link {
-                    newer: null_mut(),
-                    older: null_mut(),
-                    parent: parent.0,
-                    children: 0,
-                    bytes: size_of::<Node<T>>() as u32,
-                    release: release::<T>,
-                    listed: false,
-                },
-                state: ManuallyDrop::new(state),
-            });
-            let link = node.as_ptr().cast::<Link>();
+            (&raw mut (*node.as_ptr()).state).write(ManuallyDrop::new(state));
             crate::exec::Forbid(exec);
-            let hook = core::ptr::read_volatile(&raw const __amiga_release_hook);
-            if hook != RESIDENT {
-                if hook == 0 {
-                    core::ptr::write_volatile(&raw mut __amiga_release_hook, release_all as *const () as usize);
-                }
-                (*link).older = NEWEST;
-                if !NEWEST.is_null() {
-                    (*NEWEST).newer = link;
-                }
-                NEWEST = link;
-                (*link).listed = true;
+            let listed = (*link).listed;
+            if listed {
+                detach(link);
+            }
+            (*link).release = release::<T>;
+            (*link).parent = parent.0;
+            if listed {
+                push(link);
                 if !parent.0.is_null() {
                     (*parent.0).children += 1;
                 }
@@ -215,8 +225,57 @@ impl<T: 'static> Reserved<T> {
 impl<T: 'static> Drop for Reserved<T> {
     fn drop(&mut self) {
         // SAFETY: the memory is this value's and holds nothing.
-        unsafe { crate::exec::FreeMem(crate::exec_base(), self.node.as_ptr().cast(), size_of::<Node<T>>() as u32) };
+        unsafe {
+            let link = self.node.as_ptr().cast::<Link>();
+            unlink(link);
+            release_empty(link);
+        }
     }
+}
+
+/// Lists `link` as the newest, unless the program is resident, when nothing
+/// is listed. Called under Forbid.
+unsafe fn push(link: *mut Link) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        let hook = core::ptr::read_volatile(&raw const __amiga_release_hook);
+        if hook == RESIDENT {
+            return;
+        }
+        if hook == 0 {
+            core::ptr::write_volatile(&raw mut __amiga_release_hook, release_all as *const () as usize);
+        }
+        (*link).newer = null_mut();
+        (*link).older = NEWEST;
+        if !NEWEST.is_null() {
+            (*NEWEST).newer = link;
+        }
+        NEWEST = link;
+        (*link).listed = true;
+    }
+}
+
+/// Takes a listed `link` off the list, leaving its parent's count alone.
+/// Called under Forbid.
+unsafe fn detach(link: *mut Link) {
+    // SAFETY: as the caller promises.
+    unsafe {
+        if (*link).newer.is_null() {
+            NEWEST = (*link).older;
+        } else {
+            (*(*link).newer).older = (*link).older;
+        }
+        if !(*link).older.is_null() {
+            (*(*link).older).newer = (*link).newer;
+        }
+        (*link).listed = false;
+    }
+}
+
+/// Frees a node that holds no state, which is not listed.
+unsafe fn release_empty(link: *mut Link) {
+    // SAFETY: the caller has unlisted the node, which nothing else frees.
+    unsafe { crate::exec::FreeMem(crate::exec_base(), link.cast(), (*link).bytes) };
 }
 
 impl<T: 'static> Deref for Tracked<T> {
@@ -265,18 +324,10 @@ unsafe fn unlink(link: *mut Link) {
     unsafe {
         crate::exec::Forbid(exec);
         if (*link).listed {
-            if (*link).newer.is_null() {
-                NEWEST = (*link).older;
-            } else {
-                (*(*link).newer).older = (*link).older;
-            }
-            if !(*link).older.is_null() {
-                (*(*link).older).newer = (*link).newer;
-            }
+            detach(link);
             if !(*link).parent.is_null() {
                 (*(*link).parent).children -= 1;
             }
-            (*link).listed = false;
         }
         crate::exec::Permit(exec);
     }
