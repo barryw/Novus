@@ -13,6 +13,13 @@ pub struct Allocation<'a> {
     held: crate::exit::Tracked<HeldVec>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Allocation<'_> {
+    fn drop(&mut self) {}
+}
+
 /// Memory to give back with `FreeVec`, listed by [`crate::exit`].
 struct HeldVec {
     memory: *mut u8,
@@ -40,8 +47,9 @@ impl Allocation<'_> {
     /// # Safety
     /// Something must free the memory: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<u8> {
-        core::mem::forget(self.held.into_inner());
-        self.memory
+        let (held, memory) = crate::exit::take!(self, held, memory);
+        core::mem::forget(held.into_inner());
+        memory
     }
 }
 
@@ -54,6 +62,13 @@ pub struct Memory<'a> {
     memory: core::ptr::NonNull<u8>,
     size: t::ULONG,
     held: crate::exit::Tracked<HeldMemory>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Memory<'_> {
+    fn drop(&mut self) {}
 }
 
 /// Memory to give back with `FreeMem`, listed by [`crate::exit`].
@@ -97,8 +112,9 @@ impl<'a> Memory<'a> {
     /// # Safety
     /// Something must free the memory: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<u8> {
-        core::mem::forget(self.held.into_inner());
-        self.memory
+        let (held, memory) = crate::exit::take!(self, held, memory);
+        core::mem::forget(held.into_inner());
+        memory
     }
 }
 
@@ -110,6 +126,13 @@ pub struct Pool<'a> {
     exec: &'a Library,
     header: core::ptr::NonNull<core::ffi::c_void>,
     held: crate::exit::Tracked<HeldPool>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Pool<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A pool to delete, listed by [`crate::exit`].
@@ -147,8 +170,9 @@ impl<'a> Pool<'a> {
     /// # Safety
     /// Something must delete the pool: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<core::ffi::c_void> {
-        core::mem::forget(self.held.into_inner());
-        self.header
+        let (held, header) = crate::exit::take!(self, held, header);
+        core::mem::forget(held.into_inner());
+        header
     }
 }
 
@@ -207,6 +231,13 @@ pub struct SignalBit<'a> {
     held: crate::exit::Tracked<HeldSignal>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for SignalBit<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A signal to free, listed by [`crate::exit`], with the task it is of.
 struct HeldSignal {
     task: *mut t::Task,
@@ -253,8 +284,9 @@ impl<'a> SignalBit<'a> {
     /// # Safety
     /// Something must free the signal: nothing does at exit.
     pub unsafe fn into_raw(self) -> u8 {
-        core::mem::forget(self.held.into_inner());
-        self.number
+        let (held, number) = crate::exit::take!(self, held, number);
+        core::mem::forget(held.into_inner());
+        number
     }
 }
 
@@ -294,6 +326,13 @@ pub struct MsgPort<'a> {
     port: core::ptr::NonNull<t::MsgPort>,
     /// The port while this value owns it; none when it is borrowed.
     held: Option<crate::exit::Tracked<HeldPort>>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for MsgPort<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A port to delete, listed by [`crate::exit`].
@@ -416,10 +455,11 @@ impl<'a> MsgPort<'a> {
     /// # Safety
     /// Something must delete the port: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::MsgPort> {
-        if let Some(held) = self.held {
+        let (held, port) = crate::exit::take!(self, held, port);
+        if let Some(held) = held {
             core::mem::forget(held.into_inner());
         }
-        self.port
+        port
     }
 }
 
@@ -493,6 +533,13 @@ pub struct IORequest<'a, R: Request> {
     held: crate::exit::Tracked<HeldRequest>,
     // Dropped after the request that replies to it.
     port: MsgPort<'a>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl<R: Request> Drop for IORequest<'_, R> {
+    fn drop(&mut self) {}
 }
 
 /// A request to delete, listed by [`crate::exit`] as made from its reply
@@ -601,7 +648,7 @@ impl<'a, R: Request> IORequest<'a, R> {
     /// # Safety
     /// Something must delete both: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<R> {
-        let Self { request, held, port } = self;
+        let (request, held, port) = crate::exit::take!(self, request, held, port);
         core::mem::forget(held.into_inner());
         // SAFETY: as the caller promises.
         unsafe { port.into_raw() };
@@ -1039,7 +1086,7 @@ impl Library {
     /// Deletes an I/O request (`DeleteIORequest`) and gives back its reply
     /// port. Dropping the request deletes both.
     pub fn DeleteIORequest<'a, R: Request>(&self, request: IORequest<'a, R>) -> MsgPort<'a> {
-        let IORequest { held, port, .. } = request;
+        let (held, port) = crate::exit::take!(request, held, port);
         // The request is open on no device and not in progress: dropping its
         // state deletes it, once.
         drop(held);

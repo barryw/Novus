@@ -22,6 +22,13 @@ pub struct Argstring<'a> {
     held: crate::exit::Tracked<HeldArgstring>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Argstring<'_> {
+    fn drop(&mut self) {}
+}
+
 /// An argument string to release, listed by [`crate::exit`].
 struct HeldArgstring {
     rexx: Base,
@@ -65,8 +72,9 @@ impl<'a> Argstring<'a> {
     /// # Safety
     /// Something must release the string: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::UBYTE> {
-        core::mem::forget(self.held.into_inner());
-        self.string
+        let (held, string) = crate::exit::take!(self, held, string);
+        core::mem::forget(held.into_inner());
+        string
     }
 
     /// The string's bytes, as many as `LengthArgstring` counts.
@@ -93,6 +101,13 @@ fn argstring(rexx: Base, bytes: &[u8]) -> *mut t::UBYTE {
 pub struct BaseLock<'a> {
     library: PhantomData<&'a Library>,
     held: crate::exit::Tracked<HeldBaseLock>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for BaseLock<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A lock on the library base to release, listed by [`crate::exit`], with
@@ -154,6 +169,13 @@ pub struct Port<'a> {
     library: &'a Library,
     port: NonNull<t::MsgPort>,
     held: crate::exit::Tracked<HeldPort>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Port<'_> {
+    fn drop(&mut self) {}
 }
 
 /// An ARexx port to take down, listed by [`crate::exit`].
@@ -457,7 +479,7 @@ impl<'a> Port<'a> {
         }
         // On its way the message is counted by the port, and it comes back
         // as a guard of its own.
-        core::mem::forget(msg.held.into_inner());
+        core::mem::forget(crate::exit::take!(msg, held).into_inner());
         self.held.pending.set(self.held.pending.get() + 1);
         Ok(())
     }
@@ -475,6 +497,13 @@ pub struct RexxMsg<'a> {
     library: &'a Library,
     message: NonNull<t::RexxMsg>,
     held: crate::exit::Tracked<HeldMessage>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for RexxMsg<'_> {
+    fn drop(&mut self) {}
 }
 
 impl<'a> RexxMsg<'a> {
@@ -510,8 +539,9 @@ impl<'a> RexxMsg<'a> {
     /// Something must delete the message and its argument strings: nothing
     /// does at exit.
     pub unsafe fn into_raw(self) -> NonNull<t::RexxMsg> {
-        core::mem::forget(self.held.into_inner());
-        self.message
+        let (held, message) = crate::exit::take!(self, held, message);
+        core::mem::forget(held.into_inner());
+        message
     }
 
     /// `rm_Action`: the command code and its modifier flags.
@@ -621,6 +651,13 @@ pub struct Command<'p> {
     held: crate::exit::Tracked<HeldMessage>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Command<'_> {
+    fn drop(&mut self) {}
+}
+
 impl Command<'_> {
     /// The message, for raw vector calls such as `GetRexxVarFromMsg`. The
     /// guard replies to it.
@@ -678,7 +715,7 @@ impl Command<'_> {
             }
         }
         self.held.answer = Some(results);
-        drop(self.held);
+        drop(crate::exit::take!(self, held));
         made
     }
 }
@@ -819,6 +856,6 @@ impl Library {
     /// Releases the lock on the library base (`UnlockRexxBase`), as dropping
     /// it does.
     pub fn UnlockRexxBase(&self, lock: BaseLock<'_>) {
-        drop(lock.held);
+        drop(crate::exit::take!(lock, held));
     }
 }

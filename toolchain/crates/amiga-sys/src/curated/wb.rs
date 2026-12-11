@@ -88,6 +88,13 @@ pub struct AppPort<'a> {
     held: crate::exit::Tracked<HeldAppPort>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AppPort<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A port of `AppMessage`s to take down, listed by [`crate::exit`].
 struct HeldAppPort {
     port: *mut t::MsgPort,
@@ -200,8 +207,9 @@ impl<'a> AppPort<'a> {
     /// # Safety
     /// Something must delete the port: nothing does at exit.
     pub unsafe fn into_raw(self) -> NonNull<t::MsgPort> {
-        core::mem::forget(self.held.into_inner());
-        self.port
+        let (held, port) = crate::exit::take!(self, held, port);
+        core::mem::forget(held.into_inner());
+        port
     }
 }
 
@@ -214,6 +222,13 @@ pub struct AppMessage<'p> {
     message: NonNull<t::AppMessage>,
     port: PhantomData<&'p ()>,
     held: crate::exit::Tracked<HeldAppMessage>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AppMessage<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A message to reply, listed by [`crate::exit`] as made from its port.
@@ -293,7 +308,7 @@ impl AppMessage<'_> {
     pub fn am_Micros(&self) -> t::ULONG { self.read().am_Micros }
 
     /// Sends the message back (Exec's `ReplyMsg`), as dropping it does.
-    pub fn reply(self) { drop(self.held) }
+    pub fn reply(self) { drop(crate::exit::take!(self, held)) }
 }
 
 /// One argument of an [`AppMessage`]: the NDK's `WBArg` with a lock and a
@@ -444,6 +459,13 @@ pub struct AppWindow<'p> {
     port: PhantomData<(&'p Library, &'p AppPort<'p>)>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AppWindow<'_> {
+    fn drop(&mut self) {}
+}
+
 impl AppWindow<'_> {
     /// The AppWindow, for raw vector calls such as `AddAppWindowDropZoneA`.
     /// It must not be removed through them.
@@ -464,6 +486,13 @@ pub struct AppIcon<'p> {
     port: PhantomData<(&'p Library, &'p AppPort<'p>, &'p crate::icon::Library)>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AppIcon<'_> {
+    fn drop(&mut self) {}
+}
+
 impl AppIcon<'_> {
     /// The AppIcon, for raw vector calls such as `WorkbenchControlA` with
     /// `WBCTRLA_RedrawAppIcon`. It must not be removed through them.
@@ -478,6 +507,13 @@ pub struct AppMenuItem<'p> {
     item: NonNull<t::AppMenuItem>,
     held: crate::exit::Tracked<HeldApp>,
     port: PhantomData<(&'p Library, &'p AppPort<'p>)>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AppMenuItem<'_> {
+    fn drop(&mut self) {}
 }
 
 impl AppMenuItem<'_> {

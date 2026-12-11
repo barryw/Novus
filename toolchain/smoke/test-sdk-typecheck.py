@@ -9,6 +9,7 @@ Name one area to check only that: test-sdk-typecheck.py readargs. Needs
 AMIGA_NDK.
 """
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -50,4 +51,33 @@ for area in areas:
         else:
             print(f"ok   {area.name}/{case.stem}")
 print(f"{total - failures} of {total} cases as expected")
+
+# An owner made from a handle borrows it, and the handle's drop releases what
+# was made from it and is still listed. A struct with a lifetime and no Drop
+# impl does not keep its borrow until it is dropped (the compiler ignores
+# references and PhantomData in drop glue), so `drop(handle)` would compile
+# while the owner lives and its state would be released twice. Every struct
+# with a lifetime that holds a Tracked state needs a Drop impl in its file.
+def closing(text, start):
+    depth = 0
+    for index in range(start, len(text)):
+        depth += {"{": 1, "(": 1, "}": -1, ")": -1}.get(text[index], 0)
+        if depth == 0:
+            return index
+    return len(text)
+
+unheld = []
+for crate in ("amiga-sys", "amiga-core", "amiga"):
+    for source in sorted((toolchain / "crates" / crate / "src").rglob("*.rs")):
+        text = source.read_text()
+        for match in re.finditer(r"\bstruct (\w+)<\s*'\w+[^{(;]*([{(])", text):
+            body = text[match.start(2):closing(text, match.start(2)) + 1]
+            if "Tracked" in body and not re.search(rf"\bimpl\b[^{{;]*\bDrop for {match.group(1)}\b", text):
+                unheld.append(f"{source.relative_to(toolchain)}:{text.count(chr(10), 0, match.start()) + 1}: {match.group(1)}")
+if unheld:
+    failures += 1
+    print(f"FAIL owners keep their borrow until dropped: {len(unheld)} without a Drop impl")
+    print("\n".join(unheld))
+else:
+    print("ok   owners keep their borrow until dropped")
 sys.exit(1 if failures else 0)

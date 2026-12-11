@@ -54,6 +54,18 @@ unsafe extern "C" {
     static mut __amiga_release_hook: usize;
 }
 
+/// Moves fields out of an owner without running its `Drop` impl, which an
+/// owner has only to keep what it borrows alive until it is dropped. Fields
+/// not named are not dropped, so each must be one with nothing to drop.
+macro_rules! take {
+    ($owner:expr, $($field:ident),+) => {{
+        let owner = core::mem::ManuallyDrop::new($owner);
+        // SAFETY: the owner is never dropped, so each field is read once.
+        unsafe { ($(core::ptr::read(&owner.$field)),+) }
+    }};
+}
+pub(crate) use take;
+
 /// What a new state was made from; see [`Tracked::with_parent`].
 #[derive(Clone, Copy)]
 pub struct Parent<'a>(*mut Link, PhantomData<&'a ()>);

@@ -318,6 +318,13 @@ pub struct CxObj<'a> {
     library: PhantomData<&'a Library>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for CxObj<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A tree of commodity objects to delete, listed by [`crate::exit`].
 struct HeldTree {
     node: *mut Node,
@@ -377,7 +384,7 @@ impl<'a> CxObj<'a> {
     /// Takes the tree off the exit list: whoever has its node from here on
     /// deletes it.
     fn unlist(self) {
-        if let Some(held) = self.held {
+        if let Some(held) = crate::exit::take!(self, held) {
             core::mem::forget(held.into_inner());
         }
     }
@@ -514,6 +521,13 @@ pub struct CxMsg<'m> {
     broker: PhantomData<&'m Broker<'m>>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for CxMsg<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A commodity message to reply, listed by [`crate::exit`] as made from its broker.
 struct HeldCxMsg {
     message: NonNull<t::CxMsg>,
@@ -540,6 +554,13 @@ impl CxMsg<'_> {
 pub struct IEvents<'a> {
     held: crate::exit::Tracked<HeldEvents>,
     library: PhantomData<&'a Library>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for IEvents<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A chain of input events to free, listed by [`crate::exit`].
@@ -617,7 +638,7 @@ impl<'a> IEvents<'a> {
     /// Something must free the events: nothing does at exit.
     pub unsafe fn into_raw(self) -> NonNull<t::InputEvent> {
         let first = self.as_raw();
-        core::mem::forget(self.held.into_inner());
+        core::mem::forget(crate::exit::take!(self, held).into_inner());
         first
     }
 

@@ -36,6 +36,13 @@ pub struct AmigaGuide<'a> {
     held: crate::exit::Tracked<HeldGuide>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AmigaGuide<'_> {
+    fn drop(&mut self) {}
+}
+
 /// An AmigaGuide client to close, listed by [`crate::exit`], with what its
 /// guard learns of it from its messages.
 struct HeldGuide {

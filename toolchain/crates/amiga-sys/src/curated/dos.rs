@@ -88,6 +88,13 @@ pub struct File<'a> {
     held: Option<crate::exit::Tracked<HeldFile>>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for File<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A file to close, listed by [`crate::exit`].
 struct HeldFile {
     dos: Base,
@@ -140,10 +147,11 @@ impl<'a> File<'a> {
     /// # Safety
     /// Something must close the file: nothing does at exit.
     pub unsafe fn into_raw(self) -> t::BPTR {
-        if let Some(held) = self.held {
+        let (held, handle) = crate::exit::take!(self, held, handle);
+        if let Some(held) = held {
             core::mem::forget(held.into_inner());
         }
-        self.handle
+        handle
     }
 }
 
@@ -154,6 +162,13 @@ pub struct Lock<'a> {
     lock: t::BPTR,
     /// The lock while this value owns it; none when it is borrowed.
     held: Option<crate::exit::Tracked<HeldLock>>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Lock<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A lock to release, listed by [`crate::exit`].
@@ -202,10 +217,11 @@ impl<'a> Lock<'a> {
     /// # Safety
     /// Something must release the lock: nothing does at exit.
     pub unsafe fn into_raw(self) -> t::BPTR {
-        if let Some(held) = self.held {
+        let (held, lock) = crate::exit::take!(self, held, lock);
+        if let Some(held) = held {
             core::mem::forget(held.into_inner());
         }
-        self.lock
+        lock
     }
 }
 
@@ -418,7 +434,7 @@ impl Library {
     /// Closes a file (`Close`) and reports whether buffered data was written.
     /// A file the process owns, from `Input` or `Output`, is left open.
     pub fn Close(&self, file: File<'_>) -> Result<(), Error> {
-        let Some(held) = file.held else { return Ok(()) };
+        let Some(held) = crate::exit::take!(file, held) else { return Ok(()) };
         let held = core::mem::ManuallyDrop::new(held.into_inner());
         // SAFETY: Open returned the handle, which is no longer listed or closed when dropped.
         if unsafe { Close(self.as_raw(), held.handle) } != 0 { Ok(()) } else { Err(self.failure()) }
@@ -588,6 +604,13 @@ pub struct DosObject<'a> {
     held: crate::exit::Tracked<HeldDosObject>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for DosObject<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A DOS object to free, listed by [`crate::exit`].
 struct HeldDosObject {
     dos: Base,
@@ -628,8 +651,9 @@ impl<'a> DosObject<'a> {
     /// # Safety
     /// Something must free the object: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<core::ffi::c_void> {
-        core::mem::forget(self.held.into_inner());
-        self.object
+        let (held, object) = crate::exit::take!(self, held, object);
+        core::mem::forget(held.into_inner());
+        object
     }
 }
 
@@ -677,6 +701,13 @@ pub struct Args<'a> {
     held: crate::exit::Tracked<HeldArgs>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Args<'_> {
+    fn drop(&mut self) {}
+}
+
 /// Parsed arguments to free, listed by [`crate::exit`].
 struct HeldArgs {
     dos: Base,
@@ -716,8 +747,9 @@ impl<'a> Args<'a> {
     /// # Safety
     /// Something must free the arguments: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::RDArgs> {
-        core::mem::forget(self.held.into_inner());
-        self.args
+        let (held, args) = crate::exit::take!(self, held, args);
+        core::mem::forget(held.into_inner());
+        args
     }
 }
 
@@ -729,6 +761,13 @@ pub struct SegList<'a> {
     dos: core::marker::PhantomData<&'a Library>,
     list: t::BPTR,
     held: crate::exit::Tracked<HeldSegList>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for SegList<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A program to unload, listed by [`crate::exit`].
@@ -769,8 +808,9 @@ impl<'a> SegList<'a> {
     /// # Safety
     /// Something must unload the program: nothing does at exit.
     pub unsafe fn into_raw(self) -> t::BPTR {
-        core::mem::forget(self.held.into_inner());
-        self.list
+        let (held, list) = crate::exit::take!(self, held, list);
+        core::mem::forget(held.into_inner());
+        list
     }
 }
 
@@ -1590,6 +1630,13 @@ pub struct DosListLock<'a> {
     held: crate::exit::Tracked<HeldDosList>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for DosListLock<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A lock on the DOS list to undo, listed by [`crate::exit`].
 struct HeldDosList {
     dos: Base,
@@ -1647,8 +1694,9 @@ impl<'a> DosListLock<'a> {
     /// Something must unlock the list: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::DosList> {
         DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-        core::mem::forget(self.held.into_inner());
-        self.head
+        let (held, head) = crate::exit::take!(self, held, head);
+        core::mem::forget(held.into_inner());
+        head
     }
 
     /// Every entry of the kinds in `flags`, first to last, as repeated
@@ -1836,6 +1884,13 @@ pub struct Notify<'a> {
     held: crate::exit::Tracked<HeldNotify>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for Notify<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A notification request to end and free, listed by [`crate::exit`].
 struct HeldNotify {
     dos: Base,
@@ -1949,6 +2004,13 @@ pub struct ExAllControl<'a> {
     done: bool,
     dos: core::marker::PhantomData<&'a Library>,
     locked: core::marker::PhantomData<&'a Lock<'a>>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for ExAllControl<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A directory scan to end and free, listed by [`crate::exit`] as made from
@@ -2210,6 +2272,13 @@ pub struct AnchorPath<'a> {
     /// True while the last call found a match, so that `MatchNext` may follow.
     matched: bool,
     held: crate::exit::Tracked<HeldAnchor>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for AnchorPath<'_> {
+    fn drop(&mut self) {}
 }
 
 /// A search to end and free, listed by [`crate::exit`].

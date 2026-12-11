@@ -40,6 +40,13 @@ pub struct DiskObject<'a> {
     held: crate::exit::Tracked<HeldDiskObject>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for DiskObject<'_> {
+    fn drop(&mut self) {}
+}
+
 /// An icon to free, listed by [`crate::exit`], with the copies the guard
 /// points it to. An AppIcon takes it over (`wb::Library::AddAppIconA`).
 pub(crate) struct HeldDiskObject {
@@ -117,10 +124,11 @@ impl<'a> DiskObject<'a> {
     /// # Safety
     /// Something must free the icon: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::DiskObject> {
-        let mut held = self.held.into_inner();
+        let (held, object) = crate::exit::take!(self, held, object);
+        let mut held = held.into_inner();
         held.restore();
         core::mem::forget(held);
-        self.object
+        object
     }
 
     /// The icon.library base the icon is freed with.
@@ -128,7 +136,7 @@ impl<'a> DiskObject<'a> {
 
     /// Hands the icon to an owner that frees it from then on, as an AppIcon
     /// does once Workbench has let go of it. It is no longer listed itself.
-    pub(crate) fn into_held(self) -> HeldDiskObject { self.held.into_inner() }
+    pub(crate) fn into_held(self) -> HeldDiskObject { crate::exit::take!(self, held).into_inner() }
 
     fn read(&self) -> &t::DiskObject {
         // SAFETY: the icon is alive while the guard is, and nothing writes to it while the guard is borrowed.
