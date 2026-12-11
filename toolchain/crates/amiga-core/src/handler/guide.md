@@ -67,6 +67,14 @@ build takes effect. DOS unloads the old code once the handler's process has
 ended, unless another device, `FileSystem.resource`, or the resident list
 holds the same image.
 
+A loaded image runs one handler: its statics are that handler's. A second
+unit started from the same image, as partitions that share one
+`FileSystem.resource` entry are, fails to start with `ERROR_OBJECT_IN_USE`:
+units that run at once each need an image of their own. A handler that
+cannot start (no memory for its stack, a CPU or Kickstart it does not
+support) answers `ACTION_STARTUP` with `DOSFALSE` and an error, so DOS
+does not wait for it.
+
 A panic in a `FileSystem` method, or any other end of the handler's
 program, fails the packet it was answering and stops serving: the device
 and volume no longer point at the process, so the next request starts a

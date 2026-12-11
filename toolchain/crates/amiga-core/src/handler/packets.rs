@@ -263,7 +263,7 @@ pub fn run<F: FileSystem>(volume: Option<&str>) -> Result<(), HandlerError> {
     // flight in the listed state until it is replied exactly once, after its
     // arguments were last used.
     unsafe {
-        let startup = dos::WaitPkt(base);
+        let startup = super::take_startup(base);
         if startup.is_null() {
             return Err(HandlerError::NoStartupPacket);
         }
