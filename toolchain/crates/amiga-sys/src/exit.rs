@@ -112,6 +112,27 @@ impl<T: 'static> Tracked<T> {
         Parent(self.node.as_ptr().cast(), PhantomData)
     }
 
+    /// Gives up ownership but leaves the state listed, for code that keeps
+    /// it in a structure of its own, which the state's `Drop` leaves. The
+    /// result points to the state until it is dropped, through
+    /// [`Tracked::from_listed`] or when the program ends.
+    pub(crate) fn into_listed(self) -> NonNull<T> {
+        let node = ManuallyDrop::new(self).node;
+        // SAFETY: the node is live; `ManuallyDrop<T>` has the layout of `T`.
+        unsafe { NonNull::new_unchecked((&raw mut (*node.as_ptr()).state).cast::<T>()) }
+    }
+
+    /// Owns again a state that [`Tracked::into_listed`] left.
+    ///
+    /// # Safety
+    /// `state` must come from `into_listed` of a `Tracked<T>`, the state
+    /// must not have been dropped, and nothing else may own it again.
+    pub(crate) unsafe fn from_listed(state: NonNull<T>) -> Self {
+        // SAFETY: as the caller promises, `state` is the `state` field of a live node.
+        let node = unsafe { state.byte_sub(core::mem::offset_of!(Node<T>, state)).cast::<Node<T>>() };
+        Tracked { node, _state: PhantomData }
+    }
+
     /// Unlists the state and gives it back: its owner hands the resource
     /// over. States made from it that are still listed belong to forgotten
     /// owners and are dropped first, while what they were made from is live.

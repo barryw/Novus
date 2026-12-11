@@ -439,19 +439,37 @@ unsafe extern "C" fn arnd(place: t::LONG, exp: t::LONG, text: t::STRPTR) {
 }
 
 /// What one `ArgArrayInit` made: its copy of the CLI arguments, or its
-/// Workbench icon and the icon.library it came from. Freed by
-/// `ArgArrayDone`, or when the program ends (see [`crate::exit`]).
+/// Workbench icon and the icon.library it came from. Freed by the same
+/// task's `ArgArrayDone`, or when the program ends (see [`crate::exit`]).
 struct HeldArgArray {
     arguments: *mut t::STRPTR,
     icon: *mut t::Library,
     object: *mut t::DiskObject,
+    /// The task whose `ArgArrayInit` made it; NULL until it is in [`ARG_ARRAYS`].
+    task: *mut t::Task,
+    /// Whether it is that task's latest, which its `ArgArrayDone` frees.
+    latest: bool,
+    next: *mut HeldArgArray,
 }
 
 impl Drop for HeldArgArray {
     fn drop(&mut self) {
-        // SAFETY: each is NULL or this value's own, freed once here; FreeVec
-        // accepts NULL.
+        // SAFETY: the list changes only under Forbid; each array is NULL or
+        // this value's own, freed once here; FreeVec accepts NULL.
         unsafe {
+            if !self.task.is_null() {
+                let exec = exec_base();
+                exec::Forbid(exec);
+                let mut link = &raw mut ARG_ARRAYS;
+                while !(*link).is_null() {
+                    if *link == self as *mut HeldArgArray {
+                        *link = self.next;
+                        break;
+                    }
+                    link = &raw mut (**link).next;
+                }
+                exec::Permit(exec);
+            }
             exec::FreeVec(exec_base(), self.arguments.cast());
             if !self.object.is_null() {
                 crate::icon::FreeDiskObject(self.icon, self.object);
@@ -461,25 +479,40 @@ impl Drop for HeldArgArray {
     }
 }
 
-/// What the latest `ArgArrayInit` made, until `ArgArrayDone`. Changed only
-/// under Forbid, as any task may call either.
-static mut ARG_ARRAY: Option<crate::exit::Tracked<HeldArgArray>> = None;
+/// Every array `ArgArrayInit` made that is not yet freed, each in its
+/// tracked node. A task's `ArgArrayDone` frees its own latest, so one task's
+/// call never frees what another task reads. Each array takes itself off
+/// when it is freed, also when the program ends, so the list never names
+/// freed memory: a pure program run again from the same segments starts
+/// with what its last run left here. Changed only under Forbid.
+static mut ARG_ARRAYS: *mut HeldArgArray = null_mut();
 
-/// Lists what an `ArgArrayInit` made as the latest. False, with it freed,
-/// when there is no memory to list it.
+/// Lists what an `ArgArrayInit` made as the calling task's latest. False,
+/// with it freed, when there is no memory to list it.
 fn keep_arg_array(state: HeldArgArray) -> bool {
     let Ok(held) = crate::exit::Tracked::new(state) else { return false };
+    // An earlier call's array may still be read: what made it stays listed
+    // and is freed when the program ends, as amiga.lib leaves it to then.
+    let held = held.into_listed().as_ptr();
     let exec = exec_base();
-    // SAFETY: the slot changes only under Forbid, which nothing here breaks.
-    let earlier = unsafe {
+    // SAFETY: the list changes only under Forbid, which nothing here breaks;
+    // every array in it is live, as it takes itself off when freed.
+    unsafe {
         exec::Forbid(exec);
-        let earlier = core::ptr::replace(&raw mut ARG_ARRAY, Some(held));
+        let task = exec::FindTask(exec, null());
+        let mut array = ARG_ARRAYS;
+        while !array.is_null() {
+            if (*array).task == task {
+                (*array).latest = false;
+            }
+            array = (*array).next;
+        }
+        (*held).task = task;
+        (*held).latest = true;
+        (*held).next = ARG_ARRAYS;
+        ARG_ARRAYS = held;
         exec::Permit(exec);
-        earlier
-    };
-    // An earlier call's array may still be read: what made it is freed when
-    // the program ends, as amiga.lib leaves it to then.
-    core::mem::forget(earlier);
+    }
     true
 }
 
@@ -496,7 +529,7 @@ unsafe extern "C" fn arg_array_init(argc: t::LONG, argv: *mut t::CONST_STRPTR) -
                 close(icon);
                 return null_mut();
             }
-            if !keep_arg_array(HeldArgArray { arguments: null_mut(), icon, object }) {
+            if !keep_arg_array(HeldArgArray { arguments: null_mut(), icon, object, task: null_mut(), latest: false, next: null_mut() }) {
                 return null_mut();
             }
             return (*object).do_ToolTypes;
@@ -509,21 +542,34 @@ unsafe extern "C" fn arg_array_init(argc: t::LONG, argv: *mut t::CONST_STRPTR) -
             return null_mut();
         }
         array.copy_from_nonoverlapping(argv.add(1).cast(), argc as usize - 1);
-        if keep_arg_array(HeldArgArray { arguments: array, icon: null_mut(), object: null_mut() }) { array } else { null_mut() }
+        let state = HeldArgArray { arguments: array, icon: null_mut(), object: null_mut(), task: null_mut(), latest: false, next: null_mut() };
+        if keep_arg_array(state) { array } else { null_mut() }
     }
 }
 
 unsafe extern "C" fn arg_array_done() {
     let exec = exec_base();
-    // SAFETY: the slot changes only under Forbid; what it held is freed
+    // SAFETY: the list changes only under Forbid. The calling task's latest
+    // stops being the latest there, so nothing else takes it; it is freed
     // after Permit, as freeing a DiskObject may wait.
     let latest = unsafe {
         exec::Forbid(exec);
-        let latest = core::ptr::replace(&raw mut ARG_ARRAY, None);
+        let task = exec::FindTask(exec, null());
+        let mut array = ARG_ARRAYS;
+        while !array.is_null() && !((*array).task == task && (*array).latest) {
+            array = (*array).next;
+        }
+        if !array.is_null() {
+            (*array).latest = false;
+        }
         exec::Permit(exec);
-        latest
+        array
     };
-    drop(latest);
+    if let Some(latest) = core::ptr::NonNull::new(latest) {
+        // SAFETY: the array came from `into_listed`, is live while it is in
+        // the list, and only this call owns it again.
+        drop(unsafe { crate::exit::Tracked::from_listed(latest) });
+    }
 }
 
 /// `FindToolType`, NULL for a NULL array.

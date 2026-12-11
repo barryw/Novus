@@ -739,6 +739,28 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// Takes over what a raw `ReadArgs` call attached to `object`, an
+    /// `RDArgs` the caller allocated and set up with a source, flags or
+    /// help, whether the call succeeded or failed: `FreeArgs` frees that
+    /// and leaves the `RDArgs` itself to `object`, which this borrows. With
+    /// no memory to list it, it is freed now and the error is
+    /// `ERROR_NO_FREE_STORE`, so the array the call filled must not be read.
+    ///
+    /// # Safety
+    /// `object` must be a [`DosObjectType::RdArgs`] that a raw `ReadArgs`
+    /// was given, and nothing else may pass it to `FreeArgs`.
+    pub unsafe fn from_object(object: &'a DosObject<'_>) -> Result<Self, Error> {
+        let args = object.object.cast::<t::RDArgs>();
+        let state = HeldArgs { dos: object.held.dos, args: args.as_ptr() };
+        // SAFETY: the value borrows `object`, which frees the arguments first
+        // if it is dropped while they are listed; an unlisted state frees
+        // them when dropped.
+        match unsafe { crate::exit::Tracked::with_parent(state, object.held.parent()) } {
+            Ok(held) => Ok(Self { dos: core::marker::PhantomData, args, held }),
+            Err(_) => Err(error(t::ERROR_NO_FREE_STORE)),
+        }
+    }
+
     /// The `RDArgs`, for raw vector calls.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::RDArgs> { self.args }
 
