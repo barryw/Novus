@@ -1663,15 +1663,36 @@ impl Drop for DosListLock<'_> {
 struct HeldDosList {
     dos: Base,
     flags: t::ULONG,
+    locker: *mut t::Task,
 }
 
 impl Drop for HeldDosList {
     fn drop(&mut self) {
         DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: the list was locked with these flags once for this value.
-        // At exit the task that locked it may be gone; unlocking from this
-        // one is the only way the list is ever free again.
-        unsafe { UnLockDosList(self.dos, self.flags) };
+        // SAFETY: `locker` locked the list with these flags once for this value.
+        unsafe { unlock_dos_list_of(self.dos, self.flags, self.locker) };
+    }
+}
+
+/// Unlocks the DOS list (`UnLockDosList`) for a lock that `locker` took.
+/// LockDosList forbids in the task that locks, and UnLockDosList permits in
+/// the task that unlocks. At exit the main task unlocks what a thread that
+/// has ended still held, the only way the list is ever free again; that
+/// thread's Forbid ended with it, so the main task forbids first. Otherwise
+/// its count would end below where it started, and its next Forbid (exec's
+/// own in CloseLibrary or ObtainSemaphore among them) would forbid nothing.
+///
+/// # Safety
+/// `locker` must have locked the list with `flags`, and nothing else may
+/// undo that lock.
+pub unsafe fn unlock_dos_list_of(dos: Base, flags: t::ULONG, locker: *mut t::Task) {
+    // SAFETY: ExecBase is valid; the Forbid is the one the Permit below
+    // gives back, in place of the locker's.
+    unsafe {
+        if (*crate::exec_base()).ThisTask != locker {
+            crate::exec::Forbid(crate::exec_base());
+        }
+        UnLockDosList(dos, flags);
     }
 }
 
@@ -1679,8 +1700,10 @@ impl<'a> DosListLock<'a> {
     /// Counts a lock that is held, and lists it in `node`.
     fn held(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>, node: crate::exit::Reserved<HeldDosList>) -> Self {
         DOS_LIST_LOCKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: ExecBase is valid; ThisTask is the task that locked.
+        let locker = unsafe { (*crate::exec_base()).ThisTask };
         // SAFETY: the value borrows `dos`, so it cannot outlive the handle's open.
-        let held = unsafe { node.list(HeldDosList { dos: dos.as_raw(), flags }, dos.parent()) };
+        let held = unsafe { node.list(HeldDosList { dos: dos.as_raw(), flags, locker }, dos.parent()) };
         Self { dos, head, held }
     }
 
