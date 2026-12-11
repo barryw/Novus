@@ -219,7 +219,8 @@ fn drawing(gfx: &Graphics) -> Check {
     ensure!(gfx.ClipBlit(&rp2, WIDE - 12, TALL - 8, &rp2, 0, 0, 12, 8, 0xC0) && gfx.ReadPixel(&rp2, 11, 7) == Some(3));
 
     // Guards give the raw objects and take them back.
-    let raw = rp2.into_raw();
+    // SAFETY: the RastPort is freed below, after the guard that borrows it.
+    let raw = unsafe { rp2.into_raw() };
     // SAFETY: the RastPort was just given up and is still set up over `second`.
     let borrowed = unsafe { RastPort::from_raw(gfx, raw) };
     ensure!(borrowed.as_raw() == raw && gfx.ReadPixel(&borrowed, 11, 7) == Some(3));
@@ -251,7 +252,7 @@ fn tabled_font(gfx: &Graphics) -> Check {
     let raw = NonNull::from(&mut copy);
     // SAFETY: a complete font that shares the glyphs of topaz, which stays open; it
     // is never closed: the guard is given up below.
-    let font = unsafe { amiga_sys::graphics::TextFont::from_raw(gfx, raw) };
+    let font = unsafe { amiga_sys::graphics::TextFont::from_raw(gfx, raw) }.ok_or("no memory")?;
     let result = (|| {
         let bitmap = gfx.InitBitMap(1, WIDE as u16, TALL as u16).ok_or("InitBitMap failed")?;
         let rp = gfx.InitRastPort(&bitmap).ok_or("InitRastPort failed")?;
@@ -286,7 +287,8 @@ fn tabled_font(gfx: &Graphics) -> Check {
         }
         Ok((extent.MinX, extent.MaxX))
     })();
-    let _ = font.into_raw();
+    // SAFETY: the copy is not a font OpenFont opened: it must never be closed.
+    let _ = unsafe { font.into_raw() };
     // SAFETY: no RastPort uses the copy any more; this frees the extension SetFont built for it.
     unsafe { amiga_sys::graphics::StripFont(gfx.as_raw(), raw.as_ptr()) };
     let (left, right) = result?;
@@ -513,9 +515,10 @@ fn newer(gfx: &Graphics) -> Check {
         drop(rp);
         v39.FreeBitMap(friend);
         // A bitmap given up and taken back is freed once.
-        let raw = bitmap.into_raw();
+        // SAFETY: the next line takes it back.
+        let raw = unsafe { bitmap.into_raw() };
         // SAFETY: AllocBitMap returned it and nothing else frees it.
-        drop(unsafe { BitMap::from_raw(gfx, raw, true) });
+        drop(unsafe { BitMap::from_raw(gfx, raw) });
         Ok(())
     })?;
 
@@ -721,9 +724,10 @@ fn regions(gfx: &Graphics) -> Check {
     gfx.DisposeRegion(region);
     // A region given up and taken back is disposed of once, with its rectangles.
     ensure!(gfx.OrRectRegion(&mut other, &square(1, 2)) && gfx.OrRectRegion(&mut other, &square(4, 5)));
-    let raw = other.into_raw();
+    // SAFETY: the next line takes it back.
+    let raw = unsafe { other.into_raw() };
     // SAFETY: NewRegion returned it and nothing else uses it.
-    let again = unsafe { amiga_sys::graphics::Region::from_raw(gfx, raw) };
+    let again = unsafe { amiga_sys::graphics::Region::from_raw(gfx, raw) }.ok_or("no memory")?;
     ensure!(again.as_raw() == raw && edges(&again) == (1, 1, 5, 5) && !again.is_poisoned());
     Ok(())
 }
@@ -741,7 +745,8 @@ fn fonts(gfx: &Graphics) -> Check {
     ensure!(accessors() == before);
     drop(gfx.OpenFont(c"topaz.font", 8, 0, 0));
     ensure!(accessors() == before);
-    let kept = gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz 8")?.into_raw();
+    // SAFETY: the font is taken back below.
+    let kept = unsafe { gfx.OpenFont(c"topaz.font", 8, 0, 0).ok_or("no topaz 8")?.into_raw() };
     ensure!(accessors() == before + 1);
     // SAFETY: the opening given up is taken back and closed once.
     drop(unsafe { amiga_sys::graphics::TextFont::from_raw(gfx, kept) });
@@ -774,7 +779,8 @@ fn rasters_and_colours(gfx: &Graphics) -> Check {
     gfx.FreeRaster(raster);
     ensure!(gfx.AllocRaster(1, 1).is_some_and(|plane| plane.len() == 2) && gfx.AllocRaster(17, 3).is_some_and(|plane| plane.len() == 12));
     ensure!(gfx.AllocRaster(0, 5).is_none() && gfx.AllocRaster(5, 0).is_none() && gfx.AllocRaster(u16::MAX, u16::MAX).is_none());
-    let kept = gfx.AllocRaster(64, 64).ok_or("AllocRaster failed")?.into_raw();
+    // SAFETY: the plane is freed below.
+    let kept = unsafe { gfx.AllocRaster(64, 64).ok_or("AllocRaster failed")?.into_raw() };
     // SAFETY: the plane given up is freed once with its size.
     unsafe { amiga_sys::graphics::FreeRaster(gfx.as_raw(), kept, 64, 64) };
 
@@ -809,9 +815,10 @@ fn rasters_and_colours(gfx: &Graphics) -> Check {
         ensure!(allocated.planes_mut().is_none());
     }
     // A colour map given up and taken back is freed once.
-    let raw = cm.into_raw();
+    // SAFETY: the next line takes it back.
+    let raw = unsafe { cm.into_raw() };
     // SAFETY: GetColorMap returned it and nothing else frees it.
-    let again = unsafe { amiga_sys::graphics::ColorMap::from_raw(gfx, raw, true) };
+    let again = unsafe { amiga_sys::graphics::ColorMap::from_raw(gfx, raw) }.ok_or("no memory")?;
     ensure!(again.as_raw() == raw && gfx.GetRGB4(&again, 5) == Some(0xF81));
     gfx.FreeColorMap(again);
     Ok(())
@@ -855,7 +862,8 @@ fn pens(gfx: &Graphics) -> Check {
     ensure!(free() == all - 1);
     ensure!(v39.ObtainPen(&cm, Some(32), 0, 0, 0, none).is_none() && v39.ObtainPen(&cm, Some(u32::MAX - 1), 0, 0, 0, none).is_none());
     ensure!(v39.ObtainPen(&cm, None, 0, 0, 0, 4).is_none() && v39.ObtainPen(&cm, None, 0, 0, 0, u32::MAX).is_none() && free() == all - 1);
-    let kept = v39.ObtainPen(&cm, None, 0, 0, 0, none).ok_or("no pen")?.into_raw();
+    // SAFETY: the pen is released below.
+    let kept = unsafe { v39.ObtainPen(&cm, None, 0, 0, 0, none).ok_or("no pen")?.into_raw() };
     ensure!(free() == all - 2);
     // SAFETY: the pen given up is released once.
     unsafe { amiga_sys::graphics::ReleasePen(gfx.as_raw(), cm.as_raw().as_ptr(), kept) };

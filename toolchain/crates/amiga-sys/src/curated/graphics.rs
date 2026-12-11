@@ -6,11 +6,9 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-/// Who frees a [`BitMap`].
+/// How a [`BitMap`] that the guard owns is freed.
 #[derive(Clone, Copy)]
 enum Owner {
-    /// Someone else: the guard only borrows it.
-    Other,
     /// `FreeBitMap`.
     AllocBitMap,
     /// `FreeRaster` for each plane of this size, then `FreeVec` for the structure.
@@ -18,19 +16,77 @@ enum Owner {
 }
 
 /// A standard planar bitmap in chip memory. One made by [`V39::AllocBitMap`]
-/// or [`Library::InitBitMap`] is freed when dropped, after the blitter has
+/// or [`Library::InitBitMap`] is freed when dropped, or when the program
+/// ends if it is forgotten (see [`crate::exit`]), after the blitter has
 /// finished with it.
 pub struct BitMap<'a> {
     gfx: &'a Library,
     bitmap: NonNull<t::BitMap>,
-    owner: Owner,
+    /// The bitmap while this value owns it; none when it is borrowed.
+    held: Option<crate::exit::Tracked<HeldBitMap>>,
     /// True for the bitmap of a screen that is someone else's: nothing draws into it.
     read_only: bool,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for BitMap<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A bitmap to free, listed by [`crate::exit`].
+struct HeldBitMap {
+    gfx: Base,
+    bitmap: *mut t::BitMap,
+    owner: Owner,
+}
+
+impl Drop for HeldBitMap {
+    fn drop(&mut self) {
+        match self.owner {
+            // SAFETY: AllocBitMap returned this bitmap, nothing else frees it, and the blitter is idle.
+            Owner::AllocBitMap => unsafe {
+                WaitBlit(self.gfx);
+                FreeBitMap(self.gfx, self.bitmap);
+            },
+            // SAFETY: InitBitMap below allocated the structure with AllocVec and every
+            // non-NULL plane with AllocRaster at this size; the blitter is idle.
+            Owner::InitBitMap { width, height } => unsafe {
+                WaitBlit(self.gfx);
+                for plane in (*self.bitmap).Planes {
+                    if !plane.is_null() {
+                        FreeRaster(self.gfx, plane, width, height);
+                    }
+                }
+                crate::exec::FreeVec(crate::exec_base(), self.bitmap.cast());
+            },
+        }
+    }
+}
+
 impl<'a> BitMap<'a> {
-    /// Wraps a bitmap obtained elsewhere. With `owned` it is freed with
-    /// `FreeBitMap` when dropped.
+    /// Lists a bitmap this guard owns. `None`, with the bitmap freed, when
+    /// there is no memory to list it.
+    fn owned(gfx: &'a Library, bitmap: NonNull<t::BitMap>, owner: Owner) -> Option<Self> {
+        let state = HeldBitMap { gfx: gfx.as_raw(), bitmap: bitmap.as_ptr(), owner };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, gfx.parent()) }.ok()?;
+        Some(Self { gfx, bitmap, held: Some(held), read_only: false })
+    }
+
+    /// Takes a bitmap from `AllocBitMap`, which is freed with `FreeBitMap`
+    /// when dropped. `None`, with the bitmap freed, when there is no memory
+    /// to list it for [`crate::exit`].
+    ///
+    /// # Safety
+    /// As for [`BitMap::borrowed`]; in addition `AllocBitMap` must have
+    /// returned the bitmap and nothing else may free it.
+    pub unsafe fn from_raw(gfx: &'a Library, bitmap: NonNull<t::BitMap>) -> Option<Self> {
+        Self::owned(gfx, bitmap, Owner::AllocBitMap)
+    }
+
+    /// Borrows a bitmap obtained elsewhere. It is not freed when dropped.
     ///
     /// # Safety
     /// `bitmap` must be a standard Amiga bitmap (`BMF_STANDARD`: planar, in
@@ -39,10 +95,9 @@ impl<'a> BitMap<'a> {
     /// Where `GfxBase->ChipRevBits0` lacks `GFXF_BIG_BLITS` it must not be
     /// wider than 992 or taller than 1024 pixels; elsewhere `BytesPerRow`
     /// must not exceed 4095 and, for an interleaved bitmap, `Rows` times
-    /// `Depth` must not exceed 32768. With `owned`, `AllocBitMap` must have
-    /// returned it and nothing else may free it.
-    pub unsafe fn from_raw(gfx: &'a Library, bitmap: NonNull<t::BitMap>, owned: bool) -> Self {
-        Self { gfx, bitmap, owner: if owned { Owner::AllocBitMap } else { Owner::Other }, read_only: false }
+    /// `Depth` must not exceed 32768.
+    pub unsafe fn borrowed(gfx: &'a Library, bitmap: NonNull<t::BitMap>) -> Self {
+        Self { gfx, bitmap, held: None, read_only: false }
     }
 
     /// The bitmap a screen displays, for `intuition::Screen::bitmap`: `None`
@@ -53,7 +108,7 @@ impl<'a> BitMap<'a> {
     /// `bitmap` must be the bitmap of a screen that stays open for `'a`.
     pub(crate) unsafe fn of_screen(gfx: &'a Library, bitmap: NonNull<t::BitMap>, read_only: bool) -> Option<Self> {
         // SAFETY: the caller's.
-        (unsafe { gfx.blitter_takes(bitmap.as_ptr()) } == Some(true)).then_some(Self { gfx, bitmap, owner: Owner::Other, read_only })
+        (unsafe { gfx.blitter_takes(bitmap.as_ptr()) } == Some(true)).then_some(Self { gfx, bitmap, held: None, read_only })
     }
 
     /// The bitmap, for raw vector calls.
@@ -106,7 +161,7 @@ impl<'a> BitMap<'a> {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn planes_mut(&mut self) -> Option<[&mut [u8]; 8]> {
-        let Owner::InitBitMap { .. } = self.owner else { return None };
+        let Some(HeldBitMap { owner: Owner::InitBitMap { .. }, .. }) = self.held.as_deref() else { return None };
         // SAFETY: WaitBlit has no conditions.
         unsafe { WaitBlit(self.gfx.as_raw()) };
         // SAFETY: InitBitMap set up the structure, which the guard owns, with
@@ -131,35 +186,15 @@ impl<'a> BitMap<'a> {
     /// freed with the raw `FreeBitMap`; one from [`Library::InitBitMap`] by
     /// `FreeRaster` on each plane, with the width and height it was made
     /// with, and exec's `FreeVec` on the structure.
-    pub fn into_raw(self) -> NonNull<t::BitMap> {
-        let bitmap = self.bitmap;
-        core::mem::forget(self);
-        bitmap
-    }
-}
-
-impl Drop for BitMap<'_> {
-    fn drop(&mut self) {
-        let base = self.gfx.as_raw();
-        match self.owner {
-            Owner::Other => {}
-            // SAFETY: AllocBitMap returned this bitmap, nothing else frees it, and the blitter is idle.
-            Owner::AllocBitMap => unsafe {
-                WaitBlit(base);
-                FreeBitMap(base, self.bitmap.as_ptr());
-            },
-            // SAFETY: InitBitMap below allocated the structure with AllocVec and every
-            // non-NULL plane with AllocRaster at this size; the blitter is idle.
-            Owner::InitBitMap { width, height } => unsafe {
-                WaitBlit(base);
-                for plane in (*self.bitmap.as_ptr()).Planes {
-                    if !plane.is_null() {
-                        FreeRaster(base, plane, width, height);
-                    }
-                }
-                crate::exec::FreeVec(crate::exec_base(), self.bitmap.as_ptr().cast());
-            },
+    ///
+    /// # Safety
+    /// Something must free it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::BitMap> {
+        let (held, bitmap) = crate::exit::take!(self, held, bitmap);
+        if let Some(held) = held {
+            core::mem::forget(held.into_inner());
         }
+        bitmap
     }
 }
 
@@ -190,15 +225,189 @@ impl Drop for BitMap<'_> {
 pub struct RastPort<'a> {
     gfx: &'a Library,
     rp: NonNull<t::RastPort>,
-    owned: bool,
-    /// For a window's RastPort from `intuition::Window::rport`: the font the
-    /// window had when it opened, set back when the guard goes. NULL otherwise.
-    restore: *mut t::TextFont,
+    /// The structure while this guard owns it, from `InitRastPort`.
+    held: Option<crate::exit::Tracked<HeldRastPort>>,
+    /// For a window's RastPort from `intuition::Window::rport`: what gives
+    /// the window its own font back.
+    window: Option<WindowFont>,
     /// True for a RastPort on the bitmap of a screen that is someone else's:
     /// pixels are read through it, never written.
     read_only: bool,
     /// Makes `'a` invariant, so a font set into the RastPort is borrowed for all of `'a`.
     borrows: PhantomData<core::cell::Cell<&'a ()>>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for RastPort<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A RastPort structure of the guard's own, listed by [`crate::exit`].
+struct HeldRastPort {
+    gfx: Base,
+    rp: *mut t::RastPort,
+}
+
+impl Drop for HeldRastPort {
+    fn drop(&mut self) {
+        // SAFETY: InitRastPort below allocated the structure with AllocVec; the
+        // blitter may still read its patterns, so it is left to finish first.
+        unsafe {
+            WaitBlit(self.gfx);
+            crate::exec::FreeVec(crate::exec_base(), self.rp.cast());
+        }
+    }
+}
+
+/// The fonts of a window's RastPort: the one it opened with, the one it
+/// keeps ([`FontSlot::keep`]), and one set through a guard. The window holds
+/// it in its own tracked state, so its address stays the same while the
+/// window is open, and the states of those fonts point to it: whichever of
+/// a font and its window goes first, the window never shows a closed font.
+pub(crate) struct FontSlot {
+    rp: *mut t::RastPort,
+    /// The font the RastPort had when the window's guard was made, or NULL.
+    opened: *mut t::TextFont,
+    /// The window's own font: `opened`, or the kept font.
+    own: core::cell::Cell<*mut t::TextFont>,
+    /// The graphics.library base that set a font into the RastPort, or NULL if none did.
+    gfx: core::cell::Cell<Base>,
+    /// The state of the font the window keeps, or NULL.
+    kept: core::cell::Cell<*const HeldFont>,
+    /// The record of a font set through a guard that is not set back yet, or NULL.
+    set: core::cell::Cell<*mut HeldFontSet>,
+}
+
+impl FontSlot {
+    /// A slot for the window whose RastPort is `rp`, with the font it has now.
+    ///
+    /// # Safety
+    /// `rp` must be the RastPort of an open window, whose font stays open
+    /// while the window does.
+    pub(crate) unsafe fn new(rp: *mut t::RastPort) -> Self {
+        // SAFETY: the caller's.
+        let opened = unsafe { (*rp).Font };
+        use core::cell::Cell;
+        Self { rp, opened, own: Cell::new(opened), gfx: Cell::new(core::ptr::null_mut()), kept: Cell::new(core::ptr::null()), set: Cell::new(core::ptr::null_mut()) }
+    }
+
+    /// The window's own font, or NULL.
+    pub(crate) fn own(&self) -> *mut t::TextFont { self.own.get() }
+
+    /// Forgets the font a guard set: the window has its own font back, or is
+    /// closing. The record stays listed with the font it names, and does
+    /// nothing when that font goes.
+    pub(crate) fn disown(&self) {
+        let set = self.set.replace(core::ptr::null_mut());
+        if !set.is_null() {
+            // SAFETY: a record in the slot is listed, so live, and is used by this task only.
+            unsafe { (*set).rp = core::ptr::null_mut() };
+        }
+    }
+
+    /// Gives the window `font` to keep as its own; the window's owner holds
+    /// the font's guard. A font kept before is no longer the window's.
+    ///
+    /// # Safety
+    /// The window must be open and this task's, with no guard of its
+    /// RastPort alive, and its owner must hold `font` until it calls
+    /// [`FontSlot::unkeep`] or the window closes.
+    pub(crate) unsafe fn keep(&self, font: &TextFont<'_>) {
+        // SAFETY: the caller's; the font is open.
+        unsafe {
+            self.unlink_kept();
+            self.gfx.set(font.held.gfx);
+            SetFont(font.held.gfx, self.rp, font.font.as_ptr());
+            font.held.slot.set(self);
+            self.kept.set(&raw const *font.held);
+        }
+        self.own.set(font.font.as_ptr());
+    }
+
+    /// Gives the window back the font it opened with: the kept font is no
+    /// longer the window's, and may be closed.
+    ///
+    /// # Safety
+    /// As for [`FontSlot::keep`].
+    pub(crate) unsafe fn unkeep(&self) {
+        // SAFETY: the caller's.
+        unsafe {
+            self.unlink_kept();
+            self.restore_opened();
+        }
+    }
+
+    /// The window is closing or is given up: no font's state may touch it again.
+    pub(crate) fn close(&self) {
+        self.disown();
+        // SAFETY: a kept font's state is live while the slot names it.
+        unsafe { self.unlink_kept() };
+    }
+
+    /// Unlinks the kept font's state, if any.
+    unsafe fn unlink_kept(&self) {
+        let kept = self.kept.replace(core::ptr::null());
+        if !kept.is_null() {
+            // SAFETY: the caller's: the state is live while the slot names it.
+            unsafe { (*kept).slot.set(core::ptr::null()) };
+        }
+    }
+
+    /// Sets the font the window opened with back into its RastPort.
+    unsafe fn restore_opened(&self) {
+        // Without a base no font was ever set through this crate.
+        let gfx = self.gfx.get();
+        if gfx.is_null() {
+            return;
+        }
+        // SAFETY: the window is open; the font it opened with stays open with it.
+        unsafe {
+            if self.opened.is_null() {
+                (*self.rp).Font = core::ptr::null_mut();
+            } else if (*self.rp).Font != self.opened {
+                SetFont(gfx, self.rp, self.opened);
+            }
+        }
+        self.own.set(self.opened);
+    }
+}
+
+/// A font set into a window's RastPort through a guard. It is listed as made
+/// from the font, so that if the guard is forgotten and the font is closed
+/// first, the window gets its own font back before the font goes; the window
+/// forgets the record when it closes first.
+struct HeldFontSet {
+    gfx: Base,
+    /// The window's RastPort; NULL once the window has forgotten this record.
+    rp: *mut t::RastPort,
+    slot: *const FontSlot,
+}
+
+impl Drop for HeldFontSet {
+    fn drop(&mut self) {
+        if self.rp.is_null() {
+            return;
+        }
+        // SAFETY: while `rp` is set the window is open, so its RastPort and its
+        // slot are valid, and its own font is open.
+        unsafe {
+            let own = (*self.slot).own();
+            if !own.is_null() && (*self.rp).Font != own {
+                SetFont(self.gfx, self.rp, own);
+            }
+            (*self.slot).set.set(core::ptr::null_mut());
+        }
+    }
+}
+
+/// What a guard of a window's RastPort keeps to give the window its own
+/// font back.
+struct WindowFont {
+    slot: *const FontSlot,
+    /// The record of the font this guard set, if it set one.
+    set: core::cell::Cell<Option<crate::exit::Tracked<HeldFontSet>>>,
 }
 
 impl<'a> RastPort<'a> {
@@ -220,29 +429,34 @@ impl<'a> RastPort<'a> {
     /// initialised and valid. A RastPort with no layer must not be drawn into
     /// by another task meanwhile.
     pub unsafe fn from_raw(gfx: &'a Library, rp: NonNull<t::RastPort>) -> Self {
-        Self { gfx, rp, owned: false, restore: core::ptr::null_mut(), read_only: false, borrows: PhantomData }
+        Self { gfx, rp, held: None, window: None, read_only: false, borrows: PhantomData }
     }
 
-    /// The guard of a window's RastPort, whose font is `font` whenever no
-    /// guard has set another.
+    /// The guard of a window's RastPort, whose font is the slot's own font
+    /// whenever no guard has set another.
     ///
     /// # Safety
     /// `rp` must be the `RPort` of a window that stays open while the guard
-    /// lives, used by this task only, and `font` the open font that RastPort
-    /// had when the window opened, or NULL.
-    pub(crate) unsafe fn of_window(gfx: &'a Library, rp: NonNull<t::RastPort>, font: *mut t::TextFont) -> Self {
-        let guard = Self { gfx, rp, owned: false, restore: font, read_only: false, borrows: PhantomData };
+    /// lives, used by this task only, and `slot` that window's, whose own
+    /// font is open or NULL.
+    pub(crate) unsafe fn of_window(gfx: &'a Library, rp: NonNull<t::RastPort>, slot: &'a FontSlot) -> Self {
+        let window = (!slot.own().is_null()).then(|| WindowFont { slot, set: core::cell::Cell::new(None) });
+        let guard = Self { gfx, rp, held: None, window, read_only: false, borrows: PhantomData };
         // A guard that was forgotten may have left its font behind.
+        slot.disown();
         guard.restore_font();
         guard
     }
 
     /// Gives a window's RastPort the window's own font back.
     fn restore_font(&self) {
-        // SAFETY: the guard keeps the RastPort valid, and the window keeps its own font open.
+        let Some(window) = &self.window else { return };
+        // SAFETY: the guard keeps the RastPort and the window's slot valid, and
+        // the window keeps its own font open.
         unsafe {
-            if !self.restore.is_null() && (*self.rp.as_ptr()).Font != self.restore {
-                SetFont(self.gfx.as_raw(), self.rp.as_ptr(), self.restore);
+            let own = (*window.slot).own();
+            if !own.is_null() && (*self.rp.as_ptr()).Font != own {
+                SetFont(self.gfx.as_raw(), self.rp.as_ptr(), own);
             }
         }
     }
@@ -281,11 +495,19 @@ impl<'a> RastPort<'a> {
 
     /// Gives up the RastPort as it is: one from [`Library::InitRastPort`] is
     /// then freed with exec's `FreeVec`, and the font set into it must stay
-    /// open for as long as it is used.
-    pub fn into_raw(self) -> NonNull<t::RastPort> {
+    /// open for as long as it is used. A window's gets the window's own font
+    /// back first.
+    ///
+    /// # Safety
+    /// Something must free one from [`Library::InitRastPort`]: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::RastPort> {
         self.restore_font();
-        let rp = self.rp;
-        core::mem::forget(self);
+        let (held, rp, window) = crate::exit::take!(self, held, rp, window);
+        if let Some(held) = held {
+            core::mem::forget(held.into_inner());
+        }
+        // The record of a font this guard set goes: the window has its own font back.
+        drop(window);
         rp
     }
 
@@ -296,53 +518,80 @@ impl<'a> RastPort<'a> {
     }
 }
 
-impl Drop for RastPort<'_> {
+/// An open font, closed when dropped, or when the program ends if it is
+/// forgotten (see [`crate::exit`]).
+pub struct TextFont<'a> {
+    gfx: PhantomData<&'a Library>,
+    font: NonNull<t::TextFont>,
+    held: crate::exit::Tracked<HeldFont>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for TextFont<'_> {
+    fn drop(&mut self) {}
+}
+
+/// One opening of a font, listed by [`crate::exit`].
+struct HeldFont {
+    gfx: Base,
+    font: *mut t::TextFont,
+    /// The slot of the open window that keeps the font as its own, or NULL.
+    slot: core::cell::Cell<*const FontSlot>,
+}
+
+impl Drop for HeldFont {
     fn drop(&mut self) {
-        self.restore_font();
-        let rp = self.rp.as_ptr();
-        if self.owned {
-            // SAFETY: InitRastPort below allocated the structure with AllocVec; the
-            // blitter may still read its patterns, so it is left to finish first.
+        let slot = self.slot.get();
+        if !slot.is_null() {
+            // SAFETY: the window that keeps the font is open while its slot
+            // names this state; its owner was forgotten, so nothing else
+            // gives it back its first font before the font is closed.
             unsafe {
-                WaitBlit(self.gfx.as_raw());
-                crate::exec::FreeVec(crate::exec_base(), rp.cast());
+                (*slot).unlink_kept();
+                (*slot).restore_opened();
             }
         }
+        // SAFETY: this state owns one opening of the font.
+        unsafe { CloseFont(self.gfx, self.font) };
     }
 }
 
-/// An open font, closed when dropped.
-pub struct TextFont<'a> {
-    gfx: &'a Library,
-    font: NonNull<t::TextFont>,
-}
-
 impl<'a> TextFont<'a> {
-    /// Wraps a font opened elsewhere, such as by diskfont.library's
-    /// `OpenDiskFont`, which this value then owns.
+    /// Takes a font opened elsewhere, such as by diskfont.library's
+    /// `OpenDiskFont`, which this value then owns. `None`, with the font
+    /// closed, when there is no memory to list it for [`crate::exit`].
     ///
     /// # Safety
     /// `font` must be an open font that nothing else closes for this opener.
-    pub unsafe fn from_raw(gfx: &'a Library, font: NonNull<t::TextFont>) -> Self { Self { gfx, font } }
+    pub unsafe fn from_raw(gfx: &'a Library, font: NonNull<t::TextFont>) -> Option<Self> {
+        let state = HeldFont { gfx: gfx.as_raw(), font: font.as_ptr(), slot: core::cell::Cell::new(core::ptr::null()) };
+        // SAFETY: the value borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, gfx.parent()) }.ok()?;
+        Some(Self { gfx: PhantomData, font, held })
+    }
 
     /// The font, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::TextFont> { self.font }
 
-    /// The base of the library that closes the font, for `intuition::Window::set_font`.
-    pub(crate) fn base(&self) -> Base { self.gfx.as_raw() }
+    /// For what is made from the font and must go before it is closed.
+    pub(crate) fn parent(&self) -> crate::exit::Parent<'_> { self.held.parent() }
 
     /// Gives up the font without closing it; close it with the raw `CloseFont`.
-    pub fn into_raw(self) -> NonNull<t::TextFont> {
-        let font = self.font;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must close it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::TextFont> {
+        let (held, font) = crate::exit::take!(self, held, font);
+        let state = core::mem::ManuallyDrop::new(held.into_inner());
+        // A window that keeps the font no longer names this state.
+        let slot = state.slot.get();
+        if !slot.is_null() {
+            // SAFETY: the window is open while its slot names this state.
+            unsafe { (*slot).kept.set(core::ptr::null()) };
+        }
         font
-    }
-}
-
-impl Drop for TextFont<'_> {
-    fn drop(&mut self) {
-        // SAFETY: this value owns one opening of the font.
-        unsafe { CloseFont(self.gfx.as_raw(), self.font.as_ptr()) };
     }
 }
 
@@ -430,26 +679,62 @@ impl FontAttr {
     }
 }
 
-/// A region: a set of rectangles. Disposed of when dropped.
+/// A region: a set of rectangles. Disposed of when dropped, or when the
+/// program ends if it is forgotten (see [`crate::exit`]).
 ///
 /// In graphics.library V40 and older a rectangle operation that runs out of
 /// memory may leave the region "in an inconsistent state", and the Autodocs
 /// do not say what that state is. Such a region is poisoned (see
 /// [`Region::is_poisoned`]): every later method refuses it, and it is leaked
-/// instead of disposed of when dropped, since `DisposeRegion` would walk it.
+/// instead of disposed of when dropped or at exit, since `DisposeRegion`
+/// would walk a list that may point anywhere. Leaking it is the only safe
+/// choice: no vector frees part of a region, and the memory of its
+/// rectangles is not known.
 pub struct Region<'a> {
     gfx: &'a Library,
     region: NonNull<t::Region>,
+    held: crate::exit::Tracked<HeldRegion>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for Region<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A region to dispose of, listed by [`crate::exit`].
+struct HeldRegion {
+    gfx: Base,
+    region: *mut t::Region,
+    /// True once a failed operation may have damaged the region's list.
     poisoned: bool,
 }
 
+impl Drop for HeldRegion {
+    fn drop(&mut self) {
+        if !self.poisoned {
+            // SAFETY: NewRegion returned this region, nothing else disposes of it, and
+            // no operation has failed on it where failure can damage its list.
+            unsafe { DisposeRegion(self.gfx, self.region) };
+        }
+    }
+}
+
 impl<'a> Region<'a> {
-    /// Wraps a region obtained elsewhere, which this value then owns.
+    /// Takes a region obtained elsewhere, which this value then owns. `None`,
+    /// with the region disposed of, when there is no memory to list it for
+    /// [`crate::exit`].
     ///
     /// # Safety
     /// `region` must be a region from `NewRegion` that nothing else uses or
     /// disposes of; in particular it must not be installed in a layer.
-    pub unsafe fn from_raw(gfx: &'a Library, region: NonNull<t::Region>) -> Self { Self { gfx, region, poisoned: false } }
+    pub unsafe fn from_raw(gfx: &'a Library, region: NonNull<t::Region>) -> Option<Self> {
+        let state = HeldRegion { gfx: gfx.as_raw(), region: region.as_ptr(), poisoned: false };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, gfx.parent()) }.ok()?;
+        Some(Self { gfx, region, held })
+    }
 
     /// The region, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::Region> { self.region }
@@ -457,20 +742,23 @@ impl<'a> Region<'a> {
     /// True once a rectangle operation has failed in graphics.library V40
     /// or older: the region's rectangles can then no longer be trusted, no
     /// method changes or reads them, and dropping the guard leaks them.
-    pub fn is_poisoned(&self) -> bool { self.poisoned }
+    pub fn is_poisoned(&self) -> bool { self.held.poisoned }
 
     /// Notes the result of a rectangle operation, which V40 and older may
     /// have left half done when it failed.
     fn settle(&mut self, done: bool) -> bool {
-        self.poisoned |= !done && self.gfx.version() <= 40;
+        self.held.poisoned |= !done && self.gfx.version() <= 40;
         done
     }
 
     /// Gives up the region without disposing of it; use the raw
     /// `DisposeRegion`, but not on a poisoned region.
-    pub fn into_raw(self) -> NonNull<t::Region> {
-        let region = self.region;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must dispose of it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::Region> {
+        let (held, region) = crate::exit::take!(self, held, region);
+        core::mem::forget(held.into_inner());
         region
     }
 
@@ -489,23 +777,38 @@ impl<'a> Region<'a> {
     }
 }
 
-impl Drop for Region<'_> {
-    fn drop(&mut self) {
-        if !self.poisoned {
-            // SAFETY: NewRegion returned this region, nothing else disposes of it, and
-            // no operation has failed on it where failure can damage its list.
-            unsafe { DisposeRegion(self.gfx.as_raw(), self.region.as_ptr()) };
-        }
-    }
-}
-
 /// One bitplane of chip memory from [`Library::AllocRaster`], freed when
-/// dropped. Its contents are whatever the system left there.
+/// dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]). Its contents are whatever the system left there.
 pub struct Raster<'a> {
-    gfx: &'a Library,
+    gfx: PhantomData<&'a Library>,
     plane: NonNull<t::UBYTE>,
     width: t::UWORD,
     height: t::UWORD,
+    held: crate::exit::Tracked<HeldRaster>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for Raster<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A bitplane to free, listed by [`crate::exit`].
+struct HeldRaster {
+    gfx: Base,
+    plane: t::PLANEPTR,
+    width: t::UWORD,
+    height: t::UWORD,
+}
+
+impl Drop for HeldRaster {
+    fn drop(&mut self) {
+        // SAFETY: AllocRaster returned this plane for this width and height. Only
+        // unsafe code can have given it to the blitter, and that code answers for WaitBlit.
+        unsafe { FreeRaster(self.gfx, self.plane, self.width, self.height) };
+    }
 }
 
 impl Raster<'_> {
@@ -520,46 +823,102 @@ impl Raster<'_> {
 
     /// Gives up the plane without freeing it; free it with the raw
     /// `FreeRaster` and the width and height it was allocated with.
-    pub fn into_raw(self) -> t::PLANEPTR {
-        let plane = self.plane.as_ptr();
-        core::mem::forget(self);
-        plane
+    ///
+    /// # Safety
+    /// Something must free it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> t::PLANEPTR {
+        let (held, plane) = crate::exit::take!(self, held, plane);
+        core::mem::forget(held.into_inner());
+        plane.as_ptr()
     }
 }
 
-impl Drop for Raster<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocRaster returned this plane for this width and height. Only
-        // unsafe code can have given it to the blitter, and that code answers for WaitBlit.
-        unsafe { FreeRaster(self.gfx.as_raw(), self.plane.as_ptr(), self.width, self.height) };
-    }
-}
-
-/// A colour table. One made by [`Library::GetColorMap`] is freed when dropped.
+/// A colour table. One made by [`Library::GetColorMap`] is freed when
+/// dropped, or when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct ColorMap<'a> {
     gfx: &'a Library,
     cm: NonNull<t::ColorMap>,
-    owned: bool,
+    /// The colour map while this value owns it; none when it is borrowed.
+    held: Option<crate::exit::Tracked<HeldColorMap>>,
+    /// What a borrowed colour map belongs to, such as its screen: pens
+    /// obtained from it are released before that goes.
+    owner: crate::exit::Parent<'a>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for ColorMap<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A colour map to free, listed by [`crate::exit`].
+struct HeldColorMap {
+    gfx: Base,
+    cm: *mut t::ColorMap,
+}
+
+impl Drop for HeldColorMap {
+    fn drop(&mut self) {
+        // SAFETY: GetColorMap returned this colour map, nothing else frees it, and
+        // the pens obtained from it, listed as made from it, are released.
+        unsafe { FreeColorMap(self.gfx, self.cm) };
+    }
 }
 
 impl<'a> ColorMap<'a> {
-    /// Wraps a colour map obtained elsewhere, such as a screen's
-    /// `ViewPort.ColorMap`. With `owned` it is freed with `FreeColorMap`
-    /// when dropped.
+    /// Takes a colour map from `GetColorMap`, which is freed with
+    /// `FreeColorMap` when dropped. `None`, with the colour map freed, when
+    /// there is no memory to list it for [`crate::exit`].
+    ///
+    /// # Safety
+    /// `cm` must be a colour map `GetColorMap` allocated, which nothing else
+    /// frees, and no ViewPort may still point to it when it is dropped.
+    pub unsafe fn from_raw(gfx: &'a Library, cm: NonNull<t::ColorMap>) -> Option<Self> {
+        let state = HeldColorMap { gfx: gfx.as_raw(), cm: cm.as_ptr() };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, gfx.parent()) }.ok()?;
+        Some(Self { gfx, cm, held: Some(held), owner: crate::exit::Parent::NONE })
+    }
+
+    /// Borrows a colour map obtained elsewhere, such as a screen's
+    /// `ViewPort.ColorMap`. It is not freed when dropped.
     ///
     /// # Safety
     /// `cm` must be a colour map `GetColorMap` allocated, which stays
-    /// allocated while the guard is used. With `owned`, nothing else may
-    /// free it and no ViewPort may still point to it when it is dropped.
-    pub unsafe fn from_raw(gfx: &'a Library, cm: NonNull<t::ColorMap>, owned: bool) -> Self { Self { gfx, cm, owned } }
+    /// allocated while the guard is used and while any pen obtained from it
+    /// is held.
+    pub unsafe fn borrowed(gfx: &'a Library, cm: NonNull<t::ColorMap>) -> Self {
+        // SAFETY: the caller's.
+        unsafe { Self::of(gfx, cm, gfx.parent()) }
+    }
+
+    /// Borrows the colour map of something tracked, such as a screen, whose
+    /// state is `owner`: a pen obtained from it is released before that goes.
+    ///
+    /// # Safety
+    /// `cm` must stay allocated while `owner` is listed.
+    pub(crate) unsafe fn of(gfx: &'a Library, cm: NonNull<t::ColorMap>, owner: crate::exit::Parent<'a>) -> Self {
+        Self { gfx, cm, held: None, owner }
+    }
+
+    /// For the pens obtained from the colour map.
+    fn parent(&self) -> crate::exit::Parent<'_> {
+        self.held.as_ref().map_or(self.owner, |held| held.parent())
+    }
 
     /// The colour map, for raw vector calls.
     pub fn as_raw(&self) -> NonNull<t::ColorMap> { self.cm }
 
     /// Gives up the colour map without freeing it; free it with the raw `FreeColorMap`.
-    pub fn into_raw(self) -> NonNull<t::ColorMap> {
-        let cm = self.cm;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must free one from `GetColorMap`: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::ColorMap> {
+        let (held, cm) = crate::exit::take!(self, held, cm);
+        if let Some(held) = held {
+            core::mem::forget(held.into_inner());
+        }
         cm
     }
 
@@ -573,39 +932,58 @@ impl<'a> ColorMap<'a> {
     pub fn is_empty(&self) -> bool { self.len() == 0 }
 }
 
-impl Drop for ColorMap<'_> {
-    fn drop(&mut self) {
-        if self.owned {
-            // SAFETY: GetColorMap returned this colour map and nothing else frees it.
-            unsafe { FreeColorMap(self.gfx.as_raw(), self.cm.as_ptr()) };
-        }
-    }
+/// A palette entry obtained from a [`ColorMap`], released when dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]); always
+/// before its colour map is freed or its screen closed.
+pub struct Pen<'a> {
+    _life: core::marker::PhantomData<&'a ()>,
+    pen: t::ULONG,
+    held: crate::exit::Tracked<HeldPen>,
 }
 
-/// A palette entry obtained from a [`ColorMap`], released when dropped.
-pub struct Pen<'a> {
-    gfx: &'a Library,
-    cm: NonNull<t::ColorMap>,
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so the
+// library handle cannot be dropped first and free the state under it.
+impl Drop for Pen<'_> {
+    fn drop(&mut self) {}
+}
+
+/// A palette entry to release, listed by [`crate::exit`] as made from its colour map.
+struct HeldPen {
+    gfx: Base,
+    cm: *mut t::ColorMap,
     pen: t::ULONG,
 }
 
-impl Pen<'_> {
+impl Drop for HeldPen {
+    fn drop(&mut self) {
+        // SAFETY: the pen was obtained from this colour map, which is released
+        // only after this state, and is released once.
+        unsafe { ReleasePen(self.gfx, self.cm, self.pen) };
+    }
+}
+
+impl<'a> Pen<'a> {
+    /// Lists a pen just obtained from `cm`. `None`, with the pen released,
+    /// when there is no memory to list it.
+    fn obtained(cm: &'a ColorMap<'_>, pen: t::ULONG) -> Option<Self> {
+        let state = HeldPen { gfx: cm.gfx.as_raw(), cm: cm.cm.as_ptr(), pen };
+        // SAFETY: the pen borrows the colour map, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, cm.parent()) }.ok()?;
+        Some(Self { pen, held, _life: core::marker::PhantomData })
+    }
+
     /// The pen number, for `SetAPen` and the like.
     pub fn number(&self) -> t::ULONG { self.pen }
 
     /// Gives up the pen without releasing it; release it with the raw `ReleasePen`.
-    pub fn into_raw(self) -> t::ULONG {
-        let pen = self.pen;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must release it: nothing does at exit.
+    pub unsafe fn into_raw(self) -> t::ULONG {
+        let (held, pen) = crate::exit::take!(self, held, pen);
+        core::mem::forget(held.into_inner());
         pen
-    }
-}
-
-impl Drop for Pen<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the pen was obtained from this colour map, which its guard keeps
-        // valid for the pen's lifetime, and is released once.
-        unsafe { ReleasePen(self.gfx.as_raw(), self.cm.as_ptr(), self.pen) };
     }
 }
 
@@ -760,7 +1138,10 @@ impl Library {
             (*rp.as_ptr()).BitMap = bitmap;
             (*rp.as_ptr()).Font = core::ptr::null_mut();
         }
-        Some(RastPort { gfx: self, rp, owned: true, restore: core::ptr::null_mut(), read_only: false, borrows: PhantomData })
+        let state = HeldRastPort { gfx: self.as_raw(), rp: rp.as_ptr() };
+        // SAFETY: the guard borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, self.parent()) }.ok()?;
+        Some(RastPort { gfx: self, rp, held: Some(held), window: None, read_only: false, borrows: PhantomData })
     }
 
     /// True when the RastPort has a font and the pixel length of `text` in
@@ -852,7 +1233,7 @@ impl Library {
         // SAFETY: the structure is allocated and cleared; depth, width and height are in range.
         unsafe { InitBitMap(self.as_raw(), bitmap.as_ptr(), depth, width as t::WORD, height as t::WORD) };
         // From here the guard frees the planes allocated so far if one fails.
-        let guard = BitMap { gfx: self, bitmap, owner: Owner::InitBitMap { width, height }, read_only: false };
+        let guard = BitMap::owned(self, bitmap, Owner::InitBitMap { width, height })?;
         let bytes = (height as usize * (((width as usize + 15) >> 3) & 0xFFFE)) as t::ULONG;
         for plane in 0..depth as usize {
             // SAFETY: the size is not zero.
@@ -1160,7 +1541,7 @@ impl Library {
         let scratch_fits = unsafe {
             let (source, scratch) = ((*rp.rp.as_ptr()).BitMap, (*temprp.rp.as_ptr()).BitMap);
             let depth = |bitmap: *const t::BitMap| if self.version() >= 39 { GetBitMapAttr(self.as_raw(), bitmap, t::BMA_DEPTH) } else { (*bitmap).Depth as t::ULONG };
-            temprp.owned && !temprp.read_only && temprp.rp != rp.rp && !scratch.is_null() && scratch != source && self.blitter_takes(scratch) == Some(true) && self.extent(scratch).0 as usize >= rounded && depth(scratch) == depth(source)
+            temprp.held.is_some() && !temprp.read_only && temprp.rp != rp.rp && !scratch.is_null() && scratch != source && self.blitter_takes(scratch) == Some(true) && self.extent(scratch).0 as usize >= rounded && depth(scratch) == depth(source)
         };
         if !scratch_fits || array.len() / rounded < tall {
             return None;
@@ -1185,16 +1566,43 @@ impl Library {
     /// [`RastPort::from_raw`]: it outlives its guard, and would keep the
     /// pointer after the font is closed. Use the raw `SetFont` there and
     /// keep the font open for as long as that RastPort has it.
+    ///
+    /// Setting a font other than the window's own into a window's RastPort
+    /// takes a little memory, to give the window its own font back before
+    /// the font is closed if the guard is forgotten; false, with the
+    /// window's own font set, when there is none.
     pub fn SetFont<'a>(&self, rp: &RastPort<'a>, textFont: &'a TextFont<'_>) -> bool {
-        let settable = rp.owned || !rp.restore.is_null();
-        if settable {
-            // SAFETY: the guard keeps the RastPort valid and the font stays open for the
-            // guard's lifetime. The structure is this guard's own and is freed, or
-            // given up to unsafe code, when the guard goes; or it is a window's, and
-            // gets the window's font back when the guard goes.
-            unsafe { SetFont(self.as_raw(), rp.rp.as_ptr(), textFont.font.as_ptr()) };
+        let font = textFont.font.as_ptr();
+        if let Some(window) = &rp.window {
+            // SAFETY: the guard keeps the window open, so its slot valid.
+            let slot = unsafe { &*window.slot };
+            slot.gfx.set(self.as_raw());
+            // The record of an earlier font goes first; it must not set the window's font back.
+            let earlier = window.set.take();
+            slot.disown();
+            drop(earlier);
+            if font != slot.own() {
+                let state = HeldFontSet { gfx: self.as_raw(), rp: rp.rp.as_ptr(), slot };
+                // SAFETY: the guard borrows the font, so the record, which the
+                // guard owns, cannot outlive it.
+                let Ok(mut set) = (unsafe { crate::exit::Tracked::with_parent(state, textFont.parent()) }) else {
+                    // SAFETY: as below.
+                    unsafe { SetFont(self.as_raw(), rp.rp.as_ptr(), slot.own()) };
+                    return false;
+                };
+                slot.set.set(&raw mut *set);
+                window.set.set(Some(set));
+            }
+        } else if rp.held.is_none() {
+            return false;
         }
-        settable
+        // SAFETY: the guard keeps the RastPort valid and the font stays open for the
+        // guard's lifetime. The structure is this guard's own and is freed, or
+        // given up to unsafe code, when the guard goes; or it is a window's, and
+        // gets the window's font back when the guard goes, or when the font is
+        // closed if the guard is forgotten.
+        unsafe { SetFont(self.as_raw(), rp.rp.as_ptr(), font) };
+        true
     }
 
     /// The style bits `SetSoftStyle` can change for the RastPort's font
@@ -1327,7 +1735,8 @@ impl Library {
         let attr = t::TextAttr { ta_Name: name.as_ptr() as t::STRPTR, ta_YSize: ySize, ta_Style: style & !(t::FSF_TAGGED as t::UBYTE), ta_Flags: flags };
         // SAFETY: the structure and its NUL-terminated name are valid for the call, and it claims no tags.
         let font = NonNull::new(unsafe { OpenFont(self.as_raw(), &attr) })?;
-        Some(TextFont { gfx: self, font })
+        // SAFETY: OpenFont opened the font for this caller.
+        unsafe { TextFont::from_raw(self, font) }
     }
 
     /// Closes a font (`CloseFont`), as dropping it does.
@@ -1363,7 +1772,8 @@ impl Library {
     pub fn NewRegion(&self) -> Option<Region<'_>> {
         // SAFETY: NewRegion takes no arguments.
         let region = NonNull::new(unsafe { NewRegion(self.as_raw()) })?;
-        Some(Region { gfx: self, region, poisoned: false })
+        // SAFETY: NewRegion made it for this caller.
+        unsafe { Region::from_raw(self, region) }
     }
 
     /// Frees a region (`DisposeRegion`), as dropping it does.
@@ -1374,11 +1784,11 @@ impl Library {
     /// Empties a region (`ClearRegion`). False, with nothing done, for a
     /// poisoned region.
     pub fn ClearRegion(&self, region: &mut Region<'_>) -> bool {
-        if !region.poisoned {
+        if !region.held.poisoned {
             // SAFETY: the guard owns a valid region whose list no failed operation has damaged.
             unsafe { ClearRegion(self.as_raw(), region.region.as_ptr()) };
         }
-        !region.poisoned
+        !region.held.poisoned
     }
 
     /// Adds a rectangle to a region (`OrRectRegion`). A rectangle whose
@@ -1389,7 +1799,7 @@ impl Library {
     /// of failure": there a failure poisons the region.
     pub fn OrRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
         // SAFETY: the guard owns a valid, undamaged region and the rectangle is read during the call.
-        !region.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { OrRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
+        !region.held.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { OrRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
     }
 
     /// Keeps only the part of a region inside a rectangle (`AndRectRegion`).
@@ -1408,7 +1818,7 @@ impl Library {
         if !holds_pixels(rectangle) {
             return self.ClearRegion(region);
         }
-        if region.poisoned || self.version() <= 40 {
+        if region.held.poisoned || self.version() <= 40 {
             return false;
         }
         // SAFETY: the guard owns a valid, undamaged region and the rectangle is read
@@ -1425,7 +1835,7 @@ impl Library {
     /// of failure": there a failure poisons the region.
     pub fn XorRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
         // SAFETY: the guard owns a valid, undamaged region and the rectangle is read during the call.
-        !region.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { XorRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
+        !region.held.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { XorRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
     }
 
     /// Removes a rectangle from a region (`ClearRectRegion`). A rectangle
@@ -1437,7 +1847,7 @@ impl Library {
     /// of failure": there a failure poisons the region.
     pub fn ClearRectRegion(&self, region: &mut Region<'_>, rectangle: &t::Rectangle) -> bool {
         // SAFETY: the guard owns a valid, undamaged region and the rectangle is read during the call.
-        !region.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { ClearRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
+        !region.held.poisoned && (!holds_pixels(rectangle) || region.settle(unsafe { ClearRectRegion(self.as_raw(), region.region.as_ptr(), rectangle) } != 0))
     }
 
     /// Adds `srcRegion` to `destRegion` (`OrRegionRegion`). False when
@@ -1446,7 +1856,7 @@ impl Library {
     /// done when either region is poisoned.
     pub fn OrRegionRegion(&self, srcRegion: &Region<'_>, destRegion: &mut Region<'_>) -> bool {
         // SAFETY: the guards own two valid, undamaged regions, which the borrows prove distinct.
-        !srcRegion.poisoned && !destRegion.poisoned && unsafe { OrRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
+        !srcRegion.held.poisoned && !destRegion.held.poisoned && unsafe { OrRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
     }
 
     /// Leaves in `destRegion` what is in exactly one of the two regions
@@ -1455,7 +1865,7 @@ impl Library {
     /// updated"); false with nothing done when either region is poisoned.
     pub fn XorRegionRegion(&self, srcRegion: &Region<'_>, destRegion: &mut Region<'_>) -> bool {
         // SAFETY: the guards own two valid, undamaged regions, which the borrows prove distinct.
-        !srcRegion.poisoned && !destRegion.poisoned && unsafe { XorRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
+        !srcRegion.held.poisoned && !destRegion.held.poisoned && unsafe { XorRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
     }
 
     /// Leaves in `destRegion` what is in both regions (`AndRegionRegion`).
@@ -1464,7 +1874,7 @@ impl Library {
     /// nothing done when either region is poisoned.
     pub fn AndRegionRegion(&self, srcRegion: &Region<'_>, destRegion: &mut Region<'_>) -> bool {
         // SAFETY: the guards own two valid, undamaged regions, which the borrows prove distinct.
-        !srcRegion.poisoned && !destRegion.poisoned && unsafe { AndRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
+        !srcRegion.held.poisoned && !destRegion.held.poisoned && unsafe { AndRegionRegion(self.as_raw(), srcRegion.region.as_ptr(), destRegion.region.as_ptr()) } != 0
     }
 
     /// Allocates one bitplane of chip memory, `width` by `height` pixels
@@ -1475,7 +1885,10 @@ impl Library {
         }
         // SAFETY: the size is not zero.
         let plane = NonNull::new(unsafe { AllocRaster(self.as_raw(), width, height) })?;
-        Some(Raster { gfx: self, plane, width, height })
+        let state = HeldRaster { gfx: self.as_raw(), plane: plane.as_ptr(), width, height };
+        // SAFETY: the plane borrows the handle, so it cannot outlive it.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, self.parent()) }.ok()?;
+        Some(Raster { gfx: PhantomData, plane, width, height, held })
     }
 
     /// Frees a bitplane (`FreeRaster`), as dropping it does.
@@ -1492,7 +1905,8 @@ impl Library {
         }
         // SAFETY: the number of entries is in range.
         let cm = NonNull::new(unsafe { GetColorMap(self.as_raw(), entries) })?;
-        Some(ColorMap { gfx: self, cm, owned: true })
+        // SAFETY: GetColorMap allocated it for this caller.
+        unsafe { ColorMap::from_raw(self, cm) }
     }
 
     /// Frees a colour map (`FreeColorMap`), as dropping it does. One that is
@@ -1634,7 +2048,7 @@ impl V39<'_> {
         // SAFETY: the size, depth and flags are in range and the friend is a valid bitmap or NULL.
         let bitmap = NonNull::new(unsafe { AllocBitMap(self.as_raw(), sizex, sizey, depth, flags, friend) })?;
         // From here the guard frees the bitmap if it cannot be used.
-        let guard = BitMap { gfx: self.library(), bitmap, owner: Owner::AllocBitMap, read_only: false };
+        let guard = BitMap::owned(self.library(), bitmap, Owner::AllocBitMap)?;
         // SAFETY: the bitmap was just allocated and is valid.
         if unsafe { self.blitter_takes(bitmap.as_ptr()) } != Some(true) {
             return None;
@@ -1774,7 +2188,10 @@ impl V39<'_> {
         }
         // SAFETY: the guard keeps the colour map valid, it shares its palette, and the entry asked for exists.
         let pen = unsafe { ObtainPen(self.as_raw(), cm.cm.as_ptr(), n.unwrap_or(u32::MAX), r, g, b, f as t::LONG) };
-        (pen != u32::MAX).then_some(Pen { gfx: cm.gfx, cm: cm.cm, pen })
+        if pen == u32::MAX {
+            return None;
+        }
+        Pen::obtained(cm, pen)
     }
 
     /// Releases a palette entry (`ReleasePen`), as dropping it does.
@@ -1797,7 +2214,10 @@ impl V39<'_> {
         let tags = crate::Tags::new().tag(t::OBP_Precision, precision as i32).tag(t::OBP_FailIfBad, fail_if_bad);
         // SAFETY: the guard keeps the colour map valid, it shares its palette, and the tag list is built here.
         let pen = unsafe { ObtainBestPenA(self.as_raw(), cm.cm.as_ptr(), r, g, b, tags.as_ptr()) };
-        (pen >= 0).then_some(Pen { gfx: cm.gfx, cm: cm.cm, pen: pen as t::ULONG })
+        if pen < 0 {
+            return None;
+        }
+        Pen::obtained(cm, pen as t::ULONG)
     }
 
     /// The display mode that best fits what the tags ask for

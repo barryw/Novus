@@ -35,12 +35,14 @@ fn drawing(gfx: &Graphics, window: NonNull<t::Window>) -> Option<()> {
     unsafe { amiga_sys::graphics::SetFont(gfx.as_raw(), borrowed.as_raw().as_ptr(), font.as_raw().as_ptr()) };
     gfx.Text(&borrowed, b"in a window");
     let _: NonNull<t::RastPort> = borrowed.as_raw();
-    let _: NonNull<t::RastPort> = borrowed.into_raw();
+    // SAFETY: compile-only; the window keeps its RastPort.
+    let _: NonNull<t::RastPort> = unsafe { borrowed.into_raw() };
     // SAFETY: compile-only.
     let _: (NonNull<t::BitMap>, NonNull<t::TextFont>) = (bitmap.as_raw(), font.as_raw());
     drop(rp);
     gfx.CloseFont(font);
-    let _: NonNull<t::BitMap> = other.into_raw();
+    // SAFETY: compile-only.
+    let _: NonNull<t::BitMap> = unsafe { other.into_raw() };
     Some(())
 }
 
@@ -77,7 +79,8 @@ fn memory_and_colours(gfx: &Graphics) -> Option<()> {
         let _: Option<amiga_sys::graphics::Pen> = v39.ObtainPen(&cm, Some(3), 0, 0, 0, 0);
         let _: u32 = pen.number();
         v39.ReleasePen(pen);
-        let _: u32 = exclusive.into_raw();
+        // SAFETY: compile-only.
+        let _: u32 = unsafe { exclusive.into_raw() };
     }
     gfx.FreeColorMap(cm);
     Some(())
@@ -143,7 +146,7 @@ fn newer(gfx: &Graphics) -> Option<()> {
     drop(rp);
     v39.FreeBitMap(friend);
     // SAFETY: compile-only.
-    let again = unsafe { BitMap::from_raw(gfx, bitmap.into_raw(), true) };
+    let again = unsafe { BitMap::from_raw(gfx, bitmap.into_raw()) };
     Some(())
 }
 

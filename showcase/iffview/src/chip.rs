@@ -105,7 +105,7 @@ pub unsafe fn standard<'x>(gfx: &'x Graphics, bitmap: NonNull<t::BitMap>) -> Opt
             return None;
         }
         let (row, rows, depth) = ((*raw).BytesPerRow as u32, (*raw).Rows as u32, (*raw).Depth as u32);
-        // The limits `BitMap::from_raw` sets for each blitter.
+        // The limits `BitMap::borrowed` sets for each blitter.
         let fits = if (*base).ChipRevBits0 as u32 & t::GFXF_BIG_BLITS != 0 {
             row <= 4095 && (flags & t::BMF_INTERLEAVED == 0 || rows * depth <= 32768)
         } else {
@@ -115,7 +115,7 @@ pub unsafe fn standard<'x>(gfx: &'x Graphics, bitmap: NonNull<t::BitMap>) -> Opt
             return None;
         }
         // SAFETY: a standard bitmap within the limits, valid for 'x; not owned.
-        Some(BitMap::from_raw(gfx, bitmap, false))
+        Some(BitMap::borrowed(gfx, bitmap))
     }
 }
 
