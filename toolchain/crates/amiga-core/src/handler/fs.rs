@@ -129,8 +129,9 @@ impl Default for Info {
 /// the handler process and must not use DOS on the handler's own volume.
 /// Every method left out answers as its documentation says.
 pub trait FileSystem: Sized {
-    /// State of one open file.
-    type File;
+    /// State of one open file. It owns what it holds: the handler keeps it
+    /// where the program's end can find it.
+    type File: 'static;
 
     /// Starts the handler with the mount entry's `Startup` string, quotes
     /// removed. An error is the startup packet's answer.

@@ -11,7 +11,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 binaries = root / "crates/target/m68020-unknown-amigaos/release"
 files = ("classprobe", "romprobe", "handlerprobe", "boopsi-stub.image",
-         "rom-stub.rommod", "handler-stub.handler")
+         "rom-stub.rommod", "handler-stub.handler", "probehandler.handler")
 for name in files:
     if not (binaries / name).is_file():
         raise FileNotFoundError(f"build LLVM artifact first: {name}")
@@ -30,10 +30,11 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copy2(binaries / "boopsi-stub.image", drive / "Libs/boopsi-stub.image")
     shutil.copy2(binaries / "rom-stub.rommod", drive / "rom-stub.rommod")
     shutil.copy2(binaries / "handler-stub.handler", drive / "L/handler-stub.handler")
+    shutil.copy2(binaries / "probehandler.handler", drive / "L/probehandler.handler")
     (drive / "S/Startup-Sequence").write_text(
         "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image >SYS:class-result.txt\n"
         "romprobe SYS:rom-stub.rommod rom-stub.resource >SYS:rom-result.txt\n"
-        "handlerprobe SYS:L/handler-stub.handler >SYS:handler-result.txt\n"
+        "handlerprobe SYS:L/handler-stub.handler SYS:L/probehandler.handler >SYS:handler-result.txt\n"
     )
     config = directory / "test.fs-uae"
     config.write_text(
@@ -49,7 +50,9 @@ with tempfile.TemporaryDirectory() as directory:
             expected = {
                 "class-result.txt": "PASS class library and dispatcher",
                 "rom-result.txt": "PASS ROM resource resident",
-                "handler-result.txt": "PASS DOS handler startup, dispatch, and stop",
+                "handler-result.txt": "PASS DOS handler startup, dispatch, and stop\n"
+                                      "PASS handler serve stop\nPASS handler serve panic\n"
+                                      "PASS handler run panic",
             }
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:

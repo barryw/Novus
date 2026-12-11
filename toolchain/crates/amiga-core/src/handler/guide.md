@@ -63,7 +63,18 @@ both at boot.
 
 `Mount <DEVICE>: SHUTDOWN` (AmigaOS 3.2) sends `ACTION_DIE`. The device
 stays in the DOS list, and its next use loads `L:<package>` again, so a new
-build takes effect. The old code stays in memory until reboot.
+build takes effect. DOS unloads the old code once the handler's process has
+ended, unless another device, `FileSystem.resource`, or the resident list
+holds the same image.
+
+A panic in a `FileSystem` method, or any other end of the handler's
+program, fails the packet it was answering and stops serving: the device
+and volume no longer point at the process, so the next request starts a
+new handler, and every later packet is refused with
+`ERROR_DEVICE_NOT_MOUNTED`. `UnLock` and `Close` of what clients still
+hold succeed, and the process ends when nothing is left. A client that
+never frees its lock keeps the old process, and its memory, until reboot:
+a process that ended would leave the lock pointing at a freed port.
 
 Paths are relative to the volume root with `/` between components; the
 root is `""`. DOS names ignore case: compare with [`same_name`] or key maps
@@ -79,7 +90,10 @@ handler waits for itself.
 For a handler that answers packets itself, [`serve`] receives the startup
 packet, connects the mount's `DosList` node to the process port, replies,
 and passes later packets to a callback. It handles `ACTION_DIE` without
-checking for open files.
+checking for open files. If the program ends inside the callback, the
+packet fails, and the process refuses every later packet but
+`ACTION_FREE_LOCK` and `ACTION_END` for as long as the machine runs, since
+it cannot know which locks the callback gave out.
 
 ```rust,no_run
 use amiga_core::handler::serve;

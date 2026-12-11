@@ -7,14 +7,13 @@ use crate::{Dos, baddr, is_ram};
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use amiga_sys::exit::Tracked;
 use amiga_sys::{dos, exec, exec_base, types as t};
-use core::{ptr, slice};
+use core::{mem, ptr, slice};
 
 const READ: u32 = t::ACTION_READ as u32;
 const WRITE: u32 = t::ACTION_WRITE as u32;
-const LIST_WRITE: u32 = t::LDF_DEVICES | t::LDF_VOLUMES | t::LDF_WRITE;
-/// How long `ACTION_DIE` waits for the device list, in fiftieths of a second.
-const STOP_TICKS: u32 = 100;
+const VOLUMES_WRITE: u32 = t::LDF_VOLUMES | t::LDF_WRITE;
 
 impl Date {
     /// The current date and time from the system clock.
@@ -49,16 +48,199 @@ struct Open<F> {
     exclusive: bool,
 }
 
+/// What DOS and a handler's clients hold of its process: the port that the
+/// device and volume nodes point at, the volume node, the locks and files
+/// given out, and the packet being answered. It is listed with
+/// [`amiga_sys::exit`], so however the program ends while it serves (a
+/// panic, `process::exit`, a CPU exception) its drop stops serving as
+/// [`Served::close`] says: no client is left waiting on a process that has
+/// gone, or holding a lock whose memory was freed.
+pub(super) struct Served<File: 'static> {
+    dos: dos::Base,
+    port: *mut t::MsgPort,
+    /// The mount's device node.
+    node: *mut t::DosList,
+    /// The volume node, or null. Locks point at it, so it is freed only
+    /// once none is left.
+    volume: *mut t::DosList,
+    /// Whether `volume` is in the DOS list.
+    added: bool,
+    locks: Vec<Box<Lock>>,
+    files: Vec<Option<Open<File>>>,
+    /// The packet being answered, or null.
+    pub(super) packet: *mut t::DosPacket,
+    /// A [`super::serve`] handler: which locks and files its callback gave
+    /// out is not known.
+    raw: bool,
+    closed: bool,
+}
+
+impl<File: 'static> Served<File> {
+    pub(super) fn new(dos: dos::Base, port: *mut t::MsgPort, node: *mut t::DosList, raw: bool) -> Self {
+        Self {
+            dos, port, node, volume: ptr::null_mut(), added: false, locks: Vec::new(), files: Vec::new(),
+            packet: ptr::null_mut(), raw, closed: false,
+        }
+    }
+
+    /// Answers the packet in flight.
+    pub(super) unsafe fn reply(&mut self, result: i32, error: i32) {
+        let packet = mem::replace(&mut self.packet, ptr::null_mut());
+        // SAFETY: the packet came from this process's port and is replied once.
+        unsafe { dos::ReplyPkt(self.dos, packet, result, error) };
+    }
+
+    fn holds(&self) -> bool {
+        !self.locks.is_empty() || self.files.iter().any(Option::is_some)
+    }
+
+    fn lock_index(&self, lock: i32) -> Result<usize, Error> {
+        let address = (lock as u32) << 2;
+        self.locks.iter().position(|held| ptr::addr_of!(**held) as u32 == address).ok_or(Error::INVALID_LOCK)
+    }
+
+    /// The slot of open file `id` (its `fh_Args`), if it is open.
+    fn file(&mut self, id: i32) -> Option<&mut Option<Open<File>>> {
+        let slot = usize::try_from(id).ok()?.checked_sub(1)?;
+        self.files.get_mut(slot).filter(|slot| slot.is_some())
+    }
+
+    /// Answers a packet once serving has stopped: gives back the lock or
+    /// file it names, and refuses anything else.
+    unsafe fn answer_closed(&mut self, packet: *mut t::DosPacket) {
+        // SAFETY: the packet came from this process's port and is replied once.
+        let (action, argument) = unsafe { ((*packet).dp_Type as u32, (*packet).dp_Arg1) };
+        let given_back = match action {
+            t::ACTION_FREE_LOCK => {
+                self.raw || argument == 0 || self.lock_index(argument).map(|index| self.locks.swap_remove(index)).is_ok()
+            }
+            // The program has ended, so the filesystem's code does not run
+            // again: the file is forgotten, and its memory goes with the
+            // program's.
+            t::ACTION_END => self.raw || self.file(argument).map(|slot| mem::forget(slot.take())).is_some(),
+            _ => false,
+        };
+        // SAFETY: as above.
+        unsafe {
+            if given_back {
+                dos::ReplyPkt(self.dos, packet, t::DOSTRUE, 0);
+            } else {
+                refuse(self.dos, packet);
+            }
+        }
+    }
+
+    /// Stops serving. Under Forbid the device and volume nodes stop pointing
+    /// at this process, so that DOS starts a new handler for the next
+    /// request, and the packet in flight is answered: accepted, for
+    /// `ACTION_DIE`, or refused. The volume leaves the DOS list. Every packet
+    /// is then refused but `ACTION_FREE_LOCK` and `ACTION_END`, which give
+    /// back what the client held, until nothing is held or queued, and only
+    /// then is the volume node, which locks point at, freed. A raw handler
+    /// that did not stop on `ACTION_DIE` never gets there. The process ends
+    /// inside the Forbid taken last (the startup code keeps it for
+    /// handlers), so nothing reaches the port after the last packet is
+    /// answered.
+    ///
+    /// A client that never frees its lock keeps the process waiting for it:
+    /// a process that ended would leave the lock pointing at a freed port.
+    pub(super) unsafe fn close(&mut self, accept: bool) {
+        if mem::replace(&mut self.closed, true) {
+            return;
+        }
+        let (exec, dos, port) = (exec_base(), self.dos, self.port);
+        // SAFETY: the nodes are this handler's; DOS reads their task fields
+        // under the device list lock or with multitasking off. A queued
+        // message is a DOS packet.
+        unsafe {
+            exec::Forbid(exec);
+            if (*self.node).dol_Task == port {
+                (*self.node).dol_Task = ptr::null_mut();
+            }
+            if !self.volume.is_null() {
+                (*self.volume).dol_Task = ptr::null_mut();
+            }
+            if !self.packet.is_null() {
+                if accept {
+                    self.reply(t::DOSTRUE, 0);
+                } else {
+                    refuse(dos, mem::replace(&mut self.packet, ptr::null_mut()));
+                }
+            }
+            exec::Permit(exec);
+            if self.added {
+                lock_list(dos, port, VOLUMES_WRITE, |packet| self.answer_closed(packet));
+                dos::RemDosEntry(dos, self.volume);
+                dos::UnLockDosList(dos, VOLUMES_WRITE);
+                self.added = false;
+            }
+            let forever = self.raw && !accept;
+            loop {
+                exec::Forbid(exec);
+                let message = exec::GetMsg(exec, port);
+                if !message.is_null() {
+                    self.answer_closed((*message).mn_Node.ln_Name.cast());
+                } else if forever || self.holds() {
+                    exec::WaitPort(exec, port);
+                } else {
+                    break;
+                }
+                exec::Permit(exec);
+            }
+            if !self.volume.is_null() {
+                dos::FreeDosEntry(dos, self.volume);
+                self.volume = ptr::null_mut();
+            }
+        }
+    }
+}
+
+impl<File: 'static> Drop for Served<File> {
+    /// Stops serving, unless the handler already has: the program ended
+    /// while it served, so the packet in flight failed.
+    fn drop(&mut self) {
+        // SAFETY: the state is this handler's.
+        unsafe { self.close(false) }
+    }
+}
+
+/// Answers a packet that will not be served: -1 for a read, write, or seek,
+/// whose failure is -1, otherwise DOSFALSE, with `ERROR_DEVICE_NOT_MOUNTED`.
+unsafe fn refuse(dos: dos::Base, packet: *mut t::DosPacket) {
+    // SAFETY: the caller passes a live packet that is replied once.
+    unsafe {
+        let failed = if matches!((*packet).dp_Type as u32, READ | WRITE | t::ACTION_SEEK) { -1 } else { 0 };
+        dos::ReplyPkt(dos, packet, failed, t::ERROR_DEVICE_NOT_MOUNTED as i32);
+    }
+}
+
+/// Locks the DOS list with `flags`. A handler must not wait in
+/// `LockDosList`: whoever holds the list may be waiting for its reply. So,
+/// as the `AddDosEntry` autodoc says, it answers the packets that arrive
+/// between attempts.
+unsafe fn lock_list(dos: dos::Base, port: *mut t::MsgPort, flags: u32, mut answer: impl FnMut(*mut t::DosPacket)) {
+    // SAFETY: queued messages on the process port are DOS packets.
+    unsafe {
+        // dos.library before V39.24 returns 1, not NULL, for failure.
+        while dos::AttemptLockDosList(dos, flags) as usize <= 1 {
+            loop {
+                let message = exec::GetMsg(exec_base(), port);
+                if message.is_null() {
+                    break;
+                }
+                answer((*message).mn_Node.ln_Name.cast());
+            }
+            dos::Delay(dos, 1);
+        }
+    }
+}
+
 struct Handler<F: FileSystem> {
     fs: F,
-    dos: Dos,
-    port: *mut t::MsgPort,
-    volume: *mut t::DosList,
+    held: Tracked<Served<F::File>>,
     volume_name: String,
     mounted: Date,
     filesystem: bool,
-    locks: Vec<Box<Lock>>,
-    files: Vec<Option<Open<F::File>>>,
 }
 
 /// Runs a [`FileSystem`] as this process's DOS handler until DOS sends
@@ -66,13 +248,20 @@ struct Handler<F: FileSystem> {
 /// filesystem and adds that volume; without, a stream handler that only
 /// opens, reads, writes, and closes. `#[amiga_handler]` calls this from the
 /// `main` it writes.
+///
+/// If the program ends while serving, by a panic in a [`FileSystem`]
+/// method or otherwise, the packet being answered fails, and the device
+/// and volume stop pointing at this process. The process then refuses
+/// every packet but `ACTION_FREE_LOCK` and `ACTION_END`, which free that
+/// client's lock or close its file, and ends once none is left.
 pub fn run<F: FileSystem>(volume: Option<&str>) -> Result<(), HandlerError> {
     let dos = Dos::startup().ok_or(HandlerError::DosUnavailable)?;
     let base = dos.raw();
     // SAFETY: this runs in the DOS process started for the mount entry, so
     // WaitPkt reads its port. The startup packet's node is checked before
-    // use and stays valid while the device is mounted. Every packet is
-    // replied exactly once, after its arguments were last used.
+    // use and stays valid while the device is mounted. Every packet is in
+    // flight in the listed state until it is replied exactly once, after its
+    // arguments were last used.
     unsafe {
         let startup = dos::WaitPkt(base);
         if startup.is_null() {
@@ -84,40 +273,46 @@ pub fn run<F: FileSystem>(volume: Option<&str>) -> Result<(), HandlerError> {
             dos::ReplyPkt(base, startup, 0, t::ERROR_OBJECT_WRONG_TYPE as i32);
             return Err(HandlerError::InvalidStartup);
         }
-        super::spend_image(node);
+        let port = &raw mut (*process).pr_MsgPort;
+        let Ok(mut held) = Tracked::new(Served::new(base, port, node.cast(), false)) else {
+            dos::ReplyPkt(base, startup, 0, Error::NO_FREE_STORE.0);
+            return Err(HandlerError::Start(Error::NO_FREE_STORE));
+        };
+        held.packet = startup;
+        super::take_image(node, process);
         let fs = match F::start(&startup_text((*node).dn_Startup.0 as u32)) {
             Ok(fs) => fs,
             Err(error) => {
-                dos::ReplyPkt(base, startup, 0, error.0);
+                held.reply(0, error.0);
                 return Err(HandlerError::Start(error));
             }
         };
-        let port = &raw mut (*process).pr_MsgPort;
-        let mut handler = Handler {
-            fs, dos, port, volume: ptr::null_mut(), volume_name: String::new(), mounted: Date::now(),
-            filesystem: volume.is_some(), locks: Vec::new(), files: Vec::new(),
-        };
+        let mut handler = Handler { fs, held, volume_name: String::new(), mounted: Date::now(), filesystem: volume.is_some() };
         if let Some(name) = volume {
-            handler.volume = make_volume(base, name, port);
-            if handler.volume.is_null() {
-                dos::ReplyPkt(base, startup, 0, Error::NO_FREE_STORE.0);
+            let volume = make_volume(base, name, port);
+            if volume.is_null() {
+                handler.held.reply(0, Error::NO_FREE_STORE.0);
                 return Err(HandlerError::Start(Error::NO_FREE_STORE));
             }
+            handler.held.volume = volume;
             handler.volume_name = name.into();
-            handler.mounted = from_stamp(&(*handler.volume.cast::<t::DeviceList>()).dl_VolumeDate);
+            handler.mounted = from_stamp(&(*volume.cast::<t::DeviceList>()).dl_VolumeDate);
         }
         (*node).dn_Task = port;
-        dos::ReplyPkt(base, startup, t::DOSTRUE, 0);
+        handler.held.reply(t::DOSTRUE, 0);
         // Added only now: DOS may hold the device list while it waits for
-        // the startup reply.
-        if !handler.volume.is_null() {
-            handler.lock_list(t::LDF_VOLUMES | t::LDF_WRITE, None);
-            let added = dos::AddDosEntry(base, handler.volume) != 0;
-            dos::UnLockDosList(base, t::LDF_VOLUMES | t::LDF_WRITE);
-            if !added {
-                dos::FreeDosEntry(base, handler.volume);
-                handler.volume = ptr::null_mut();
-            }
+        // the startup reply. A volume DOS does not take stays this
+        // handler's, freed once no lock points at it.
+        if !handler.held.volume.is_null() {
+            lock_list(base, port, VOLUMES_WRITE, |packet| {
+                if (*packet).dp_Type == t::ACTION_DIE as i32 {
+                    dos::ReplyPkt(base, packet, 0, Error::OBJECT_IN_USE.0);
+                } else {
+                    handler.answer(packet);
+                }
+            });
+            handler.held.added = dos::AddDosEntry(base, handler.held.volume) != 0;
+            dos::UnLockDosList(base, VOLUMES_WRITE);
         }
         loop {
             let packet = dos::WaitPkt(base);
@@ -128,16 +323,16 @@ pub fn run<F: FileSystem>(volume: Option<&str>) -> Result<(), HandlerError> {
                 handler.answer(packet);
                 continue;
             }
-            let locked = !handler.busy() && handler.lock_list(LIST_WRITE, Some(STOP_TICKS));
-            // Packets answered while waiting for the list may have opened something.
-            if handler.busy() {
-                if locked {
-                    dos::UnLockDosList(base, LIST_WRITE);
-                }
+            if handler.held.holds() {
                 dos::ReplyPkt(base, packet, 0, Error::OBJECT_IN_USE.0);
                 continue;
             }
-            handler.stop(node, packet, locked);
+            // Nothing is open: the filesystem goes, then the handler stops
+            // and accepts ACTION_DIE. Packets after it are refused.
+            let Handler { fs, mut held, .. } = handler;
+            held.packet = packet;
+            drop(fs);
+            held.close(true);
             return Ok(());
         }
     }
@@ -224,97 +419,15 @@ fn key(path: &str) -> i32 {
 }
 
 impl<F: FileSystem> Handler<F> {
-    fn busy(&self) -> bool {
-        !self.locks.is_empty() || self.files.iter().any(Option::is_some)
-    }
-
-    /// Answers one packet.
+    /// Answers one packet, which is in flight in the listed state until it
+    /// is replied.
     unsafe fn answer(&mut self, packet: *mut t::DosPacket) {
+        self.held.packet = packet;
         // SAFETY: the packet came from this process's port and is replied once.
         unsafe {
             let p = &*packet;
             let (result, error) = self.handle(p.dp_Type as u32, [p.dp_Arg1, p.dp_Arg2, p.dp_Arg3, p.dp_Arg4]);
-            dos::ReplyPkt(self.dos.raw(), packet, result, error);
-        }
-    }
-
-    /// Write-locks the device list. A handler must not wait in
-    /// `LockDosList`: whoever holds the list may be waiting for its reply.
-    /// So, as the `AddDosEntry` autodoc says, it answers the packets that
-    /// arrive between attempts, refusing `ACTION_DIE`. Gives up after
-    /// `ticks` fiftieths of a second, or never with `None`.
-    unsafe fn lock_list(&mut self, flags: u32, ticks: Option<u32>) -> bool {
-        let base = self.dos.raw();
-        let mut waited = 0;
-        // SAFETY: queued messages on the process port are DOS packets.
-        unsafe {
-            loop {
-                // dos.library before V39.24 returns 1, not NULL, for failure.
-                if dos::AttemptLockDosList(base, flags) as usize > 1 {
-                    return true;
-                }
-                loop {
-                    let message = exec::GetMsg(exec_base(), self.port);
-                    if message.is_null() {
-                        break;
-                    }
-                    let packet = (*message).mn_Node.ln_Name.cast::<t::DosPacket>();
-                    if (*packet).dp_Type == t::ACTION_DIE as i32 {
-                        dos::ReplyPkt(base, packet, 0, Error::OBJECT_IN_USE.0);
-                    } else {
-                        self.answer(packet);
-                    }
-                }
-                if ticks.is_some_and(|limit| waited >= limit) {
-                    return false;
-                }
-                dos::Delay(base, 1);
-                waited += 1;
-            }
-        }
-    }
-
-    /// Clears the device's task, removes the volume, answers what is still
-    /// queued, and replies to `ACTION_DIE` with multitasking off, so that no
-    /// packet reaches the port after the process has ended. `locked` says
-    /// whether the device list is write-locked; if it could not be, the
-    /// volume stays in the list without a task, as a disk volume does when
-    /// its disk is out.
-    unsafe fn stop(self, node: *mut t::DeviceNode, die: *mut t::DosPacket, locked: bool) {
-        let Handler { fs, dos, port, volume, .. } = self;
-        drop(fs);
-        let base = dos.raw();
-        // SAFETY: the node and volume are this handler's; DOS reads them
-        // under the device list lock, or with multitasking off. A queued
-        // message is a DOS packet.
-        unsafe {
-            if locked {
-                (*node).dn_Task = ptr::null_mut();
-                if !volume.is_null() {
-                    dos::RemDosEntry(base, volume);
-                }
-                dos::UnLockDosList(base, LIST_WRITE);
-                if !volume.is_null() {
-                    dos::FreeDosEntry(base, volume);
-                }
-                exec::Forbid(exec_base());
-            } else {
-                exec::Forbid(exec_base());
-                (*node).dn_Task = ptr::null_mut();
-                if !volume.is_null() {
-                    (*volume).dol_Task = ptr::null_mut();
-                }
-            }
-            loop {
-                let message = exec::GetMsg(exec_base(), port);
-                if message.is_null() {
-                    break;
-                }
-                let packet = (*message).mn_Node.ln_Name.cast::<t::DosPacket>();
-                let failed = if matches!((*packet).dp_Type as u32, READ | WRITE | t::ACTION_SEEK) { -1 } else { 0 };
-                dos::ReplyPkt(base, packet, failed, t::ERROR_DEVICE_NOT_MOUNTED as i32);
-            }
-            dos::ReplyPkt(base, die, t::DOSTRUE, 0);
+            self.held.reply(result, error);
         }
     }
 
@@ -379,7 +492,7 @@ impl<F: FileSystem> Handler<F> {
                 }),
                 t::ACTION_DISK_INFO => Ok(self.info(baddr(a[0] as u32))),
                 t::ACTION_INFO => self.lock_path(a[0]).map(|_| self.info(baddr(a[1] as u32))),
-                t::ACTION_CURRENT_VOLUME => Ok((self.volume as u32 >> 2) as i32),
+                t::ACTION_CURRENT_VOLUME => Ok((self.held.volume as u32 >> 2) as i32),
                 t::ACTION_INHIBIT => Ok(t::DOSTRUE),
                 t::ACTION_FH_FROM_LOCK => self.open_lock(a[0], a[1]),
                 t::ACTION_COPY_DIR_FH => self.file(a[0]).map(|open| open.path.clone())
@@ -407,14 +520,9 @@ impl<F: FileSystem> Handler<F> {
         }
     }
 
-    fn lock_index(&self, lock: i32) -> Result<usize, Error> {
-        let address = (lock as u32) << 2;
-        self.locks.iter().position(|held| ptr::addr_of!(**held) as u32 == address).ok_or(Error::INVALID_LOCK)
-    }
-
     /// The path of a lock argument; zero is the root.
     fn lock_path(&self, lock: i32) -> Result<String, Error> {
-        if lock == 0 { Ok(String::new()) } else { Ok(self.locks[self.lock_index(lock)?].path.clone()) }
+        if lock == 0 { Ok(String::new()) } else { Ok(self.held.locks[self.held.lock_index(lock)?].path.clone()) }
     }
 
     /// The path a lock and name argument point to.
@@ -433,9 +541,9 @@ impl<F: FileSystem> Handler<F> {
     /// Fails when the access asked for collides with a lock or open file
     /// other than lock `skip`: exclusive with anything, shared with exclusive.
     fn conflict(&self, path: &str, exclusive: bool, skip: Option<usize>) -> Result<(), Error> {
-        let locks = self.locks.iter().enumerate().filter(|(index, _)| Some(*index) != skip)
+        let locks = self.held.locks.iter().enumerate().filter(|(index, _)| Some(*index) != skip)
             .map(|(_, lock)| (&lock.path, lock.exclusive));
-        let files = self.files.iter().flatten().map(|open| (&open.path, open.exclusive));
+        let files = self.held.files.iter().flatten().map(|open| (&open.path, open.exclusive));
         if locks.chain(files).any(|(other, other_exclusive)| (exclusive || other_exclusive) && fs::same_name(other, path)) {
             Err(Error::OBJECT_IN_USE)
         } else {
@@ -444,7 +552,7 @@ impl<F: FileSystem> Handler<F> {
     }
 
     fn in_use(&self, path: &str) -> bool {
-        self.locks.iter().map(|lock| &lock.path).chain(self.files.iter().flatten().map(|open| &open.path))
+        self.held.locks.iter().map(|lock| &lock.path).chain(self.held.files.iter().flatten().map(|open| &open.path))
             .any(|other| fs::within(other, path))
     }
 
@@ -454,40 +562,39 @@ impl<F: FileSystem> Handler<F> {
             fl_Link: t::BPTR(0),
             fl_Key: key(&path),
             fl_Access: if exclusive { t::EXCLUSIVE_LOCK } else { t::SHARED_LOCK },
-            fl_Task: self.port,
-            fl_Volume: t::BPTR((self.volume as u32 >> 2) as _),
+            fl_Task: self.held.port,
+            fl_Volume: t::BPTR((self.held.volume as u32 >> 2) as _),
         };
         let lock = Box::new(Lock { raw, path, exclusive, listing: Vec::new() });
         let bptr = (ptr::addr_of!(*lock) as u32 >> 2) as i32;
-        self.locks.push(lock);
+        self.held.locks.push(lock);
         Ok(bptr)
     }
 
     fn free_lock(&mut self, lock: i32) -> Result<i32, Error> {
         if lock != 0 {
-            let index = self.lock_index(lock)?;
-            self.locks.swap_remove(index);
+            let index = self.held.lock_index(lock)?;
+            self.held.locks.swap_remove(index);
         }
         Ok(t::DOSTRUE)
     }
 
     unsafe fn examine_next(&mut self, lock: i32, fib: *mut t::FileInfoBlock) -> Result<i32, Error> {
-        let index = if lock == 0 { return Err(Error::INVALID_LOCK) } else { self.lock_index(lock)? };
+        let index = if lock == 0 { return Err(Error::INVALID_LOCK) } else { self.held.lock_index(lock)? };
         // SAFETY: DOS passes the FileInfoBlock of the previous Examine or ExNext.
         let position = unsafe { (*fib).fib_DiskKey }.max(0) as usize;
         if position == 0 {
-            let path = self.locks[index].path.clone();
-            self.locks[index].listing = self.fs.list(&path)?;
+            let path = self.held.locks[index].path.clone();
+            self.held.locks[index].listing = self.fs.list(&path)?;
         }
-        let entry = self.locks[index].listing.get(position).ok_or(Error::NO_MORE_ENTRIES)?;
+        let entry = self.held.locks[index].listing.get(position).ok_or(Error::NO_MORE_ENTRIES)?;
         // SAFETY: as above.
         unsafe { fill_fib(fib, entry, position as i32 + 1, false) };
         Ok(t::DOSTRUE)
     }
 
     fn file(&mut self, id: i32) -> Result<&mut Open<F::File>, Error> {
-        let slot = usize::try_from(id).ok().and_then(|id| id.checked_sub(1)).ok_or(Error::INVALID_LOCK)?;
-        self.files.get_mut(slot).and_then(Option::as_mut).ok_or(Error::INVALID_LOCK)
+        self.held.file(id).and_then(Option::as_mut).ok_or(Error::INVALID_LOCK)
     }
 
     /// Opens `path` for the file handle `handle`; `skip` is a lock it replaces.
@@ -501,9 +608,9 @@ impl<F: FileSystem> Handler<F> {
         self.conflict(&path, exclusive, skip)?;
         let file = self.fs.open(&path, mode)?;
         let open = Some(Open { file, path, position: 0, exclusive });
-        let slot = match self.files.iter().position(Option::is_none) {
-            Some(slot) => { self.files[slot] = open; slot }
-            None => { self.files.push(open); self.files.len() - 1 }
+        let slot = match self.held.files.iter().position(Option::is_none) {
+            Some(slot) => { self.held.files[slot] = open; slot }
+            None => { self.held.files.push(open); self.held.files.len() - 1 }
         };
         // SAFETY: DOS passes the FileHandle it is opening; fh_Args comes
         // back as the first argument of every later request on it.
@@ -526,19 +633,18 @@ impl<F: FileSystem> Handler<F> {
     }
 
     unsafe fn open_lock(&mut self, handle: i32, lock: i32) -> Result<i32, Error> {
-        let index = self.lock_index(lock)?;
-        let (path, exclusive) = (self.locks[index].path.clone(), self.locks[index].exclusive);
+        let index = self.held.lock_index(lock)?;
+        let (path, exclusive) = (self.held.locks[index].path.clone(), self.held.locks[index].exclusive);
         let mode = if exclusive { OpenMode::Update } else { OpenMode::Read };
         // SAFETY: Arg1 is the FileHandle being opened.
         unsafe { self.attach(handle, path, mode, Some(index)) }?;
         // On success the file handle takes the lock's place.
-        self.locks.swap_remove(index);
+        self.held.locks.swap_remove(index);
         Ok(t::DOSTRUE)
     }
 
     fn close(&mut self, id: i32) -> Result<i32, Error> {
-        self.file(id)?;
-        let open = self.files[id as usize - 1].take().ok_or(Error::INVALID_LOCK)?;
+        let open = self.held.file(id).and_then(Option::take).ok_or(Error::INVALID_LOCK)?;
         self.fs.close(open.file).map(|()| t::DOSTRUE)
     }
 
@@ -546,9 +652,8 @@ impl<F: FileSystem> Handler<F> {
     /// stops, as DOS programs expect of a file.
     unsafe fn transfer(&mut self, a: [i32; 4], write: bool) -> (i32, i32) {
         let length = a[2].max(0) as usize;
-        let Self { fs, files, .. } = self;
-        let Some(open) = usize::try_from(a[0]).ok().and_then(|id| id.checked_sub(1))
-            .and_then(|slot| files.get_mut(slot)).and_then(Option::as_mut) else {
+        let (fs, held) = (&mut self.fs, &mut *self.held);
+        let Some(open) = held.file(a[0]).and_then(Option::as_mut) else {
             return (-1, Error::INVALID_LOCK.0);
         };
         if length == 0 {
@@ -618,8 +723,9 @@ impl<F: FileSystem> Handler<F> {
         self.fs.rename(&from, &to)?;
         // Locks and open files follow the object. Case folding keeps byte
         // lengths, so the old prefix ends at `from.len()`.
-        let paths = self.locks.iter_mut().map(|lock| &mut lock.path)
-            .chain(self.files.iter_mut().flatten().map(|open| &mut open.path));
+        let held = &mut *self.held;
+        let paths = held.locks.iter_mut().map(|lock| &mut lock.path)
+            .chain(held.files.iter_mut().flatten().map(|open| &mut open.path));
         for path in paths {
             if fs::within(path, &from) {
                 *path = alloc::format!("{to}{}", &path[from.len()..]);
@@ -631,7 +737,7 @@ impl<F: FileSystem> Handler<F> {
     unsafe fn info(&mut self, data: *mut t::InfoData) -> i32 {
         let info = self.fs.info();
         let blocks = info.blocks.max(1);
-        let in_use = self.busy();
+        let in_use = self.held.holds();
         // SAFETY: DOS passes an InfoData the caller owns until the reply.
         unsafe {
             let data = &mut *data;
@@ -642,7 +748,7 @@ impl<F: FileSystem> Handler<F> {
             data.id_NumBlocksUsed = info.used.min(blocks) as i32;
             data.id_BytesPerBlock = if info.block_size == 0 { 512 } else { info.block_size as i32 };
             data.id_DiskType = t::ID_DOS_DISK as i32;
-            data.id_VolumeNode = t::BPTR((self.volume as u32 >> 2) as _);
+            data.id_VolumeNode = t::BPTR((self.held.volume as u32 >> 2) as _);
             data.id_InUse = if in_use { t::DOSTRUE } else { 0 };
         }
         t::DOSTRUE

@@ -11,19 +11,85 @@ pub use packets::run;
 #[cfg(target_arch = "m68k")]
 use crate::{Dos, baddr, is_ram};
 #[cfg(target_arch = "m68k")]
+use amiga_sys::exit::Tracked;
+#[cfg(target_arch = "m68k")]
 use amiga_sys::{dos, exec, exec_base, types as t};
 #[cfg(target_arch = "m68k")]
 use core::ptr;
 
 /// Makes DOS load `dn_Handler` again for the next start of this device: a
 /// restart from this image would find its statics as this run left them.
-// ponytail: the image stays in memory until reboot, since a running process
-// cannot unload its own segments; free it from DOS's exit code if SHUTDOWN
-// cycles ever matter.
+/// When the image is this process's alone, DOS is also told to unload it
+/// once the process has ended, since a process cannot unload the code it
+/// runs: the image DOS started the process from, held by no other device,
+/// `FileSystem.resource` entry, or resident segment. A shared image stays
+/// loaded, as it did before, since unloading it would leave its other
+/// holders pointing at freed memory.
 #[cfg(target_arch = "m68k")]
-unsafe fn spend_image(node: *mut t::DeviceNode) {
-    // SAFETY: the caller checked that `node` is the live mount entry.
-    unsafe { (*node).dn_SegList = t::BPTR(0) };
+unsafe fn take_image(node: *mut t::DeviceNode, process: *mut t::Process) {
+    let exec = exec_base();
+    // SAFETY: the caller checked that `node` and `process` are live. Forbid
+    // keeps the lists read below from changing and is how the resident list
+    // must be read.
+    unsafe {
+        exec::Forbid(exec);
+        let image = (*node).dn_SegList;
+        (*node).dn_SegList = t::BPTR(0);
+        if !image.is_null() && started_from(process) == image && !held_elsewhere(image) {
+            (*process).pr_Flags |= t::PRF_FREESEGLIST as i32;
+        }
+        exec::Permit(exec);
+    }
+}
+
+/// The image DOS started `process` from: entry 3 of its segment array, which
+/// is the one DOS unloads at exit when `PRF_FREESEGLIST` is set.
+#[cfg(target_arch = "m68k")]
+unsafe fn started_from(process: *mut t::Process) -> t::BPTR {
+    let array = baddr::<t::BPTR>(unsafe { (*process).pr_SegList }.0 as u32);
+    // SAFETY: entry 0 of the array is its length; the rest are read only
+    // when it has them.
+    unsafe { if is_ram(array) && (*array).0 >= 3 { *array.add(3) } else { t::BPTR(0) } }
+}
+
+/// True when a `FileSystem.resource` entry, a device in the DOS list, or a
+/// resident segment holds `image`. Called under Forbid.
+#[cfg(target_arch = "m68k")]
+unsafe fn held_elsewhere(image: t::BPTR) -> bool {
+    let exec = exec_base();
+    // SAFETY: Forbid, held by the caller, keeps every list walked here from
+    // changing. Only the DOS list's semaphore is skipped: a task that holds
+    // it cannot run, and each change it makes is one link, so the list read
+    // is whole.
+    unsafe {
+        let resource = exec::OpenResource(exec, c"FileSystem.resource".as_ptr().cast()).cast::<t::FileSysResource>();
+        if !resource.is_null() {
+            let mut entry = (*resource).fsr_FileSysEntries.lh_Head.cast::<t::FileSysEntry>();
+            while !(*entry).fse_Node.ln_Succ.is_null() {
+                if (*entry).fse_SegList == image {
+                    return true;
+                }
+                entry = (*entry).fse_Node.ln_Succ.cast();
+            }
+        }
+        let Some(dos) = Dos::startup() else { return true };
+        let info = baddr::<t::DosInfo>((*(*dos.raw().cast::<t::DosLibrary>()).dl_Root).rn_Info.0 as u32);
+        let mut entry = baddr::<t::DosList>((*info).di_DevInfo.0 as u32);
+        while !entry.is_null() {
+            if (*entry).dol_Type == t::DLT_DEVICE as i32 && (*entry).dol_misc.dol_handler.dol_SegList == image {
+                return true;
+            }
+            entry = baddr((*entry).dol_Next.0 as u32);
+        }
+        let mut segment = baddr::<t::Segment>((*info).di_McName.0 as u32);
+        while !segment.is_null() {
+            if (*segment).seg_Seg == image {
+                return true;
+            }
+            segment = baddr((*segment).seg_Next.0 as u32);
+        }
+        false
+    }
 }
 
 /// Failure before a handler can enter its packet loop.
@@ -36,7 +102,8 @@ pub enum HandlerError {
     NoStartupPacket,
     /// Startup packet did not identify a live DOS node or process port.
     InvalidStartup,
-    /// [`FileSystem::start`] or creating the volume failed; DOS was told so.
+    /// [`FileSystem::start`] or creating the volume failed, or there was no
+    /// memory to list the handler for the program's end; DOS was told so.
     Start(Error),
 }
 
@@ -59,59 +126,53 @@ pub struct Request {
 /// node points to this process's message port. Callback returns `(Res1, Res2)`
 /// for ordinary packets; unhandled actions should return
 /// `(0, ERROR_ACTION_NOT_KNOWN)`. `ACTION_DIE` is handled by this function.
+///
+/// If the program ends while serving, by a panic in the callback or
+/// otherwise, the packet being answered fails and the device node stops
+/// pointing at this process. The process then refuses every packet but
+/// `ACTION_FREE_LOCK` and `ACTION_END`, which succeed, and never ends: what
+/// the callback gave out is not known here, and a client that frees a lock
+/// later must find a port that answers.
 #[cfg(target_arch = "m68k")]
 pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), HandlerError> {
     let dos = Dos::startup().ok_or(HandlerError::DosUnavailable)?;
+    let base = dos.raw();
     // SAFETY: this function runs inside a DOS process, so WaitPkt uses its port.
-    let startup = unsafe { dos::WaitPkt(dos.raw()) };
+    let startup = unsafe { dos::WaitPkt(base) };
     if startup.is_null() { return Err(HandlerError::NoStartupPacket); }
     // SAFETY: the startup packet is live until ReplyPkt. The DOS node and
-    // process are checked before either field is dereferenced.
-    let node = unsafe {
+    // process are checked before either field is dereferenced. Every later
+    // packet is in flight in the listed state until it is replied once.
+    unsafe {
         let node = baddr::<t::DosList>((*startup).dp_Arg3 as u32);
         let process = exec::FindTask(exec_base(), ptr::null_mut()).cast::<t::Process>();
         if (*startup).dp_Type != t::ACTION_STARTUP as i32 || !is_ram(node) || !is_ram(process) {
-            dos::ReplyPkt(dos.raw(), startup, 0, t::ERROR_OBJECT_WRONG_TYPE as i32);
+            dos::ReplyPkt(base, startup, 0, t::ERROR_OBJECT_WRONG_TYPE as i32);
             return Err(HandlerError::InvalidStartup);
         }
-        spend_image(node.cast());
-        (*node).dol_Task = &raw mut (*process).pr_MsgPort;
-        dos::ReplyPkt(dos.raw(), startup, -1, 0);
-        node
-    };
-    loop {
-        // SAFETY: WaitPkt returns a packet owned by the current handler port.
-        let packet = unsafe { dos::WaitPkt(dos.raw()) };
-        if packet.is_null() { continue; }
-        let action = unsafe { (*packet).dp_Type };
-        if action == t::ACTION_DIE as i32 {
-            // SAFETY: under Forbid DOS sees no port for the device from now
-            // on, so it starts a new handler for the next request; packets
-            // already queued are refused. The process ends inside this
-            // Forbid (the startup code keeps it for handlers), so nothing
-            // reaches the port after the last is drained.
-            unsafe {
-                exec::Forbid(exec_base());
-                (*node).dol_Task = ptr::null_mut();
-                loop {
-                    let message = exec::GetMsg(exec_base(), &raw mut (*exec::FindTask(exec_base(), ptr::null_mut()).cast::<t::Process>()).pr_MsgPort);
-                    if message.is_null() { break; }
-                    let queued = (*message).mn_Node.ln_Name.cast::<t::DosPacket>();
-                    let kind = (*queued).dp_Type;
-                    let transfer = [t::ACTION_READ as i32, t::ACTION_WRITE as i32, t::ACTION_SEEK as i32];
-                    let failed = if transfer.contains(&kind) { -1 } else { 0 };
-                    dos::ReplyPkt(dos.raw(), queued, failed, t::ERROR_DEVICE_NOT_MOUNTED as i32);
-                }
-                dos::ReplyPkt(dos.raw(), packet, -1, 0);
+        let port = &raw mut (*process).pr_MsgPort;
+        let Ok(mut held) = Tracked::new(packets::Served::<()>::new(base, port, node, true)) else {
+            dos::ReplyPkt(base, startup, 0, Error::NO_FREE_STORE.0);
+            return Err(HandlerError::Start(Error::NO_FREE_STORE));
+        };
+        take_image(node.cast(), process);
+        (*node).dol_Task = port;
+        dos::ReplyPkt(base, startup, -1, 0);
+        loop {
+            let packet = dos::WaitPkt(base);
+            if packet.is_null() { continue; }
+            let action = (*packet).dp_Type;
+            held.packet = packet;
+            if action == t::ACTION_DIE as i32 {
+                held.close(true);
+                return Ok(());
             }
-            return Ok(());
+            let request = Request { action, arguments: [
+                (*packet).dp_Arg1, (*packet).dp_Arg2, (*packet).dp_Arg3,
+                (*packet).dp_Arg4, (*packet).dp_Arg5, (*packet).dp_Arg6, (*packet).dp_Arg7,
+            ] };
+            let (result, error) = handle(request);
+            held.reply(result, error);
         }
-        let request = unsafe { Request { action, arguments: [
-            (*packet).dp_Arg1, (*packet).dp_Arg2, (*packet).dp_Arg3,
-            (*packet).dp_Arg4, (*packet).dp_Arg5, (*packet).dp_Arg6, (*packet).dp_Arg7,
-        ] } };
-        let (result, error) = handle(request);
-        // SAFETY: packet stays live until ReplyPkt returns it to its sender.
-        unsafe { dos::ReplyPkt(dos.raw(), packet, result, error) };
     }
 }
