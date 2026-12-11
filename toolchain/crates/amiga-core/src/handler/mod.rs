@@ -43,13 +43,15 @@ unsafe fn take_image(node: *mut t::DeviceNode, process: *mut t::Process) {
 }
 
 /// The image DOS started `process` from: entry 3 of its segment array, which
-/// is the one DOS unloads at exit when `PRF_FREESEGLIST` is set.
+/// is the one DOS unloads at exit when `PRF_FREESEGLIST` is set. Entry 0 is
+/// not the array's length: it counts the BCPL library segments before the
+/// program's (2 in dos.library 47), so it says nothing about entry 3.
 #[cfg(target_arch = "m68k")]
 unsafe fn started_from(process: *mut t::Process) -> t::BPTR {
     let array = baddr::<t::BPTR>(unsafe { (*process).pr_SegList }.0 as u32);
-    // SAFETY: entry 0 of the array is its length; the rest are read only
-    // when it has them.
-    unsafe { if is_ram(array) && (*array).0 >= 3 { *array.add(3) } else { t::BPTR(0) } }
+    // SAFETY: every process DOS starts has entry 3 (dos.library 47 allocates
+    // five entries), and DOS's exit reads it without looking at entry 0.
+    unsafe { if is_ram(array) { *array.add(3) } else { t::BPTR(0) } }
 }
 
 /// True when a `FileSystem.resource` entry, a device in the DOS list, or a

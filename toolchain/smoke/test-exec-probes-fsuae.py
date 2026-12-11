@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory() as directory:
         # Last: a panic that is not caught hangs the machine here.
         "romprobe SYS:rom-stub.rommod rom-stub.resource panic >SYS:rom-panic-result.txt\n"
         "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image panic >SYS:class-panic-result.txt\n"
+        "echo done >SYS:probes-done.txt\n"
     )
     config = directory / "test.fs-uae"
     config.write_text(
@@ -61,6 +62,9 @@ with tempfile.TemporaryDirectory() as directory:
             }
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
+                # Checked before the results are read: once every probe has
+                # finished, a failure is reported with every line they wrote.
+                done = (drive / "probes-done.txt").exists()
                 if all((drive / name).exists() for name in expected):
                     output = {name: (drive / name).read_text(errors="replace")
                               for name in expected}
@@ -68,7 +72,7 @@ with tempfile.TemporaryDirectory() as directory:
                         for name in expected:
                             print(expected[name])
                         break
-                    if any("FAIL" in value for value in output.values()):
+                    if done:
                         raise RuntimeError(str(output))
                 if process.poll() is not None:
                     raise RuntimeError(f"FS-UAE exited {process.returncode}: {log.read_text()[-1500:]}")
