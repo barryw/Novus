@@ -96,6 +96,7 @@ and small stack adjustments; the latter use address-register forms, which
 leave CCR unchanged. Encoding, decoding, invalid-immediate, carry, and codegen
 checks pass all 175 M68k LLVM tests, including selection under all five CPU
 names. This optimization is common to all 68020+ CPUs, not CPU-specific tuning.
+LLVM M68k encoded a 68020+ full-format `(bd,PC)`/`(bd,PC,Xn)` operand two bytes short (fixup relative to the bd field, not the extension word; `lea (1f,%pc)` gave bd=6 for 8, and ELF addends were 2 low). The encoder now adds 2 (`encodePCRelBD`), checked by MC and CodeGen lit tests. Compiler codegen never selects these forms; only parsed assembly was affected, and `resident/guard.rs` still uses its `move.l #2f` workaround. Not run on hardware.
 LLVM now selects one `BFFFO` for 32-bit `leading_zeros()` on 68020+ and keeps
 the software lowering for 68000. GNU m68k assembler independently confirms the
 `EDC1 0000` encoding for `bfffo %d1{0:32},%d0`. LLVM encoding, disassembly,

@@ -59,6 +59,11 @@ class M68kMCCodeEmitter : public MCCodeEmitter {
                       APInt &Value, SmallVectorImpl<MCFixup> &Fixups,
                       const MCSubtargetInfo &STI) const;
 
+  template <unsigned Size>
+  void encodePCRelBD(const MCInst &MI, unsigned OpIdx, unsigned InsertPos,
+                     APInt &Value, SmallVectorImpl<MCFixup> &Fixups,
+                     const MCSubtargetInfo &STI) const;
+
   void encodeFPSYSSelect(const MCInst &MI, unsigned OpIdx, unsigned InsertPos,
                          APInt &Value, SmallVectorImpl<MCFixup> &Fixups,
                          const MCSubtargetInfo &STI) const;
@@ -193,6 +198,27 @@ void M68kMCCodeEmitter::encodePCRelImm(const MCInst &MI, unsigned OpIdx,
     addFixup(Fixups, InsertByte, Expr, MCFixup::getDataKindForSize(Size / 8),
              true);
   }
+}
+
+// Base displacement of a full-format extension word, (bd,PC) or (bd,PC,Xn).
+// The PC base of these modes is the address of the extension word, which is
+// the word directly before bd, but the fixup is resolved relative to bd
+// itself. Compensate with an addend of 2, as for any other PC-relative field
+// that does not start at its base. This does not depend on the size of bd.
+template <unsigned Size>
+void M68kMCCodeEmitter::encodePCRelBD(const MCInst &MI, unsigned OpIdx,
+                                      unsigned InsertPos, APInt &Value,
+                                      SmallVectorImpl<MCFixup> &Fixups,
+                                      const MCSubtargetInfo &STI) const {
+  const MCOperand &MCO = MI.getOperand(OpIdx);
+  if (!MCO.isExpr()) {
+    encodePCRelImm<Size>(MI, OpIdx, InsertPos, Value, Fixups, STI);
+    return;
+  }
+  const MCExpr *Expr = MCBinaryExpr::createAdd(
+      MCO.getExpr(), MCConstantExpr::create(2, Ctx), Ctx);
+  addFixup(Fixups, getBytePosition<Size>(InsertPos), Expr,
+           MCFixup::getDataKindForSize(Size / 8), true);
 }
 
 void M68kMCCodeEmitter::encodeFPSYSSelect(const MCInst &MI, unsigned OpIdx,
