@@ -7,3 +7,10 @@ edition = "2024"
 crate-type = ["staticlib"]
 
 [workspace]
+
+# The target unwinds by default; a crate without std must abort.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

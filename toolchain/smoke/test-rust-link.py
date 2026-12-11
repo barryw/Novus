@@ -68,15 +68,20 @@ with tempfile.TemporaryDirectory() as temporary:
     c_obj = temporary / "interop-f128.o"
     elf = temporary / "program.elf"
     hunk = temporary / "program"
+    # The startup library programs link, for `__amiga_stack_probe`.
+    alib_obj = temporary / "alib.o"
     subprocess.run([llvm_bin / "llvm-mc", "-triple=m68k", f"-mcpu={cpu}",
                     "-filetype=obj", "-o", obj, project / "start.s"], check=True)
+    subprocess.run([llvm_bin / "llvm-mc", "-triple=m68k", f"-mcpu={cpu}",
+                    "-filetype=obj", "-o", alib_obj,
+                    root / "amiga-link/src/alib-llvm.s"], check=True)
     subprocess.run([llvm_bin / "clang", "-target", "m68k-unknown-amigaos",
                     f"-mcpu={cpu.removeprefix('M')}", "-O2", "-ffreestanding",
                     "-fno-builtin", "-nostdlib", "-c", project / "interop-f128.c",
                     "-o", c_obj], check=True)
     subprocess.run([llvm_bin / "ld.lld", "-m", "m68kelf", "--emit-relocs",
                     "--gc-sections", "-T", root / "amiga-link/amiga.ld", "-o", elf,
-                    obj, c_obj, target_dir / "m68020-unknown-amigaos/release/libnovus_no_std_smoke.a"],
+                    obj, alib_obj, c_obj, target_dir / "m68020-unknown-amigaos/release/libnovus_no_std_smoke.a"],
                    check=True)
     subprocess.run([llvm_bin / "llvm-amiga-hunk", elf, hunk], check=True)
     data = hunk.read_bytes()
