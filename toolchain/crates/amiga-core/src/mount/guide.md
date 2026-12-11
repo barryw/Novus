@@ -4,8 +4,8 @@
 Use this module after writing an RDB partition when DOS has not mounted it.
 Build [`MountSpec`] from the partition's `amiga_core::rdb::Model::dos_envec` result:
 `name` has no trailing colon; `driver` is the exec device name; `env[0]`
-must be 16. The filesystem handler must already be available live, in a
-resource, or through a supplied [`HandlerImage`].
+must be 16. The filesystem handler comes from a supplied [`HandlerImage`],
+or without one, from a live device or `FileSystem.resource` entry.
 
 ```rust,no_run
 use amiga_core::Dos;
@@ -46,9 +46,12 @@ fn spec_for<'a>(model: &Model, index: usize, name: &'a core::ffi::CStr,
 }
 ```
 
-For a non-ROM filesystem with no live or resource handler, supply a
-[`HandlerImage`] containing the full hunk load file and matching handler
-parameters. The mount routine stages that image in `RAM:` before loading it.
+For a non-ROM filesystem, supply a [`HandlerImage`] containing the full hunk
+load file and matching handler parameters. The mount routine stages that
+image in `RAM:` and loads it for this unit alone, even when a live device or
+`FileSystem.resource` entry has the same DosType: a Novus handler's image
+runs one unit, and refuses a second start with `ERROR_OBJECT_IN_USE`. With
+no image, the mount shares the code of such a device or entry.
 `mount_default_filesystem` may leave a DOS node after a handler-start failure;
 `remove_dos_node` removes the name but DOS retains node memory until reboot.
 Mounting does not validate liveness or create filesystem data on a partition.

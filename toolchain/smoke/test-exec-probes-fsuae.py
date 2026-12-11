@@ -60,7 +60,8 @@ with tempfile.TemporaryDirectory() as directory:
                                       "PASS handler serve stop\nPASS handler serve panic\n"
                                       "PASS handler run panic\nPASS handler start without memory\n"
                                       "PASS handler shared image\n"
-                                      "PASS handler restart of a unit with no handler name",
+                                      "PASS handler restart of a unit with no handler name\n"
+                                      "PASS handler second mount with an image",
                 "rom-panic-result.txt": "PASS ROM resident panic refused",
                 "class-panic-result.txt": "PASS class panic fails only its call",
             }

@@ -56,9 +56,9 @@ fn main() {
         Err(message) => println!("FAIL handler {message}"),
     }
     let Some(target) = arguments.next() else { return };
-    let checks: [(&str, Check); 6] = [("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
+    let checks: [(&str, Check); 7] =[("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
         ("start without memory", starved_start), ("shared image", shared_image),
-        ("restart of a unit with no handler name", unnamed_restart)];
+        ("restart of a unit with no handler name", unnamed_restart), ("second mount with an image", second_mount)];
     for (name, check) in checks {
         match check(&dos, &target) {
             Ok(()) => println!("PASS handler {name}"),
@@ -324,18 +324,23 @@ impl Handler {
 
     /// Waits up to ten seconds for the process to end.
     fn gone(&self) -> Result<(), String> {
-        let mut waits = 0;
-        // SAFETY: FindTask only compares names.
-        while !unsafe { exec::FindTask(exec_base(), self.name.as_ptr().cast()) }.is_null() {
-            if waits == 200 {
-                return Err(format!("process {:?} still running after 10 s", self.name));
-            }
-            // SAFETY: Delay has no preconditions.
-            unsafe { dos::Delay(self.dos, 5) };
-            waits += 1;
-        }
-        Ok(())
+        gone(self.dos, self.name)
     }
+}
+
+/// Waits up to ten seconds until no task is named `name`.
+fn gone(dos: dos::Base, name: &CStr) -> Result<(), String> {
+    let mut waits = 0;
+    // SAFETY: FindTask only compares names.
+    while !unsafe { exec::FindTask(exec_base(), name.as_ptr().cast()) }.is_null() {
+        if waits == 200 {
+            return Err(format!("process {name:?} still running after 10 s"));
+        }
+        // SAFETY: Delay has no preconditions.
+        unsafe { dos::Delay(dos, 5) };
+        waits += 1;
+    }
+    Ok(())
 }
 
 /// A node of the probe's that holds `segment`, as a device's does.
@@ -677,7 +682,9 @@ fn mount_probe(dos: &Dos, path: &str, name: &CStr) -> Result<(*mut t::DosList, H
     let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
     let image = HandlerImage { bytes: &bytes, global_vec: u32::MAX, stack: 8192, priority: 0 };
     let spec = MountSpec { name, driver: c"trackdisk.device", unit: 0, env: floppy(PROBE_FS), image: Some(image) };
-    mount_default_filesystem(dos, &spec).map_err(|error| format!("mount {name:?}: {error}"))?;
+    // A start DOS cannot make may ask the user; nobody would answer.
+    amiga_sys::dos::without_requesters(|| mount_default_filesystem(dos, &spec))
+        .map_err(|error| format!("mount {name:?}: {error}"))?;
     let node = device(dos.raw(), name).ok_or_else(|| format!("{name:?} not in the DOS list"))?;
     Ok((node, Handler::adopt(dos, node)?))
 }
@@ -777,4 +784,41 @@ fn unnamed_restart(dos: &Dos, path: &str) -> Result<(), String> {
         return Err(format!("the restart failed with {error}, not {IN_USE}"));
     }
     Ok(())
+}
+
+/// Stops the handler of mounted unit `name` and unmounts it.
+fn stop_probe(dos: &Dos, name: &CStr, node: *mut t::DosList, handler: &Handler) -> Result<(), String> {
+    let (stopped, error) = handler.send(t::ACTION_DIE as i32, [0; 3])?;
+    if stopped == 0 {
+        return Err(format!("stop {name:?}: {stopped} {error}"));
+    }
+    handler.gone()?;
+    unmount_probe(dos, name, node);
+    Ok(())
+}
+
+/// A second unit of a filesystem that already runs, mounted with an image
+/// of its own: the mount loads that image rather than share the running
+/// unit's code, whose startup refuses a second start.
+fn second_mount(dos: &Dos, path: &str) -> Result<(), String> {
+    const FIRST: &CStr = c"HPB";
+    const SECOND: &CStr = c"HPC";
+    let (first_node, first) = mount_probe(dos, path, FIRST)?;
+    let outcome = match mount_probe(dos, path, SECOND) {
+        Ok((_, second)) if second.segment == first.segment => {
+            // The first's unmount unloads the image they share.
+            let _ = second.send(t::ACTION_DIE as i32, [0; 3]);
+            let _ = second.gone();
+            let _ = remove_dos_node(dos, SECOND);
+            Err("the second unit runs the first's image".to_string())
+        }
+        Ok((node, second)) => stop_probe(dos, SECOND, node, &second),
+        Err(error) => {
+            // The failed unit's node shares the first's image: no unload, and
+            // the starts it refused must be gone before the first's goes.
+            let _ = remove_dos_node(dos, SECOND);
+            gone(dos.raw(), SECOND).and(Err(error))
+        }
+    };
+    stop_probe(dos, FIRST, first_node, &first).and(outcome)
 }

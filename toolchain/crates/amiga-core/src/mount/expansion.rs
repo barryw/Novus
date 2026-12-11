@@ -5,7 +5,7 @@ use core::fmt;
 use core::ptr::null_mut;
 
 #[derive(Clone, Copy)]
-/// Optional filesystem load image used when no compatible live handler exists.
+/// A filesystem's load image, loaded for the one unit it is given with.
 pub struct HandlerImage<'a> {
     /// Complete Amiga hunk executable for the filesystem handler.
     pub bytes: &'a [u8],
@@ -30,7 +30,10 @@ pub struct MountSpec<'a> {
     pub unit: u32,
     /// DosEnvec table including table size and DosType.
     pub env: [u32; 17],
-    /// Fallback handler image when DOS has no matching live or resource entry.
+    /// The handler image to load for this unit. A Novus handler's image runs
+    /// one unit, so given one, the mount loads it rather than share the code
+    /// of a live device or `FileSystem.resource` entry of the same DosType,
+    /// which it would only share when this is `None`.
     pub image: Option<HandlerImage<'a>>,
 }
 
@@ -165,7 +168,8 @@ fn image_handler(dos: &Dos, image: &HandlerImage<'_>) -> Result<Handler, MountEr
     Err(MountError::HandlerImage)
 }
 
-/// Constructs a DOS node and binds a live, resource, or embedded filesystem handler.
+/// Constructs a DOS node and binds the spec's handler image, or with none, the
+/// code of a live device or `FileSystem.resource` entry of the same DosType.
 /// The handler is found before the node is made, so a mount with no handler
 /// leaves nothing behind. Once added, the node remains in DOS until reboot,
 /// even if its handler cannot start: expansion has no call that frees it.
@@ -189,12 +193,12 @@ pub fn mount_default_filesystem(dos: &Dos, spec: &MountSpec<'_>) -> Result<(), M
     let expansion = library.raw() as expansion::Base;
     let family = spec.env[16] & 0xffff_ff00;
     let default_ffs = family == 0x444f_5300 && spec.env[16] & 0xff <= 7;
-    let handler = if default_ffs { None } else {
-        match (live_handler(dos, family).or_else(|| resource_handler(family)), spec.image.as_ref()) {
-            (Some(handler), _) => Some(handler),
-            (None, Some(image)) => Some(image_handler(dos, image)?),
-            _ => return Err(MountError::HandlerUnavailable),
-        }
+    let handler = if default_ffs {
+        None
+    } else if let Some(image) = spec.image.as_ref() {
+        Some(image_handler(dos, image)?)
+    } else {
+        Some(live_handler(dos, family).or_else(|| resource_handler(family)).ok_or(MountError::HandlerUnavailable)?)
     };
     // Segments this mount loaded are unloaded if no node takes them.
     let unload = |handler: &Option<Handler>| {
