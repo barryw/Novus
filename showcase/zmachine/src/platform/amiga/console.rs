@@ -6,13 +6,15 @@ use super::{decode, encode};
 use crate::host::{Console, Input, Key};
 use crate::view::ansi::typed_key;
 use amiga_sys::Dos;
-use amiga_sys::dos::{ConsoleMode, File};
+use amiga_sys::dos::{File, RawMode};
 use std::collections::VecDeque;
 use std::io::Write;
 
 thread_local! {
-    /// `dos.library`, which every AmigaOS since 2.04 provides.
-    static DOS: Dos = Dos::open(37).unwrap_or_else(|error| panic!("{error}"));
+    /// `dos.library`, which every AmigaOS since 2.04 provides. Open for the
+    /// whole run: the console's raw mode borrows it.
+    // shortcut: one handle per thread closes at process exit; add an owned mode API if sessions need early close.
+    static DOS: &'static Dos = Box::leak(Box::new(Dos::open(37).unwrap_or_else(|error| panic!("{error}"))));
 }
 
 pub struct RawConsole {
@@ -20,16 +22,25 @@ pub struct RawConsole {
     out: Vec<u8>,
     /// Bytes typed that arrived while waiting for something else.
     typed: VecDeque<u8>,
+    /// The console in raw mode, which belongs to the console, not the
+    /// program: it is set cooked again when this is dropped, or when the
+    /// program ends however it ends.
+    _raw: Option<RawMode<'static>>,
 }
 
 impl RawConsole {
     /// Raw for the whole session: left to the console, keys typed ahead of
-    /// a prompt would be echoed into the story's text.
+    /// a prompt would be echoed into the story's text. In raw mode the
+    /// console delivers each key at once and does not echo it.
     pub fn new() -> RawConsole {
-        set_raw(true);
+        let raw = DOS.with(|dos| {
+            let dos: &'static Dos = *dos;
+            dos.Input().and_then(|input| dos.SetMode(input).ok())
+        });
         RawConsole {
             out: Vec::new(),
             typed: VecDeque::new(),
+            _raw: raw,
         }
     }
 
@@ -45,33 +56,15 @@ impl RawConsole {
 }
 
 impl Drop for RawConsole {
-    /// The raw mode belongs to the console, not the program, so it is
-    /// turned off before the program exits.
+    /// Writes what is left before the console is set cooked again.
     fn drop(&mut self) {
         self.flush();
-        set_raw(false);
     }
 }
 
 fn read_byte(dos: &Dos, file: &File) -> Option<u8> {
     let mut byte = [0u8];
     matches!(dos.Read(file, &mut byte), Ok(1)).then_some(byte[0])
-}
-
-/// In raw mode the console delivers each key at once and does not echo it.
-fn set_raw(raw: bool) {
-    DOS.with(|dos| {
-        if let Some(input) = dos.Input() {
-            dos.SetMode(
-                &input,
-                if raw {
-                    ConsoleMode::Raw
-                } else {
-                    ConsoleMode::Cooked
-                },
-            );
-        }
-    });
 }
 
 impl Input for RawConsole {

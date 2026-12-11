@@ -1,7 +1,7 @@
 //! dos.library: the reviewed methods beyond the core in `ndk_handles`, and
 //! the vectors the review table marks safe. Works in `RAM:` only.
 
-use amiga_sys::dos::{Access, ConsoleMode, DateFormat, DosEntryType, DosObjectType, Error, ExAllControl, ExAllType, NotifyBy, OpenMode, SeekFrom};
+use amiga_sys::dos::{Access, DateFormat, DosEntryType, DosObjectType, Error, ExAllControl, ExAllType, NotifyBy, OpenMode, SeekFrom};
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec};
 use std::ffi::CStr;
@@ -166,7 +166,7 @@ pub fn check() -> crate::Check {
     ensure!(dos.DupLockFromFH(&nil).is_err() && dos.ParentOfFH(&nil).is_err());
     ensure!(dos.SetFileSize(&nil, 10, SeekFrom::Beginning).is_err());
     ensure!(dos.Seek(&nil, 0, SeekFrom::Beginning) == Err(code(t::ERROR_ACTION_NOT_KNOWN)));
-    ensure!(!dos.SetMode(&nil, ConsoleMode::Raw) && !dos.SetMode(&nil, ConsoleMode::Cooked));
+    let nil = dos.SetMode(nil).err().ok_or("NIL: went raw")?;
     ensure!(!dos.WaitForChar(&nil, 0) && !dos.WaitForChar(&nil, 1000) && !dos.IsInteractive(&nil));
     ensure!(dos.FGetC(&nil).is_none() && dos.FGets(&nil, &mut line) == Ok(None) && dos.FRead(&nil, &mut blocks, 1) == 0);
     let _ = dos.UnGetC(&nil, Some(b'x'));

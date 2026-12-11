@@ -67,7 +67,8 @@ pub enum SeekFrom {
     End = t::OFFSET_END as i32,
 }
 
-/// A console's input mode, for [`Library::SetMode`].
+/// A console's input mode, for the raw `SetMode` vector. [`Library::SetMode`]
+/// sets `Raw` and puts `Cooked` back itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i32)]
 pub enum ConsoleMode {
@@ -152,6 +153,53 @@ impl<'a> File<'a> {
             core::mem::forget(held.into_inner());
         }
         handle
+    }
+}
+
+/// A console in raw mode, from [`Library::SetMode`]: each key is delivered
+/// at once and is not echoed. The mode belongs to the console, not the
+/// program, and would outlast it in the user's Shell window; dropping this
+/// sets the console cooked again, and so does the program's end if it is
+/// forgotten (see [`crate::exit`]), however the program ends. It holds the
+/// file, which it lends as a [`File`], until then.
+pub struct RawMode<'a> {
+    // Before the file: the mode is set back while the file is still open.
+    held: crate::exit::Tracked<HeldRawMode>,
+    file: File<'a>,
+}
+
+/// A console to set cooked again, listed by [`crate::exit`].
+struct HeldRawMode {
+    dos: Base,
+    handle: t::BPTR,
+}
+
+impl Drop for HeldRawMode {
+    fn drop(&mut self) {
+        // A task that is not a process cannot send the packet.
+        if crate::in_process() {
+            // SAFETY: the handle is open: the owner drops this before its
+            // file, and the program's end drops it before the file it names
+            // as its parent, or while the process's own input, which
+            // outlives the program, is open.
+            unsafe { SetMode(self.dos, self.handle, ConsoleMode::Cooked as t::LONG) };
+        }
+    }
+}
+
+impl<'a> core::ops::Deref for RawMode<'a> {
+    type Target = File<'a>;
+
+    fn deref(&self) -> &File<'a> { &self.file }
+}
+
+impl<'a> RawMode<'a> {
+    /// Sets the console cooked again and gives the file back, for
+    /// [`Library::Close`].
+    pub fn into_file(self) -> File<'a> {
+        let Self { held, file } = self;
+        drop(held);
+        file
     }
 }
 
@@ -559,12 +607,33 @@ impl Library {
         crate::in_process() && unsafe { IsInteractive(self.as_raw(), file.handle) } != 0
     }
 
-    /// Sets a console's input mode (`SetMode`). The mode belongs to the
-    /// console, not the program: whoever sets `Raw` must set `Cooked` again
-    /// before exiting. Returns false if the file is not a console.
-    pub fn SetMode(&self, file: &File<'_>, mode: ConsoleMode) -> bool {
+    /// Sets a console to raw mode (`SetMode`) until the result is dropped,
+    /// or the program ends: see [`RawMode`]. Gives the file back when it is
+    /// not a console, or with no memory to list the mode for the program's
+    /// end.
+    ///
+    /// ```no_run
+    /// let dos = amiga_sys::Dos::open(37)?;
+    /// if let Some(Ok(raw)) = dos.Input().map(|input| dos.SetMode(input)) {
+    ///     let mut key = [0u8];
+    ///     let read = dos.Read(&raw, &mut key)?;
+    /// }
+    /// # Ok::<(), Box<dyn core::error::Error>>(())
+    /// ```
+    pub fn SetMode<'a>(&'a self, file: File<'a>) -> Result<RawMode<'a>, File<'a>> {
+        let Some(node) = crate::exit::Reserved::new() else { return Err(file) };
         // SAFETY: the caller is a process and the file is open with a handler.
-        self.handled(file).is_ok() && unsafe { SetMode(self.as_raw(), file.handle, mode as t::LONG) } != 0
+        if self.handled(&file).is_err() || unsafe { SetMode(self.as_raw(), file.handle, ConsoleMode::Raw as t::LONG) } == 0 {
+            return Err(file);
+        }
+        let parent = match &file.held {
+            Some(held) => held.parent(),
+            None => self.parent(),
+        };
+        // SAFETY: the result holds the file and borrows `self`, so it
+        // outlives neither owner.
+        let held = unsafe { node.list(HeldRawMode { dos: self.as_raw(), handle: file.handle }, parent) };
+        Ok(RawMode { held, file })
     }
 
     /// Locks a file or directory (`Lock`). The lock is released when the

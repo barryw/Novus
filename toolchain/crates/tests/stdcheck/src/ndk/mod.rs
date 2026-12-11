@@ -14,6 +14,7 @@ mod chooser;
 mod clicktab;
 mod colorwheel;
 mod commodities;
+pub mod console;
 mod datatypes;
 mod datebrowser;
 mod diskfont;
@@ -52,6 +53,7 @@ mod wb;
 
 /// Each library's module and its `check` function.
 const CHECKS: &[(&str, fn() -> Check)] = &[
+    ("console", console::check),
     ("alib", alib::check),
     ("amigaguide", amigaguide::check),
     ("asl", asl::check),

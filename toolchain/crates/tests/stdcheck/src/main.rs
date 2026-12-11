@@ -3327,7 +3327,7 @@ fn ndk_handles() -> Check {
     // DOS through its reviewed methods: no unsafe, files and locks close themselves.
     println!("ndk: dos");
     {
-        use amiga_sys::dos::{Access, ConsoleMode, Error, OpenMode, SeekFrom};
+        use amiga_sys::dos::{Access, Error, OpenMode, SeekFrom};
         let name = c"RAM:novus-ndk-check";
         let dos_error = |error: Error| error.to_string();
         let output = dos.Output().ok_or("no output handle")?;
@@ -3347,7 +3347,7 @@ fn ndk_handles() -> Check {
         ensure!(dos.Seek(&file, -7, SeekFrom::End) == Ok(13));
         ensure!(dos.Read(&file, &mut read[..3]) == Ok(3) && &read[..3] == b"han");
         ensure!(!dos.IsInteractive(&file));
-        ensure!(!dos.SetMode(&file, ConsoleMode::Raw));
+        let file = dos.SetMode(file).err().ok_or("a file went raw")?;
         ensure!(dos.Close(file) == Ok(()));
 
         // A dropped file is closed: an exclusive lock then succeeds.
@@ -3379,7 +3379,7 @@ fn ndk_handles() -> Check {
         ensure!(!dos.WaitForChar(&console, 1000));
         // A console answers a seek with zero and an error code: not a position.
         ensure!(dos.Seek(&console, 0, SeekFrom::Current).is_err());
-        ensure!(dos.SetMode(&console, ConsoleMode::Raw));
+        let console = dos.SetMode(console).map_err(|_| "a console did not go raw")?;
         ensure!(dos.Write(&console, b"\x9b0 q") == Ok(4));
         let mut report = Vec::new();
         while report.len() < 32 && dos.WaitForChar(&console, 2_000_000) {
@@ -3391,8 +3391,7 @@ fn ndk_handles() -> Check {
             }
         }
         ensure!(report.starts_with(b"\x9b1;1;") && report.ends_with(b" r"));
-        ensure!(dos.SetMode(&console, ConsoleMode::Cooked));
-        ensure!(dos.Close(console) == Ok(()));
+        ensure!(dos.Close(console.into_file()) == Ok(()));
 
         // From a plain Exec task DOS is not called at all. No such task can run
         // this code, so this process is marked as one for the length of the calls.
@@ -4037,6 +4036,10 @@ fn main() {
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-lowlevel") {
         ndk::lowlevel::hold(args.get(2).map_or("", String::as_str));
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-console") {
+        ndk::console::hold(args.get(2).map_or("", String::as_str), args.get(3).map_or("", String::as_str));
         return;
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-nest") {

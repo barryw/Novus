@@ -31,7 +31,7 @@ fn pointers(intuition: &Intuition, graphics: &Graphics, window: NonNull<t::Windo
 }
 
 fn files(dos: &Dos) -> Result<t::BPTR, amiga_sys::dos::Error> {
-    use amiga_sys::dos::{Access, ConsoleMode, OpenMode, SeekFrom};
+    use amiga_sys::dos::{Access, OpenMode, SeekFrom};
     // The reviewed methods need no unsafe.
     let file = dos.Open(c"S:Startup-Sequence", OpenMode::Old)?;
     let mut buffer = [0u8; 16];
@@ -42,7 +42,10 @@ fn files(dos: &Dos) -> Result<t::BPTR, amiga_sys::dos::Error> {
     // SAFETY: compile-only.
     let _: *mut t::FileLock = lock.as_raw().to_ptr();
     if let Some(input) = dos.Input() {
-        let _: bool = dos.SetMode(&input, ConsoleMode::Raw) && dos.WaitForChar(&input, 1000) && dos.IsInteractive(&input);
+        if let Ok(raw) = dos.SetMode(input) {
+            let _: bool = dos.WaitForChar(&raw, 1000) && dos.IsInteractive(&raw);
+            let _: amiga_sys::dos::File<'_> = raw.into_file();
+        }
     }
     dos.Delay(read as u32);
     Ok(dos.Output().map_or(t::BPTR::NULL, |output| output.as_raw()))
