@@ -10,7 +10,6 @@
 use core::cell::Cell;
 use core::ffi::CStr;
 use core::marker::PhantomData;
-use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::intuition::Window;
 
@@ -44,16 +43,39 @@ fn copy_text(text: &CStr) -> *mut u8 {
     copy
 }
 
+/// Opens the library at `base` once more, by `name`: an open of a listed
+/// state's own, so that what the state gives back at the end can still be
+/// given back after the handle it was made with is closed. NULL if another
+/// library of that name is found first.
+fn pin(name: &CStr, base: *mut t::Library) -> *mut t::Library {
+    let exec = crate::exec_base();
+    // SAFETY: the name is NUL-terminated; `base` is open, so a library of
+    // this name is in the list, and an open of another one is closed again.
+    unsafe {
+        let open = crate::exec::OpenLibrary(exec, name.as_ptr().cast(), 0);
+        if open == base {
+            return open;
+        }
+        crate::exec::CloseLibrary(exec, open);
+    }
+    core::ptr::null_mut()
+}
+
 /// The message port Workbench sends `AppMessage`s to: a port from Exec's
 /// `CreateMsgPort` that from here on serves AppWindows, AppIcons and
 /// AppMenuItems only, so that every message at it is an `AppMessage`.
 ///
 /// Whatever is added with the port keeps it borrowed: make the port before
-/// the window and before the icons and menu items. When it is dropped the
-/// messages still waiting are replied and the port is deleted
-/// (`DeleteMsgPort`). Should a guard that was added with it have been
-/// forgotten (`core::mem::forget`), Workbench can still send to the port,
-/// and the port is then left as it is, for good.
+/// the window and before the icons and menu items. When it is dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]), an
+/// AppWindow, AppIcon or AppMenuItem added with it that was forgotten is
+/// removed first, the messages still waiting are replied, and the port is
+/// deleted (`DeleteMsgPort`).
+///
+/// Should Workbench refuse to remove something added with the port, it can
+/// still send there, so the port is not deleted: it is kept for good, set
+/// to signal no task (`PA_IGNORE`), as the one it signalled may be gone by
+/// the time Workbench sends. What arrives then waits there unanswered.
 ///
 /// Unsafe code that sends to the port itself, through [`AppPort::as_raw`]
 /// or a pointer it had before the port was wrapped, must send only
@@ -61,13 +83,47 @@ fn copy_text(text: &CStr) -> *mut u8 {
 /// entries, each lock zero or valid and each name NULL or a NUL-terminated
 /// string, all valid until the reply.
 pub struct AppPort<'a> {
-    port: ManuallyDrop<crate::exec::MsgPort<'a>>,
+    exec: PhantomData<&'a crate::exec::Library>,
+    port: NonNull<t::MsgPort>,
+    held: crate::exit::Tracked<HeldAppPort>,
+}
+
+/// A port of `AppMessage`s to take down, listed by [`crate::exit`].
+struct HeldAppPort {
+    port: *mut t::MsgPort,
     /// How many AppWindows, AppIcons and AppMenuItems send to the port.
     users: Cell<usize>,
 }
 
+impl Drop for HeldAppPort {
+    fn drop(&mut self) {
+        let exec = crate::exec_base();
+        // SAFETY: the port is this value's own. What was added with it and
+        // forgotten has been removed, and every message taken from it
+        // replied, before this: each is listed as made from the port. What
+        // waits at the port now is Workbench's, and is replied once.
+        unsafe {
+            loop {
+                let message = crate::exec::GetMsg(exec, self.port);
+                if message.is_null() {
+                    break;
+                }
+                crate::exec::ReplyMsg(exec, message);
+            }
+            if self.users.get() == 0 {
+                crate::exec::delete_port(self.port);
+            } else {
+                crate::exec::Forbid(exec);
+                (*self.port).mp_Flags = t::PA_IGNORE as t::UBYTE;
+                crate::exec::Permit(exec);
+            }
+        }
+    }
+}
+
 impl<'a> AppPort<'a> {
     /// Makes a port for `AppMessage`s of a port nothing has been sent to.
+    /// `None`, with the port deleted, without memory to list it.
     ///
     /// ```no_run
     /// use amiga_sys::intuition::WindowTag;
@@ -77,7 +133,7 @@ impl<'a> AppPort<'a> {
     /// let dos = amiga_sys::Dos::open(37)?;
     /// let intuition = amiga_sys::Intuition::open(37)?;
     /// let workbench = amiga_sys::Workbench::open(37)?;
-    /// let port = AppPort::new(exec.CreateMsgPort().ok_or("no port")?);
+    /// let port = exec.CreateMsgPort().and_then(AppPort::new).ok_or("no port")?;
     /// let mut window = intuition.OpenWindowTagList(&[WindowTag::Title(c"Drop icons here"), WindowTag::CloseGadget(true), WindowTag::IDCMP(IDCMP_CLOSEWINDOW)]).ok_or("no window")?;
     /// if workbench.AddAppWindowA(1, 0, &mut window, &port).is_none() {
     ///     println!("Workbench is not running");
@@ -101,65 +157,75 @@ impl<'a> AppPort<'a> {
     /// }
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
-    pub fn new(port: crate::exec::MsgPort<'a>) -> Self { Self { port: ManuallyDrop::new(port), users: Cell::new(0) } }
+    pub fn new(port: crate::exec::MsgPort<'a>) -> Option<Self> {
+        let node = crate::exit::Reserved::new()?;
+        let exec = port.library();
+        // SAFETY: the listed state deletes the port, which it takes over
+        // here, and the value borrows the exec.library handle the port did.
+        unsafe {
+            let port = port.into_raw();
+            let held = node.list(HeldAppPort { port: port.as_ptr(), users: Cell::new(0) }, exec.parent());
+            Some(Self { exec: PhantomData, port, held })
+        }
+    }
 
     /// The port, for raw vector calls. See the type for what may be sent to it.
-    pub fn as_raw(&self) -> NonNull<t::MsgPort> { self.port.as_raw() }
+    pub fn as_raw(&self) -> NonNull<t::MsgPort> { self.port }
 
     /// The port's signal as a mask, for Exec's `Wait`.
-    pub fn signal_mask(&self) -> t::ULONG { self.port.signal_mask() }
+    pub fn signal_mask(&self) -> t::ULONG {
+        // SAFETY: the port is valid while this value exists.
+        1u32.checked_shl(unsafe { (*self.port.as_ptr()).mp_SigBit }.into()).unwrap_or(0)
+    }
 
     /// Takes the next `AppMessage` off the port (Exec's `GetMsg`), or
     /// `None` if there is none; it never waits. The message is replied when
     /// dropped. Messages for an AppWindow, AppIcon or AppMenuItem that has
-    /// been removed since can still be waiting.
+    /// been removed since can still be waiting. Without memory to list the
+    /// message the result is `None` and the message stays at the port.
     pub fn get_msg(&self) -> Option<AppMessage<'_>> {
+        let node = crate::exit::Reserved::new()?;
         // SAFETY: the port is valid while its guard exists, and only AppMessages are sent to it.
-        let message = NonNull::new(unsafe { crate::exec::GetMsg(crate::exec_base(), self.as_raw().as_ptr()) })?;
-        Some(AppMessage { message: message.cast(), port: PhantomData })
+        let message = NonNull::new(unsafe { crate::exec::GetMsg(crate::exec_base(), self.port.as_ptr()) })?;
+        // SAFETY: the message borrows the port, whose state replies it
+        // first if it is forgotten.
+        let held = unsafe { node.list(HeldAppMessage { message: message.as_ptr() }, self.held.parent()) };
+        Some(AppMessage { message: message.cast(), port: PhantomData, held })
     }
 
-    /// Gives up the port without deleting it. Its messages are still to be
-    /// replied, and it must outlive whatever was added with it.
+    /// Gives up the port without deleting it. Whatever was added with it and
+    /// forgotten is removed first. Its messages are still to be replied, and
+    /// it must outlive whatever is added with it from then on.
     ///
     /// # Safety
     /// Something must delete the port: nothing does at exit.
     pub unsafe fn into_raw(self) -> NonNull<t::MsgPort> {
-        let mut this = ManuallyDrop::new(self);
-        // SAFETY: `this` is never dropped, so the port is taken once; the
-        // caller deletes it.
-        unsafe { ManuallyDrop::take(&mut this.port).into_raw() }
-    }
-
-    /// Counts one more, or with `false` one less, of what sends to the port.
-    fn used(&self, more: bool) {
-        self.users.set(if more { self.users.get() + 1 } else { self.users.get() - 1 });
+        core::mem::forget(self.held.into_inner());
+        self.port
     }
 }
 
-impl Drop for AppPort<'_> {
-    fn drop(&mut self) {
-        if self.users.get() == 0 {
-            // Nothing sends to the port any more; what came in before is answered.
-            while self.get_msg().is_some() {}
-            // SAFETY: the port is not used again, and no message is left at it.
-            unsafe { ManuallyDrop::drop(&mut self.port) };
-        } else {
-            // Workbench may still send to the port, so it is kept for good,
-            // and not deleted at exit either.
-            // SAFETY: the port is taken once and never deleted.
-            unsafe { ManuallyDrop::take(&mut self.port).into_raw() };
-        }
-    }
-}
-
-/// An `AppMessage` from [`AppPort::get_msg`], replied when dropped. It is
+/// An `AppMessage` from [`AppPort::get_msg`], replied when dropped, or
+/// before its port goes if it is forgotten (see [`crate::exit`]). It is
 /// Workbench's, and so are the locks and names of its arguments: they are
 /// borrowed from the message and gone with the reply. Copy what is to last,
 /// with DOS's `DupLock` and `NameFromLock`.
 pub struct AppMessage<'p> {
     message: NonNull<t::AppMessage>,
     port: PhantomData<&'p ()>,
+    held: crate::exit::Tracked<HeldAppMessage>,
+}
+
+/// A message to reply, listed by [`crate::exit`] as made from its port.
+struct HeldAppMessage {
+    message: *mut t::Message,
+}
+
+impl Drop for HeldAppMessage {
+    fn drop(&mut self) {
+        // SAFETY: GetMsg returned this message and it is replied once.
+        unsafe { crate::exec::ReplyMsg(crate::exec_base(), self.message) };
+    }
 }
 
 impl AppMessage<'_> {
@@ -227,14 +293,7 @@ impl AppMessage<'_> {
     pub fn am_Micros(&self) -> t::ULONG { self.read().am_Micros }
 
     /// Sends the message back (Exec's `ReplyMsg`), as dropping it does.
-    pub fn reply(self) {}
-}
-
-impl Drop for AppMessage<'_> {
-    fn drop(&mut self) {
-        // SAFETY: GetMsg returned this message and it is replied once.
-        unsafe { crate::exec::ReplyMsg(crate::exec_base(), self.message.as_ptr().cast()) };
-    }
+    pub fn reply(self) { drop(self.held) }
 }
 
 /// One argument of an [`AppMessage`]: the NDK's `WBArg` with a lock and a
@@ -254,14 +313,135 @@ impl<'m> WBArg<'m> {
     pub fn wa_Name(&self) -> &'m CStr { self.name }
 }
 
+/// What a [`HeldApp`] is, which says how it is removed.
+#[derive(Clone, Copy)]
+enum Kind {
+    Window,
+    Icon,
+    MenuItem,
+}
+
+/// An AppWindow, AppIcon or AppMenuItem to remove, listed by [`crate::exit`]
+/// as made from its port, with what the program lent Workbench for it.
+struct HeldApp {
+    /// An open of workbench.library of this state's own (see [`pin`]).
+    workbench: *mut t::Library,
+    kind: Kind,
+    object: *mut core::ffi::c_void,
+    /// The `users` of the port's state, which outlives this one.
+    users: *const Cell<usize>,
+    /// True until Workbench has added the object, and once it has removed it.
+    removed: Cell<bool>,
+    /// Whether Workbench was asked to remove the object. One that refused
+    /// is not asked again as the state goes: what refused is final.
+    asked: Cell<bool>,
+    /// The copy of the icon's name or the item's text, from `AllocVec`, or NULL.
+    text: *mut u8,
+    /// An AppIcon's image and the `do_Type` it had before it was cleared for Workbench.
+    image: Option<(crate::icon::HeldDiskObject, t::UBYTE)>,
+    /// An open of icon.library of this state's own, to free the image with, or NULL.
+    icon: *mut t::Library,
+}
+
+impl HeldApp {
+    /// What an `Add...A` call needs ready: an open of workbench.library and
+    /// a copy of `text`. `None` without either; what was made is undone.
+    fn prepare(workbench: &Library, port: &AppPort<'_>, kind: Kind, text: Option<&CStr>) -> Option<Self> {
+        let mut state = Self {
+            workbench: pin(NAME, workbench.as_raw()),
+            kind,
+            object: core::ptr::null_mut(),
+            users: &port.held.users,
+            removed: Cell::new(true),
+            asked: Cell::new(false),
+            text: core::ptr::null_mut(),
+            image: None,
+            icon: core::ptr::null_mut(),
+        };
+        if let Some(text) = text {
+            state.text = copy_text(text);
+        }
+        (!state.workbench.is_null() && (text.is_none() || !state.text.is_null())).then_some(state)
+    }
+
+    /// Notes that Workbench added `object`, which now sends to the port.
+    fn added(&mut self, object: *mut core::ffi::c_void) {
+        self.object = object;
+        self.removed.set(false);
+        // SAFETY: the port's state outlives this one, which borrows the port.
+        unsafe { (*self.users).set((*self.users).get() + 1) };
+    }
+
+    /// Asks Workbench to remove the object, unless it has; true once it is
+    /// removed. Messages for it can still be waiting at the port.
+    fn remove(&self) -> bool {
+        if !self.removed.get() {
+            self.asked.set(true);
+            // SAFETY: Workbench added the object and has not removed it, and
+            // workbench.library is open with this state's own open. An
+            // AppWindow's window is open: it removes its AppWindow before it
+            // closes, and at exit the AppWindow, listed after its window
+            // opened, goes first.
+            let removed = unsafe {
+                match self.kind {
+                    Kind::Window => RemoveAppWindow(self.workbench, self.object.cast()),
+                    Kind::Icon => RemoveAppIcon(self.workbench, self.object.cast()),
+                    Kind::MenuItem => RemoveAppMenuItem(self.workbench, self.object.cast()),
+                }
+            } != 0;
+            if removed {
+                self.removed.set(true);
+                // SAFETY: the port's state outlives this one, which is listed as made from it.
+                unsafe { (*self.users).set((*self.users).get() - 1) };
+            }
+        }
+        self.removed.get()
+    }
+}
+
+impl Drop for HeldApp {
+    fn drop(&mut self) {
+        let exec = crate::exec_base();
+        if !self.asked.get() {
+            self.remove();
+        }
+        if !self.removed.get() {
+            // Workbench keeps the object, and with it the text and the image,
+            // which are left as they are for good, with the libraries they
+            // need open; so is the port, which still counts the object among
+            // its users.
+            if let Some((image, _)) = self.image.take() {
+                core::mem::forget(image);
+            }
+            return;
+        }
+        // SAFETY: Workbench has let go of the text and the image, or never
+        // had them. The copy is AllocVec's (FreeVec accepts NULL); the image
+        // gets its type back and is freed, with icon.library open. The opens
+        // are this state's own, or NULL, which CloseLibrary accepts; each is
+        // closed once, after what needed it.
+        unsafe {
+            crate::exec::FreeVec(exec, self.text.cast());
+            if let Some((image, do_type)) = self.image.take() {
+                (*image.object()).do_Type = do_type;
+                drop(image);
+            }
+            crate::exec::CloseLibrary(exec, self.icon);
+            crate::exec::CloseLibrary(exec, self.workbench);
+        }
+    }
+}
+
 /// A window's entry in Workbench's list of AppWindows, from
 /// [`Library::AddAppWindowA`]. It lives in its window:
 /// [`Window::app_window`] reads it, and [`Library::RemoveAppWindow`] or
-/// closing the window removes it.
+/// closing the window removes it. Should the window be forgotten, the
+/// AppWindow is removed when its port goes or the program ends (see
+/// [`crate::exit`]).
 pub struct AppWindow<'p> {
-    workbench: &'p Library,
-    port: &'p AppPort<'p>,
     app: NonNull<t::AppWindow>,
+    held: crate::exit::Tracked<HeldApp>,
+    port: PhantomData<(&'p Library, &'p AppPort<'p>)>,
 }
 
 impl AppWindow<'_> {
@@ -269,91 +449,40 @@ impl AppWindow<'_> {
     /// It must not be removed through them.
     pub fn as_raw(&self) -> NonNull<t::AppWindow> { self.app }
 
-    /// `RemoveAppWindow`; true if Workbench removed it, after which this value must go unused.
-    pub(crate) fn remove(&self) -> bool {
-        // SAFETY: AddAppWindowA returned it, it has not been removed, and its window is still open.
-        let removed = unsafe { RemoveAppWindow(self.workbench.as_raw(), self.app.as_ptr()) } != 0;
-        if removed {
-            self.port.used(false);
-        }
-        removed
-    }
+    /// `RemoveAppWindow`; true if Workbench removed it, after which this
+    /// value must go unused but for being dropped.
+    pub(crate) fn remove(&self) -> bool { self.held.remove() }
 }
 
 /// An icon on the Workbench backdrop from [`Library::AddAppIconA`], removed
-/// when dropped (`RemoveAppIcon`). It owns the `DiskObject` it shows and a
-/// copy of its name, and frees them after the icon is removed.
+/// (`RemoveAppIcon`) when dropped, or when its port goes or the program ends
+/// if it is forgotten (see [`crate::exit`]). It owns the `DiskObject` it
+/// shows and a copy of its name, and frees them after the icon is removed.
 pub struct AppIcon<'p> {
-    workbench: &'p Library,
-    port: &'p AppPort<'p>,
     icon: NonNull<t::AppIcon>,
-    diskobj: ManuallyDrop<crate::icon::DiskObject<'p>>,
-    /// The `do_Type` the `DiskObject` had before it was cleared for Workbench.
-    do_type: t::UBYTE,
-    text: *mut u8,
+    held: crate::exit::Tracked<HeldApp>,
+    port: PhantomData<(&'p Library, &'p AppPort<'p>, &'p crate::icon::Library)>,
 }
 
 impl AppIcon<'_> {
     /// The AppIcon, for raw vector calls such as `WorkbenchControlA` with
     /// `WBCTRLA_RedrawAppIcon`. It must not be removed through them.
     pub fn as_raw(&self) -> NonNull<t::AppIcon> { self.icon }
-
-    /// `RemoveAppIcon`, then frees what Workbench was shown; false if Workbench did not remove it.
-    fn remove(&mut self) -> bool {
-        // SAFETY: AddAppIconA returned it and it is removed once.
-        let removed = unsafe { RemoveAppIcon(self.workbench.as_raw(), self.icon.as_ptr()) } != 0;
-        if removed {
-            self.port.used(false);
-            // SAFETY: Workbench has let go of the image and the name. The
-            // icon gets its type back and is freed, once: this value is not used again.
-            unsafe {
-                (*self.diskobj.as_raw().as_ptr()).do_Type = self.do_type;
-                ManuallyDrop::drop(&mut self.diskobj);
-                crate::exec::FreeVec(crate::exec_base(), self.text.cast());
-            }
-        }
-        removed
-    }
-}
-
-impl Drop for AppIcon<'_> {
-    fn drop(&mut self) {
-        // An icon Workbench does not remove keeps its image, its name and its port.
-        self.remove();
-    }
 }
 
 /// An item of Workbench's Tools menu from [`Library::AddAppMenuItemA`],
-/// removed when dropped (`RemoveAppMenuItem`). It owns a copy of its text.
+/// removed (`RemoveAppMenuItem`) when dropped, or when its port goes or the
+/// program ends if it is forgotten (see [`crate::exit`]). It owns a copy of
+/// its text.
 pub struct AppMenuItem<'p> {
-    workbench: &'p Library,
-    port: &'p AppPort<'p>,
     item: NonNull<t::AppMenuItem>,
-    text: *mut u8,
+    held: crate::exit::Tracked<HeldApp>,
+    port: PhantomData<(&'p Library, &'p AppPort<'p>)>,
 }
 
 impl AppMenuItem<'_> {
     /// The AppMenuItem, for raw vector calls. It must not be removed through them.
     pub fn as_raw(&self) -> NonNull<t::AppMenuItem> { self.item }
-
-    /// `RemoveAppMenuItem`, then frees the text; false if Workbench did not remove it.
-    fn remove(&mut self) -> bool {
-        // SAFETY: AddAppMenuItemA returned it and it is removed once.
-        let removed = unsafe { RemoveAppMenuItem(self.workbench.as_raw(), self.item.as_ptr()) } != 0;
-        if removed {
-            self.port.used(false);
-            // SAFETY: Workbench has let go of the text, which AllocVec made.
-            unsafe { crate::exec::FreeVec(crate::exec_base(), self.text.cast()) };
-        }
-        removed
-    }
-}
-
-impl Drop for AppMenuItem<'_> {
-    fn drop(&mut self) {
-        // An item Workbench does not remove keeps its text and its port.
-        self.remove();
-    }
 }
 
 impl Library {
@@ -394,12 +523,17 @@ impl Library {
         if window.app_window().is_some() {
             return None;
         }
+        let node = crate::exit::Reserved::new()?;
+        let mut state = HeldApp::prepare(self, msgport, Kind::Window, None)?;
         // SAFETY: the window is open and removes the AppWindow before it
         // closes; the port outlives the window and replies every message
         // before it is deleted; there are no tags, as every version accepts.
         let app = NonNull::new(unsafe { AddAppWindowA(self.as_raw(), id, userdata, window.as_raw().as_ptr(), msgport.as_raw().as_ptr(), core::ptr::null()) })?;
-        msgport.used(true);
-        window.set_app_window(AppWindow { workbench: self, port: msgport, app });
+        state.added(app.as_ptr().cast());
+        // SAFETY: the AppWindow borrows the port, whose state removes it
+        // first if its window is forgotten.
+        let held = unsafe { node.list(state, msgport.held.parent()) };
+        window.set_app_window(AppWindow { app, held, port: PhantomData });
         Some(app)
     }
 
@@ -426,6 +560,10 @@ impl Library {
     /// image (such as the empty one `GetDiskObject(None)` gives) or with an
     /// image larger than its hit box.
     ///
+    /// The result keeps workbench.library and icon.library open itself, so
+    /// that an icon that is forgotten can still be removed and freed after
+    /// the handles it was made with are closed.
+    ///
     /// ```no_run
     /// use amiga_sys::icon::IconType;
     /// use amiga_sys::types::{AMTYPE_APPICON, NO_ICON_POSITION, SIGBREAKF_CTRL_C};
@@ -433,7 +571,7 @@ impl Library {
     /// let exec = amiga_sys::Exec::open(37)?;
     /// let icon = amiga_sys::Icon::open(37)?;
     /// let workbench = amiga_sys::Workbench::open(37)?;
-    /// let port = AppPort::new(exec.CreateMsgPort().ok_or("no port")?);
+    /// let port = exec.CreateMsgPort().and_then(AppPort::new).ok_or("no port")?;
     /// let mut image = icon.GetDiskObject(c"PROGDIR:tool").or_else(|| icon.GetDefDiskObject(IconType::Tool)).ok_or("no icon")?;
     /// image.set_do_CurrentX(NO_ICON_POSITION as i32);
     /// image.set_do_CurrentY(NO_ICON_POSITION as i32);
@@ -463,8 +601,10 @@ impl Library {
             let image = gadget.GadgetRender.cast::<t::Image>();
             !image.is_null() && (1..=gadget.Width).contains(&(*image).Width) && (1..=gadget.Height).contains(&(*image).Height)
         };
-        let text = if shown { copy_text(text) } else { core::ptr::null_mut() };
-        if text.is_null() {
+        let Some(node) = shown.then(crate::exit::Reserved::new).flatten() else { return Err(diskobj) };
+        let Some(mut state) = HeldApp::prepare(self, msgport, Kind::Icon, Some(text)) else { return Err(diskobj) };
+        state.icon = pin(crate::icon::NAME, diskobj.base());
+        if state.icon.is_null() {
             return Err(diskobj);
         }
         // SAFETY: the icon is alive and this value's alone; its type is put back when Workbench is done with it.
@@ -474,17 +614,19 @@ impl Library {
         // result keeps both until the icon is removed. The port outlives the
         // result and replies every message before it is deleted. The lock
         // is zero and there are no tags, as every version accepts.
-        match NonNull::new(unsafe { AddAppIconA(self.as_raw(), id, userdata, text.cast(), msgport.as_raw().as_ptr(), t::BPTR::NULL, object, core::ptr::null()) }) {
+        match NonNull::new(unsafe { AddAppIconA(self.as_raw(), id, userdata, state.text.cast(), msgport.as_raw().as_ptr(), t::BPTR::NULL, object, core::ptr::null()) }) {
             Some(icon) => {
-                msgport.used(true);
-                Ok(AppIcon { workbench: self, port: msgport, icon, diskobj: ManuallyDrop::new(diskobj), do_type, text })
+                state.added(icon.as_ptr().cast());
+                state.image = Some((diskobj.into_held(), do_type));
+                // SAFETY: the icon borrows the port, whose state removes it
+                // first if it is forgotten.
+                let held = unsafe { node.list(state, msgport.held.parent()) };
+                Ok(AppIcon { icon, held, port: PhantomData })
             }
             None => {
-                // SAFETY: Workbench took neither; the icon is alive and the copy AllocVec's.
-                unsafe {
-                    (*object).do_Type = do_type;
-                    crate::exec::FreeVec(crate::exec_base(), text.cast());
-                }
+                // SAFETY: Workbench took nothing, and the icon is alive. The
+                // state frees the copy of the name and closes its opens.
+                unsafe { (*object).do_Type = do_type };
                 Err(diskobj)
             }
         }
@@ -493,10 +635,11 @@ impl Library {
     /// Takes an icon off the Workbench backdrop (`RemoveAppIcon`), as
     /// dropping it does, and frees its `DiskObject`. Messages for it can
     /// still be waiting at the port. False when Workbench reports that it
-    /// could not remove it: the icon's image, its name and its port are
-    /// then left as they are, for good.
+    /// could not remove it: the icon's image and its name are then left as
+    /// they are, for good, and so is its port (see [`AppPort`]).
     pub fn RemoveAppIcon(&self, appIcon: AppIcon<'_>) -> bool {
-        ManuallyDrop::new(appIcon).remove()
+        // Dropped after the answer: freed if removed, kept for good if not.
+        appIcon.held.remove()
     }
 
     /// Adds an item to Workbench's Tools menu (`AddAppMenuItemA` with no
@@ -507,29 +650,26 @@ impl Library {
     /// when Workbench is not running, out of memory, or (from V44) has 63
     /// items in the menu already.
     pub fn AddAppMenuItemA<'p>(&'p self, id: t::ULONG, userdata: t::ULONG, text: &CStr, msgport: &'p AppPort<'_>) -> Option<AppMenuItem<'p>> {
-        let text = NonNull::new(copy_text(text))?;
+        let node = crate::exit::Reserved::new()?;
+        let mut state = HeldApp::prepare(self, msgport, Kind::MenuItem, Some(text))?;
         // SAFETY: the text is a NUL-terminated copy the result keeps until
         // the item is removed; the port outlives the result and replies
         // every message before it is deleted; there are no tags, as every
-        // version accepts.
-        match NonNull::new(unsafe { AddAppMenuItemA(self.as_raw(), id, userdata, text.as_ptr().cast(), msgport.as_raw().as_ptr(), core::ptr::null()) }) {
-            Some(item) => {
-                msgport.used(true);
-                Some(AppMenuItem { workbench: self, port: msgport, item, text: text.as_ptr() })
-            }
-            None => {
-                // SAFETY: Workbench did not take the copy, which AllocVec made.
-                unsafe { crate::exec::FreeVec(crate::exec_base(), text.as_ptr().cast()) };
-                None
-            }
-        }
+        // version accepts. Without an item the state frees the copy.
+        let item = NonNull::new(unsafe { AddAppMenuItemA(self.as_raw(), id, userdata, state.text.cast(), msgport.as_raw().as_ptr(), core::ptr::null()) })?;
+        state.added(item.as_ptr().cast());
+        // SAFETY: the item borrows the port, whose state removes it first if
+        // it is forgotten.
+        let held = unsafe { node.list(state, msgport.held.parent()) };
+        Some(AppMenuItem { item, held, port: PhantomData })
     }
 
     /// Takes an item off Workbench's Tools menu (`RemoveAppMenuItem`), as
     /// dropping it does. Messages for it can still be waiting at the port.
     /// False when Workbench reports that it could not remove it: its text
-    /// and its port are then left as they are, for good.
+    /// is then left as it is, for good, and so is its port (see [`AppPort`]).
     pub fn RemoveAppMenuItem(&self, appMenuItem: AppMenuItem<'_>) -> bool {
-        ManuallyDrop::new(appMenuItem).remove()
+        // Dropped after the answer: freed if removed, kept for good if not.
+        appMenuItem.held.remove()
     }
 }

@@ -52,4 +52,7 @@ Commands match without regard to case. An unknown command answers `RC` 10,
 answer `RC` 10 with the DOS error ReadArgs would give as `RC2`, such as 116
 for a missing required argument. With ARexx V45 or later the host also sets
 the script's `RC2` variable. Dropping the host removes the port and
-answers every command still queued with `RC` 20.
+answers every command still queued with `RC` 20. The end of the program does
+the same however it ends, and a command being served when it panics or calls
+`std::process::exit` is answered with `RC` 20 as well, so no script is left
+waiting.

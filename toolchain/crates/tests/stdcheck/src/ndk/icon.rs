@@ -74,11 +74,12 @@ fn checked() -> Check {
         ensure!(icon.PutDiskObject(c"RAM:novus-ndk-no-such-drawer/icon", &tool).is_err() && tool.do_ToolTypes().count() == 4);
         icon.PutDiskObject(name, &tool).map_err(|refused| format!("line {}: {refused}", line!()))?;
         // Given up, the icon has its own pointers again; taken back, it is freed as it came.
-        let raw = tool.into_raw();
+        // SAFETY: from_raw below takes the icon back.
+        let raw = unsafe { tool.into_raw() };
         // SAFETY: the icon is live: it was given up, not freed.
         ensure!(unsafe { (raw.as_ref().do_ToolTypes, raw.as_ref().do_DefaultTool) } == own_pointers);
         // SAFETY: icon.library made this icon, complete, and nothing else frees it.
-        let tool = unsafe { amiga_sys::icon::DiskObject::from_raw(&icon, raw) };
+        let tool = unsafe { amiga_sys::icon::DiskObject::from_raw(&icon, raw) }.ok_or("no memory to take the icon back")?;
         ensure!(tool.do_ToolTypes().map(std::ffi::CStr::to_owned).eq(own.iter().cloned()) && tool.do_DefaultTool().map(std::ffi::CStr::to_owned) == own_tool);
         drop(tool);
         let read = icon.GetDiskObject(name).ok_or("icon not read back")?;
@@ -205,6 +206,30 @@ fn checked() -> Check {
             let mut colour = t::ColorRegister { red: value, green: 255 - value, blue: value / 2 };
             v44.ChangeToSelectedIconColor(&mut colour);
         }
+    }
+    forgotten(&exec)
+}
+
+/// Icons forgotten, one with tool types of the guard's, are freed when the
+/// handle they came from is dropped.
+fn forgotten(exec: &Exec) -> Check {
+    let other = Icon::open(37).map_err(|error| error.to_string())?;
+    // Once first, so that what icon.library loads and keeps is not counted.
+    drop(other.GetDefDiskObject(IconType::Tool));
+    let before = exec.AvailMem(t::MEMF_ANY);
+    for _ in 0..16 {
+        let Some(mut image) = other.GetDefDiskObject(IconType::Tool).or_else(|| other.GetDiskObject(None)) else {
+            return Err(format!("line {}: no icon to forget", line!()));
+        };
+        ensure!(image.set_do_ToolTypes(&[c"NOVUS=forgotten"]) && image.set_do_DefaultTool(c"C:novus"));
+        std::mem::forget(image);
+    }
+    let held = exec.AvailMem(t::MEMF_ANY);
+    drop(other);
+    let after = exec.AvailMem(t::MEMF_ANY);
+    // 16 icons with copies are well over 2 KB; about 40 bytes a listing.
+    if held + 2048 > before || after + 1024 < before {
+        return Err(format!("line {}: free {before} before, {held} held, {after} after the handle went", line!()));
     }
     Ok(())
 }

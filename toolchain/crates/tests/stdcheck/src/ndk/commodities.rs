@@ -140,9 +140,12 @@ fn strings(cx: &Commodities) -> Check {
     // A chain holds key, mouse and pointer events, and at least one.
     ensure!(IEvents::new(cx, &[]).is_none());
     ensure!(IEvents::new(cx, &[key(F6), t::InputEvent { ie_Class: t::IECLASS_NEWPOINTERPOS as u8, ..key(F6) }]).is_none());
-    let raw = IEvents::new(cx, &[key(F6)]).ok_or("no memory for input events")?.into_raw();
+    // SAFETY: from_raw below takes the chain back.
+    let raw = unsafe { IEvents::new(cx, &[key(F6)]).ok_or("no memory for input events")?.into_raw() };
     // SAFETY: into_raw gave the chain up; it is wrapped again and freed once.
-    drop(unsafe { IEvents::from_raw(cx, raw) });
+    let chain = unsafe { IEvents::from_raw(cx, raw) }.ok_or("no memory to take the chain back")?;
+    ensure!(chain.len() == 1 && chain.as_raw() == raw);
+    drop(chain);
     Ok(())
 }
 
@@ -294,5 +297,41 @@ pub fn check() -> Check {
     let after = exec.AvailMem(t::MEMF_ANY);
     println!("ndk: commodities: free memory {before} before five rounds, {after} after");
     ensure!(after + 4096 > before);
+    forgotten(&cx, &exec, &dos)
+}
+
+/// A broker with a hotkey and a signaller, a message taken from it and a
+/// chain of events, all forgotten, go when the handle they came from is
+/// dropped: the broker leaves the commodities list, the message is replied,
+/// and the signal and the memory are free again.
+fn forgotten(cx: &Commodities, exec: &Exec, dos: &Dos) -> Check {
+    const NAME: &core::ffi::CStr = c"stdcheck.forget";
+    let me = exec.FindTask(None).ok_or("FindTask(NULL) returned NULL")?;
+    // SAFETY: the calling task's own structure.
+    let signals = || unsafe { (*me.as_ptr()).tc_SigAlloc };
+    // A broker of that name is in the list: another one is refused.
+    let listed = || matches!(cx.CxBroker(new_broker(exec, NAME, t::NBU_UNIQUE)), Err(BrokerError::Dup));
+    let (free, before) = (exec.AvailMem(t::MEMF_ANY), signals());
+    let other = Commodities::open(37).map_err(crate::text)?;
+    let broker = other.CxBroker(new_broker(exec, NAME, t::NBU_UNIQUE)).map_err(crate::text)?;
+    let filter = hotkey(&other, &broker, c"ctrl alt f10", 1)?;
+    other.AttachCxObj(&filter, CxSignal(&other, exec.AllocSignal(-1).ok_or("no signal bit")?).ok_or("no memory for a signaller")?);
+    other.AttachCxObj(&broker, filter);
+    other.ActivateCxObj(&broker, true);
+    inject(&other, &[F10])?;
+    let message = (0..200).find_map(|_| broker.GetMsg().or_else(|| {
+        dos.Delay(1);
+        None
+    }));
+    std::mem::forget(message.ok_or("the hotkey did not arrive")?);
+    std::mem::forget(broker);
+    std::mem::forget(IEvents::new(&other, &[key(F6); 256]).ok_or("no memory for input events")?);
+    let held = (listed(), exec.AvailMem(t::MEMF_ANY), signals());
+    drop(other);
+    let after = (listed(), exec.AvailMem(t::MEMF_ANY), signals());
+    // 256 events are over 6 KB; about 40 bytes a listing.
+    if !held.0 || held.1 + 6144 > free || held.2 == before || after.0 || after.1 + 2048 < free || after.2 != before {
+        return Err(format!("line {}: listed {} held, {} after; free {free}, {} held, {} after; signals {before:#x}, {:#x} held, {:#x} after", line!(), held.0, after.0, held.1, after.1, held.2, after.2));
+    }
     Ok(())
 }

@@ -76,7 +76,7 @@ impl<'a> Sent<'a> {
 fn messages(exec: &Exec, dos: &Dos) -> Check {
     let failed = |error: amiga_sys::dos::Error| error.to_string();
     let ram = dos.Lock(c"RAM:", Access::Read).map_err(failed)?;
-    let port = AppPort::new(exec.CreateMsgPort().ok_or("no port")?);
+    let port = exec.CreateMsgPort().and_then(AppPort::new).ok_or("no port")?;
     ensure!(port.signal_mask().count_ones() == 1 && port.get_msg().is_none());
     let sent = Sent::send(exec, &port, &ram, 2, true)?;
     ensure!(exec.SetSignal(0, 0) & port.signal_mask() != 0 && !sent.replied());
@@ -117,12 +117,20 @@ fn messages(exec: &Exec, dos: &Dos) -> Check {
     ensure!(exec.AllocSignal(signal).is_none() && !first.replied() && !second.replied());
     drop(port);
     ensure!(first.replied() && second.replied() && exec.AllocSignal(signal).is_some());
+    // A message forgotten is replied when its port goes.
+    let port = exec.CreateMsgPort().and_then(AppPort::new).ok_or("no port")?;
+    let sent = Sent::send(exec, &port, &ram, 1, true)?;
+    std::mem::forget(port.get_msg().ok_or("the message did not arrive")?);
+    ensure!(!sent.replied());
+    drop(port);
+    ensure!(sent.replied());
+    drop(sent);
     // Workbench's locks were only borrowed: this one is still good, and is released once, here.
     ensure!(dos.Info(&ram).is_ok());
     dos.UnLock(ram);
     // A port given up is not deleted: the raw vector deletes it.
     // SAFETY: the raw vector below deletes the port.
-    let port = unsafe { AppPort::new(exec.CreateMsgPort().ok_or("no port")?).into_raw() };
+    let port = unsafe { exec.CreateMsgPort().and_then(AppPort::new).ok_or("no port")?.into_raw() };
     // SAFETY: CreateMsgPort made this port, nothing was sent to it, and it is deleted once.
     unsafe { amiga_sys::exec::DeleteMsgPort(exec.as_raw(), port.as_ptr()) };
     Ok(())
@@ -130,7 +138,7 @@ fn messages(exec: &Exec, dos: &Dos) -> Check {
 
 /// A window, a menu item and an icon added with one port and removed again. True if Workbench took them.
 fn objects(exec: &Exec, intuition: &Intuition, workbench: &Workbench, icon: Option<&Icon>, show: bool) -> Result<bool, String> {
-    let port = AppPort::new(exec.CreateMsgPort().ok_or("no port")?);
+    let port = exec.CreateMsgPort().and_then(AppPort::new).ok_or("no port")?;
     let mut window = intuition
         .OpenWindowTagList(&[WindowTag::Title(c"novus wb check"), WindowTag::Left(30), WindowTag::Top(20), WindowTag::Width(240), WindowTag::Height(60), WindowTag::DragBar(true)])
         .ok_or("no window")?;
@@ -202,6 +210,16 @@ fn objects(exec: &Exec, intuition: &Intuition, workbench: &Workbench, icon: Opti
         ensure!(workbench.RemoveAppMenuItem(item));
     }
     drop(items);
+    if running {
+        // A menu item and an icon forgotten are removed before their port
+        // goes, which is then deleted as below.
+        std::mem::forget(workbench.AddAppMenuItemA(15, 16, c"novus forgotten", &port).ok_or("no menu item to forget")?);
+        if let Some(mut image) = icon.and_then(|icon| icon.GetDefDiskObject(IconType::Tool)) {
+            image.set_do_CurrentX(t::NO_ICON_POSITION as i32);
+            image.set_do_CurrentY(t::NO_ICON_POSITION as i32);
+            std::mem::forget(workbench.AddAppIconA(17, 18, c"novus forgotten", &port, image).map_err(|_| "no AppIcon to forget")?);
+        }
+    }
     // The window removes its AppWindow and closes; nobody dropped or chose anything.
     drop(window);
     ensure!(port.get_msg().is_none());

@@ -10,7 +10,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 
 fn check(exec: &Exec) {
-    let port = AppPort::new(exec.CreateMsgPort().unwrap());
+    let port = exec.CreateMsgPort().and_then(AppPort::new).unwrap();
     let message = port.get_msg().unwrap();
     drop(port);
     let _ = message.am_ID();

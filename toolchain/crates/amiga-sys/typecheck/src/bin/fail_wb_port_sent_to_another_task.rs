@@ -10,7 +10,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 
 fn check(exec: &'static Exec) {
-    let port = AppPort::new(exec.CreateMsgPort().unwrap());
+    let port = exec.CreateMsgPort().and_then(AppPort::new).unwrap();
     std::thread::spawn(move || drop(port));
 }
 fn main() {}

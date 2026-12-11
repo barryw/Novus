@@ -82,7 +82,7 @@ fn check(exec: &Exec, dos: &Dos, intuition: &Intuition, workbench: &Workbench, i
     workbench.UpdateWorkbench(c"file", &drawer, Update::Added);
     workbench.UpdateWorkbench(c"file", &drawer, Update::Removed);
     // The port first: the window and the icons borrow it.
-    let port = AppPort::new(exec.CreateMsgPort().unwrap());
+    let port = exec.CreateMsgPort().and_then(AppPort::new).unwrap();
     let raw: NonNull<t::MsgPort> = port.as_raw();
     let mask: u32 = port.signal_mask();
     let mut app = App::open(exec, dos, intuition, workbench, &port).unwrap();
@@ -100,6 +100,6 @@ fn check(exec: &Exec, dos: &Dos, intuition: &Intuition, workbench: &Workbench, i
     drop(item);
     drop(port);
     // SAFETY: compile-only.
-    let kept: NonNull<t::MsgPort> = unsafe { AppPort::new(exec.CreateMsgPort().unwrap()).into_raw() };
+    let kept: NonNull<t::MsgPort> = unsafe { exec.CreateMsgPort().and_then(AppPort::new).unwrap().into_raw() };
 }
 fn main() {}

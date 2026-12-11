@@ -31,9 +31,10 @@ pub fn check() -> Check {
     ensure!(command.as_bytes() == b"say 'hello'");
 
     // Taken out of its guard, a string is released by the raw vector.
-    let kept = rexx.CreateArgstring(b"kept").ok_or("CreateArgstring failed")?.into_raw();
+    // SAFETY: from_raw below takes the string back.
+    let kept = unsafe { rexx.CreateArgstring(b"kept").ok_or("CreateArgstring failed")?.into_raw() };
     // SAFETY: into_raw gave the string up; it is wrapped again and released once.
-    let kept = unsafe { amiga_sys::rexxsyslib::Argstring::from_raw(&rexx, kept) };
+    let kept = unsafe { amiga_sys::rexxsyslib::Argstring::from_raw(&rexx, kept) }.ok_or("no memory to take the string back")?;
     ensure!(kept.as_bytes() == b"kept");
     drop(kept);
 
@@ -48,7 +49,7 @@ pub fn check() -> Check {
 
     // The base lock is released when dropped: it can be taken again.
     // SAFETY: not held already, held for no call at all, released here.
-    let lock = unsafe { rexx.LockRexxBase() };
+    let lock = unsafe { rexx.LockRexxBase() }.ok_or("no memory for the base lock")?;
     rexx.UnlockRexxBase(lock);
     // SAFETY: as above.
     drop(unsafe { rexx.LockRexxBase() });
@@ -65,7 +66,60 @@ pub fn check() -> Check {
     let after = free();
     println!("ndk: rexxsyslib: version {}, free memory {before} before twenty rounds, {after} after", rexx.version());
     ensure!(after + 4096 > before);
+    forgotten(&rexx, &exec)?;
     interpreter(&rexx, &exec, &dos)
+}
+
+/// What is forgotten is given back: a command is replied before its port
+/// goes, and strings, messages and the base lock go with the handle they
+/// came from.
+fn forgotten(rexx: &Rexxsyslib, exec: &Exec) -> Check {
+    const NAME: &core::ffi::CStr = c"STDCHECK.3";
+    let host = port(rexx, exec, Some(NAME))?;
+    let client = port(rexx, exec, None)?;
+    let mut message = rexx.CreateRexxMsg(&client, None, None).ok_or("CreateRexxMsg failed")?;
+    message.set_action(t::RXCOMM);
+    ensure!(message.set_arg(0, rexx.CreateArgstring(b"forgotten")));
+    ensure!(client.PutMsg(NAME, message).is_ok());
+    std::mem::forget(command(&host)?);
+    drop(host);
+    let message = reply(&client)?;
+    if (message.result1(), message.result2()) != (t::RC_FATAL as i32, 0) {
+        return Err(format!("line {}: the forgotten command was replied with {} and {}", line!(), message.result1(), message.result2()));
+    }
+    drop(message);
+    drop(client);
+
+    let free = || exec.AvailMem(t::MEMF_ANY);
+    let other = Rexxsyslib::open(37).map_err(crate::text)?;
+    let before = free();
+    let replies = port(&other, exec, None)?;
+    for _ in 0..32 {
+        std::mem::forget(other.CreateArgstring(&[b'f'; 256]).ok_or("CreateArgstring failed")?);
+        let mut message = other.CreateRexxMsg(&replies, None, None).ok_or("CreateRexxMsg failed")?;
+        ensure!(message.set_arg(0, other.CreateArgstring(&[b'm'; 256])));
+        std::mem::forget(message);
+    }
+    drop(replies);
+    // SAFETY: not held already, and held for no call: the handle's drop releases it.
+    std::mem::forget(unsafe { other.LockRexxBase() }.ok_or("no memory for the base lock")?);
+    let held = free();
+    drop(other);
+    let after = free();
+    // 64 strings of 256 bytes and 32 messages; about 40 bytes a listing.
+    if held + 16_384 > before || after + 2048 < before {
+        return Err(format!("line {}: free {before} before, {held} held, {after} after the handle went", line!()));
+    }
+    // The base lock was released: another task takes it at once.
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(rexx) = Rexxsyslib::open(37) else { return };
+        // SAFETY: this thread does not hold it, and holds it for no call.
+        drop(unsafe { rexx.LockRexxBase() });
+        let _ = done.send(());
+    });
+    ensure!(finished.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+    Ok(())
 }
 
 fn port<'a>(rexx: &'a Rexxsyslib, exec: &'a Exec, name: Option<&core::ffi::CStr>) -> Result<Port<'a>, String> {

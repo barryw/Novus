@@ -173,7 +173,7 @@ use amiga_sys::wb::AppPort;
 use amiga_sys::{Dos, Exec, Icon, Intuition, Workbench};
 
 fn run(exec: &Exec, dos: &Dos, intuition: &Intuition, workbench: &Workbench, icon: &Icon) -> Option<()> {
-    let port = AppPort::new(exec.CreateMsgPort()?);
+    let port = AppPort::new(exec.CreateMsgPort()?)?;
     let mut window = intuition.OpenWindowTagList(&[WindowTag::Title(c"Drop a project here")])?;
     // NULL from AddAppWindow: Workbench is not running. The program goes on without drops.
     let listed = workbench.AddAppWindowA(0, 0, &mut window, &port).is_some();

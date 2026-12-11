@@ -10,7 +10,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 
 fn check(exec: &Exec, intuition: &Intuition, workbench: &Workbench) {
-    let port = AppPort::new(exec.CreateMsgPort().unwrap());
+    let port = exec.CreateMsgPort().and_then(AppPort::new).unwrap();
     let window = intuition.OpenWindowTagList(&[]).unwrap();
     workbench.AddAppWindowA(0, 0, &window, &port);
 }

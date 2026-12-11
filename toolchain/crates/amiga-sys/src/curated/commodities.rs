@@ -156,7 +156,7 @@ unsafe fn release(block: *mut Port) {
                 }
                 crate::exec::ReplyMsg(exec, message);
             }
-            crate::exec::DeleteMsgPort(exec, (*block).port);
+            crate::exec::delete_port((*block).port);
             free(block.cast());
         }
     }
@@ -190,6 +190,8 @@ struct Node {
     port: *mut Port,
     /// The signal of a signaller, or -1.
     signal: t::BYTE,
+    /// The task that allocated the signal, and so the one to free it.
+    task: *mut t::Task,
 }
 
 /// A node with nothing in it yet; NULL without memory.
@@ -198,7 +200,7 @@ fn node(base: Base) -> *mut Node {
     if let Some(this) = NonNull::new(node) {
         // SAFETY: the block is new, cleared and large enough.
         unsafe {
-            (&raw mut (*node).this).write(CxObj(this, PhantomData));
+            (&raw mut (*node).this).write(CxObj { node: this, held: None, library: PhantomData });
             (*node).base = base;
             (*node).serial = SERIAL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             (*node).signal = -1;
@@ -214,12 +216,13 @@ fn node(base: Base) -> *mut Node {
 /// nothing may point to the node any more.
 unsafe fn dispose(node: *mut Node) {
     // SAFETY: the object is gone, so nothing reads the events, sends to the
-    // port or signals any more; the signal was allocated by this task,
-    // which the guard cannot leave.
+    // port or signals any more. A signal is freed by the task that
+    // allocated it only: at exit, the signal of a thread that has ended is
+    // gone with it.
     unsafe {
         free_events((*node).events);
         release((*node).port);
-        if (*node).signal >= 0 {
+        if (*node).signal >= 0 && crate::exec::FindTask(crate::exec_base(), core::ptr::null()) == (*node).task {
             crate::exec::FreeSignal(crate::exec_base(), (*node).signal);
         }
         free(node.cast());
@@ -298,7 +301,8 @@ unsafe fn free_events(mut event: *mut t::InputEvent) {
 }
 
 /// A commodity object with everything attached to it, deleted
-/// (`DeleteCxObjAll`) when dropped. It comes from [`CxFilter`],
+/// (`DeleteCxObjAll`) when dropped, or when the program ends if it is
+/// forgotten (see [`crate::exit`]). It comes from [`CxFilter`],
 /// [`CxSender`], [`CxTranslate`], [`CxSignal`] or [`CxCustom`], and from
 /// [`Library::RemoveCxObj`]; [`Library::AttachCxObj`] and its relatives move
 /// it into another object, which owns it from then on.
@@ -306,8 +310,30 @@ unsafe fn free_events(mut event: *mut t::InputEvent) {
 /// The guard also owns what its objects point to: a filter's input
 /// expression, a translator's events, a signaller's signal bit, and a share
 /// of the port a sender sends to.
-#[repr(transparent)]
-pub struct CxObj<'a>(NonNull<Node>, PhantomData<&'a Library>);
+pub struct CxObj<'a> {
+    node: NonNull<Node>,
+    /// The listed tree; `None` only for the copy in a node that
+    /// [`CxObj::attached`] lends, which is never dropped.
+    held: Option<crate::exit::Tracked<HeldTree>>,
+    library: PhantomData<&'a Library>,
+}
+
+/// A tree of commodity objects to delete, listed by [`crate::exit`].
+struct HeldTree {
+    node: *mut Node,
+}
+
+impl Drop for HeldTree {
+    fn drop(&mut self) {
+        let node = self.node;
+        // SAFETY: the state owns the object and all attached to it, none of
+        // which is deleted yet; only then is what they pointed to freed.
+        unsafe {
+            DeleteCxObjAll((*node).base, (*node).object);
+            dispose_all(node);
+        }
+    }
+}
 
 impl<'a> CxObj<'a> {
     /// Wraps a commodity object made by the raw `CreateCxObj`, which this
@@ -319,24 +345,41 @@ impl<'a> CxObj<'a> {
     /// (a port, a task, input events, a function) must stay valid until
     /// the result is dropped.
     pub unsafe fn from_raw(commodities: &'a Library, object: NonNull<t::CxObj>) -> Option<Self> {
+        let Some(listing) = crate::exit::Reserved::new() else {
+            // SAFETY: the caller's object, which nothing else deletes.
+            unsafe { DeleteCxObj(commodities.as_raw(), object.as_ptr()) };
+            return None;
+        };
         let node = node(commodities.as_raw());
         // SAFETY: the caller's object; the node is new or NULL.
-        unsafe { adopt(commodities.as_raw(), node, object.as_ptr()) }
+        unsafe { adopt(commodities, listing, node, object.as_ptr()) }
     }
 
     /// The object, for raw vector calls. It belongs to the guard.
     pub fn as_raw(&self) -> NonNull<t::CxObj> {
         // SAFETY: a guard's node is live and its object is not NULL.
-        unsafe { NonNull::new_unchecked((*self.0.as_ptr()).object) }
+        unsafe { NonNull::new_unchecked((*self.node.as_ptr()).object) }
     }
 
     /// Gives up the object and everything attached to it without deleting
     /// them. What the guard kept for them (expressions, events, signal
     /// bits, ports) is never freed.
-    pub fn into_raw(self) -> NonNull<t::CxObj> {
+    ///
+    /// # Safety
+    /// Something must delete the objects: nothing does at exit. Until then
+    /// what they point to stays, for good.
+    pub unsafe fn into_raw(self) -> NonNull<t::CxObj> {
         let object = self.as_raw();
-        core::mem::forget(self);
+        self.unlist();
         object
+    }
+
+    /// Takes the tree off the exit list: whoever has its node from here on
+    /// deletes it.
+    fn unlist(self) {
+        if let Some(held) = self.held {
+            core::mem::forget(held.into_inner());
+        }
     }
 
     /// The object behind a handle, if it is attached to this one, at any
@@ -348,35 +391,26 @@ impl<'a> CxObj<'a> {
         // is removed or deleted, which takes the owning guard by value or
         // exclusively; `this` is that node as a guard, never dropped.
         unsafe {
-            let node = find(self.0.as_ptr(), co);
+            let node = find(self.node.as_ptr(), co);
             if node.is_null() { None } else { Some(&*(&raw const (*node).this).cast::<CxObj<'a>>()) }
         }
     }
 }
 
-impl Drop for CxObj<'_> {
-    fn drop(&mut self) {
-        let node = self.0.as_ptr();
-        // SAFETY: the guard owns the object and all attached to it, none of
-        // which is deleted yet; only then is what they pointed to freed.
-        unsafe {
-            DeleteCxObjAll((*node).base, (*node).object);
-            dispose_all(node);
-        }
-    }
-}
-
-/// Puts a new object in its node. `None`, with both freed, if either is NULL.
+/// Puts a new object in its node and lists the tree. `None`, with both
+/// freed, if either is NULL.
 ///
 /// # Safety
-/// `base` must be the open library. `node` must be NULL or new, with what
-/// the object points to already in it; `object` must be NULL or a commodity object nothing else owns.
-unsafe fn adopt<'a>(base: Base, node: *mut Node, object: *mut t::CxObj) -> Option<CxObj<'a>> {
+/// `node` must be NULL or new, with what the object points to already in
+/// it; `object` must be NULL or a commodity object of `commodities` that
+/// nothing else owns.
+unsafe fn adopt<'a>(commodities: &'a Library, listing: crate::exit::Reserved<HeldTree>, node: *mut Node, object: *mut t::CxObj) -> Option<CxObj<'a>> {
     // SAFETY: the caller's; a node without an object is freed with what it
-    // kept, and an object without a node is deleted (NULL is accepted).
+    // kept, and an object without a node is deleted (NULL is accepted). The
+    // guard borrows `commodities`, so it cannot outlive the handle's open.
     unsafe {
         let Some(this) = NonNull::new(node) else {
-            DeleteCxObj(base, object);
+            DeleteCxObj(commodities.as_raw(), object);
             return None;
         };
         if object.is_null() {
@@ -384,7 +418,8 @@ unsafe fn adopt<'a>(base: Base, node: *mut Node, object: *mut t::CxObj) -> Optio
             return None;
         }
         (*node).object = object;
-        Some(CxObj(this, PhantomData))
+        let held = listing.list(HeldTree { node }, commodities.parent());
+        Some(CxObj { node: this, held: Some(held), library: PhantomData })
     }
 }
 
@@ -399,8 +434,10 @@ pub struct Attached {
 }
 
 /// A broker from [`Library::CxBroker`], deleted with everything attached to
-/// it when dropped. It owns its port, which goes after the broker and the
-/// last sender that sends to it, with every message still queued replied.
+/// it when dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]): it is then out of the commodities list and the input
+/// stream. It owns its port, which goes after the broker and the last
+/// sender that sends to it, with every message still queued replied.
 ///
 /// A broker is used where a `CxObj` is read (`ActivateCxObj`, `AttachCxObj`
 /// as the head, [`CxObj::attached`]), but cannot be attached to anything.
@@ -414,7 +451,7 @@ impl<'a> core::ops::Deref for Broker<'a> {
 impl Broker<'_> {
     fn port(&self) -> *mut t::MsgPort {
         // SAFETY: the broker's node is live, and its port block as long.
-        unsafe { (*self.0.0.as_ptr()).port.as_ref().map_or(core::ptr::null_mut(), |block| block.port) }
+        unsafe { (*self.0.node.as_ptr()).port.as_ref().map_or(core::ptr::null_mut(), |block| block.port) }
     }
 
     /// The broker's port, for raw vector calls; `None` if it was created
@@ -431,13 +468,20 @@ impl Broker<'_> {
     /// Takes the next message off the broker's port (Exec's `GetMsg`), or
     /// `None` if there is none; it never waits. The message is a command
     /// for the broker or comes from one of its senders: ask
-    /// [`Library::CxMsgType`]. It is replied when dropped.
+    /// [`Library::CxMsgType`]. It is replied when dropped. Without memory
+    /// to list the message the result is `None` and the message stays at
+    /// the port.
     pub fn GetMsg(&self) -> Option<CxMsg<'_>> {
         let port = NonNull::new(self.port())?;
+        let listing = crate::exit::Reserved::new()?;
+        let broker = self.0.held.as_ref()?;
         // SAFETY: the port is live. It has no name and only commodities was
         // given it, so what arrives is a commodity message.
         let message = NonNull::new(unsafe { crate::exec::GetMsg(crate::exec_base(), port.as_ptr()) })?;
-        Some(CxMsg { message: message.cast(), broker: PhantomData })
+        // SAFETY: the message borrows the broker, whose state replies it
+        // first if it is forgotten.
+        let held = unsafe { listing.list(HeldCxMsg { message: message.cast() }, broker.parent()) };
+        Some(CxMsg { held, broker: PhantomData })
     }
 }
 
@@ -463,18 +507,19 @@ impl<'a> Head<'a> for Broker<'a> {
 }
 
 /// A commodity message from [`Broker::GetMsg`], replied (`ReplyMsg`) when
-/// dropped. The broker cannot be deleted while it exists.
+/// dropped, or before its broker goes if it is forgotten (see
+/// [`crate::exit`]). The broker cannot be deleted while it exists.
 pub struct CxMsg<'m> {
-    message: NonNull<t::CxMsg>,
+    held: crate::exit::Tracked<HeldCxMsg>,
     broker: PhantomData<&'m Broker<'m>>,
 }
 
-impl CxMsg<'_> {
-    /// The message, for raw vector calls. The guard replies to it.
-    pub fn as_raw(&self) -> NonNull<t::CxMsg> { self.message }
+/// A commodity message to reply, listed by [`crate::exit`] as made from its broker.
+struct HeldCxMsg {
+    message: NonNull<t::CxMsg>,
 }
 
-impl Drop for CxMsg<'_> {
+impl Drop for HeldCxMsg {
     fn drop(&mut self) {
         // SAFETY: received from the port and replied once, here; a commodity
         // message starts with its Exec message.
@@ -482,16 +527,42 @@ impl Drop for CxMsg<'_> {
     }
 }
 
+impl CxMsg<'_> {
+    /// The message, for raw vector calls. The guard replies to it.
+    pub fn as_raw(&self) -> NonNull<t::CxMsg> { self.held.message }
+}
+
 /// A chain of input events the program owns, freed when dropped
-/// (`FreeIEvents`): from [`InvertString`] or [`IEvents::new`], for
+/// (`FreeIEvents`), or when the program ends if it is forgotten (see
+/// [`crate::exit`]): from [`InvertString`] or [`IEvents::new`], for
 /// [`Library::AddIEvents`], [`CxTranslate`] and [`Library::SetTranslate`].
 /// It holds key, mouse and pointer position events only.
 pub struct IEvents<'a> {
-    first: NonNull<t::InputEvent>,
+    held: crate::exit::Tracked<HeldEvents>,
     library: PhantomData<&'a Library>,
 }
 
+/// A chain of input events to free, listed by [`crate::exit`].
+struct HeldEvents {
+    /// The first event; never NULL.
+    first: *mut t::InputEvent,
+}
+
+impl Drop for HeldEvents {
+    fn drop(&mut self) {
+        // SAFETY: the chain is this state's own and given to nothing.
+        unsafe { free_events(self.first) };
+    }
+}
+
 impl<'a> IEvents<'a> {
+    /// Lists a chain, which `listing` was reserved for.
+    fn own(commodities: &'a Library, listing: crate::exit::Reserved<HeldEvents>, first: NonNull<t::InputEvent>) -> Self {
+        // SAFETY: the value borrows `commodities`, so it cannot outlive the handle's open.
+        let held = unsafe { listing.list(HeldEvents { first: first.as_ptr() }, commodities.parent()) };
+        Self { held, library: PhantomData }
+    }
+
     /// A chain of copies of `events`, linked in this order; what their
     /// `ie_NextEvent` held is ignored. `None` for no events, without
     /// memory, and if an event is of a class other than `IECLASS_NULL`,
@@ -501,10 +572,11 @@ impl<'a> IEvents<'a> {
     ///
     /// The order matters: [`Library::AddIEvents`] adds a chain first event
     /// first, a translator inserts it last event first.
-    pub fn new(_commodities: &'a Library, events: &[t::InputEvent]) -> Option<Self> {
+    pub fn new(commodities: &'a Library, events: &[t::InputEvent]) -> Option<Self> {
         if !events.iter().all(|event| plain(event.ie_Class)) {
             return None;
         }
+        let listing = crate::exit::Reserved::new()?;
         let mut first = core::ptr::null_mut();
         for event in events.iter().rev() {
             first = link(first, event);
@@ -512,34 +584,46 @@ impl<'a> IEvents<'a> {
                 return None;
             }
         }
-        Some(Self { first: NonNull::new(first)?, library: PhantomData })
+        Some(Self::own(commodities, listing, NonNull::new(first)?))
     }
 
-    /// Wraps a chain obtained elsewhere, which this value then owns.
+    /// Wraps a chain obtained elsewhere, which this value then owns. With
+    /// no memory to list it the chain is freed and the result is `None`.
     ///
     /// # Safety
     /// Every event must be memory of its own from `AllocVec`, linked
     /// through `ie_NextEvent` to NULL, that nothing else uses or frees. An
     /// event whose class has an `ie_EventAddress` must hold NULL there or
     /// an address that is valid for as long as the chain is in use.
-    pub unsafe fn from_raw(_commodities: &'a Library, first: NonNull<t::InputEvent>) -> Self {
-        Self { first, library: PhantomData }
+    pub unsafe fn from_raw(commodities: &'a Library, first: NonNull<t::InputEvent>) -> Option<Self> {
+        let Some(listing) = crate::exit::Reserved::new() else {
+            // SAFETY: the caller's chain, which nothing else uses or frees.
+            unsafe { free_events(first.as_ptr()) };
+            return None;
+        };
+        Some(Self::own(commodities, listing, first))
     }
 
     /// The first event, for raw vector calls. The chain belongs to the guard.
-    pub fn as_raw(&self) -> NonNull<t::InputEvent> { self.first }
+    pub fn as_raw(&self) -> NonNull<t::InputEvent> {
+        // SAFETY: a chain has a first event.
+        unsafe { NonNull::new_unchecked(self.held.first) }
+    }
 
     /// Gives up the chain without freeing it: each event is to be freed
     /// with the raw `FreeVec`.
-    pub fn into_raw(self) -> NonNull<t::InputEvent> {
-        let first = self.first;
-        core::mem::forget(self);
+    ///
+    /// # Safety
+    /// Something must free the events: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::InputEvent> {
+        let first = self.as_raw();
+        core::mem::forget(self.held.into_inner());
         first
     }
 
     /// How many events the chain has: at least one.
     pub fn len(&self) -> usize {
-        let (mut count, mut event) = (0, self.first.as_ptr());
+        let (mut count, mut event) = (0, self.held.first);
         while !event.is_null() {
             count += 1;
             // SAFETY: the chain is the guard's own, linked to NULL.
@@ -554,7 +638,7 @@ impl<'a> IEvents<'a> {
     /// The event at `index`, counted from the first; its `ie_NextEvent` is
     /// the chain's own.
     pub fn get(&self, index: usize) -> Option<&t::InputEvent> {
-        let mut event = self.first.as_ptr();
+        let mut event = self.held.first;
         // SAFETY: the chain is the guard's own, linked to NULL.
         unsafe {
             for _ in 0..index {
@@ -571,7 +655,7 @@ impl<'a> IEvents<'a> {
     /// from [`InvertString`] is in the order a translator wants, the
     /// reverse of the one [`Library::AddIEvents`] wants.
     pub fn reverse(&mut self) {
-        let (mut event, mut before) = (self.first.as_ptr(), core::ptr::null_mut());
+        let (mut event, mut before) = (self.held.first, core::ptr::null_mut());
         // SAFETY: the chain is the guard's own, borrowed exclusively and
         // given to nothing; its links are rewritten in one pass.
         unsafe {
@@ -579,15 +663,8 @@ impl<'a> IEvents<'a> {
                 let next = core::mem::replace(&mut (*event).ie_NextEvent, before);
                 (before, event) = (event, next);
             }
-            self.first = NonNull::new_unchecked(before);
         }
-    }
-}
-
-impl Drop for IEvents<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the chain is the guard's own and given to nothing.
-        unsafe { free_events(self.first.as_ptr()) };
+        self.held.first = before;
     }
 }
 
@@ -654,10 +731,11 @@ fn link(next: *mut t::InputEvent, event: &t::InputEvent) -> *mut t::InputEvent {
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
 pub fn CxFilter<'a>(commodities: &'a Library, description: Option<&CStr>) -> Option<CxObj<'a>> {
+    let listing = crate::exit::Reserved::new()?;
     let node = node(commodities.as_raw());
     // SAFETY: a filter with no description, which is documented to match
     // nothing, keeps no pointer.
-    let filter = unsafe { adopt(commodities.as_raw(), node, CreateCxObj(commodities.as_raw(), t::CX_FILTER, 0, 0)) }?;
+    let filter = unsafe { adopt(commodities, listing, node, CreateCxObj(commodities.as_raw(), t::CX_FILTER, 0, 0)) }?;
     if let Some(description) = description {
         // The filter remembers a refused description: `CxObjError`.
         let _ = commodities.SetFilter(&filter, description);
@@ -672,10 +750,11 @@ pub fn CxFilter<'a>(commodities: &'a Library, description: Option<&CStr>) -> Opt
 /// for a broker without a port. The port stays until the sender is deleted.
 pub fn CxSender<'a>(commodities: &'a Library, port: &Broker<'a>, id: t::LONG) -> Option<CxObj<'a>> {
     // SAFETY: the broker's node is live.
-    let block = unsafe { (*port.0.0.as_ptr()).port };
+    let block = unsafe { (*port.0.node.as_ptr()).port };
     if block.is_null() {
         return None;
     }
+    let listing = crate::exit::Reserved::new()?;
     let node = node(commodities.as_raw());
     // SAFETY: the port block is live, and with one more user stays so until
     // the node of the sender is freed, after the sender. A node that could
@@ -685,31 +764,33 @@ pub fn CxSender<'a>(commodities: &'a Library, port: &Broker<'a>, id: t::LONG) ->
             (*block).users += 1;
             (*node).port = block;
         }
-        adopt(commodities.as_raw(), node, CreateCxObj(commodities.as_raw(), t::CX_SEND, (*block).port as t::LONG, id))
+        adopt(commodities, listing, node, CreateCxObj(commodities.as_raw(), t::CX_SEND, (*block).port as t::LONG, id))
     }
 }
 
 /// Creates a signaller (the C macro `CxSignal`, `CreateCxObj` with
 /// `CX_SIGNAL`): an object that sends the calling task `signal` for each
 /// input event that reaches it. Take [`SignalBit::mask`] for `Wait` first:
-/// the signal bit is moved in and freed after the object. `None`, with the
-/// signal freed, without memory.
+/// the signal bit is moved in and freed after the object, by the calling
+/// task. `None`, with the signal freed, without memory.
 ///
 /// [`SignalBit::mask`]: crate::exec::SignalBit::mask
 pub fn CxSignal<'a>(commodities: &'a Library, signal: crate::exec::SignalBit<'a>) -> Option<CxObj<'a>> {
-    // SAFETY: the node frees the signal after the object, or it is freed below.
+    let listing = crate::exit::Reserved::new()?;
+    // SAFETY: the node frees the signal after the object, also at exit as
+    // part of its tree, or it is freed below.
     let (node, number) = (node(commodities.as_raw()), unsafe { signal.into_raw() } as t::BYTE);
-    // SAFETY: the signal is allocated in the calling task, which exists
-    // while it runs and is the only one that can drop the guard; the node
-    // frees the signal after the object, or it is freed here.
+    // SAFETY: the signal is allocated in the calling task, which the node
+    // notes: it frees the signal after the object only in that task, and
+    // the guard cannot leave it. Without a node it is freed here.
     unsafe {
+        let task = crate::exec::FindTask(crate::exec_base(), core::ptr::null());
         if node.is_null() {
             crate::exec::FreeSignal(crate::exec_base(), number);
         } else {
-            (*node).signal = number;
+            ((*node).signal, (*node).task) = (number, task);
         }
-        let task = crate::exec::FindTask(crate::exec_base(), core::ptr::null());
-        adopt(commodities.as_raw(), node, CreateCxObj(commodities.as_raw(), t::CX_SIGNAL, task as t::LONG, number.into()))
+        adopt(commodities, listing, node, CreateCxObj(commodities.as_raw(), t::CX_SIGNAL, task as t::LONG, number.into()))
     }
 }
 
@@ -723,8 +804,11 @@ pub fn CxSignal<'a>(commodities: &'a Library, signal: crate::exec::SignalBit<'a>
 /// objects after the translator in its own list, and then leave the
 /// broker; a filter further down the broker's list does not see them.
 pub fn CxTranslate<'a>(commodities: &'a Library, ie: Option<IEvents<'a>>) -> Option<CxObj<'a>> {
+    let listing = crate::exit::Reserved::new()?;
     let node = node(commodities.as_raw());
-    let events = ie.map_or(core::ptr::null_mut(), |ie| ie.into_raw().as_ptr());
+    // SAFETY: the node frees the chain after the object, also at exit as
+    // part of its tree, or it is freed below.
+    let events = ie.map_or(core::ptr::null_mut(), |ie| unsafe { ie.into_raw() }.as_ptr());
     // SAFETY: the chain is NULL or a guard's, ended by NULL; the node keeps
     // it unchanged until the object is deleted, or it is freed here.
     unsafe {
@@ -733,7 +817,7 @@ pub fn CxTranslate<'a>(commodities: &'a Library, ie: Option<IEvents<'a>>) -> Opt
         } else {
             (*node).events = events;
         }
-        adopt(commodities.as_raw(), node, CreateCxObj(commodities.as_raw(), t::CX_TRANSLATE, events as t::LONG, 0))
+        adopt(commodities, listing, node, CreateCxObj(commodities.as_raw(), t::CX_TRANSLATE, events as t::LONG, 0))
     }
 }
 
@@ -750,9 +834,10 @@ pub fn CxTranslate<'a>(commodities: &'a Library, ie: Option<IEvents<'a>>) -> Opt
 /// `id`. Inside it the raw `CxMsgType`, `CxMsgData`, `DivertCxMsg`,
 /// `RouteCxMsg` and `DisposeCxMsg` apply to that message, and to no other.
 pub unsafe fn CxCustom<'a>(commodities: &'a Library, action: t::PFL, id: t::LONG) -> Option<CxObj<'a>> {
+    let listing = crate::exit::Reserved::new()?;
     let node = node(commodities.as_raw());
     // SAFETY: the caller answers for the function.
-    unsafe { adopt(commodities.as_raw(), node, CreateCxObj(commodities.as_raw(), t::CX_CUSTOM, action.map_or(0, |action| action as usize as t::LONG), id)) }
+    unsafe { adopt(commodities, listing, node, CreateCxObj(commodities.as_raw(), t::CX_CUSTOM, action.map_or(0, |action| action as usize as t::LONG), id)) }
 }
 
 /// Makes the input events that would type `str` (amiga.lib's
@@ -782,6 +867,7 @@ pub unsafe fn CxCustom<'a>(commodities: &'a Library, action: t::PFL, id: t::LONG
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
 pub fn InvertString<'a>(commodities: &'a Library, str: &CStr, km: Option<crate::keymap::KeyMap<'_>>) -> Option<IEvents<'a>> {
+    let listing = crate::exit::Reserved::new()?;
     let (bytes, km) = (str.to_bytes(), km.map_or(core::ptr::null(), |km| km.as_raw().as_ptr().cast_const()));
     let (mut first, mut at) = (core::ptr::null_mut(), 0);
     while at < bytes.len() {
@@ -813,7 +899,7 @@ pub fn InvertString<'a>(commodities: &'a Library, str: &CStr, km: Option<crate::
         }
         at += length;
     }
-    Some(IEvents { first: NonNull::new(first)?, library: PhantomData })
+    Some(IEvents::own(commodities, listing, NonNull::new(first)?))
 }
 
 /// `InvertKeyMap` for one character into a cleared event.
@@ -907,12 +993,14 @@ impl Library {
     /// program in the commodities list and in Exchange. It is created
     /// inactive: attach the program's objects, then
     /// [`Library::ActivateCxObj`]. The broker is deleted, with everything
-    /// attached to it, when the result is dropped. On an error the port is
-    /// deleted. See [`CxFilter`] for an example.
+    /// attached to it, when the result is dropped, or when the program ends
+    /// if it is forgotten. On an error the port is deleted. See
+    /// [`CxFilter`] for an example.
     pub fn CxBroker<'a>(&'a self, nb: NewBroker<'_, 'a>) -> Result<Broker<'a>, BrokerError> {
         if nb.nb_Name.to_bytes().len() >= t::CBD_NAMELEN as usize {
             return Err(BrokerError::NameTooLong);
         }
+        let listing = crate::exit::Reserved::new().ok_or(BrokerError::SysErr)?;
         let node = node(self.as_raw());
         if node.is_null() {
             return Err(BrokerError::SysErr);
@@ -949,7 +1037,7 @@ impl Library {
         // NUL-terminated strings, copied during the call; its port is NULL
         // or one the node keeps until after the broker and its senders.
         // Without a broker the node is freed, and the port with it.
-        match unsafe { adopt(self.as_raw(), node, CxBroker(self.as_raw(), &new, &mut error)) } {
+        match unsafe { adopt(self, listing, node, CxBroker(self.as_raw(), &new, &mut error)) } {
             Some(broker) => Ok(Broker(broker)),
             None => Err(match error as u32 {
                 t::CBERR_SYSERR => BrokerError::SysErr,
@@ -972,12 +1060,13 @@ impl Library {
     /// attached is deleted with them, as by `DeleteCxObjAll`: the Autodoc
     /// does not say what becomes of them otherwise.
     pub fn DeleteCxObj(&self, co: CxObj<'_>) {
-        let node = co.0.as_ptr();
+        let node = co.node.as_ptr();
         // SAFETY: the guard owns the live object, which has nothing
-        // attached; it is given up, deleted once and its node freed.
+        // attached; it is given up, deleted once and its node freed. One
+        // with objects attached is dropped, which deletes them all.
         unsafe {
             if (*node).child.is_null() {
-                core::mem::forget(co);
+                co.unlist();
                 DeleteCxObj(self.as_raw(), (*node).object);
                 dispose(node);
             }
@@ -1028,8 +1117,8 @@ impl Library {
 
     /// Takes `co` into the list of `headObj`.
     fn take(&self, headObj: &CxObj<'_>, co: CxObj<'_>) -> (*mut t::CxObj, *mut t::CxObj, Attached) {
-        let (head, node) = (headObj.0.as_ptr(), co.0.as_ptr());
-        core::mem::forget(co);
+        let (head, node) = (headObj.node.as_ptr(), co.node.as_ptr());
+        co.unlist();
         // SAFETY: both nodes are live; the one given up is in no list, and
         // from here on is found, and freed, through its new parent.
         unsafe {
@@ -1068,8 +1157,8 @@ impl Library {
         if let Some(pred) = pred {
             // SAFETY: the head's node is live; a node found in its tree is
             // live, and its parent says whose list its object is in.
-            match unsafe { find(headObj.0.as_ptr(), pred).as_ref() } {
-                Some(node) if node.parent == headObj.0.as_ptr() => after = node.object,
+            match unsafe { find(headObj.node.as_ptr(), pred).as_ref() } {
+                Some(node) if node.parent == headObj.node.as_ptr() => after = node.object,
                 _ => return Err(co),
             }
         }
@@ -1084,13 +1173,16 @@ impl Library {
     /// it, with what is attached to it, as a guard of its own, to delete or
     /// attach again. `headObj` is the guard that owns it: the object, or
     /// broker, it is attached to at any depth. `None` if `co` is not
-    /// attached to `headObj`.
-    pub fn RemoveCxObj<'a>(&self, headObj: &mut impl Head<'a>, co: Attached) -> Option<CxObj<'a>> {
+    /// attached to `headObj`, and, with nothing done, without memory to
+    /// list the result.
+    pub fn RemoveCxObj<'a>(&'a self, headObj: &mut impl Head<'a>, co: Attached) -> Option<CxObj<'a>> {
         // SAFETY: the head's node is live and borrowed exclusively, so no
         // reference to an attached object exists. The node found is taken
         // out of its parent's list, as its object is out of the library's.
+        // The result borrows this handle, so it cannot outlive its open.
         unsafe {
-            let node = NonNull::new(find(headObj.head().0.as_ptr(), co))?;
+            let node = NonNull::new(find(headObj.head().node.as_ptr(), co))?;
+            let listing = crate::exit::Reserved::new()?;
             let mut link = &raw mut (*(*node.as_ptr()).parent).child;
             while *link != node.as_ptr() {
                 link = &raw mut (**link).next;
@@ -1098,7 +1190,8 @@ impl Library {
             *link = (*node.as_ptr()).next;
             ((*node.as_ptr()).parent, (*node.as_ptr()).next) = (core::ptr::null_mut(), core::ptr::null_mut());
             RemoveCxObj(self.as_raw(), (*node.as_ptr()).object);
-            Some(CxObj(node, PhantomData))
+            let held = listing.list(HeldTree { node: node.as_ptr() }, self.parent());
+            Some(CxObj { node, held: Some(held), library: PhantomData })
         }
     }
 
@@ -1108,8 +1201,10 @@ impl Library {
     /// For an object that is no translator the library notes
     /// `COERR_BADTYPE`.
     pub fn SetTranslate<'a>(&self, translator: &CxObj<'a>, events: Option<IEvents<'a>>) {
-        let node = translator.0.as_ptr();
-        let events = events.map_or(core::ptr::null_mut(), |events| events.into_raw().as_ptr());
+        let node = translator.node.as_ptr();
+        // SAFETY: the node frees the chain after the object, also at exit
+        // as part of its tree.
+        let events = events.map_or(core::ptr::null_mut(), |events| unsafe { events.into_raw() }.as_ptr());
         // SAFETY: the object is live and the chain NULL or a guard's; the
         // node keeps it unchanged until the object is deleted or given
         // another. The chain replaced is the node's and is freed after the
@@ -1141,7 +1236,7 @@ impl Library {
     /// `COERR_BADFILTER` in [`Library::CxObjError`]; for an object that is
     /// no filter the library notes `COERR_BADTYPE`.
     pub fn SetFilterIX(&self, filter: &CxObj<'_>, ix: &t::IX) {
-        let node = filter.0.as_ptr();
+        let node = filter.node.as_ptr();
         // SAFETY: the object is live. The copy is in the node, in the place
         // the filter was not given last, and stays there unchanged until
         // the object is deleted or has been given the other one.
@@ -1158,7 +1253,7 @@ impl Library {
     /// `CXM_COMMAND` for a command to the broker.
     pub fn CxMsgType(&self, cxm: &CxMsg<'_>) -> t::ULONG {
         // SAFETY: the message was received and is not replied yet.
-        unsafe { CxMsgType(self.as_raw(), cxm.message.as_ptr()) }
+        unsafe { CxMsgType(self.as_raw(), cxm.as_raw().as_ptr()) }
     }
 
     /// The input event of a message from a sender (`CxMsgData`); `None`
@@ -1172,14 +1267,14 @@ impl Library {
         // SAFETY: the message is not NULL, received and not replied yet;
         // the data of a CXM_IEVENT message is an InputEvent, valid until
         // the reply, which needs the guard back.
-        unsafe { CxMsgData(self.as_raw(), cxm.message.as_ptr()).cast::<t::InputEvent>().as_ref() }
+        unsafe { CxMsgData(self.as_raw(), cxm.as_raw().as_ptr()).cast::<t::InputEvent>().as_ref() }
     }
 
     /// The ID of a message (`CxMsgID`): the one its sender was created
     /// with, or the `CXCMD_` command of a `CXM_COMMAND` message.
     pub fn CxMsgID(&self, cxm: &CxMsg<'_>) -> t::LONG {
         // SAFETY: the message was received and is not replied yet.
-        unsafe { CxMsgID(self.as_raw(), cxm.message.as_ptr()) }
+        unsafe { CxMsgID(self.as_raw(), cxm.as_raw().as_ptr()) }
     }
 
     /// Puts copies of the events in the input stream of the whole system
@@ -1188,7 +1283,7 @@ impl Library {
         // SAFETY: the chain is a guard's: linked to NULL, valid during the
         // call, with no event of class IECLASS_NEWPOINTERPOS, the one whose
         // data the vector does not copy before V40.
-        unsafe { AddIEvents(self.as_raw(), events.first.as_ptr()) };
+        unsafe { AddIEvents(self.as_raw(), events.as_raw().as_ptr()) };
     }
 }
 

@@ -10,7 +10,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 
 fn check(exec: &Exec, icon: &Icon, workbench: &Workbench) {
-    let port = AppPort::new(exec.CreateMsgPort().unwrap());
+    let port = exec.CreateMsgPort().and_then(AppPort::new).unwrap();
     let image = icon.GetDefDiskObject(IconType::Tool).unwrap();
     let Ok(app_icon) = workbench.AddAppIconA(0, 0, c"icon", &port, image) else { return };
     workbench.RemoveAppIcon(app_icon);

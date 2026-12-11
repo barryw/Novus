@@ -902,7 +902,7 @@ fn numbers(libs: &Libs, menus: &Menus<'_>) -> Vec<(Command, u16)> {
 pub fn with_gui<R>(libs: &Libs, settings: &Settings, script: Option<Script>, body: impl FnOnce(&mut Gui<'_>) -> R) -> Result<R, String> {
     let screen = libs.intuition.LockPubScreen(None).ok_or("there is no public screen to open on")?;
     let visual = libs.gadtools.GetVisualInfoA(&screen).ok_or(NO_MEMORY)?;
-    let app_port = AppPort::new(libs.exec.CreateMsgPort().ok_or("no free signal for a message port")?);
+    let app_port = libs.exec.CreateMsgPort().and_then(AppPort::new).ok_or("no free signal for a message port")?;
     let faces = Faces::open(&libs.graphics, &screen).ok_or("the screen's fonts cannot be opened")?;
     let fonts = Fonts::new(&faces).ok_or("no memory to measure text")?;
     let env = Env { intuition: &libs.intuition, gadtools: &libs.gadtools, screen: &screen, visual: &visual, faces: &faces, fonts: &fonts };

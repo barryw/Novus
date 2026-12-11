@@ -116,7 +116,7 @@ fn raw(cx: &Commodities, exec: &Exec) -> Option<()> {
         let custom: CxObj<'_> = CxCustom(cx, None, 1)?;
         let events = InvertString(cx, c"a", None)?;
         let first: NonNull<t::InputEvent> = events.as_raw();
-        let events = IEvents::from_raw(cx, events.into_raw());
+        let events: Option<IEvents<'_>> = IEvents::from_raw(cx, events.into_raw());
     }
     let broker = cx.CxBroker(NewBroker { nb_Name: c"Example", nb_Title: c"Example", nb_Descr: c"An example", nb_Unique: 0, nb_Flags: 0, nb_Pri: 0, nb_Port: exec.CreateMsgPort() }).ok()?;
     let port: Option<NonNull<t::MsgPort>> = broker.nb_Port();

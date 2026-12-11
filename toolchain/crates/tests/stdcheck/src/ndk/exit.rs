@@ -6,9 +6,10 @@
 use crate::Check;
 use amiga_sys::dos::{Access, ExAllControl, ExAllType, NotifyBy};
 use amiga_sys::types as t;
+use amiga_sys::commodities::{BrokerError, NewBroker};
 use amiga_sys::misc::Unit;
-use amiga_sys::{Dos, Exec, Icon, Iffparse, Misc, Rexxsyslib};
-use amiga_sys::rexxsyslib::Port;
+use amiga_sys::{Commodities, Dos, Exec, Icon, Iffparse, Misc, Rexxsyslib};
+use amiga_sys::rexxsyslib::{Arrived, Port};
 use amiga_sys::timer::{Command as TimerCommand, Unit as TimerUnit};
 use std::ffi::CStr;
 use std::process::Command;
@@ -22,6 +23,7 @@ const DIRECTORY: &CStr = c"T:novus-exit-dir";
 const PORT: &CStr = c"NOVUS-EXIT";
 /// The misc.resource units the child may take, the least used first.
 const UNITS: [Unit; 4] = [Unit::ParallelBits, Unit::SerialBits, Unit::ParallelPort, Unit::SerialPort];
+const BROKER: &CStr = c"novus exit";
 /// The volumes in the DOS list, locked for reading by the child.
 const VOLUMES: u32 = t::LDF_VOLUMES;
 
@@ -71,7 +73,8 @@ pub fn check() -> Check {
 
     // A child holding a shared lock, a public port, a library open, the DOS
     // list, a timer request in progress, a search and a scan of a directory,
-    // a notification, and two tool type arrays gives each back however it
+    // a notification, two tool type arrays, a misc unit, a commodities
+    // broker and a command it has not answered gives each back however it
     // ends, through amiga-sys and through amiga-core's own owners.
     fs::create_dir_all("T:novus-exit-dir").map_err(crate::text)?;
     for index in 0..24 {
@@ -96,6 +99,10 @@ pub fn check() -> Check {
     let icon_opens = || icon.as_ref().map_or(0, |icon| unsafe { (*icon.as_raw().cast::<t::Library>()).lib_OpenCnt });
     let (icon_baseline, arrays) = (icon_opens(), if icon.is_some() { 2 } else { 0 });
     let iff = Iffparse::open(36).map_err(crate::text)?;
+    let rexx = Rexxsyslib::open(36).map_err(crate::text)?;
+    let cx = Commodities::open(37).map_err(crate::text)?;
+    // The child's broker is in the commodities list: one of its name is refused.
+    let broker_listed = || matches!(cx.CxBroker(new_broker(None)), Err(BrokerError::Dup));
     // SAFETY: the base is open; lib_OpenCnt is read, not written.
     let opens = || unsafe { (*iff.as_raw().cast::<t::Library>()).lib_OpenCnt };
     let baseline = opens();
@@ -133,10 +140,37 @@ pub fn check() -> Check {
             }
             thread::sleep(Duration::from_millis(20));
         };
+        // A command for the child, which it takes and holds unanswered.
+        let replies = exec.CreateMsgPort().ok_or("no reply port")?;
+        // SAFETY: the message is made for the reply port, which outlives it,
+        // and sent to the child's port, valid until the child is signalled.
+        let command = unsafe {
+            let message = amiga_sys::rexxsyslib::CreateRexxMsg(rexx.as_raw(), replies.as_raw().as_ptr(), std::ptr::null(), std::ptr::null());
+            ensure!(!message.is_null());
+            (*message).rm_Action = t::RXCOMM as i32;
+            (*message).rm_Args[0] = amiga_sys::rexxsyslib::CreateArgstring(rexx.as_raw(), b"hold".as_ptr(), 4);
+            amiga_sys::exec::PutMsg(exec.as_raw(), port.as_ptr(), message.cast());
+            message
+        };
+        let taken = || {
+            let _forbidden = exec.Forbid();
+            // SAFETY: the child's port is valid until it is signalled; its list does not change under Forbid.
+            unsafe {
+                let list = &raw mut (*port.as_ptr()).mp_MsgList;
+                (*list).lh_TailPred == list.cast()
+            }
+        };
+        while !taken() {
+            if started.elapsed() > Duration::from_secs(20) {
+                let _ = child.kill();
+                return Err(format!("{mode}: the child did not take the command"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         // Everything is held before the child ends.
-        if exclusive() || opens() != baseline + 2 || list_free() || timer_opens() < timers + 2 || directory_free() || icon_opens() != icon_baseline + arrays {
+        if exclusive() || opens() != baseline + 2 || list_free() || timer_opens() < timers + 2 || directory_free() || icon_opens() != icon_baseline + arrays || !broker_listed() || exec.GetMsg(&replies).is_some() {
             let _ = child.kill();
-            return Err(format!("{mode}: while held: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens()));
+            return Err(format!("{mode}: while held: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}, broker {}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens(), broker_listed()));
         }
         if !units.is_empty() && units_free() == units.len() {
             return Err(format!("{mode}: the child holds none of the misc units {units:?}"));
@@ -155,8 +189,23 @@ pub fn check() -> Check {
         if exec.FindPort(PORT).is_some() {
             return Err(format!("{mode}: the public port is still listed"));
         }
-        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers || !directory_free() || icon_opens() != icon_baseline || units_free() != units.len() {
-            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}, misc units free {} of {}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens(), units_free(), units.len()));
+        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers || !directory_free() || icon_opens() != icon_baseline || units_free() != units.len() || broker_listed() {
+            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}, misc units free {} of {}, broker {}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens(), units_free(), units.len(), broker_listed()));
+        }
+        // The command came back, answered with RC_FATAL. One that never
+        // comes back is left, not waited for.
+        let answer = exec.GetMsg(&replies).map(|message| {
+            // SAFETY: the command is back and this program's again; it is read
+            // and deleted once, with its argument string.
+            unsafe {
+                let result = (*message.as_ptr().cast::<t::RexxMsg>()).rm_Result1;
+                amiga_sys::rexxsyslib::ClearRexxMsg(rexx.as_raw(), command, 1);
+                amiga_sys::rexxsyslib::DeleteRexxMsg(rexx.as_raw(), command);
+                result
+            }
+        });
+        if answer != Some(t::RC_FATAL as i32) {
+            return Err(format!("{mode}: the held command came back with {answer:?}"));
         }
         // A change the child's notification would have been told of: the
         // filing system would signal a task that is gone had it not been ended.
@@ -263,10 +312,16 @@ pub fn nest(mode: &str) {
     }
 }
 
-/// `--novus-child-hold MODE`: takes hold, waits for Ctrl-D (or Ctrl-C with
-/// `break`), then ends as MODE says.
+/// The broker the child holds; `port` for the commands it hears.
+fn new_broker(port: Option<amiga_sys::exec::MsgPort<'_>>) -> NewBroker<'static, '_> {
+    NewBroker { nb_Name: BROKER, nb_Title: c"novus exit check", nb_Descr: c"held until the child ends", nb_Unique: t::NBU_UNIQUE as i16, nb_Flags: 0, nb_Pri: 0, nb_Port: port }
+}
+
+/// `--novus-child-hold MODE`: takes hold, takes a command and holds it
+/// unanswered, waits for Ctrl-D (or Ctrl-C with `break`), then ends as MODE
+/// says.
 pub fn hold(mode: &str) {
-    let (Ok(exec), Ok(dos), Ok(rexx), Ok(iff)) = (Exec::open(37), Dos::open(37), Rexxsyslib::open(36), Iffparse::open(36)) else {
+    let (Ok(exec), Ok(dos), Ok(rexx), Ok(iff), Ok(cx)) = (Exec::open(37), Dos::open(37), Rexxsyslib::open(36), Iffparse::open(36), Commodities::open(37)) else {
         std::process::exit(30);
     };
     let Ok(lock) = dos.Lock(FILE, Access::Read) else { std::process::exit(31) };
@@ -317,14 +372,28 @@ pub fn hold(mode: &str) {
     if !exec.SendIO(&mut timer, TimerCommand::AddRequest(t::timeval { tv_secs: 3600, tv_micro: 0 })) {
         std::process::exit(37);
     }
-    if mode == "break" {
-        // std ends the program with code 5 when a sleep sees Ctrl-C.
-        loop {
+    let Ok(broker) = cx.CxBroker(new_broker(exec.CreateMsgPort())) else { std::process::exit(48) };
+    // The parent's command, held unanswered until the child ends.
+    let mut command = None;
+    loop {
+        if command.is_none() {
+            if let Some(Arrived::Command(arrived)) = port.GetMsg() {
+                command = Some(arrived);
+            }
+        }
+        if mode == "break" {
+            // std ends the program with code 5 when a sleep sees Ctrl-C.
             thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        // SAFETY: Wait takes any signal mask.
+        if unsafe { amiga_sys::exec::Wait(amiga_sys::exec_base(), t::SIGBREAKF_CTRL_D | port.signal_mask()) } & t::SIGBREAKF_CTRL_D != 0 {
+            break;
         }
     }
-    // SAFETY: Wait takes any signal mask.
-    unsafe { amiga_sys::exec::Wait(amiga_sys::exec_base(), t::SIGBREAKF_CTRL_D) };
+    if command.is_none() {
+        std::process::exit(49);
+    }
     match mode {
         "panic" => panic!("deliberate panic while holding"),
         "exit" => std::process::exit(7),
@@ -341,6 +410,9 @@ pub fn hold(mode: &str) {
             std::mem::forget(directory);
             std::mem::forget(unit);
             std::mem::forget(misc);
+            std::mem::forget(command);
+            std::mem::forget(broker);
+            std::mem::forget(cx);
             std::mem::forget(timer);
             std::mem::forget(list);
             std::mem::forget(port);

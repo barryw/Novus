@@ -25,9 +25,30 @@ pub fn check() -> crate::Check {
     }
 
     std::fs::write(FILE, GUIDE).map_err(|error| error.to_string())?;
-    let result = client(&amigaguide);
+    let result = client(&amigaguide).and_then(|()| forgotten(&amigaguide));
     let _ = std::fs::remove_file(FILE);
     result
+}
+
+/// A client that is forgotten is closed when the handle it was opened with
+/// is dropped: amigaguide.library is opened no more than before.
+fn forgotten(amigaguide: &Amigaguide) -> crate::Check {
+    // SAFETY: the base is open; lib_OpenCnt is read, not written.
+    let opens = || unsafe { (*amigaguide.as_raw()).lib_OpenCnt };
+    let baseline = opens();
+    let other = Amigaguide::open(40).map_err(|error| error.to_string())?;
+    let nag = NewAmigaGuide { name: NAME, pub_screen: None, context: &[c"MAIN"] };
+    std::mem::forget(other.OpenAmigaGuideAsyncA(&nag).ok_or("OpenAmigaGuideAsyncA failed")?);
+    let held = opens();
+    drop(other);
+    // The client's process may hold an open of its own until it has ended.
+    for _ in 0..50 {
+        if opens() == baseline {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(format!("line {}: amigaguide.library opened {} times after the handle went, {held} held, {baseline} before", line!(), opens()))
 }
 
 /// Waits up to twenty seconds for a message of one of `kinds` and returns its

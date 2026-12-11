@@ -24,7 +24,8 @@ pub enum IconType {
 }
 
 /// An icon in memory, from [`Library::GetDiskObject`] and its relatives,
-/// freed when dropped. The `do_` methods read its fields and the `set_do_`
+/// freed when dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]). The `do_` methods read its fields and the `set_do_`
 /// methods change them; [`DiskObject::as_raw`] reaches the rest.
 ///
 /// The classic way to give an icon other tool types is to point
@@ -34,20 +35,66 @@ pub enum IconType {
 /// do that: the guard owns the copies it points the icon to, and gives the
 /// icon its own pointers back before it frees it.
 pub struct DiskObject<'a> {
-    icon: &'a Library,
+    icon: core::marker::PhantomData<&'a Library>,
     object: core::ptr::NonNull<t::DiskObject>,
+    held: crate::exit::Tracked<HeldDiskObject>,
+}
+
+/// An icon to free, listed by [`crate::exit`], with the copies the guard
+/// points it to. An AppIcon takes it over (`wb::Library::AddAppIconA`).
+pub(crate) struct HeldDiskObject {
+    icon: Base,
+    object: *mut t::DiskObject,
     /// After `set_do_ToolTypes`: the icon's own `do_ToolTypes` and the block the icon points to now.
     tool_types: Option<(*mut t::STRPTR, *mut u8)>,
     /// After `set_do_DefaultTool`: the icon's own `do_DefaultTool` and the copy, or NULL, the icon points to now.
     default_tool: Option<(t::STRPTR, *mut u8)>,
 }
 
+impl HeldDiskObject {
+    /// The icon.
+    pub(crate) fn object(&self) -> *mut t::DiskObject { self.object }
+
+    /// Gives the icon its own tool types and default tool back and frees the guard's copies.
+    fn restore(&mut self) {
+        // SAFETY: the icon is alive and this state's alone; the pointers
+        // put back are the ones it had, and after that nothing points to
+        // the copies, which AllocVec made (FreeVec accepts NULL).
+        unsafe {
+            if let Some((own, copy)) = self.tool_types.take() {
+                (*self.object).do_ToolTypes = own;
+                crate::exec::FreeVec(crate::exec_base(), copy.cast());
+            }
+            if let Some((own, copy)) = self.default_tool.take() {
+                (*self.object).do_DefaultTool = own;
+                crate::exec::FreeVec(crate::exec_base(), copy.cast());
+            }
+        }
+    }
+}
+
+impl Drop for HeldDiskObject {
+    fn drop(&mut self) {
+        self.restore();
+        // SAFETY: icon.library allocated this icon, it points to nothing of
+        // the guard's any more, and nothing else frees it.
+        unsafe { FreeDiskObject(self.icon, self.object) };
+    }
+}
+
 impl<'a> DiskObject<'a> {
-    fn new(icon: &'a Library, object: core::ptr::NonNull<t::DiskObject>) -> Self {
-        Self { icon, object, tool_types: None, default_tool: None }
+    /// Takes over an icon a vector returned. With no memory to list it the
+    /// icon is freed and the result is `None`.
+    fn new(icon: &'a Library, object: core::ptr::NonNull<t::DiskObject>) -> Option<Self> {
+        let state = HeldDiskObject { icon: icon.as_raw(), object: object.as_ptr(), tool_types: None, default_tool: None };
+        // SAFETY: the value borrows `icon`, so it cannot outlive the
+        // handle's open; an unlisted state frees the icon when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, icon.parent()) }.ok()?;
+        Some(Self { icon: core::marker::PhantomData, object, held })
     }
 
-    /// Wraps an icon obtained elsewhere, which this value then owns.
+    /// Wraps an icon obtained elsewhere, which this value then owns. With
+    /// no memory to list it the icon is freed and the result is `None`.
     ///
     /// # Safety
     /// `object` must be a complete `DiskObject` allocated by this
@@ -55,7 +102,7 @@ impl<'a> DiskObject<'a> {
     /// be NULL or a NULL-terminated array of NUL-terminated strings and its
     /// `do_DefaultTool` NULL or a NUL-terminated string, as icon.library
     /// makes them.
-    pub unsafe fn from_raw(icon: &'a Library, object: core::ptr::NonNull<t::DiskObject>) -> Self {
+    pub unsafe fn from_raw(icon: &'a Library, object: core::ptr::NonNull<t::DiskObject>) -> Option<Self> {
         Self::new(icon, object)
     }
 
@@ -66,12 +113,22 @@ impl<'a> DiskObject<'a> {
 
     /// Gives up the icon without freeing it. Tool types and a default tool
     /// set through the guard are taken out first: the icon has its own again.
-    pub fn into_raw(mut self) -> core::ptr::NonNull<t::DiskObject> {
-        self.restore();
-        let object = self.object;
-        core::mem::forget(self);
-        object
+    ///
+    /// # Safety
+    /// Something must free the icon: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::DiskObject> {
+        let mut held = self.held.into_inner();
+        held.restore();
+        core::mem::forget(held);
+        self.object
     }
+
+    /// The icon.library base the icon is freed with.
+    pub(crate) fn base(&self) -> Base { self.held.icon }
+
+    /// Hands the icon to an owner that frees it from then on, as an AppIcon
+    /// does once Workbench has let go of it. It is no longer listed itself.
+    pub(crate) fn into_held(self) -> HeldDiskObject { self.held.into_inner() }
 
     fn read(&self) -> &t::DiskObject {
         // SAFETY: the icon is alive while the guard is, and nothing writes to it while the guard is borrowed.
@@ -182,10 +239,10 @@ impl<'a> DiskObject<'a> {
         // array it pointed to; its own array is kept to be put back, an earlier copy is freed.
         unsafe {
             let object = self.object.as_ptr();
-            let (own, old) = self.tool_types.unwrap_or(((*object).do_ToolTypes, core::ptr::null_mut()));
+            let (own, old) = self.held.tool_types.unwrap_or(((*object).do_ToolTypes, core::ptr::null_mut()));
             (*object).do_ToolTypes = block.cast();
             crate::exec::FreeVec(crate::exec_base(), old.cast());
-            self.tool_types = Some((own, block));
+            self.held.tool_types = Some((own, block));
         }
         true
     }
@@ -212,38 +269,12 @@ impl<'a> DiskObject<'a> {
         // SAFETY: as in `set_do_ToolTypes`.
         unsafe {
             let object = self.object.as_ptr();
-            let (own, old) = self.default_tool.unwrap_or(((*object).do_DefaultTool, core::ptr::null_mut()));
+            let (own, old) = self.held.default_tool.unwrap_or(((*object).do_DefaultTool, core::ptr::null_mut()));
             (*object).do_DefaultTool = copy.cast();
             crate::exec::FreeVec(crate::exec_base(), old.cast());
-            self.default_tool = Some((own, copy));
+            self.held.default_tool = Some((own, copy));
         }
         true
-    }
-
-    /// Gives the icon its own tool types and default tool back and frees the guard's copies.
-    fn restore(&mut self) {
-        // SAFETY: the icon is alive and borrowed exclusively; the pointers
-        // put back are the ones it had, and after that nothing points to
-        // the copies, which AllocVec made (FreeVec accepts NULL).
-        unsafe {
-            let object = self.object.as_ptr();
-            if let Some((own, copy)) = self.tool_types.take() {
-                (*object).do_ToolTypes = own;
-                crate::exec::FreeVec(crate::exec_base(), copy.cast());
-            }
-            if let Some((own, copy)) = self.default_tool.take() {
-                (*object).do_DefaultTool = own;
-                crate::exec::FreeVec(crate::exec_base(), copy.cast());
-            }
-        }
-    }
-}
-
-impl Drop for DiskObject<'_> {
-    fn drop(&mut self) {
-        self.restore();
-        // SAFETY: icon.library allocated this icon, it points to nothing of the guard's any more, and nothing else frees it.
-        unsafe { FreeDiskObject(self.icon.as_raw(), self.object.as_ptr()) };
     }
 }
 
@@ -297,7 +328,7 @@ impl Library {
     /// instead. `None` is returned when the icon cannot be read, when there
     /// is no memory, when the caller is not a process, and for a name longer
     /// than [`MAX_NAME`], which is not passed on. The icon is freed when the
-    /// result is dropped.
+    /// result is dropped, or when the program ends if it is forgotten.
     ///
     /// ```no_run
     /// let icon = amiga_sys::Icon::open(37)?;
@@ -310,7 +341,7 @@ impl Library {
         let name = checked(name.into()).ok()?;
         // SAFETY: the name is NUL-terminated and of a length DOS can use, or NULL, and the caller is a process.
         let object = core::ptr::NonNull::new(unsafe { GetDiskObject(self.as_raw(), name) })?;
-        Some(DiskObject::new(self, object))
+        DiskObject::new(self, object)
     }
 
     /// Reads the icon of the object `name` as [`Library::GetDiskObject`]
@@ -321,7 +352,7 @@ impl Library {
         let name = checked(name.into()).ok()?;
         // SAFETY: the name is NUL-terminated and of a length DOS can use, or NULL, and the caller is a process.
         let object = core::ptr::NonNull::new(unsafe { GetDiskObjectNew(self.as_raw(), name) })?;
-        Some(DiskObject::new(self, object))
+        DiskObject::new(self, object)
     }
 
     /// Reads the default icon for a kind of object (`GetDefDiskObject`).
@@ -335,7 +366,7 @@ impl Library {
         }
         // SAFETY: the type is one this library version knows and the caller is a process.
         let object = core::ptr::NonNull::new(unsafe { GetDefDiskObject(self.as_raw(), type_ as t::LONG) })?;
-        Some(DiskObject::new(self, object))
+        DiskObject::new(self, object)
     }
 
     /// Frees an icon (`FreeDiskObject`), as dropping it does.

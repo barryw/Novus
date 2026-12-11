@@ -36,9 +36,10 @@ fn check(icon: &Icon) -> Result<(), amiga_sys::dos::Error> {
     tool.set_do_StackSize(8192);
     icon.PutDiskObject(c"RAM:tool", &tool)?;
     let value: Option<&core::ffi::CStr> = icon.FindToolType(&tool, c"LEFT");
-    let kept = tool.into_raw();
     // SAFETY: compile-only.
-    drop(unsafe { DiskObject::from_raw(icon, kept) });
+    let kept = unsafe { tool.into_raw() };
+    // SAFETY: compile-only.
+    let taken: Option<DiskObject<'_>> = unsafe { DiskObject::from_raw(icon, kept) };
     if let Some(v44) = icon.v44() {
         let mut colour = t::ColorRegister { red: 1, green: 2, blue: 3 };
         v44.ChangeToSelectedIconColor(&mut colour);

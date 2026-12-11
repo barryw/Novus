@@ -13,16 +13,19 @@ fn strings(rexx: &Rexxsyslib) -> Option<usize> {
     let total = length as usize + bytes.len();
     let raw: NonNull<u8> = command.as_raw();
     rexx.DeleteArgstring(command);
-    let kept: NonNull<u8> = rexx.CreateArgstring(&[0, 1, 2])?.into_raw();
     // SAFETY: compile-only.
-    drop(unsafe { Argstring::from_raw(rexx, kept) });
+    let kept: NonNull<u8> = unsafe { rexx.CreateArgstring(&[0, 1, 2])?.into_raw() };
+    // SAFETY: compile-only.
+    let taken: Option<Argstring<'_>> = unsafe { Argstring::from_raw(rexx, kept) };
     Some(total)
 }
 
 fn locked(rexx: &Rexxsyslib) {
     // SAFETY: compile-only.
-    let lock: BaseLock<'_> = unsafe { rexx.LockRexxBase() };
-    rexx.UnlockRexxBase(lock);
+    let lock: Option<BaseLock<'_>> = unsafe { rexx.LockRexxBase() };
+    if let Some(lock) = lock {
+        rexx.UnlockRexxBase(lock);
+    }
     // Released when dropped.
     // SAFETY: compile-only.
     drop(unsafe { rexx.LockRexxBase() });
@@ -100,9 +103,10 @@ fn raw(rexx: &Rexxsyslib, port: &Port<'_>) -> Option<()> {
     let exec_port: NonNull<t::MsgPort> = port.as_raw();
     let message = rexx.CreateRexxMsg(port, None, None)?;
     let pointer: NonNull<t::RexxMsg> = message.as_raw();
-    let pointer: NonNull<t::RexxMsg> = message.into_raw();
     // SAFETY: compile-only.
-    drop(unsafe { RexxMsg::from_raw(rexx, pointer) });
+    let pointer: NonNull<t::RexxMsg> = unsafe { message.into_raw() };
+    // SAFETY: compile-only.
+    let taken: Option<RexxMsg<'_>> = unsafe { RexxMsg::from_raw(rexx, pointer) };
     if let Some(Arrived::Command(command)) = port.GetMsg() {
         let pointer: NonNull<t::RexxMsg> = command.as_raw();
     }

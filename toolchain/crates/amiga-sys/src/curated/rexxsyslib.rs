@@ -13,20 +13,47 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 /// An argument string from [`Library::CreateArgstring`], released when
-/// dropped. Unlike a C string it knows its length and may hold NUL bytes.
+/// dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]). Unlike a C string it knows its length and may hold NUL
+/// bytes.
 pub struct Argstring<'a> {
     library: &'a Library,
     string: core::ptr::NonNull<t::UBYTE>,
+    held: crate::exit::Tracked<HeldArgstring>,
+}
+
+/// An argument string to release, listed by [`crate::exit`].
+struct HeldArgstring {
+    rexx: Base,
+    string: *mut t::UBYTE,
+}
+
+impl Drop for HeldArgstring {
+    fn drop(&mut self) {
+        // SAFETY: ARexx created this argstring and nothing else releases it.
+        unsafe { DeleteArgstring(self.rexx, self.string) };
+    }
 }
 
 impl<'a> Argstring<'a> {
+    /// Takes over an argument string. With no memory to list it the string
+    /// is released and the result is `None`.
+    fn own(library: &'a Library, string: core::ptr::NonNull<t::UBYTE>) -> Option<Self> {
+        // SAFETY: the value borrows `library`, so it cannot outlive the
+        // handle's open; an unlisted state releases the string when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(HeldArgstring { rexx: library.as_raw(), string: string.as_ptr() }, library.parent()) }.ok()?;
+        Some(Self { library, string, held })
+    }
+
     /// Wraps an argstring obtained elsewhere, which this value then owns.
+    /// With no memory to list it the string is released and the result is
+    /// `None`.
     ///
     /// # Safety
     /// `string` must be an argstring created by ARexx, such as a result
     /// string a host received, that nothing else releases or changes.
-    pub unsafe fn from_raw(library: &'a Library, string: core::ptr::NonNull<t::UBYTE>) -> Self {
-        Self { library, string }
+    pub unsafe fn from_raw(library: &'a Library, string: core::ptr::NonNull<t::UBYTE>) -> Option<Self> {
+        Self::own(library, string)
     }
 
     /// The string's first byte, for raw vector calls and message slots.
@@ -34,10 +61,12 @@ impl<'a> Argstring<'a> {
 
     /// Gives up the argstring without releasing it, as when it is put in a
     /// message that `ClearRexxMsg` or the receiver will release.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::UBYTE> {
-        let string = self.string;
-        core::mem::forget(self);
-        string
+    ///
+    /// # Safety
+    /// Something must release the string: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::UBYTE> {
+        core::mem::forget(self.held.into_inner());
+        self.string
     }
 
     /// The string's bytes, as many as `LengthArgstring` counts.
@@ -48,23 +77,41 @@ impl<'a> Argstring<'a> {
     }
 }
 
-impl Drop for Argstring<'_> {
-    fn drop(&mut self) {
-        // SAFETY: ARexx created this argstring and nothing else releases it.
-        unsafe { DeleteArgstring(self.library.as_raw(), self.string.as_ptr()) };
+/// A new argument string of `bytes`, or NULL without memory or for more
+/// than the 65535 bytes an argstring holds.
+fn argstring(rexx: Base, bytes: &[u8]) -> *mut t::UBYTE {
+    if bytes.len() > 65535 {
+        return core::ptr::null_mut();
     }
+    // SAFETY: the bytes are readable for their length, which an argstring can hold.
+    unsafe { CreateArgstring(rexx, bytes.as_ptr(), bytes.len() as t::ULONG) }
 }
 
 /// The lock on the ARexx library base from [`Library::LockRexxBase`],
-/// released when dropped.
+/// released when dropped, or when the program ends if it is forgotten or
+/// the program panics while it is held (see [`crate::exit`]).
 pub struct BaseLock<'a> {
-    library: &'a Library,
+    library: PhantomData<&'a Library>,
+    held: crate::exit::Tracked<HeldBaseLock>,
 }
 
-impl Drop for BaseLock<'_> {
+/// A lock on the library base to release, listed by [`crate::exit`], with
+/// the task that holds it.
+struct HeldBaseLock {
+    rexx: Base,
+    task: *mut t::Task,
+}
+
+impl Drop for HeldBaseLock {
     fn drop(&mut self) {
-        // SAFETY: LockRexxBase(0) was called for this guard, once.
-        unsafe { UnlockRexxBase(self.library.as_raw(), 0) };
+        // SAFETY: LockRexxBase(0) was called for this state, once, by
+        // `task`. A semaphore lock is released by the task that holds it
+        // only: at exit, one a thread that has ended held is not touched.
+        unsafe {
+            if crate::exec::FindTask(crate::exec_base(), core::ptr::null()) == self.task {
+                UnlockRexxBase(self.rexx, 0);
+            }
+        }
     }
 }
 
@@ -95,10 +142,11 @@ impl core::error::Error for PortError {}
 /// programs send to a public port, and the program's own messages coming
 /// back from where [`Port::PutMsg`] sent them.
 ///
-/// Dropping it takes a public port out of the system's list, replies every
-/// command still queued with `RC_FATAL`, waits until every message sent
-/// from it has come back, frees those, and deletes the port. It waits for
-/// as long as a receiver keeps a message.
+/// Dropping it replies a [`Command`] that was forgotten with `RC_FATAL`,
+/// takes a public port out of the system's list, replies every command
+/// still queued with `RC_FATAL`, waits until every message sent from it
+/// has come back, frees those, and deletes the port. It waits for as long
+/// as a receiver keeps a message.
 ///
 /// A port that is forgotten is dropped so when the program ends (see
 /// [`crate::exit`]).
@@ -127,14 +175,14 @@ impl Drop for HeldPort {
         // be replied here. At exit the port may signal a task that is gone:
         // it is made to signal this one, or, with no signal free, polled.
         unsafe {
-            let rexx = Library::from_raw(self.rexx);
-            let port = NonNull::new_unchecked(self.port);
             let waits = crate::exec::adopt_port(self.port);
             if !self.name.is_null() {
                 crate::exec::RemPort(exec, self.port);
             }
             loop {
-                while take(&rexx, port, &self.pending).is_some() {}
+                while let Some((message, command)) = take(self.port, &self.pending) {
+                    drop(HeldMessage::new(self.rexx, message, command));
+                }
                 if self.pending.get() == 0 {
                     break;
                 }
@@ -148,8 +196,9 @@ impl Drop for HeldPort {
     }
 }
 
-/// Takes the next message off `port`, as [`Port::GetMsg`] does.
-fn take<'p, 'a: 'p>(library: &'a Library, port: NonNull<t::MsgPort>, pending: &Cell<usize>) -> Option<Arrived<'p, 'a>> {
+/// Takes the next message off `port`, as [`Port::GetMsg`] does: one of the
+/// program's own come back, or with `true` a command to reply.
+fn take(port: *mut t::MsgPort, pending: &Cell<usize>) -> Option<(NonNull<t::RexxMsg>, bool)> {
     let exec = crate::exec_base();
     loop {
         // SAFETY: the port is valid; a message taken off it is readable
@@ -157,17 +206,84 @@ fn take<'p, 'a: 'p>(library: &'a Library, port: NonNull<t::MsgPort>, pending: &C
         // One that is not ours to keep goes back to its sender; one
         // that was replied here by mistake has nobody waiting for it.
         unsafe {
-            let message = NonNull::new(crate::exec::GetMsg(exec, port.as_ptr()))?;
+            let message = NonNull::new(crate::exec::GetMsg(exec, port))?;
             let (kind, length) = ((*message.as_ptr()).mn_Node.ln_Type, (*message.as_ptr()).mn_Length);
             if u32::from(kind) == t::NT_REPLYMSG {
                 if pending.get() > 0 {
                     pending.set(pending.get() - 1);
-                    return Some(Arrived::Reply(RexxMsg { library, message: message.cast() }));
+                    return Some((message.cast(), false));
                 }
             } else if usize::from(length) >= size_of::<t::RexxMsg>() {
-                return Some(Arrived::Command(Command { library, message: message.cast(), port: PhantomData }));
+                return Some((message.cast(), true));
             } else {
                 crate::exec::ReplyMsg(exec, message.as_ptr());
+            }
+        }
+    }
+}
+
+/// An ARexx message to give back, listed by [`crate::exit`]: one of the
+/// program's own, deleted with its argument strings, or a command, replied.
+struct HeldMessage {
+    rexx: Base,
+    message: *mut t::RexxMsg,
+    /// For a command, the results it is replied with; `None` for a message
+    /// of the program's own.
+    answer: Option<(t::LONG, t::LONG)>,
+}
+
+impl HeldMessage {
+    /// A message of the program's own, or with `command` one to reply: with
+    /// `RC_FATAL` unless [`Command::reply`] gives other results.
+    fn new(rexx: Base, message: NonNull<t::RexxMsg>, command: bool) -> Self {
+        Self { rexx, message: message.as_ptr(), answer: command.then_some((t::RC_FATAL as t::LONG, 0)) }
+    }
+
+    /// True if a message of the program's own came back with a result
+    /// string: it asked for one (`RXFF_RESULT`), `rm_Result1` is zero and
+    /// `rm_Result2` is not. That is the ARexx rule every host is trusted to
+    /// keep.
+    fn has_result(&self) -> bool {
+        // SAFETY: the message is this state's own and not on its way.
+        unsafe { (*self.message).rm_Action as u32 & t::RXFF_RESULT != 0 && (*self.message).rm_Result1 == 0 && (*self.message).rm_Result2 != 0 }
+    }
+
+    /// Releases the result string of a message of the program's own that
+    /// came back with one, and clears both results.
+    fn clear_result(&mut self) {
+        // SAFETY: the message is this state's own and not on its way; by the
+        // rule above a result string is one made for this program.
+        unsafe {
+            if self.has_result() {
+                DeleteArgstring(self.rexx, (*self.message).rm_Result2 as *mut t::UBYTE);
+            }
+            ((*self.message).rm_Result1, (*self.message).rm_Result2) = (0, 0);
+        }
+    }
+}
+
+impl Drop for HeldMessage {
+    fn drop(&mut self) {
+        let message = self.message;
+        match self.answer {
+            // SAFETY: the command was received and is replied once, here;
+            // the sender releases a result string it is given.
+            Some((result1, result2)) => unsafe {
+                ((*message).rm_Result1, (*message).rm_Result2) = (result1, result2);
+                crate::exec::ReplyMsg(crate::exec_base(), message.cast());
+            },
+            None => {
+                self.clear_result();
+                // SAFETY: the message is this state's own and not on its way;
+                // each slot that is not empty holds an argument string it owns.
+                unsafe {
+                    for arg in (*message).rm_Args {
+                        if !arg.is_null() {
+                            DeleteArgstring(self.rexx, arg);
+                        }
+                    }
+                    DeleteRexxMsg(self.rexx, message);
+                }
             }
         }
     }
@@ -279,7 +395,8 @@ impl<'a> Port<'a> {
     }
 
     /// Takes the next message off the port (Exec's `GetMsg`), or `None` if
-    /// there is none; it never waits.
+    /// there is none; it never waits. Without memory to list the message
+    /// the result is `None` too, and the message stays at the port.
     ///
     /// A message that was replied is one of the program's own if any is
     /// out, and is dropped unseen otherwise. Any other message that is at
@@ -290,7 +407,21 @@ impl<'a> Port<'a> {
     /// the `RexxMsg` another application sends directly
     /// ([`Library::IsRexxMsg`]). So a command is taken for what the sender
     /// of a message of this size says it is, as in every ARexx host.
-    pub fn GetMsg(&self) -> Option<Arrived<'_, 'a>> { take(self.library, self.port, &self.held.pending) }
+    pub fn GetMsg(&self) -> Option<Arrived<'_, 'a>> {
+        let node = crate::exit::Reserved::new()?;
+        let (message, command) = take(self.port.as_ptr(), &self.held.pending)?;
+        let state = HeldMessage::new(self.library.as_raw(), message, command);
+        // SAFETY: a command borrows the port, whose state replies it first
+        // if it is forgotten; a message of the program's own borrows the
+        // library handle, as one CreateRexxMsg made does.
+        Some(unsafe {
+            if command {
+                Arrived::Command(Command { library: self.library, message, port: PhantomData, held: node.list(state, self.held.parent()) })
+            } else {
+                Arrived::Reply(RexxMsg { library: self.library, message, held: node.list(state, self.library.parent()) })
+            }
+        })
+    }
 
     /// Sends a message to the public port `name` (Exec's `PutMsg`):
     /// `c"REXX"` for ARexx itself, which runs the program in slot 0, or
@@ -305,7 +436,7 @@ impl<'a> Port<'a> {
     /// something else.
     pub fn PutMsg(&self, name: &CStr, mut msg: RexxMsg<'a>) -> Result<(), RexxMsg<'a>> {
         let (exec, message) = (crate::exec_base(), msg.message.as_ptr());
-        drop(msg.result());
+        msg.held.clear_result();
         // SAFETY: the message is the guard's own and not on its way. It is
         // replied to this port, which is not deleted before it is back.
         // A port found under Forbid is valid until Permit.
@@ -313,7 +444,6 @@ impl<'a> Port<'a> {
             if (*message).rm_Args[0].is_null() {
                 return Err(msg);
             }
-            ((*message).rm_Result1, (*message).rm_Result2) = (0, 0);
             (*message).rm_Node.mn_ReplyPort = self.port.as_ptr();
             crate::exec::Forbid(exec);
             let target = crate::exec::FindPort(exec, name.as_ptr().cast());
@@ -325,14 +455,17 @@ impl<'a> Port<'a> {
                 return Err(msg);
             }
         }
-        core::mem::forget(msg);
+        // On its way the message is counted by the port, and it comes back
+        // as a guard of its own.
+        core::mem::forget(msg.held.into_inner());
         self.held.pending.set(self.held.pending.get() + 1);
         Ok(())
     }
 }
 
 /// An ARexx message of the program's own, from [`Library::CreateRexxMsg`],
-/// deleted with its argument strings when dropped. [`Port::PutMsg`] sends
+/// deleted with its argument strings when dropped, or when the program
+/// ends if it is forgotten (see [`crate::exit`]). [`Port::PutMsg`] sends
 /// it; it comes back as [`Arrived::Reply`].
 ///
 /// Every slot that is not empty holds an argument string the message
@@ -341,10 +474,22 @@ impl<'a> Port<'a> {
 pub struct RexxMsg<'a> {
     library: &'a Library,
     message: NonNull<t::RexxMsg>,
+    held: crate::exit::Tracked<HeldMessage>,
 }
 
 impl<'a> RexxMsg<'a> {
-    /// Wraps a message obtained elsewhere, which this value then owns.
+    /// Takes over a message of the program's own. With no memory to list it
+    /// the message is deleted and the result is `None`.
+    fn own(library: &'a Library, message: NonNull<t::RexxMsg>) -> Option<Self> {
+        // SAFETY: the value borrows `library`, so it cannot outlive the
+        // handle's open; an unlisted state deletes the message when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(HeldMessage::new(library.as_raw(), message, false), library.parent()) }.ok()?;
+        Some(Self { library, message, held })
+    }
+
+    /// Wraps a message obtained elsewhere, which this value then owns. With
+    /// no memory to list it the message is deleted with its argument
+    /// strings and the result is `None`.
     ///
     /// # Safety
     /// `message` must come from `CreateRexxMsg`, not be on its way, and be
@@ -352,18 +497,21 @@ impl<'a> RexxMsg<'a> {
     /// argument string nothing else releases. Its `rm_Result2` must be zero
     /// unless `rm_Action` has `RXFF_RESULT`, `rm_Result1` is zero and it is
     /// an argument string nothing else releases.
-    pub unsafe fn from_raw(library: &'a Library, message: NonNull<t::RexxMsg>) -> Self {
-        Self { library, message }
+    pub unsafe fn from_raw(library: &'a Library, message: NonNull<t::RexxMsg>) -> Option<Self> {
+        Self::own(library, message)
     }
 
     /// The message, for raw vector calls. It belongs to the guard.
     pub fn as_raw(&self) -> NonNull<t::RexxMsg> { self.message }
 
     /// Gives up the message without deleting it or its argument strings.
-    pub fn into_raw(self) -> NonNull<t::RexxMsg> {
-        let message = self.message;
-        core::mem::forget(self);
-        message
+    ///
+    /// # Safety
+    /// Something must delete the message and its argument strings: nothing
+    /// does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::RexxMsg> {
+        core::mem::forget(self.held.into_inner());
+        self.message
     }
 
     /// `rm_Action`: the command code and its modifier flags.
@@ -380,7 +528,7 @@ impl<'a> RexxMsg<'a> {
     /// with which the message would not come back. The results of an
     /// earlier reply are cleared.
     pub fn set_action(&mut self, action: t::ULONG) {
-        drop(self.result());
+        self.held.clear_result();
         let code = if action & t::RXCODEMASK == t::RXFUNC { t::RXFUNC } else { t::RXCOMM };
         let flags = action & (t::RXFF_RESULT | t::RXFF_STRING | t::RXFF_TOKEN | t::RXFF_NOIO | t::RXARGMASK);
         // SAFETY: the message is the guard's own and not on its way.
@@ -398,7 +546,9 @@ impl<'a> RexxMsg<'a> {
         if n >= 16 {
             return false;
         }
-        let arg = arg.map_or(core::ptr::null_mut(), |arg| arg.into_raw().as_ptr());
+        // SAFETY: the slot owns the string from here on, and the message's
+        // state releases it with the message, also at exit.
+        let arg = arg.map_or(core::ptr::null_mut(), |arg| unsafe { arg.into_raw() }.as_ptr());
         // SAFETY: the message is the guard's own and not on its way; a
         // slot that is not empty holds an argument string it owns.
         unsafe {
@@ -441,45 +591,34 @@ impl<'a> RexxMsg<'a> {
     /// one if the message asked for it (`RXFF_RESULT`), `rm_Result1` is
     /// zero and `rm_Result2` is not. That is the ARexx rule every host is
     /// trusted to keep. A string that is not taken is released with the
-    /// message.
+    /// message, and so is one there is no memory to list: then the result
+    /// is `None` too.
     pub fn result(&mut self) -> Option<Argstring<'a>> {
+        if !self.held.has_result() {
+            return None;
+        }
+        let node = crate::exit::Reserved::new()?;
         // SAFETY: the message is the guard's own; by the rule above the
         // result is an argument string made for this program, taken once.
+        // The string borrows the library handle, as the message does.
         unsafe {
-            let message = self.message.as_ptr();
-            if (*message).rm_Action as u32 & t::RXFF_RESULT == 0 || (*message).rm_Result1 != 0 {
-                return None;
-            }
-            let string = NonNull::new(core::mem::replace(&mut (*message).rm_Result2, 0) as *mut t::UBYTE)?;
-            Some(Argstring { library: self.library, string })
-        }
-    }
-}
-
-impl Drop for RexxMsg<'_> {
-    fn drop(&mut self) {
-        drop(self.result());
-        // SAFETY: the message is the guard's own and not on its way; each
-        // slot that is not empty holds an argument string it owns.
-        unsafe {
-            let message = self.message.as_ptr();
-            for arg in (*message).rm_Args {
-                if !arg.is_null() {
-                    DeleteArgstring(self.library.as_raw(), arg);
-                }
-            }
-            DeleteRexxMsg(self.library.as_raw(), message);
+            let string = NonNull::new_unchecked(core::mem::replace(&mut (*self.message.as_ptr()).rm_Result2, 0) as *mut t::UBYTE);
+            let held = node.list(HeldArgstring { rexx: self.library.as_raw(), string: string.as_ptr() }, self.library.parent());
+            Some(Argstring { library: self.library, string, held })
         }
     }
 }
 
 /// A message that arrived at a [`Port`] and waits for its reply: a command
 /// for a host, mostly. Dropped without [`Command::reply`] it is replied
-/// with `RC_FATAL`. The port cannot be dropped while it exists.
+/// with `RC_FATAL`; so is one that is forgotten, when its port goes or the
+/// program ends (see [`crate::exit`]). The port cannot be dropped while it
+/// exists.
 pub struct Command<'p> {
     library: &'p Library,
     message: NonNull<t::RexxMsg>,
     port: PhantomData<&'p Port<'p>>,
+    held: crate::exit::Tracked<HeldMessage>,
 }
 
 impl Command<'_> {
@@ -520,17 +659,6 @@ impl Command<'_> {
         }
     }
 
-    /// Writes the results and replies.
-    fn answer(&self, result1: t::LONG, result2: t::LONG) {
-        // SAFETY: the message was received and is replied once: by `reply`,
-        // which forgets the guard, or when the guard is dropped.
-        unsafe {
-            let message = self.message.as_ptr();
-            ((*message).rm_Result1, (*message).rm_Result2) = (result1, result2);
-            crate::exec::ReplyMsg(crate::exec_base(), message.cast());
-        }
-    }
-
     /// Replies (Exec's `ReplyMsg`) with the return code `rc` in
     /// `rm_Result1`. `rm_Result2` is `secondary` if `rc` is not zero. If
     /// it is zero, `rm_Result2` is a new argument string of `result` when
@@ -540,23 +668,18 @@ impl Command<'_> {
     /// False if the result string could not be made (no memory, or more
     /// than 65535 bytes): the reply was then `RC_FATAL` with `ERR10_003`,
     /// "no memory available".
-    pub fn reply(self, rc: t::LONG, secondary: t::LONG, result: Option<&[u8]>) -> bool {
+    pub fn reply(mut self, rc: t::LONG, secondary: t::LONG, result: Option<&[u8]>) -> bool {
         let (mut results, mut made) = ((rc, if rc == 0 { 0 } else { secondary }), true);
         if let (0, Some(result), true) = (rc, result, self.action() & t::RXFF_RESULT != 0) {
-            match self.library.CreateArgstring(result) {
-                Some(string) => results.1 = string.into_raw().as_ptr() as t::LONG,
-                None => (results, made) = ((t::RC_FATAL as t::LONG, t::ERR10_003 as t::LONG), false),
+            // The string is the sender's to release once it is in the reply.
+            match argstring(self.library.as_raw(), result) {
+                string if string.is_null() => (results, made) = ((t::RC_FATAL as t::LONG, t::ERR10_003 as t::LONG), false),
+                string => results.1 = string as t::LONG,
             }
         }
-        self.answer(results.0, results.1);
-        core::mem::forget(self);
+        self.held.answer = Some(results);
+        drop(self.held);
         made
-    }
-}
-
-impl Drop for Command<'_> {
-    fn drop(&mut self) {
-        self.answer(t::RC_FATAL as t::LONG, 0);
     }
 }
 
@@ -572,12 +695,11 @@ impl Library {
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
     pub fn CreateArgstring(&self, string: &[u8]) -> Option<Argstring<'_>> {
-        if string.len() > 65535 {
-            return None;
-        }
-        // SAFETY: the bytes are readable for their length, which an argstring can hold.
-        let string = core::ptr::NonNull::new(unsafe { CreateArgstring(self.as_raw(), string.as_ptr(), string.len() as t::ULONG) })?;
-        Some(Argstring { library: self, string })
+        let node = crate::exit::Reserved::new()?;
+        let string = core::ptr::NonNull::new(argstring(self.as_raw(), string))?;
+        // SAFETY: the value borrows this handle, so it cannot outlive its open.
+        let held = unsafe { node.list(HeldArgstring { rexx: self.as_raw(), string: string.as_ptr() }, self.parent()) };
+        Some(Argstring { library: self, string, held })
     }
 
     /// Releases an argument string (`DeleteArgstring`), as dropping it does.
@@ -600,11 +722,14 @@ impl Library {
     /// pointers, hence `'static`. `None` without memory. See [`Port::new`]
     /// for an example.
     pub fn CreateRexxMsg<'a>(&'a self, port: &Port<'a>, extension: Option<&'static CStr>, host: Option<&'static CStr>) -> Option<RexxMsg<'a>> {
+        let node = crate::exit::Reserved::new()?;
         let text = |text: Option<&'static CStr>| text.map_or(core::ptr::null(), |text| text.as_ptr().cast());
         // SAFETY: the port is valid, and the message cannot be sent
         // through any other; the strings are NULL or last forever.
         let message = NonNull::new(unsafe { CreateRexxMsg(self.as_raw(), port.port.as_ptr(), text(extension), text(host)) })?;
-        Some(RexxMsg { library: self, message })
+        // SAFETY: the value borrows this handle, so it cannot outlive its open.
+        let held = unsafe { node.list(HeldMessage::new(self.as_raw(), message, false), self.parent()) };
+        Some(RexxMsg { library: self, message, held })
     }
 
     /// Deletes a message with its argument strings (`DeleteRexxMsg` after
@@ -666,7 +791,9 @@ impl Library {
     }
 
     /// Locks every resource of the ARexx library base (`LockRexxBase` with
-    /// resource zero, the only one defined) until the result is dropped.
+    /// resource zero, the only one defined) until the result is dropped,
+    /// or the program ends if it panics or is stopped meanwhile. `None`,
+    /// with nothing locked, without memory to list the lock.
     ///
     /// # Safety
     /// The Autodoc calls this a semaphore lock and does not say whether it
@@ -676,16 +803,22 @@ impl Library {
     /// itself, never forget it or leave it to another task. Until then every
     /// other ARexx client and ARexx itself may be blocked.
     #[must_use]
-    pub unsafe fn LockRexxBase(&self) -> BaseLock<'_> {
-        // SAFETY: zero is the one defined resource; the guard unlocks it
-        // once, and the caller keeps the rules above.
-        unsafe { LockRexxBase(self.as_raw(), 0) };
-        BaseLock { library: self }
+    pub unsafe fn LockRexxBase(&self) -> Option<BaseLock<'_>> {
+        let node = crate::exit::Reserved::new()?;
+        // SAFETY: zero is the one defined resource; the state unlocks it
+        // once, on this task, and the caller keeps the rules above. The
+        // guard borrows this handle, so it cannot outlive its open.
+        unsafe {
+            LockRexxBase(self.as_raw(), 0);
+            let task = crate::exec::FindTask(crate::exec_base(), core::ptr::null());
+            let held = node.list(HeldBaseLock { rexx: self.as_raw(), task }, self.parent());
+            Some(BaseLock { library: PhantomData, held })
+        }
     }
 
     /// Releases the lock on the library base (`UnlockRexxBase`), as dropping
     /// it does.
     pub fn UnlockRexxBase(&self, lock: BaseLock<'_>) {
-        drop(lock);
+        drop(lock.held);
     }
 }

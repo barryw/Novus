@@ -68,7 +68,9 @@ impl Rexx {
 }
 
 /// A public ARexx port taking commands for a [`Commands`] type. Dropping it
-/// removes the port and replies `RC` 20 to every command still queued.
+/// removes the port and replies `RC` 20 to every command still queued; so
+/// does the end of the program however it ends, a panic in a command
+/// included, which replies `RC` 20 to that command too.
 pub struct Host<'r> {
     rexx: &'r Rexx,
     port: Port<'r>,

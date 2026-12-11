@@ -3,8 +3,10 @@
 
 Use [`Broker`] for a Workbench commodity that Exchange can enable, disable,
 and kill. The broker owns its Commodities registration and Exec message port;
-both are released when the value drops. Broker names are unique and visible
-in Exchange. Pass short NUL-terminated names, titles, and descriptions.
+both are released when the value drops, and when the program ends however it
+ends: after a panic, `std::process::exit` or Ctrl-C the broker is no longer in
+Exchange's list or the input stream. Broker names are unique and visible in
+Exchange. Pass short NUL-terminated names, titles, and descriptions.
 
 ```rust,no_run
 use amiga_core::commodities::{Broker, Event};
@@ -25,6 +27,7 @@ Install executable beside its `.info` icon in `WBStartup:` for automatic
 startup, or launch it from a Shell. `next_event` replies to Commodities
 messages before returning and applies Exchange enable/disable commands to
 the broker. The current wrapper has no object-graph API for filters or
-hotkeys; implement those with raw `amiga_sys::commodities` calls and their
-full lifetime rules, or extend this wrapper. The minimal template only
+hotkeys; build those with `amiga_sys::commodities` (`CxFilter`, `CxSender`,
+`AttachCxObj`), whose objects are deleted at exit as well, or extend this
+wrapper. The minimal template only
 registers a broker. It does not intercept input.

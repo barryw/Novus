@@ -407,6 +407,10 @@ impl<'a> MsgPort<'a> {
         1u32.checked_shl(unsafe { (*self.port.as_ptr()).mp_SigBit }.into()).unwrap_or(0)
     }
 
+    /// The exec.library handle the port borrows: what an owner that takes
+    /// the port over is listed as made from.
+    pub(crate) fn library(&self) -> &'a Library { self.exec }
+
     /// Gives up the port without deleting it.
     ///
     /// # Safety

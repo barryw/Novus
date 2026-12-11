@@ -141,7 +141,7 @@ pub fn with_gui<R>(libs: &Libs, families: &[Family], run: impl FnOnce(&mut App<'
     let gadtools = amiga_sys::Gadtools::open(39).map_err(|error| Unavailable::Failed(error.to_string()))?;
     let screen = libs.intuition.LockPubScreen(None).ok_or_else(|| failed("there is no public screen to open on"))?;
     // Where Workbench says that the icon of the hidden window was double-clicked.
-    let port = AppPort::new(libs.exec.CreateMsgPort().ok_or_else(|| failed("no memory for a message port"))?);
+    let port = libs.exec.CreateMsgPort().and_then(AppPort::new).ok_or_else(|| failed("no memory for a message port"))?;
     let visual = gadtools.GetVisualInfoA(&screen).ok_or_else(|| failed("no memory for the menus"))?;
     let menus = gadtools.CreateMenusA(&MENU, &[]).map_err(|code| Unavailable::Failed(format!("cannot create the menus: GadTools error {code}")))?;
     // The last made goes first: the window object closes its window, freeing the strip, and disposes of its gadgets before the rest goes.

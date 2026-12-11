@@ -9,7 +9,7 @@ use core::ptr::NonNull;
 
 fn check(rexx: &Rexxsyslib) {
     // SAFETY: compile-only.
-    let lock = unsafe { rexx.LockRexxBase() };
+    let lock = unsafe { rexx.LockRexxBase() }.unwrap();
     rexx.UnlockRexxBase(lock);
     rexx.UnlockRexxBase(lock);
 }

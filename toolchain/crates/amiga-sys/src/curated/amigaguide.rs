@@ -19,20 +19,33 @@ pub struct NewAmigaGuide<'s> {
 }
 
 /// An AmigaGuide client opened by [`Library::OpenAmigaGuideAsyncA`], closed
-/// with its windows when dropped.
+/// with its windows when dropped, or when the program ends if it is
+/// forgotten (see [`crate::exit`]).
 ///
-/// Dropping it waits, with no time limit, until the client's process has
+/// Closing it waits, with no time limit, until the client's process has
 /// reported `ActiveToolID` or `ToolStatusID`: the library reads the opening
-/// data until then, and the NDK names no way to cancel. If the client never
-/// reports, the task that drops this value never continues; no other task
-/// is held up.
+/// data until then, and the NDK names no way to cancel. The client reports
+/// once it has opened the database or failed to, which can take as long as
+/// a requester it shows for a missing volume stays open. If it never
+/// reports, the task that closes it never continues; no other task is held
+/// up.
 pub struct AmigaGuide<'a> {
-    guide: &'a Library,
+    guide: core::marker::PhantomData<&'a Library>,
     handle: core::ptr::NonNull<core::ffi::c_void>,
+    contexts: t::ULONG,
+    held: crate::exit::Tracked<HeldGuide>,
+}
+
+/// An AmigaGuide client to close, listed by [`crate::exit`], with what its
+/// guard learns of it from its messages.
+struct HeldGuide {
+    guide: Base,
+    handle: *mut core::ffi::c_void,
     /// The copied `NewAmigaGuide` with its strings, from `AllocVec`; NULL
     /// for a handle wrapped by `from_raw`.
     block: *mut u8,
-    contexts: t::ULONG,
+    /// The task that opened the client, whose signal its messages raise.
+    task: *mut t::Task,
     /// Whether `ActiveToolID` or `ToolStatusID` has arrived: until then the
     /// client's process reads `block`.
     started: core::cell::Cell<bool>,
@@ -41,44 +54,9 @@ pub struct AmigaGuide<'a> {
     active: core::cell::Cell<bool>,
     /// The message taken and not yet replied to, or NULL.
     unreplied: core::cell::Cell<*mut t::AmigaGuideMsg>,
-    /// An open of the library of this value's own, or NULL: the client's
-    /// process lives on if this value is forgotten, so the library must
-    /// then stay open.
-    pin: *mut t::Library,
 }
 
-impl<'a> AmigaGuide<'a> {
-    /// Wraps a client opened elsewhere, which this value then owns.
-    ///
-    /// # Safety
-    /// `handle` must be a result of the raw `OpenAmigaGuideA` or
-    /// `OpenAmigaGuideAsyncA`, made by the calling task, that nothing else
-    /// closes. Its `NewAmigaGuide` and everything that points to must stay
-    /// valid while this value lives, and `contexts` must be the number of
-    /// names in its `nag_Context` array, or zero. The client must have
-    /// reported `ActiveToolID`, every message taken from it must have been
-    /// replied to, and it must not be locked with `LockAmigaGuideBase` when
-    /// this value is dropped. amigaguide.library must stay open until the
-    /// client is closed, also if this value is forgotten.
-    pub unsafe fn from_raw(guide: &'a Library, handle: core::ptr::NonNull<core::ffi::c_void>, contexts: t::ULONG) -> Self {
-        Self {
-            guide,
-            handle,
-            block: core::ptr::null_mut(),
-            contexts,
-            started: core::cell::Cell::new(true),
-            active: core::cell::Cell::new(true),
-            unreplied: core::cell::Cell::new(core::ptr::null_mut()),
-            pin: core::ptr::null_mut(),
-        }
-    }
-
-    /// The `AMIGAGUIDECONTEXT` handle, for raw vector calls. A lock taken
-    /// with the raw `LockAmigaGuideBase` must be released, and a message
-    /// taken with the raw `GetAmigaGuideMsg` replied to, before this value
-    /// is dropped.
-    pub fn as_raw(&self) -> core::ptr::NonNull<core::ffi::c_void> { self.handle }
-
+impl HeldGuide {
     /// Takes the next message, unless one is still to be replied to, and
     /// notes what it says of the client: whether it has stopped using the
     /// `NewAmigaGuide`, and whether it runs.
@@ -87,7 +65,7 @@ impl<'a> AmigaGuide<'a> {
             return None;
         }
         // SAFETY: the client is open.
-        let message = core::ptr::NonNull::new(unsafe { GetAmigaGuideMsg(self.guide.as_raw(), self.handle.as_ptr()) })?;
+        let message = core::ptr::NonNull::new(unsafe { GetAmigaGuideMsg(self.guide, self.handle) })?;
         self.unreplied.set(message.as_ptr());
         // SAFETY: the message is the caller's until it is replied to.
         let (kind, failed) = unsafe { ((*message.as_ptr()).agm_Type, (*message.as_ptr()).agm_Pri_Ret != 0) };
@@ -108,51 +86,127 @@ impl<'a> AmigaGuide<'a> {
         let message = self.unreplied.replace(core::ptr::null_mut());
         if !message.is_null() {
             // SAFETY: GetAmigaGuideMsg returned the message, replied to here once.
-            unsafe { ReplyAmigaGuideMsg(self.guide.as_raw(), message) };
+            unsafe { ReplyAmigaGuideMsg(self.guide, message) };
         }
+    }
+
+    /// Waits until the client has reported, with its messages replied to.
+    /// The opening task waits on the client's signal; another one, as at
+    /// exit for a client a thread opened, cannot, and looks again each tick
+    /// instead. False if it cannot wait at all: no signal, and no DOS.
+    fn wait_started(&self) -> bool {
+        let exec = crate::exec_base();
+        // SAFETY: ExecBase is valid; the name is NUL-terminated; the client
+        // is open; Wait takes any non-zero mask, and the opening task owns
+        // the client's signal. A DOS open here is closed below, once.
+        unsafe {
+            let mine = crate::exec::FindTask(exec, core::ptr::null()) == self.task;
+            let mut dos: *mut t::Library = core::ptr::null_mut();
+            while !self.started.get() {
+                while self.next().is_some() {
+                    self.reply();
+                }
+                if self.started.get() {
+                    break;
+                }
+                let signal = AmigaGuideSignal(self.guide, self.handle);
+                if mine && signal != 0 {
+                    crate::exec::Wait(exec, signal);
+                    continue;
+                }
+                if dos.is_null() && crate::in_process() {
+                    dos = crate::exec::OpenLibrary(exec, c"dos.library".as_ptr().cast(), 0);
+                }
+                if dos.is_null() {
+                    return false;
+                }
+                crate::dos::Delay(dos.cast(), 1);
+            }
+            crate::exec::CloseLibrary(exec, dos);
+        }
+        true
     }
 }
 
-impl Drop for AmigaGuide<'_> {
+impl Drop for HeldGuide {
     fn drop(&mut self) {
-        let base = self.guide.as_raw();
+        let exec = crate::exec_base();
         // A message whose guard was forgotten is replied to before closing.
         self.reply();
         // The NewAmigaGuide must stay valid until ActiveToolID or
-        // ToolStatusID arrives: wait for it before the copy is freed.
-        while !self.started.get() {
-            while self.next().is_some() {
-                self.reply();
-            }
-            if self.started.get() {
-                break;
-            }
-            // SAFETY: the client is open.
-            let signal = unsafe { AmigaGuideSignal(base, self.handle.as_ptr()) };
-            if signal == 0 {
-                // Nothing to wait on: keep the copy rather than free memory in use.
-                self.block = core::ptr::null_mut();
-                break;
-            }
-            // SAFETY: Wait takes any non-zero signal mask.
-            unsafe { crate::exec::Wait(crate::exec_base(), signal) };
+        // ToolStatusID arrives: wait for it before the copy is freed. A task
+        // that cannot wait keeps the copy rather than free memory in use.
+        if !self.wait_started() {
+            self.block = core::ptr::null_mut();
         }
-        // SAFETY: the open returned this handle to this task and nothing
-        // else closes it; the copy came from AllocVec and the client, now
-        // closed, no longer reads it (FreeVec accepts NULL); the open of
-        // the library is this value's own or NULL, which CloseLibrary
-        // accepts, and is closed once, after the client.
+        // SAFETY: the open returned this handle and nothing else closes it.
+        // Closing it frees the client's signal in the calling task: in
+        // another task than the opener that bit is put back as it was. The
+        // copy came from AllocVec and the client, now closed, no longer reads
+        // it (FreeVec accepts NULL).
         unsafe {
-            CloseAmigaGuide(base, self.handle.as_ptr());
-            crate::exec::FreeVec(crate::exec_base(), self.block.cast());
-            crate::exec::CloseLibrary(crate::exec_base(), self.pin);
+            let me = crate::exec::FindTask(exec, core::ptr::null());
+            if me == self.task {
+                CloseAmigaGuide(self.guide, self.handle);
+            } else {
+                let had = (*me).tc_SigAlloc & AmigaGuideSignal(self.guide, self.handle);
+                crate::exec::Forbid(exec);
+                CloseAmigaGuide(self.guide, self.handle);
+                (*me).tc_SigAlloc |= had;
+                crate::exec::Permit(exec);
+            }
+            crate::exec::FreeVec(exec, self.block.cast());
         }
     }
 }
 
+impl<'a> AmigaGuide<'a> {
+    /// Takes over a client. With no memory to list it the client is closed
+    /// and the result is `None`.
+    fn own(guide: &'a Library, handle: core::ptr::NonNull<core::ffi::c_void>, contexts: t::ULONG, block: *mut u8, started: bool) -> Option<Self> {
+        let state = HeldGuide {
+            guide: guide.as_raw(),
+            handle: handle.as_ptr(),
+            block,
+            // SAFETY: ExecBase is valid.
+            task: unsafe { crate::exec::FindTask(crate::exec_base(), core::ptr::null()) },
+            started: core::cell::Cell::new(started),
+            active: core::cell::Cell::new(started),
+            unreplied: core::cell::Cell::new(core::ptr::null_mut()),
+        };
+        // SAFETY: the value borrows `guide`, so it cannot outlive the
+        // handle's open; an unlisted state closes the client when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, guide.parent()) }.ok()?;
+        Some(Self { guide: core::marker::PhantomData, handle, contexts, held })
+    }
+
+    /// Wraps a client opened elsewhere, which this value then owns. With no
+    /// memory to list it the client is closed and the result is `None`.
+    ///
+    /// # Safety
+    /// `handle` must be a result of the raw `OpenAmigaGuideA` or
+    /// `OpenAmigaGuideAsyncA`, made by the calling task, that nothing else
+    /// closes. Its `NewAmigaGuide` and everything that points to must stay
+    /// valid while this value lives, also until the program ends if it is
+    /// forgotten, and `contexts` must be the number of names in its
+    /// `nag_Context` array, or zero. The client must have reported
+    /// `ActiveToolID`, every message taken from it must have been replied
+    /// to, and it must not be locked with `LockAmigaGuideBase` when this
+    /// value is dropped.
+    pub unsafe fn from_raw(guide: &'a Library, handle: core::ptr::NonNull<core::ffi::c_void>, contexts: t::ULONG) -> Option<Self> {
+        Self::own(guide, handle, contexts, core::ptr::null_mut(), true)
+    }
+
+    /// The `AMIGAGUIDECONTEXT` handle, for raw vector calls. A lock taken
+    /// with the raw `LockAmigaGuideBase` must be released, and a message
+    /// taken with the raw `GetAmigaGuideMsg` replied to, before this value
+    /// is dropped.
+    pub fn as_raw(&self) -> core::ptr::NonNull<core::ffi::c_void> { self.handle }
+}
+
 /// A message from an AmigaGuide client, replied to when dropped. A message
-/// that is forgotten instead is replied to when its client is closed, and
-/// the client gives out no other message until then.
+/// that is forgotten instead is replied to when its client is closed, also
+/// at exit, and the client gives out no other message until then.
 pub struct Message<'g> {
     client: &'g AmigaGuide<'g>,
     message: core::ptr::NonNull<t::AmigaGuideMsg>,
@@ -184,7 +238,7 @@ impl Message<'_> {
 impl Drop for Message<'_> {
     fn drop(&mut self) {
         // The client holds this message as its one unreplied message.
-        self.client.reply();
+        self.client.held.reply();
     }
 }
 
@@ -195,9 +249,9 @@ impl Library {
     /// (`ActiveToolID`) or has failed (`ToolStatusID`). `None` on failure,
     /// with the reason in `IoErr`, and when the caller is not a process.
     /// The client and its windows are closed when the result is dropped,
-    /// which waits for one of those two messages first, without limit. The
-    /// result holds an open of the library of its own, so that a client
-    /// whose guard is forgotten never outlives the library.
+    /// which waits for one of those two messages first, without limit; a
+    /// client whose guard is forgotten is closed before the handle it was
+    /// opened with, or when the program ends.
     ///
     /// ```no_run
     /// use amiga_sys::amigaguide::NewAmigaGuide;
@@ -226,16 +280,9 @@ impl Library {
         let table = size_of::<t::NewAmigaGuide>();
         let text = table + (nag.context.len() + 1) * size_of::<t::STRPTR>();
         let size = text + strings.clone().map(|string| string.to_bytes_with_nul().len()).sum::<usize>();
-        // SAFETY: ExecBase is valid and NAME is NUL-terminated. The open is the result's own.
-        let pin = unsafe { crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), 0) };
-        if pin.is_null() {
-            return None;
-        }
         // SAFETY: AllocVec accepts any size and requirements.
         let block = unsafe { crate::exec::AllocVec(crate::exec_base(), size as t::ULONG, t::MEMF_PUBLIC | t::MEMF_CLEAR) }.cast::<u8>();
         if block.is_null() {
-            // SAFETY: the open above, closed once.
-            unsafe { crate::exec::CloseLibrary(crate::exec_base(), pin) };
             return None;
         }
         let mut next = text;
@@ -267,24 +314,13 @@ impl Library {
             OpenAmigaGuideAsyncA(self.as_raw(), new, core::ptr::null())
         };
         let Some(handle) = core::ptr::NonNull::new(handle) else {
-            // SAFETY: the open failed, so nothing reads the copy; the open
-            // of the library above is closed once.
-            unsafe {
-                crate::exec::FreeVec(crate::exec_base(), block.cast());
-                crate::exec::CloseLibrary(crate::exec_base(), pin);
-            }
+            // SAFETY: the open failed, so nothing reads the copy.
+            unsafe { crate::exec::FreeVec(crate::exec_base(), block.cast()) };
             return None;
         };
-        Some(AmigaGuide {
-            guide: self,
-            handle,
-            block,
-            contexts: nag.context.len() as t::ULONG,
-            started: core::cell::Cell::new(false),
-            active: core::cell::Cell::new(false),
-            unreplied: core::cell::Cell::new(core::ptr::null_mut()),
-            pin,
-        })
+        // Without memory to list it the client is closed, once it no longer
+        // reads the copy, and the copy freed.
+        AmigaGuide::own(self, handle, nag.context.len() as t::ULONG, block, false)
     }
 
     /// Closes a client and its windows (`CloseAmigaGuide`), as dropping it
@@ -304,7 +340,7 @@ impl Library {
     /// (`GetAmigaGuideMsg`). It is replied to when the result is dropped;
     /// until then the client gives out no other message.
     pub fn GetAmigaGuideMsg<'g>(&self, cl: &'g AmigaGuide<'_>) -> Option<Message<'g>> {
-        Some(Message { client: cl, message: cl.next()? })
+        Some(Message { client: cl, message: cl.held.next()? })
     }
 
     /// Replies to a message (`ReplyAmigaGuideMsg`), as dropping it does.
@@ -322,7 +358,7 @@ impl Library {
     pub fn SetAmigaGuideContextA(&self, cl: &AmigaGuide<'_>, id: t::ULONG) -> bool {
         // SAFETY: the client is open and running, the index names an entry
         // of its context array, and no attributes are passed.
-        cl.active.get() && id < cl.contexts && unsafe { SetAmigaGuideContextA(self.as_raw(), cl.handle.as_ptr(), id, core::ptr::null()) } != 0
+        cl.held.active.get() && id < cl.contexts && unsafe { SetAmigaGuideContextA(self.as_raw(), cl.handle.as_ptr(), id, core::ptr::null()) } != 0
     }
 
     /// Asks the client to show the node of the current context
@@ -333,7 +369,7 @@ impl Library {
     pub fn SendAmigaGuideContextA(&self, cl: &AmigaGuide<'_>) -> bool {
         // SAFETY: the client is open and running, has a context array with
         // an entry for the current index, and no attributes are passed.
-        cl.active.get() && cl.contexts > 0 && unsafe { SendAmigaGuideContextA(self.as_raw(), cl.handle.as_ptr(), core::ptr::null()) } != 0
+        cl.held.active.get() && cl.contexts > 0 && unsafe { SendAmigaGuideContextA(self.as_raw(), cl.handle.as_ptr(), core::ptr::null()) } != 0
     }
 
     /// Sends a command such as `LINK MAIN` to a client
@@ -345,6 +381,6 @@ impl Library {
     pub fn SendAmigaGuideCmdA(&self, cl: &AmigaGuide<'_>, cmd: &'static core::ffi::CStr) -> bool {
         // SAFETY: the client is open and running, the command is
         // NUL-terminated and never freed, and no attributes are passed.
-        cl.active.get() && unsafe { SendAmigaGuideCmdA(self.as_raw(), cl.handle.as_ptr(), cmd.as_ptr() as t::STRPTR, core::ptr::null()) != 0 }
+        cl.held.active.get() && unsafe { SendAmigaGuideCmdA(self.as_raw(), cl.handle.as_ptr(), cmd.as_ptr() as t::STRPTR, core::ptr::null()) != 0 }
     }
 }
