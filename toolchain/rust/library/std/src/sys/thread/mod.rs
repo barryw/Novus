@@ -133,8 +133,8 @@ cfg_select! {
             yield_now,
         };
         pub(crate) use amigaos::{
-            WaitSignal, abort_owned_worker, after_crash, check_exit,
-            break_mask, check_break, current_name, exit_pending, exit_program, init_main, is_dos_process, is_worker, main_task, set_break_exit, shutdown_main,
+            WaitSignal, abort_owned_worker, after_crash, changed, check_exit,
+            break_mask, check_break, current_name, exit_pending, exit_program, init_main, is_dos_process, is_main, is_worker, main_task, put_back_main, set_break_exit, shutdown_main,
             stop_other_threads,
         };
     }

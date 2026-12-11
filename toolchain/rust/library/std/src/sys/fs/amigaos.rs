@@ -874,15 +874,6 @@ impl Drop for Dir {
     }
 }
 
-struct CurrentDirGuard(u32);
-
-impl Drop for CurrentDirGuard {
-    fn drop(&mut self) {
-        // CurrentDir returns the owned temporary lock when the original is restored.
-        unsafe { sys::unlock(sys::current_dir(self.0)) };
-    }
-}
-
 impl Dir {
     pub fn open(path: &Path, options: &OpenOptions) -> io::Result<Self> {
         if options.append || options.truncate || options.create || options.create_new {
@@ -913,14 +904,17 @@ impl Dir {
     }
 
     fn with_current<T>(&self, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        // A Dir sent to a bare Exec task cannot call DOS there.
+        if !crate::sys::thread::is_dos_process() {
+            return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
+        }
         let temporary = unsafe { sys::dup_lock(self.lock) };
         if temporary == 0 {
             return Err(io::Error::last_os_error());
         }
-        let guard = CurrentDirGuard(unsafe { sys::current_dir(temporary) });
-        let result = operation();
-        drop(guard);
-        result
+        // SAFETY: the caller is a DOS process, and the duplicate lock is this
+        // call's, unlocked once it is no longer current.
+        unsafe { crate::sys::pal::with_current_dir(temporary, true, operation) }
     }
 
     fn name(&self) -> io::Result<PathBuf> {

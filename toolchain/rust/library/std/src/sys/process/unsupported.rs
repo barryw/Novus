@@ -419,9 +419,9 @@ fn search_command_path(program: &[u8]) -> io::Result<(u32, u32)> {
             let node = crate::ptr::with_exposed_provenance::<u32>((path as usize) << 2);
             let next = unsafe { node.read() };
             let directory = unsafe { node.add(1).read() };
-            let previous = unsafe { sys::current_dir(directory) };
-            let loaded = load_program(program);
-            unsafe { sys::current_dir(previous) };
+            // SAFETY: spawning needs a DOS process; the path list keeps its
+            // directory locked, and the lock is not this call's to unlock.
+            let loaded = unsafe { crate::sys::pal::with_current_dir(directory, false, || load_program(program)) };
             match loaded {
                 Ok(loaded) => return Ok(loaded),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),

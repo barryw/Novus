@@ -9,13 +9,19 @@ const LV_VAR: u32 = 0;
 const GVF_GLOBAL_ONLY: u32 = 0x100;
 const GVF_LOCAL_ONLY: u32 = 0x200;
 const GVF_BINARY_VAR: u32 = 0x400;
-const PROCESS_WINDOW_PTR: usize = 184;
 const PROCESS_LOCAL_VARS: usize = 208;
 const LOCAL_VAR_TYPE: usize = 8;
 const LOCAL_VAR_NAME: usize = 10;
 const NO_REQUESTERS: u32 = u32::MAX;
 
 static CHANGES: Mutex<Vec<(OsString, Option<OsString>)>> = Mutex::new(Vec::new());
+
+/// Each local variable of the main process that `set_var` or `remove_var`
+/// changed, by its native name, with the value it had before (NUL-ended), or
+/// none. A command runs in the Shell's process, whose variables are not the
+/// program's: they are put back when the program ends, as a Rust program's
+/// environment ends with it. Only the main thread uses the list.
+static mut SHELL_VARIABLES: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
 
 fn same_name(left: &OsStr, right: &OsStr) -> bool {
     left.as_encoded_bytes().eq_ignore_ascii_case(right.as_encoded_bytes())
@@ -119,18 +125,29 @@ pub fn env() -> Env {
 }
 
 /// A global lookup with no `ENV:` assign would otherwise block on a DOS requester.
+/// The outermost call records the process's setting, which is put back if
+/// the thread ends inside `call`: a command runs in the Shell's process.
 pub(crate) fn without_requesters<T>(call: impl FnOnce() -> T) -> T {
     if !crate::sys::thread::is_dos_process() {
         return call();
     }
+    let changed = crate::sys::thread::changed();
     // SAFETY: FindTask(NULL) returns this process, which contains pr_WindowPtr.
+    // A non-null record is this thread's own.
     unsafe {
         let process = sys::find_task(0) as usize;
-        let window = with_exposed_provenance_mut::<u32>(process + PROCESS_WINDOW_PTR);
+        let window = with_exposed_provenance_mut::<u32>(process + sys::PROCESS_WINDOW_PTR);
         let saved = window.read_volatile();
+        let outermost = !changed.is_null() && (*changed).window.is_none();
+        if outermost {
+            (*changed).window = Some(saved);
+        }
         window.write_volatile(NO_REQUESTERS);
         let result = call();
         window.write_volatile(saved);
+        if outermost {
+            (*changed).window = None;
+        }
         result
     }
 }
@@ -151,6 +168,12 @@ fn getvar(name: &OsStr, flags: u32) -> Option<OsString> {
         return None;
     }
     let name = native_var_name(name).ok()?;
+    read_native(&name, flags).map(|value| from_native(&value[..value.len() - 1]))
+}
+
+/// The value of the variable named by the NUL-ended `name`, as `GetVar`
+/// reads it with `flags`, NUL-ended; `None` when there is none.
+fn read_native(name: &[u8], flags: u32) -> Option<Vec<u8>> {
     let mut buffer = vec![0u8; 256];
     loop {
         // SAFETY: both buffers are valid and the size is passed to the OS.
@@ -169,11 +192,49 @@ fn getvar(name: &OsStr, flags: u32) -> Option<OsString> {
             usize::try_from(unsafe { sys::io_err() } as i32).ok()?
         };
         if needed < buffer.len() {
-            return Some(from_native(&buffer[..length.min(needed)]));
+            buffer.truncate(length.min(needed));
+            buffer.push(0);
+            return Some(buffer);
         }
         let size = needed.checked_add(1).filter(|&size| size <= i32::MAX as usize)?;
         buffer.try_reserve_exact(size - buffer.len()).ok()?;
         buffer.resize(size, 0);
+    }
+}
+
+/// Records the local value of the variable named by the NUL-ended `name`
+/// before the main thread first changes it, for [`put_back_variables`].
+/// A worker's variables are its own process's, which ends with it.
+fn remember_variable(name: &[u8]) {
+    if !crate::sys::thread::is_main() {
+        return;
+    }
+    crate::sys::pal::register_exit_handler();
+    // SAFETY: only the main thread uses the list.
+    let variables = unsafe { &mut *(&raw mut SHELL_VARIABLES) };
+    if variables.iter().any(|(known, _)| known.eq_ignore_ascii_case(name)) {
+        return;
+    }
+    let original = read_native(name, LV_VAR | GVF_LOCAL_ONLY | GVF_BINARY_VAR);
+    variables.push((name.to_vec(), original));
+}
+
+/// Gives the main process's local variables back the values they had before
+/// the program changed them. Called once by the exit path, on the main task.
+pub(crate) fn put_back_variables() {
+    if !crate::sys::thread::is_main() {
+        return;
+    }
+    // SAFETY: only the main thread uses the list, and the program ends on it.
+    let variables = unsafe { crate::mem::take(&mut *(&raw mut SHELL_VARIABLES)) };
+    for (name, original) in variables.iter().rev() {
+        // SAFETY: the name and value are NUL-ended; the value's length excludes its NUL.
+        unsafe {
+            match original {
+                Some(value) => sys::set_var(addr(name.as_ptr()), addr(value.as_ptr()), value.len() as u32 - 1, LV_VAR | GVF_LOCAL_ONLY),
+                None => sys::delete_var(addr(name.as_ptr()), LV_VAR | GVF_LOCAL_ONLY),
+            };
+        }
     }
 }
 
@@ -183,6 +244,7 @@ pub unsafe fn setenv(name: &OsStr, value: &OsStr) -> io::Result<()> {
     }
     let native_name = native_var_name(name)?;
     let native_value = to_native(value)?;
+    remember_variable(&native_name);
     // SAFETY: both strings are valid. The value length excludes its NUL.
     let succeeded = unsafe {
         sys::set_var(addr(native_name.as_ptr()), addr(native_value.as_ptr()), native_value.len() as u32 - 1, LV_VAR | GVF_LOCAL_ONLY)
@@ -200,6 +262,7 @@ pub unsafe fn unsetenv(name: &OsStr) -> io::Result<()> {
         return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS variables require a DOS process"));
     }
     let native_name = native_var_name(name)?;
+    remember_variable(&native_name);
     // SAFETY: `name` is a valid NUL-terminated string.
     unsafe {
         if sys::delete_var(addr(native_name.as_ptr()), LV_VAR | GVF_LOCAL_ONLY) != 0

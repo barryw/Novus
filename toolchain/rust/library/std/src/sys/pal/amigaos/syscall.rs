@@ -74,6 +74,9 @@ pub fn dos_version() -> u16 {
 /// Byte offset of `pr_CES` in `struct Process`.
 pub const PROCESS_CES: usize = 224;
 
+/// Byte offset of `pr_WindowPtr` in `struct Process`.
+pub const PROCESS_WINDOW_PTR: usize = 184;
+
 /// The calling process's error stream. `ErrorOutput` is V47; before that the
 /// convention is `pr_CES`, or the output stream when that is null.
 ///

@@ -70,10 +70,14 @@ unsafe extern "C" fn release_process_resources() {
                 callback();
             }
         }
+        // A call the program ended inside, then a set_current_dir before it,
+        // then the variables: what a Shell command changed in the Shell's process.
+        crate::sys::thread::put_back_main();
         if let Some(original) = ORIGINAL_DIRECTORY {
             sys::unlock(sys::current_dir(original));
             ORIGINAL_DIRECTORY = None;
         }
+        crate::sys::env::put_back_variables();
         crate::sys::thread::shutdown_main();
         crate::sys::time::release_clock();
         crate::sys::alloc::amigaos::release_all();
@@ -118,6 +122,37 @@ pub(crate) unsafe fn remember_directory(previous: u32) {
         } else {
             sys::unlock(previous);
         }
+    }
+}
+
+/// Runs `run` with `lock` as the calling process's current directory, then
+/// makes the previous one current again. `owned` says the lock is the
+/// caller's, to be unlocked once it is no longer current. The thread records
+/// the previous directory while `run` runs, so that it is put back, and an
+/// owned lock unlocked, if the thread ends inside `run`: a command runs in
+/// the Shell's process. `std` does not nest these scopes.
+///
+/// # Safety
+/// The caller must be a DOS process, and `lock` a lock on a directory that
+/// stays held while it is current.
+pub(crate) unsafe fn with_current_dir<T>(lock: u32, owned: bool, run: impl FnOnce() -> T) -> T {
+    let changed = crate::sys::thread::changed();
+    // SAFETY: as the caller promises; a non-null record is this thread's own.
+    unsafe {
+        let previous = sys::current_dir(lock);
+        let recorded = !changed.is_null() && (*changed).directory.is_none();
+        if recorded {
+            (*changed).directory = Some((previous, owned));
+        }
+        let result = run();
+        if recorded {
+            (*changed).directory = None;
+        }
+        let replaced = sys::current_dir(previous);
+        if owned {
+            sys::unlock(replaced);
+        }
+        result
     }
 }
 

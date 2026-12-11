@@ -61,6 +61,26 @@ struct Control {
     next: *mut Control,
     previous: *mut Control,
     init: Option<Box<ThreadInit>>,
+    /// What a `std` call has changed in this thread's process for its length.
+    changed: Changed,
+}
+
+/// Settings of a thread's process that a `std` call changes for its length,
+/// as they were before it. Each is put back by the call when it returns, and
+/// by [`put_back`] when the thread ends inside the call: when the program
+/// ends on the main thread, whose process is the Shell's for a command, and
+/// when a worker leaves. Only the thread itself reads or changes its record.
+#[derive(Clone, Copy)]
+pub(crate) struct Changed {
+    /// `pr_WindowPtr`, which `without_requesters` sets to -1.
+    pub(crate) window: Option<u32>,
+    /// The current directory a scoped `CurrentDir` replaced, and whether the
+    /// lock it made current is the scope's to unlock.
+    pub(crate) directory: Option<(u32, bool)>,
+}
+
+impl Changed {
+    const NONE: Changed = Changed { window: None, directory: None };
 }
 
 const _: () = assert!(offset_of!(Control, stack_pointer) == 24);
@@ -79,6 +99,7 @@ impl Control {
             next: null_mut(),
             previous: null_mut(),
             init: None,
+            changed: Changed::NONE,
         }
     }
 }
@@ -94,6 +115,10 @@ unsafe extern "C" {
 // MAIN is written once during startup. LIVE is protected by Forbid.
 static mut MAIN: Control = Control::new();
 static mut MAIN_USER_DATA: u32 = 0;
+/// A signal the main thread borrowed for one wait, freed by [`shutdown_main`]
+/// if the program ends during the wait: the Shell's process would lose it.
+/// Only the main thread uses it.
+static mut MAIN_BORROWED_SIGNAL: i32 = -1;
 static mut LIVE: *mut Control = null_mut();
 static EXIT_REQUESTED: Atomic<u32> = AtomicU32::new(0);
 static EXIT_CODE: Atomic<i32> = AtomicI32::new(0);
@@ -127,6 +152,59 @@ pub(crate) fn is_worker() -> bool {
     let main = main_task();
     // SAFETY: FindTask(NULL) has no preconditions.
     main != 0 && unsafe { sys::find_task(0) } != main
+}
+
+/// Whether the caller is the program's main task, whose process outlives the
+/// program when it is a Shell command.
+pub(crate) fn is_main() -> bool {
+    let main = main_task();
+    // SAFETY: FindTask(NULL) has no preconditions.
+    main != 0 && unsafe { sys::find_task(0) } == main
+}
+
+/// The calling thread's record of [`Changed`] settings; null for a task
+/// `std` did not start, whose changes are not recorded.
+pub(crate) fn changed() -> *mut Changed {
+    let control = current_control();
+    if control.is_null() {
+        return null_mut();
+    }
+    // SAFETY: a non-null control is the calling thread's live block.
+    unsafe { &raw mut (*control).changed }
+}
+
+/// Puts back in the calling thread's process what a call it ends inside
+/// changed. Only a process records changes, so DOS can be called.
+///
+/// # Safety
+/// `changed` must be the calling thread's record.
+unsafe fn put_back(changed: *mut Changed) {
+    // SAFETY: as the caller promises; the locks are the ones the record names.
+    unsafe {
+        if let Some((previous, owned)) = (*changed).directory.take() {
+            let replaced = sys::current_dir(previous);
+            if owned {
+                sys::unlock(replaced);
+            }
+        }
+        if let Some(window) = (*changed).window.take() {
+            let process = sys::find_task(0) as usize;
+            with_exposed_provenance_mut::<u32>(process + sys::PROCESS_WINDOW_PTR).write_volatile(window);
+        }
+    }
+}
+
+/// Puts back what a call the main thread ended inside changed in its
+/// process. Called once by the exit path, on the main task.
+pub(crate) fn put_back_main() {
+    // SAFETY: the exit path runs on the main task, after every other thread
+    // has stopped, so MAIN is this task's block and nothing else uses it.
+    unsafe {
+        let main = &raw mut MAIN;
+        if (*main).task != 0 && (*main).task == sys::find_task(0) {
+            put_back(&raw mut (*main).changed);
+        }
+    }
 }
 
 fn current_control() -> *mut Control {
@@ -181,7 +259,14 @@ impl WaitSignal {
         }
         match allocate_signal() {
             number if number < 0 => WaitSignal { mask: 0, temporary: None },
-            number => WaitSignal { mask: signal_mask(number), temporary: Some(number as u32) },
+            number => {
+                // SAFETY: only the main thread uses this. A wait inside a wait
+                // is not recorded: its own Drop frees it before the outer ends.
+                if is_main() && unsafe { MAIN_BORROWED_SIGNAL } < 0 {
+                    unsafe { MAIN_BORROWED_SIGNAL = number };
+                }
+                WaitSignal { mask: signal_mask(number), temporary: Some(number as u32) }
+            }
         }
     }
 
@@ -204,8 +289,12 @@ pub(crate) fn is_dos_process() -> bool {
 impl Drop for WaitSignal {
     fn drop(&mut self) {
         if let Some(number) = self.temporary {
-            // SAFETY: this signal was allocated by `acquire` and no waker can still use it.
+            // SAFETY: this signal was allocated by `acquire` and no waker can
+            // still use it; only the main thread uses the borrowed record.
             unsafe {
+                if is_main() && MAIN_BORROWED_SIGNAL == number as i32 {
+                    MAIN_BORROWED_SIGNAL = -1;
+                }
                 sys::set_signal(0, self.mask);
                 sys::free_signal(number);
             }
@@ -240,6 +329,13 @@ pub(crate) unsafe fn init_main() {
 pub(crate) fn shutdown_main() {
     // SAFETY: called once at exit, after every other thread has ended.
     unsafe {
+        // A signal borrowed for a wait the program ended inside: the Shell's
+        // process would lose the bit for good.
+        if MAIN_BORROWED_SIGNAL >= 0 {
+            sys::set_signal(0, signal_mask(MAIN_BORROWED_SIGNAL));
+            sys::free_signal(MAIN_BORROWED_SIGNAL as u32);
+            MAIN_BORROWED_SIGNAL = -1;
+        }
         let main = &raw mut MAIN;
         let task = (*main).task;
         if task == 0 {
@@ -481,6 +577,8 @@ unsafe fn leave_worker() -> ! {
             }
         }
         let stack_pointer = (*control).stack_pointer;
+        // Its process ends with it, but a lock a call replaced would be left held.
+        put_back(&raw mut (*control).changed);
         crate::sys::thread_local::key::discard();
         finish_thread(control);
         __amiga_thread_leave(stack_pointer)
