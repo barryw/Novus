@@ -37,9 +37,6 @@ pub struct CrashInfo {
 
 unsafe extern "C" {
     fn _start();
-    /// Startup metadata: `[0]` is the image alignment when the startup code runs an
-    /// aligned copy of the image, else zero; `[1]` is that copy's size in bytes.
-    static __amiga_rebase_metadata: [u32; 7];
     static mut __amiga_crash_hook: Option<unsafe extern "C" fn(*const CrashInfo)>;
     fn __amiga_trap_handler();
     /// The routine Rust functions call on entry. It raises TRAPV, with the
@@ -111,17 +108,10 @@ struct Hunk {
 
 /// Walks this program's segment list, whose first segment begins just before `_start`.
 fn hunks() -> impl Iterator<Item = Hunk> {
-    let start = _start as unsafe extern "C" fn() as usize as u32;
-    // SAFETY: the Hunk converter writes the first two words; nothing changes them later.
-    let [alignment, size, _, relocations, ..] = unsafe { __amiga_rebase_metadata };
-    // An over-aligned image runs from one relocated copy that has no segment header.
-    // Its file hunk also carries the relocation table, which is not copied.
-    let mut copy =
-        (alignment != 0).then_some(Hunk { start, size, file_size: size + relocations * 4 });
-    let mut segment = if alignment != 0 { 0 } else { start - 4 };
+    let mut segment = _start as unsafe extern "C" fn() as usize as u32 - 4;
     iter::from_fn(move || {
         if segment == 0 {
-            return copy.take();
+            return None;
         }
         // SAFETY: AmigaDOS stores the allocation size and next-segment BPTR at these offsets.
         let (size, next) = unsafe {
