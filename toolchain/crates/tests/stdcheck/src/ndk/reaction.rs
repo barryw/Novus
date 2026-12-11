@@ -38,10 +38,53 @@ pub(super) fn load(path: &CStr) -> Option<Loaded> {
     loaded
 }
 
-/// Free memory of any kind, in bytes.
+/// Free memory of any kind, in bytes, counting as free the rectangles the
+/// system keeps spare to use again. Each store grows to the most that one
+/// change needed, which other tasks' windows also decide; a rectangle a
+/// check lost is in neither.
+///
+/// - layers.library: `Layer_Info.FreeClipRects` on each screen
+///   (`graphics/layers.h`, the `FreeClipRect` autodoc), freed when the
+///   screen closes.
+/// - graphics.library 42.2 and later: `GfxBase.Scratch`, the region
+///   rectangles freed regions leave, `ScratchSize` of them
+///   (`graphics/gfxbase.h`; graphics release notes 42.2, 42.5), freed
+///   when memory runs low.
 pub(super) fn free_memory() -> u32 {
-    // SAFETY: AvailMem takes any requirements and only reads the free lists.
-    unsafe { amiga_sys::exec::AvailMem(amiga_sys::exec_base(), t::MEMF_ANY) }
+    // What one rectangle takes from the free lists: exec hands out whole blocks.
+    const fn block(size: usize) -> u32 {
+        (size as u32 + t::MEM_BLOCKMASK) & !t::MEM_BLOCKMASK
+    }
+    let base = amiga_sys::exec_base();
+    let intuition = amiga_sys::Intuition::open(37).ok();
+    let graphics = amiga_sys::Graphics::open(37).ok();
+    // SAFETY: with task switching forbidden the screens and their spare
+    // lists hold still while they are read, and the scratch count is one
+    // long word; AvailMem only reads the free lists. GfxBase has the scratch
+    // fields from 42.2.
+    unsafe {
+        amiga_sys::exec::Forbid(base);
+        let mut free = amiga_sys::exec::AvailMem(base, t::MEMF_ANY);
+        if let Some(intuition) = &intuition {
+            let mut screen = (*(intuition.as_raw() as *const t::IntuitionBase)).FirstScreen as *const t::Screen;
+            while !screen.is_null() {
+                let mut spare = (*screen).LayerInfo.FreeClipRects as *const t::ClipRect;
+                while !spare.is_null() {
+                    free += block(size_of::<t::ClipRect>());
+                    spare = (*spare).Next;
+                }
+                screen = (*screen).NextScreen;
+            }
+        }
+        if let Some(graphics) = &graphics {
+            let gfx = graphics.as_raw() as *const t::GfxBase;
+            if ((*gfx).LibNode.lib_Version, (*gfx).LibNode.lib_Revision) >= (42, 2) {
+                free += (*gfx).ScratchSize * block(size_of::<t::RegionRectangle>());
+            }
+        }
+        amiga_sys::exec::Permit(base);
+        free
+    }
 }
 
 /// Runs `round` once, for what the system loads and keeps at first use, then
