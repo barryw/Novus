@@ -82,7 +82,8 @@ pub fn check() -> crate::Check {
         let free = exec.AvailMem(t::MEMF_ANY);
         let block = exec.AllocMem(1000, t::MEMF_CLEAR | t::MEMF_REVERSE).ok_or("AllocMem failed")?;
         ensure!(block.len() == 1000 && !block.is_empty() && block.as_ptr() as usize % 4 == 0);
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free - 1000);
+        // The block, and the few bytes that list it for the program's end.
+        ensure!((1000..1064).contains(&(free - exec.AvailMem(t::MEMF_ANY))));
         // SAFETY: 1000 cleared bytes were allocated.
         ensure!(unsafe { std::slice::from_raw_parts(block.as_ptr(), 1000) }.iter().all(|&byte| byte == 0));
         ensure!(exec.TypeOfMem(block.as_ptr()) != 0);
@@ -91,7 +92,8 @@ pub fn check() -> crate::Check {
         exec.FreeMem(chip);
         drop(block);
         ensure!(exec.AvailMem(t::MEMF_ANY) == free);
-        let kept = exec.AllocMem(24, t::MEMF_ANY).ok_or("AllocMem failed")?.into_raw();
+        // SAFETY: the guard made from it below frees the block once.
+        let kept = unsafe { exec.AllocMem(24, t::MEMF_ANY).ok_or("AllocMem failed")?.into_raw() };
         ensure!(exec.AvailMem(t::MEMF_ANY) == free - 24);
         // SAFETY: into_raw gave up the 24 bytes, which this guard frees once.
         drop(unsafe { amiga_sys::exec::Memory::from_raw(&exec, kept, 24) });
@@ -172,7 +174,8 @@ pub fn check() -> crate::Check {
         ensure!(allocated_signals() == before);
         let again = exec.AllocSignal(number as i8).ok_or("AllocSignal by number failed")?;
         ensure!(again.number() == number);
-        let raw = again.into_raw();
+        // SAFETY: the guard made from it below frees the signal once.
+        let raw = unsafe { again.into_raw() };
         ensure!(allocated_signals() != before);
         // SAFETY: into_raw gave up the signal, which this guard frees once.
         drop(unsafe { amiga_sys::exec::SignalBit::from_raw(&exec, raw) });

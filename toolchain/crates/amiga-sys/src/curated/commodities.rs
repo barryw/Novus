@@ -697,7 +697,8 @@ pub fn CxSender<'a>(commodities: &'a Library, port: &Broker<'a>, id: t::LONG) ->
 ///
 /// [`SignalBit::mask`]: crate::exec::SignalBit::mask
 pub fn CxSignal<'a>(commodities: &'a Library, signal: crate::exec::SignalBit<'a>) -> Option<CxObj<'a>> {
-    let (node, number) = (node(commodities.as_raw()), signal.into_raw() as t::BYTE);
+    // SAFETY: the node frees the signal after the object, or it is freed below.
+    let (node, number) = (node(commodities.as_raw()), unsafe { signal.into_raw() } as t::BYTE);
     // SAFETY: the signal is allocated in the calling task, which exists
     // while it runs and is the only one that can drop the guard; the node
     // frees the signal after the object, or it is freed here.

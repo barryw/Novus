@@ -8,6 +8,7 @@ use amiga_sys::dos::Access;
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Iffparse, Rexxsyslib};
 use amiga_sys::rexxsyslib::Port;
+use amiga_sys::timer::{Command as TimerCommand, Unit as TimerUnit};
 use std::ffi::CStr;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -42,13 +43,46 @@ pub fn check() -> Check {
     unsafe { amiga_sys::dos::UnLock(dos.as_raw(), raw) };
     ensure!(exclusive());
 
-    // A child holding a shared lock, a public port, a library open and the
-    // DOS list gives each back however it ends.
+    // Memory, a pool and a signal forgotten go when the handle they came
+    // from is dropped.
+    let me = exec.FindTask(None).ok_or("FindTask(NULL) returned NULL")?;
+    // SAFETY: the calling task's own structure.
+    let signals = || unsafe { (*me.as_ptr()).tc_SigAlloc };
+    let (free, before) = (exec.AvailMem(t::MEMF_ANY), signals());
+    let other = Exec::open(37).map_err(crate::text)?;
+    std::mem::forget(other.AllocMem(8192, t::MEMF_ANY).ok_or("AllocMem failed")?);
+    std::mem::forget(other.AllocVec(8192, t::MEMF_ANY).ok_or("AllocVec failed")?);
+    let pool = other.CreatePool(t::MEMF_ANY, 8192, 4096).ok_or("CreatePool failed")?;
+    std::mem::forget(other.AllocPooled(&pool, 6000).ok_or("AllocPooled failed")?);
+    std::mem::forget(pool);
+    std::mem::forget(other.AllocSignal(-1).ok_or("AllocSignal failed")?);
+    let held = (exec.AvailMem(t::MEMF_ANY), signals());
+    drop(other);
+    let after = (exec.AvailMem(t::MEMF_ANY), signals());
+    if held.0 + 22_000 > free || held.1 == before || after.0 + 2048 < free || after.1 != before {
+        return Err(format!("line {}: free {free}, {} held, {} after; signals {before:#x}, {:#x} held, {:#x} after", line!(), held.0, after.0, held.1, after.1));
+    }
+
+    // A child holding a shared lock, a public port, a library open, the DOS
+    // list and a timer request in progress gives each back however it ends.
     let iff = Iffparse::open(36).map_err(crate::text)?;
     // SAFETY: the base is open; lib_OpenCnt is read, not written.
     let opens = || unsafe { (*iff.as_raw().cast::<t::Library>()).lib_OpenCnt };
     let baseline = opens();
     let list_free = || dos.AttemptLockDosList(VOLUMES | t::LDF_WRITE).is_some();
+    let timer_opens = || {
+        let _forbidden = exec.Forbid();
+        // SAFETY: the device list cannot change under Forbid, and
+        // timer.device is always in it.
+        unsafe {
+            let list = &raw mut (*exec.as_raw()).DeviceList;
+            let device = amiga_sys::exec::FindName(exec.as_raw(), list, c"timer.device".as_ptr().cast());
+            (*device.cast::<t::Library>()).lib_OpenCnt
+        }
+    };
+    // std opens timer.device for its first Instant::now and keeps it open.
+    let _ = Instant::now();
+    let timers = timer_opens();
     let program = env::current_exe().map_err(crate::text)?;
     for (mode, code) in [("panic", 20), ("exit", 7), ("forget", 0), ("break", 5)] {
         let mut child = Command::new(&program).args(["--novus-child-hold", mode]).spawn().map_err(crate::text)?;
@@ -64,7 +98,7 @@ pub fn check() -> Check {
             thread::sleep(Duration::from_millis(20));
         };
         // Everything is held before the child ends.
-        ensure!(!exclusive() && opens() == baseline + 1 && !list_free());
+        ensure!(!exclusive() && opens() == baseline + 1 && !list_free() && timer_opens() > timers);
         if mode == "break" {
             child.kill().map_err(crate::text)?;
         } else {
@@ -79,8 +113,8 @@ pub fn check() -> Check {
         if exec.FindPort(PORT).is_some() {
             return Err(format!("{mode}: the public port is still listed"));
         }
-        if !exclusive() || opens() != baseline || !list_free() {
-            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}", !exclusive(), opens(), !list_free()));
+        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers {
+            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}", !exclusive(), opens(), !list_free(), timer_opens()));
         }
     }
 
@@ -147,6 +181,12 @@ pub fn hold(mode: &str) {
     let Some(message_port) = exec.CreateMsgPort() else { std::process::exit(32) };
     let Ok(port) = Port::new(&rexx, message_port, Some(PORT)) else { std::process::exit(33) };
     let Some(list) = dos.LockDosList(VOLUMES | t::LDF_READ) else { std::process::exit(34) };
+    // An hour's wait, in progress while the child ends.
+    let Some(request) = exec.CreateMsgPort().and_then(|reply| exec.CreateIORequest(reply)) else { std::process::exit(35) };
+    let Ok(mut timer) = exec.OpenDevice(TimerUnit::VBlank, request) else { std::process::exit(36) };
+    if !exec.SendIO(&mut timer, TimerCommand::AddRequest(t::timeval { tv_secs: 3600, tv_micro: 0 })) {
+        std::process::exit(37);
+    }
     if mode == "break" {
         // std ends the program with code 5 when a sleep sees Ctrl-C.
         loop {
@@ -160,6 +200,7 @@ pub fn hold(mode: &str) {
         "exit" => std::process::exit(7),
         _ => {
             // Each before what it borrows.
+            std::mem::forget(timer);
             std::mem::forget(list);
             std::mem::forget(port);
             std::mem::forget(lock);

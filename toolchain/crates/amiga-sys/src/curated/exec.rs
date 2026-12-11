@@ -2,13 +2,27 @@
 // ndkgen would generate for the vector of the same name; the raw vector stays.
 // Reviewed against the NDK 3.2 exec.doc Autodocs.
 
-/// Memory from [`Library::AllocVec`], freed when dropped. Its contents are
+/// Memory from [`Library::AllocVec`], freed when dropped, or when the
+/// program ends if it is forgotten (see [`crate::exit`]). Its contents are
 /// whatever the system left there unless `MEMF_CLEAR` was asked for, so it is
 /// reached through pointers, not as a slice.
 pub struct Allocation<'a> {
-    exec: &'a Library,
+    exec: core::marker::PhantomData<&'a Library>,
     memory: core::ptr::NonNull<u8>,
     size: usize,
+    held: crate::exit::Tracked<HeldVec>,
+}
+
+/// Memory to give back with `FreeVec`, listed by [`crate::exit`].
+struct HeldVec {
+    memory: *mut u8,
+}
+
+impl Drop for HeldVec {
+    fn drop(&mut self) {
+        // SAFETY: AllocVec returned this memory and nothing else frees it.
+        unsafe { FreeVec(crate::exec_base(), self.memory.cast()) };
+    }
 }
 
 impl Allocation<'_> {
@@ -22,37 +36,50 @@ impl Allocation<'_> {
     pub fn is_empty(&self) -> bool { false }
 
     /// Gives up the memory without freeing it; free it with the raw `FreeVec`.
-    pub fn into_raw(self) -> core::ptr::NonNull<u8> {
-        let memory = self.memory;
-        core::mem::forget(self);
-        memory
+    ///
+    /// # Safety
+    /// Something must free the memory: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<u8> {
+        core::mem::forget(self.held.into_inner());
+        self.memory
     }
 }
 
-impl Drop for Allocation<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocVec returned this memory and nothing else frees it.
-        unsafe { FreeVec(self.exec.as_raw(), self.memory.as_ptr().cast()) };
-    }
-}
-
-/// Memory from [`Library::AllocMem`], freed with its size when dropped. Its
+/// Memory from [`Library::AllocMem`], freed with its size when dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]). Its
 /// contents are whatever the system left there unless `MEMF_CLEAR` was asked
 /// for, so it is reached through pointers, not as a slice.
 pub struct Memory<'a> {
-    exec: &'a Library,
+    exec: core::marker::PhantomData<&'a Library>,
     memory: core::ptr::NonNull<u8>,
+    size: t::ULONG,
+    held: crate::exit::Tracked<HeldMemory>,
+}
+
+/// Memory to give back with `FreeMem`, listed by [`crate::exit`].
+struct HeldMemory {
+    memory: *mut u8,
     size: t::ULONG,
 }
 
+impl Drop for HeldMemory {
+    fn drop(&mut self) {
+        // SAFETY: AllocMem returned this memory for this size and nothing else frees it.
+        unsafe { FreeMem(crate::exec_base(), self.memory.cast(), self.size) };
+    }
+}
+
 impl<'a> Memory<'a> {
-    /// Wraps memory obtained elsewhere, which this value then owns.
+    /// Takes over memory obtained elsewhere. With no memory to list it, the
+    /// block is freed and the result is `None`.
     ///
     /// # Safety
     /// `memory` must be a block that `AllocMem` returned for `size` bytes and
     /// that nothing else frees.
-    pub unsafe fn from_raw(exec: &'a Library, memory: core::ptr::NonNull<u8>, size: t::ULONG) -> Self {
-        Self { exec, memory, size }
+    pub unsafe fn from_raw(exec: &'a Library, memory: core::ptr::NonNull<u8>, size: t::ULONG) -> Option<Self> {
+        // SAFETY: the value borrows `exec`; an unlisted state frees the block when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(HeldMemory { memory: memory.as_ptr(), size }, exec.parent()) }.ok()?;
+        Some(Self { exec: core::marker::PhantomData, memory, size, held })
     }
 
     /// The first byte. The block is longword aligned.
@@ -66,59 +93,68 @@ impl<'a> Memory<'a> {
 
     /// Gives up the memory without freeing it; free it with the raw `FreeMem`
     /// and [`Memory::len`].
-    pub fn into_raw(self) -> core::ptr::NonNull<u8> {
-        let memory = self.memory;
-        core::mem::forget(self);
-        memory
-    }
-}
-
-impl Drop for Memory<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocMem returned this memory for this size and nothing else frees it.
-        unsafe { FreeMem(self.exec.as_raw(), self.memory.as_ptr().cast(), self.size) };
+    ///
+    /// # Safety
+    /// Something must free the memory: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<u8> {
+        core::mem::forget(self.held.into_inner());
+        self.memory
     }
 }
 
 /// A memory pool from [`Library::CreatePool`], deleted with everything still
-/// allocated in it when dropped. It cannot leave the task that created it,
-/// which is the one task the pool vectors allow to use a pool.
+/// allocated in it when dropped, or when the program ends if it is
+/// forgotten (see [`crate::exit`]). It cannot leave the task that created
+/// it, which is the one task the pool vectors allow to use a pool.
 pub struct Pool<'a> {
     exec: &'a Library,
     header: core::ptr::NonNull<core::ffi::c_void>,
+    held: crate::exit::Tracked<HeldPool>,
+}
+
+/// A pool to delete, listed by [`crate::exit`].
+struct HeldPool {
+    header: *mut core::ffi::c_void,
+}
+
+impl Drop for HeldPool {
+    fn drop(&mut self) {
+        // SAFETY: CreatePool returned this header and nothing else deletes it;
+        // every `Pooled` borrowed from it is gone, and at exit no other task
+        // runs that could use it.
+        unsafe { DeletePool(crate::exec_base(), self.header) };
+    }
 }
 
 impl<'a> Pool<'a> {
-    /// Wraps a pool header obtained elsewhere, which this value then owns.
+    /// Takes over a pool obtained elsewhere. With no memory to list it, the
+    /// pool is deleted and the result is `None`.
     ///
     /// # Safety
     /// `header` must be a pool that `CreatePool` returned, that nothing else
     /// deletes, and that no other task uses.
-    pub unsafe fn from_raw(exec: &'a Library, header: core::ptr::NonNull<core::ffi::c_void>) -> Self {
-        Self { exec, header }
+    pub unsafe fn from_raw(exec: &'a Library, header: core::ptr::NonNull<core::ffi::c_void>) -> Option<Self> {
+        // SAFETY: the value borrows `exec`; an unlisted state deletes the pool when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(HeldPool { header: header.as_ptr() }, exec.parent()) }.ok()?;
+        Some(Self { exec, header, held })
     }
 
     /// The pool header, for raw vector calls.
     pub fn as_raw(&self) -> core::ptr::NonNull<core::ffi::c_void> { self.header }
 
     /// Gives up the pool without deleting it.
-    pub fn into_raw(self) -> core::ptr::NonNull<core::ffi::c_void> {
-        let header = self.header;
-        core::mem::forget(self);
-        header
-    }
-}
-
-impl Drop for Pool<'_> {
-    fn drop(&mut self) {
-        // SAFETY: CreatePool returned this header and nothing else deletes it;
-        // every `Pooled` borrowed from it is gone.
-        unsafe { DeletePool(self.exec.as_raw(), self.header.as_ptr()) };
+    ///
+    /// # Safety
+    /// Something must delete the pool: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<core::ffi::c_void> {
+        core::mem::forget(self.held.into_inner());
+        self.header
     }
 }
 
 /// Memory from [`Library::AllocPooled`], returned to its pool when dropped.
-/// The pool cannot be deleted while it exists.
+/// The pool cannot be deleted while it exists. It is not listed by
+/// [`crate::exit`]: forgotten, it goes with its pool, which is.
 pub struct Pooled<'p> {
     pool: &'p Pool<'p>,
     memory: core::ptr::NonNull<u8>,
@@ -163,19 +199,48 @@ impl Drop for Pooled<'_> {
 }
 
 /// A signal bit of the calling task from [`Library::AllocSignal`], freed when
-/// dropped. It cannot leave the task that allocated it.
+/// dropped, or when the program ends if it is forgotten (see
+/// [`crate::exit`]). It cannot leave the task that allocated it.
 pub struct SignalBit<'a> {
-    exec: &'a Library,
+    exec: core::marker::PhantomData<&'a Library>,
+    number: u8,
+    held: crate::exit::Tracked<HeldSignal>,
+}
+
+/// A signal to free, listed by [`crate::exit`], with the task it is of.
+struct HeldSignal {
+    task: *mut t::Task,
     number: u8,
 }
 
+impl Drop for HeldSignal {
+    fn drop(&mut self) {
+        let exec = crate::exec_base();
+        // SAFETY: a signal is freed only by the task it is allocated in. At
+        // exit a signal of a thread that has ended went with its task, and
+        // there is nothing to free.
+        unsafe {
+            if FindTask(exec, core::ptr::null()) == self.task {
+                FreeSignal(exec, self.number as t::BYTE);
+            }
+        }
+    }
+}
+
 impl<'a> SignalBit<'a> {
-    /// Wraps a signal bit obtained elsewhere, which this value then owns.
+    /// Takes over a signal bit obtained elsewhere. With no memory to list it,
+    /// the signal is freed and the result is `None`.
     ///
     /// # Safety
     /// `number` must be a signal that `AllocSignal` returned in the calling
     /// task and that nothing else frees.
-    pub unsafe fn from_raw(exec: &'a Library, number: u8) -> Self { Self { exec, number } }
+    pub unsafe fn from_raw(exec: &'a Library, number: u8) -> Option<Self> {
+        // SAFETY: FindTask(NULL) reads the calling task.
+        let task = unsafe { FindTask(exec.as_raw(), core::ptr::null()) };
+        // SAFETY: the value borrows `exec`; an unlisted state frees the signal when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(HeldSignal { task, number }, exec.parent()) }.ok()?;
+        Some(Self { exec: core::marker::PhantomData, number, held })
+    }
 
     /// The signal's bit number, 0 to 31.
     pub fn number(&self) -> u8 { self.number }
@@ -184,18 +249,12 @@ impl<'a> SignalBit<'a> {
     pub fn mask(&self) -> t::ULONG { 1 << (self.number & 31) }
 
     /// Gives up the signal without freeing it, and returns its number.
-    pub fn into_raw(self) -> u8 {
-        let number = self.number;
-        core::mem::forget(self);
-        number
-    }
-}
-
-impl Drop for SignalBit<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocSignal returned this number in this task (the guard
-        // cannot be sent to another) and nothing else frees it.
-        unsafe { FreeSignal(self.exec.as_raw(), self.number as t::BYTE) };
+    ///
+    /// # Safety
+    /// Something must free the signal: nothing does at exit.
+    pub unsafe fn into_raw(self) -> u8 {
+        core::mem::forget(self.held.into_inner());
+        self.number
     }
 }
 
@@ -333,6 +392,15 @@ impl<'a> MsgPort<'a> {
     /// that it is replied before the port is deleted.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::MsgPort> { self.port }
 
+    /// What a request made to reply to this port is listed as made from: the
+    /// port when this value owns it, else the library handle.
+    fn parent(&self) -> crate::exit::Parent<'_> {
+        match &self.held {
+            Some(held) => held.parent(),
+            None => self.exec.parent(),
+        }
+    }
+
     /// The port's signal as a mask, for [`Library::Wait`].
     pub fn signal_mask(&self) -> t::ULONG {
         // SAFETY: the port is valid while this value exists.
@@ -408,20 +476,82 @@ pub unsafe trait Unit: Copy {
 }
 
 /// An I/O request from [`Library::CreateIORequest`], deleted when dropped,
-/// and its reply port after it. It is opened on no device: give it to
+/// or when the program ends if it is forgotten (see [`crate::exit`]), and
+/// its reply port after it. It is opened on no device: give it to
 /// [`Library::OpenDevice`]. It cannot leave the task that created its port.
 ///
 /// The request owns its reply port, so nothing else can take a reply off
 /// the port or delete the port under a request the device still has.
 /// Several requests that share one port are left to the raw vectors.
 pub struct IORequest<'a, R: Request> {
-    exec: &'a Library,
     request: core::ptr::NonNull<R>,
-    // Dropped after `Drop::drop` has deleted the request that replies to it.
+    // Dropped first: it deletes the request, which replies to the port.
+    held: crate::exit::Tracked<HeldRequest>,
+    // Dropped after the request that replies to it.
     port: MsgPort<'a>,
 }
 
+/// A request to delete, listed by [`crate::exit`] as made from its reply
+/// port, with whether it is open on a device and in progress there.
+struct HeldRequest {
+    request: *mut t::IORequest,
+    open: bool,
+    in_progress: bool,
+}
+
+impl HeldRequest {
+    /// Aborts a command in progress and takes the request back, then closes
+    /// the device it is open on.
+    ///
+    /// # Safety
+    /// `open` and `in_progress` must say how the request is.
+    unsafe fn close(&mut self) {
+        let (exec, io) = (crate::exec_base(), self.request);
+        // SAFETY: the request is open on its device. One in progress was
+        // started and not taken back: the device completes it, at the latest
+        // when asked to abort, and WaitIO takes it off the port. Then nothing
+        // is outstanding, and the device is closed once.
+        unsafe {
+            if core::mem::take(&mut self.in_progress) {
+                AbortIO(exec, io);
+                // WaitIO waits for the port's signal in the calling task. At
+                // exit that is the main task, which may not be the one the
+                // port signals: the port is made to signal it. With no signal
+                // free for that, the abort is waited out by asking.
+                if !adopt_port((*io).io_Message.mn_ReplyPort) {
+                    while CheckIO(exec, io).is_null() {}
+                }
+                WaitIO(exec, io);
+            }
+            if core::mem::take(&mut self.open) {
+                CloseDevice(exec, io);
+            }
+        }
+    }
+}
+
+impl Drop for HeldRequest {
+    fn drop(&mut self) {
+        // SAFETY: CreateIORequest made the request, which is this value's
+        // own, and the fields say how it is. Its port is deleted after it.
+        unsafe {
+            self.close();
+            DeleteIORequest(crate::exec_base(), self.request.cast());
+        }
+    }
+}
+
 impl<'a, R: Request> IORequest<'a, R> {
+    /// Lists a request just made to reply to `port`. With no memory for
+    /// that, the request is deleted and the port dropped.
+    fn own(port: MsgPort<'a>, request: core::ptr::NonNull<R>) -> Option<Self> {
+        let state = HeldRequest { request: request.as_ptr().cast(), open: false, in_progress: false };
+        // SAFETY: the value owns `port` and drops it after the request; an
+        // unlisted state deletes the request when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, port.parent()) }.ok()?;
+        Some(Self { request, held, port })
+    }
+
     /// Wraps a request obtained elsewhere, which this value then owns
     /// together with its reply port.
     ///
@@ -432,12 +562,12 @@ impl<'a, R: Request> IORequest<'a, R> {
     /// `CreateMsgPort` made in the calling task, that nothing else deletes,
     /// that holds no message, and that nothing else is sent or replied to.
     ///
-    /// With no memory to list the port, request and port are deleted and the
-    /// result is `None`.
+    /// With no memory to list the port and the request, both are deleted and
+    /// the result is `None`.
     pub unsafe fn from_raw(exec: &'a Library, request: core::ptr::NonNull<R>) -> Option<Self> {
         // SAFETY: the caller vouches for the request and for its reply port, which is not NULL.
         let reply = unsafe { core::ptr::NonNull::new_unchecked((*request.as_ptr().cast::<t::IORequest>()).io_Message.mn_ReplyPort) };
-        let Some(node) = crate::exit::Reserved::<HeldPort>::new() else {
+        let (Some(port_node), Some(request_node)) = (crate::exit::Reserved::<HeldPort>::new(), crate::exit::Reserved::<HeldRequest>::new()) else {
             // SAFETY: both are the caller's to delete, the request first.
             unsafe {
                 DeleteIORequest(exec.as_raw(), request.as_ptr().cast());
@@ -445,9 +575,12 @@ impl<'a, R: Request> IORequest<'a, R> {
             }
             return None;
         };
-        // SAFETY: the value borrows `exec`.
-        let held = unsafe { node.list(HeldPort { port: reply.as_ptr() }, exec.parent()) };
-        Some(Self { exec, request, port: MsgPort { exec, port: reply, held: Some(held) } })
+        // SAFETY: the port borrows `exec`.
+        let port = MsgPort { exec, port: reply, held: Some(unsafe { port_node.list(HeldPort { port: reply.as_ptr() }, exec.parent()) }) };
+        let state = HeldRequest { request: request.as_ptr().cast(), open: false, in_progress: false };
+        // SAFETY: the value owns the port and drops it after the request.
+        let held = unsafe { request_node.list(state, port.parent()) };
+        Some(Self { request, held, port })
     }
 
     /// The request, for raw vector calls. It is the system's memory: what
@@ -464,37 +597,23 @@ impl<'a, R: Request> IORequest<'a, R> {
     /// # Safety
     /// Something must delete both: nothing does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<R> {
-        let (request, port) = self.into_parts();
+        let Self { request, held, port } = self;
+        core::mem::forget(held.into_inner());
         // SAFETY: as the caller promises.
         unsafe { port.into_raw() };
         request
     }
 
-    /// The request and its port, with nothing deleted.
-    fn into_parts(self) -> (core::ptr::NonNull<R>, MsgPort<'a>) {
-        let this = core::mem::ManuallyDrop::new(self);
-        // SAFETY: `this` is never dropped, so the port is moved out once.
-        (this.request, unsafe { core::ptr::read(&this.port) })
-    }
-
     fn io(&self) -> *mut t::IORequest { self.request.as_ptr().cast() }
-}
-
-impl<R: Request> Drop for IORequest<'_, R> {
-    fn drop(&mut self) {
-        // SAFETY: CreateIORequest returned this request, which is open on no
-        // device and not in progress, and nothing else deletes it. Its port
-        // is deleted after it, when the field is dropped.
-        unsafe { DeleteIORequest(self.exec.as_raw(), self.request.as_ptr().cast()) };
-    }
 }
 
 /// A request open on a device, from [`Library::OpenDevice`]: what
 /// [`Library::DoIO`], [`Library::SendIO`], [`Library::CheckIO`],
-/// [`Library::WaitIO`] and [`Library::AbortIO`] work on. When dropped, a
-/// command still in progress is aborted and waited for, the device is
-/// closed, and the request and its reply port are deleted, in that order.
-/// It cannot leave the task that created its port.
+/// [`Library::WaitIO`] and [`Library::AbortIO`] work on. When dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]), a command
+/// still in progress is aborted and waited for, the device is closed, and
+/// the request and its reply port are deleted, in that order. It cannot
+/// leave the task that created its port.
 ///
 /// The guard knows whether the request is in progress: from a successful
 /// [`Library::SendIO`] until [`Library::WaitIO`] has taken it back. Until
@@ -502,7 +621,6 @@ impl<R: Request> Drop for IORequest<'_, R> {
 pub struct DeviceRequest<'a, U: Unit> {
     request: IORequest<'a, U::Request>,
     unit: U,
-    in_progress: bool,
 }
 
 impl<'a, U: Unit> DeviceRequest<'a, U> {
@@ -512,7 +630,10 @@ impl<'a, U: Unit> DeviceRequest<'a, U> {
     /// A successful `OpenDevice` on the device, unit number and flags of
     /// `unit` must have opened `request`, nothing else may close it, and it
     /// must not be in progress.
-    pub unsafe fn from_raw(request: IORequest<'a, U::Request>, unit: U) -> Self { Self { request, unit, in_progress: false } }
+    pub unsafe fn from_raw(mut request: IORequest<'a, U::Request>, unit: U) -> Self {
+        request.held.open = true;
+        Self { request, unit }
+    }
 
     /// The request, for raw vector calls. While it is in progress it is the
     /// device's; and it must be left as this guard knows it: open, and in
@@ -529,14 +650,14 @@ impl<'a, U: Unit> DeviceRequest<'a, U> {
 
     /// True from a successful [`Library::SendIO`] until
     /// [`Library::WaitIO`] has taken the request back.
-    pub fn in_progress(&self) -> bool { self.in_progress }
+    pub fn in_progress(&self) -> bool { self.request.held.in_progress }
 
     /// A copy of the request as the device left it, for the results of the
     /// last command. `None` while the request is in progress, when its
     /// contents are the device's to change.
     pub fn read(&self) -> Option<U::Request> {
         // SAFETY: the request is valid while the guard exists, and nothing writes to it while it is idle.
-        (!self.in_progress).then(|| unsafe { self.request.request.as_ptr().read() })
+        (!self.in_progress()).then(|| unsafe { self.request.request.as_ptr().read() })
     }
 
     /// Gives up the request without closing or deleting anything: it stays
@@ -546,15 +667,14 @@ impl<'a, U: Unit> DeviceRequest<'a, U> {
     /// Something must close the device and delete request and port: nothing
     /// does at exit.
     pub unsafe fn into_raw(self) -> core::ptr::NonNull<U::Request> {
-        let this = core::mem::ManuallyDrop::new(self);
-        // SAFETY: `this` is never dropped, so the request is moved out once.
-        unsafe { core::ptr::read(&this.request).into_raw() }
+        // SAFETY: as the caller promises.
+        unsafe { self.request.into_raw() }
     }
 
     /// Writes `command` into the request and marks it active. False, with
     /// nothing started, while it is in progress or if the unit refuses.
     fn start(&mut self, command: U::Command) -> bool {
-        if self.in_progress {
+        if self.in_progress() {
             return false;
         }
         // SAFETY: the request is valid and idle, so nothing else reads or
@@ -569,30 +689,6 @@ impl<'a, U: Unit> DeviceRequest<'a, U> {
             (*self.request.io()).io_Message.mn_Node.ln_Type = t::NT_MESSAGE as u8;
         }
         true
-    }
-
-    /// `AbortIO` and `WaitIO` for a request in progress, then `CloseDevice`.
-    fn close(&mut self) {
-        let (exec, io) = (self.request.exec.as_raw(), self.request.io());
-        // SAFETY: the request is open on its device. One in progress was
-        // started and not taken back: the device completes it, at the latest
-        // when asked to abort, and WaitIO takes it off the port, which
-        // signals this task. Then nothing is outstanding, and the device is
-        // closed once.
-        unsafe {
-            if core::mem::take(&mut self.in_progress) {
-                AbortIO(exec, io);
-                WaitIO(exec, io);
-            }
-            CloseDevice(exec, io);
-        }
-    }
-}
-
-impl<U: Unit> Drop for DeviceRequest<'_, U> {
-    fn drop(&mut self) {
-        // The request and its port are deleted after this, when the field is dropped.
-        self.close();
     }
 }
 
@@ -620,7 +716,9 @@ impl Library {
         let requirements = self.request(size, requirements)?;
         // SAFETY: AllocVec accepts any size it can round and these requirements.
         let memory = core::ptr::NonNull::new(unsafe { AllocVec(self.as_raw(), size, requirements) })?;
-        Some(Allocation { exec: self, memory: memory.cast(), size: size as usize })
+        // SAFETY: the value borrows `self`; an unlisted state frees the memory when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(HeldVec { memory: memory.as_ptr().cast() }, self.parent()) }.ok()?;
+        Some(Allocation { exec: core::marker::PhantomData, memory: memory.cast(), size: size as usize, held })
     }
 
     /// Frees memory (`FreeVec`), as dropping it does.
@@ -678,7 +776,8 @@ impl Library {
         let requirements = self.request(size, requirements)?;
         // SAFETY: AllocMem accepts any size it can round and these requirements.
         let memory = core::ptr::NonNull::new(unsafe { AllocMem(self.as_raw(), size, requirements) })?;
-        Some(Memory { exec: self, memory: memory.cast(), size })
+        // SAFETY: AllocMem returned the block for this size, and nothing else has it.
+        unsafe { Memory::from_raw(self, memory.cast(), size) }
     }
 
     /// Frees memory (`FreeMem`), as dropping it does.
@@ -745,7 +844,8 @@ impl Library {
         }
         // SAFETY: exec is V39 or later and the sizes are ones CreatePool accepts.
         let header = core::ptr::NonNull::new(unsafe { CreatePool(self.as_raw(), requirements, puddleSize, threshSize) })?;
-        Some(Pool { exec: self, header })
+        // SAFETY: CreatePool returned the pool in this task, and nothing else has it.
+        unsafe { Pool::from_raw(self, header) }
     }
 
     /// Deletes a pool and frees all memory in it (`DeletePool`), as dropping
@@ -788,7 +888,8 @@ impl Library {
         }
         // SAFETY: the number is one AllocSignal defines.
         let number = unsafe { AllocSignal(self.as_raw(), signalNum) };
-        (number >= 0).then_some(SignalBit { exec: self, number: number as u8 })
+        // SAFETY: AllocSignal allocated the number in this task, and nothing else has it.
+        (number >= 0).then(|| unsafe { SignalBit::from_raw(self, number as u8) }).flatten()
     }
 
     /// Frees a signal bit (`FreeSignal`), as dropping it does.
@@ -928,15 +1029,16 @@ impl Library {
         const { assert!(size_of::<R>() >= size_of::<t::IORequest>() && size_of::<R>() <= u16::MAX as usize) };
         // SAFETY: the port is valid and outlives the request, which owns it; the size is that of a request.
         let request = core::ptr::NonNull::new(unsafe { CreateIORequest(self.as_raw(), port.port.as_ptr(), size_of::<R>() as t::ULONG) })?;
-        Some(IORequest { exec: port.exec, request: request.cast(), port })
+        IORequest::own(port, request.cast())
     }
 
     /// Deletes an I/O request (`DeleteIORequest`) and gives back its reply
     /// port. Dropping the request deletes both.
     pub fn DeleteIORequest<'a, R: Request>(&self, request: IORequest<'a, R>) -> MsgPort<'a> {
-        let (raw, port) = request.into_parts();
-        // SAFETY: CreateIORequest returned this request, which is open on no device, not in progress, and deleted once.
-        unsafe { DeleteIORequest(self.as_raw(), raw.as_ptr().cast()) };
+        let IORequest { held, port, .. } = request;
+        // The request is open on no device and not in progress: dropping its
+        // state deletes it, once.
+        drop(held);
         port
     }
 
@@ -954,7 +1056,8 @@ impl Library {
         // is new or closed, of the device's type, with a reply port that
         // outlives it; unit number and flags are ones the device takes.
         match unsafe { OpenDevice(self.as_raw(), U::NAME.as_ptr().cast(), unit.number(), request.io(), unit.flags()) } {
-            0 => Ok(DeviceRequest { request, unit, in_progress: false }),
+            // SAFETY: OpenDevice opened the request on this unit, and it is idle.
+            0 => Ok(unsafe { DeviceRequest::from_raw(request, unit) }),
             error => Err(error),
         }
     }
@@ -963,10 +1066,10 @@ impl Library {
     /// request back, free to be opened again or deleted. A command still in
     /// progress is aborted and waited for first (`AbortIO`, `WaitIO`).
     pub fn CloseDevice<'a, U: Unit>(&self, request: DeviceRequest<'a, U>) -> IORequest<'a, U::Request> {
-        let mut request = core::mem::ManuallyDrop::new(request);
-        request.close();
-        // SAFETY: `request` is never dropped, so the closed request is moved out once.
-        unsafe { core::ptr::read(&request.request) }
+        let mut request = request.request;
+        // SAFETY: the guard's state says how the request is.
+        unsafe { request.held.close() };
+        request
     }
 
     /// Performs a command and waits until it is complete (`DoIO`). The
@@ -993,7 +1096,7 @@ impl Library {
         // SAFETY: the request is open, idle, marked active and holds a sound
         // command; it stays allocated and untouched until WaitIO.
         unsafe { SendIO(self.as_raw(), request.request.io()) };
-        request.in_progress = true;
+        request.request.held.in_progress = true;
         true
     }
 
@@ -1003,7 +1106,7 @@ impl Library {
     /// with nothing to take back.
     pub fn CheckIO<U: Unit>(&self, request: &DeviceRequest<'_, U>) -> bool {
         // SAFETY: the request is valid and was started.
-        request.in_progress && !unsafe { CheckIO(self.as_raw(), request.request.io()) }.is_null()
+        request.in_progress() && !unsafe { CheckIO(self.as_raw(), request.request.io()) }.is_null()
     }
 
     /// Waits until a request started with [`Library::SendIO`] is complete
@@ -1016,7 +1119,7 @@ impl Library {
     pub fn WaitIO<U: Unit>(&self, request: &mut DeviceRequest<'_, U>) -> Option<t::BYTE> {
         // SAFETY: the request was started and not taken back, and the caller
         // is the task its reply port signals, which the guard cannot leave.
-        core::mem::take(&mut request.in_progress).then(|| unsafe { WaitIO(self.as_raw(), request.request.io()) })
+        core::mem::take(&mut request.request.held.in_progress).then(|| unsafe { WaitIO(self.as_raw(), request.request.io()) })
     }
 
     /// Asks the device to complete a request in progress early (`AbortIO`).
@@ -1024,7 +1127,7 @@ impl Library {
     /// back, which then does not wait long. Nothing happens for a request
     /// that is not in progress.
     pub fn AbortIO<U: Unit>(&self, request: &DeviceRequest<'_, U>) {
-        if request.in_progress {
+        if request.in_progress() {
             // SAFETY: the request was started on a device that is still open.
             unsafe { AbortIO(self.as_raw(), request.request.io()) };
         }

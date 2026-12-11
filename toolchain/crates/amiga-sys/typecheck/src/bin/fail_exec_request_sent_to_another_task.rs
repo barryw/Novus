@@ -1,4 +1,4 @@
-//@ fail: cannot be shared between threads safely
+//@ fail: cannot be sent between threads safely
 #![allow(unused)]
 use amiga_sys::exec::{DeviceRequest, IORequest};
 use amiga_sys::timer::{Command, Unit};

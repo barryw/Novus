@@ -11,7 +11,8 @@ fn memory(exec: &Exec) {
         exec.FreeMem(block);
     }
     let _: u32 = exec.TypeOfMem(core::ptr::null::<t::Task>());
-    let kept: Option<NonNull<u8>> = exec.AllocMem(8, 0).map(|block| block.into_raw());
+    // SAFETY: compile-only; the raw FreeMem below frees the block.
+    let kept: Option<NonNull<u8>> = exec.AllocMem(8, 0).map(|block| unsafe { block.into_raw() });
     if let Some(kept) = kept {
         // SAFETY: compile-only.
         drop(unsafe { amiga_sys::exec::Memory::from_raw(exec, kept, 8) });
@@ -52,7 +53,8 @@ fn signals(exec: &Exec) {
         let _: u32 = exec.Wait(signal.mask() | t::SIGBREAKF_CTRL_C);
         exec.FreeSignal(signal);
     }
-    if let Some(number) = exec.AllocSignal(31).map(|signal| signal.into_raw()) {
+    // SAFETY: compile-only; the guard made below frees the signal.
+    if let Some(number) = exec.AllocSignal(31).map(|signal| unsafe { signal.into_raw() }) {
         // SAFETY: compile-only.
         drop(unsafe { amiga_sys::exec::SignalBit::from_raw(exec, number) });
     }

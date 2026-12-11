@@ -3159,7 +3159,8 @@ fn ndk_handles() -> Check {
         for _ in 0..64 {
             ensure!(exec.AllocVec(256 * 1024, t::MEMF_ANY).is_some());
         }
-        let kept = exec.AllocVec(32, t::MEMF_ANY).ok_or("AllocVec failed")?.into_raw();
+        // SAFETY: the raw FreeVec below frees the allocation once.
+        let kept = unsafe { exec.AllocVec(32, t::MEMF_ANY).ok_or("AllocVec failed")?.into_raw() };
         // SAFETY: into_raw gave up the allocation, which is freed here once.
         unsafe { amiga_sys::exec::FreeVec(exec.as_raw(), kept.as_ptr().cast()) };
 
