@@ -4,9 +4,9 @@
 //! dropped.
 
 use crate::Check;
-use amiga_sys::dos::Access;
+use amiga_sys::dos::{Access, ExAllControl, ExAllType, NotifyBy};
 use amiga_sys::types as t;
-use amiga_sys::{Dos, Exec, Iffparse, Rexxsyslib};
+use amiga_sys::{Dos, Exec, Icon, Iffparse, Rexxsyslib};
 use amiga_sys::rexxsyslib::Port;
 use amiga_sys::timer::{Command as TimerCommand, Unit as TimerUnit};
 use std::ffi::CStr;
@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 const FILE: &CStr = c"T:novus-exit";
+/// A directory the child searches and scans, with more entries than one
+/// small `ExAll` call takes.
+const DIRECTORY: &CStr = c"T:novus-exit-dir";
 const PORT: &CStr = c"NOVUS-EXIT";
 /// The volumes in the DOS list, locked for reading by the child.
 const VOLUMES: u32 = t::LDF_VOLUMES;
@@ -64,8 +67,31 @@ pub fn check() -> Check {
     }
 
     // A child holding a shared lock, a public port, a library open, the DOS
-    // list and a timer request in progress gives each back however it ends,
-    // through amiga-sys and through amiga-core's own owners.
+    // list, a timer request in progress, a search and a scan of a directory,
+    // a notification, and two tool type arrays gives each back however it
+    // ends, through amiga-sys and through amiga-core's own owners.
+    fs::create_dir_all("T:novus-exit-dir").map_err(crate::text)?;
+    for index in 0..24 {
+        fs::write(format!("T:novus-exit-dir/f{index:02}"), b"x").map_err(crate::text)?;
+    }
+    let directory_free = || dos.Lock(DIRECTORY, Access::Write).is_ok();
+    // Each tool type array holds icon.library open. The child reads them
+    // from an icon beside FILE, which is written only when there is an
+    // icon.library: without one the child makes neither array.
+    let icon = Icon::open(37).ok();
+    if let Some(icon) = &icon {
+        // SAFETY: a default tool icon, written beside the file and freed.
+        unsafe {
+            let object = amiga_sys::icon::GetDefDiskObject(icon.as_raw(), t::WBTOOL as i32);
+            ensure!(!object.is_null());
+            let written = amiga_sys::icon::PutDiskObject(icon.as_raw(), FILE.as_ptr().cast(), object) != 0;
+            amiga_sys::icon::FreeDiskObject(icon.as_raw(), object);
+            ensure!(written);
+        }
+    }
+    // SAFETY: the base is open; lib_OpenCnt is read, not written.
+    let icon_opens = || icon.as_ref().map_or(0, |icon| unsafe { (*icon.as_raw().cast::<t::Library>()).lib_OpenCnt });
+    let (icon_baseline, arrays) = (icon_opens(), if icon.is_some() { 2 } else { 0 });
     let iff = Iffparse::open(36).map_err(crate::text)?;
     // SAFETY: the base is open; lib_OpenCnt is read, not written.
     let opens = || unsafe { (*iff.as_raw().cast::<t::Library>()).lib_OpenCnt };
@@ -99,8 +125,9 @@ pub fn check() -> Check {
             thread::sleep(Duration::from_millis(20));
         };
         // Everything is held before the child ends.
-        if exclusive() || opens() != baseline + 2 || list_free() || timer_opens() < timers + 2 {
-            return Err(format!("{mode} held: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}", !exclusive(), opens(), !list_free(), timer_opens()));
+        if exclusive() || opens() != baseline + 2 || list_free() || timer_opens() < timers + 2 || directory_free() || icon_opens() != icon_baseline + arrays {
+            let _ = child.kill();
+            return Err(format!("{mode}: while held: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens()));
         }
         if mode == "break" {
             child.kill().map_err(crate::text)?;
@@ -116,25 +143,32 @@ pub fn check() -> Check {
         if exec.FindPort(PORT).is_some() {
             return Err(format!("{mode}: the public port is still listed"));
         }
-        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers {
-            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}", !exclusive(), opens(), !list_free(), timer_opens()));
+        if !exclusive() || opens() != baseline || !list_free() || timer_opens() != timers || !directory_free() || icon_opens() != icon_baseline {
+            return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}, directory locked {}, icon.library opens {} of {icon_baseline}", !exclusive(), opens(), !list_free(), timer_opens(), !directory_free(), icon_opens()));
         }
+        // A change the child's notification would have been told of: the
+        // filing system would signal a task that is gone had it not been ended.
+        fs::write("T:novus-exit", b"changed").map_err(crate::text)?;
     }
 
     // A command run in this process, as the Shell runs one, that ends inside
-    // Forbid or Disable gives them back: the Shell goes on in the same task.
+    // Forbid or Disable gives them back, and one that ends inside a call that
+    // changed the process's requester window or current directory puts them
+    // back: the Shell goes on in the same task.
     let name = std::ffi::CString::new(program.to_str().ok_or("program name")?).map_err(crate::text)?;
     // SAFETY: the file is this program, as the linker wrote it.
     let segments = unsafe { dos.LoadSeg(&name) }.map_err(crate::text)?;
     // SAFETY: ExecBase is valid; the counts read are this task's.
     let nesting = || unsafe { ((*exec.as_raw()).IDNestCnt, (*exec.as_raw()).TDNestCnt) };
-    let before = nesting();
-    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3)] {
+    // SAFETY: this task is a process, as RunCommand needs; its fields are read only.
+    let fields = || unsafe { ((*me.as_ptr().cast::<t::Process>()).pr_WindowPtr, (*me.as_ptr().cast::<t::Process>()).pr_CurrentDir) };
+    let (before, fields_before) = (nesting(), fields());
+    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3), ("requesters-panic", 20), ("directory-exit", 4)] {
         let line = format!("--novus-child-nest {mode}\n");
         // SAFETY: the segments are this program, which returns to RunCommand
         // when it ends; the line ends with a newline, as RunCommand wants.
         let result = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), line.len() as t::LONG) };
-        let after = nesting();
+        let (after, fields_after) = (nesting(), fields());
         // What the command left is undone at once, so the check can report it.
         // SAFETY: each call undoes one Disable or Forbid of this task's.
         unsafe {
@@ -145,20 +179,37 @@ pub fn check() -> Check {
                 amiga_sys::exec::Permit(exec.as_raw());
             }
         }
-        if after != before || result != code {
-            return Err(format!("{mode}: nesting {after:?} after the command, {before:?} before, code {result}"));
+        // SAFETY: this process's own fields, put back as they were before the command.
+        unsafe {
+            let process = me.as_ptr().cast::<t::Process>();
+            (*process).pr_WindowPtr = fields_before.0;
+            (*process).pr_CurrentDir = fields_before.1;
+        }
+        if after != before || result != code || fields_after != fields_before {
+            return Err(format!("{mode}: nesting {after:?} after the command, {before:?} before, code {result}; window and directory {fields_after:?} after, {fields_before:?} before"));
         }
     }
     drop(segments);
     let _ = fs::remove_file("T:novus-exit");
+    let _ = fs::remove_file("T:novus-exit.info");
+    for index in 0..24 {
+        let _ = fs::remove_file(format!("T:novus-exit-dir/f{index:02}"));
+    }
+    let _ = fs::remove_dir("T:novus-exit-dir");
     Ok(())
 }
 
 /// `--novus-child-nest MODE`: run by `RunCommand` in the checking program's
-/// own process, ends inside Forbid or Disable as MODE says.
+/// own process, ends inside Forbid or Disable, or inside a call that changed
+/// the process's requester window or current directory, as MODE says.
 pub fn nest(mode: &str) {
-    let Ok(exec) = Exec::open(37) else { std::process::exit(30) };
+    let (Ok(exec), Ok(dos)) = (Exec::open(37), Dos::open(37)) else { std::process::exit(30) };
     match mode {
+        "requesters-panic" => amiga_sys::dos::without_requesters(|| panic!("deliberate panic without requesters")),
+        "directory-exit" => {
+            let Ok(directory) = dos.Lock(DIRECTORY, Access::Read) else { std::process::exit(32) };
+            let _ = dos.CurrentDir(&directory, || std::process::exit(4));
+        }
         "forbid" => std::mem::forget(exec.Forbid()),
         "forbid-panic" => {
             let _forbidden = exec.Forbid();
@@ -181,14 +232,42 @@ pub fn hold(mode: &str) {
         std::process::exit(30);
     };
     let Ok(lock) = dos.Lock(FILE, Access::Read) else { std::process::exit(31) };
-    let Some(core_dos) = amiga_core::Dos::open(37) else { std::process::exit(38) };
-    let Some(file) = core_dos.open_read(FILE) else { std::process::exit(39) };
-    let Some(library) = amiga_core::Library::open(c"iffparse.library", 36) else { std::process::exit(40) };
-    let Some(device) = amiga_core::IoDevice::open(c"timer.device", t::UNIT_VBLANK) else { std::process::exit(41) };
+    // A search and a scan each hold a lock on the directory; the scan is
+    // left after its first call, which dos.library 40 to 46 does not make.
+    // All before the DOS list is locked, as these wait for a handler, and
+    // before the port tells the parent that everything is held.
+    let Ok(directory) = dos.Lock(DIRECTORY, Access::Read) else { std::process::exit(38) };
+    let scan = if (40..47).contains(&dos.version()) {
+        None
+    } else {
+        let Ok(mut scan) = ExAllControl::new(&dos, &directory, 512, ExAllType::Comment, None) else { std::process::exit(39) };
+        if !matches!(dos.ExAll(&mut scan), Ok(Some(_))) {
+            std::process::exit(40);
+        }
+        Some(scan)
+    };
+    let Ok(search) = dos.MatchFirst(c"T:novus-exit-dir/#?", 64, 0, 0) else { std::process::exit(41) };
+    let Ok(notify) = dos.StartNotify(FILE, NotifyBy::Signal, 0, 0) else { std::process::exit(42) };
+    // Two tool type arrays, as Workbench programs make them, with no
+    // ArgArrayDone. Without icon.library or its icon, neither is made.
+    let mut argument = t::WBArg { wa_Lock: t::BPTR::NULL, wa_Name: FILE.as_ptr().cast_mut().cast() };
+    // SAFETY: a WBStartup of zeros is valid, and ArgArrayInit reads only
+    // the one argument, which outlives both calls; neither array is read.
+    unsafe {
+        let mut startup: t::WBStartup = core::mem::zeroed();
+        startup.sm_NumArgs = 1;
+        startup.sm_ArgList = &mut argument;
+        amiga_sys::alib::ArgArrayInit(0, (&raw mut startup).cast());
+        amiga_sys::alib::ArgArrayInit(0, (&raw mut startup).cast());
+    }
+    let Some(core_dos) = amiga_core::Dos::open(37) else { std::process::exit(43) };
+    let Some(file) = core_dos.open_read(FILE) else { std::process::exit(44) };
+    let Some(library) = amiga_core::Library::open(c"iffparse.library", 36) else { std::process::exit(45) };
+    let Some(device) = amiga_core::IoDevice::open(c"timer.device", t::UNIT_VBLANK) else { std::process::exit(46) };
     let Some(message_port) = exec.CreateMsgPort() else { std::process::exit(32) };
     let Ok(port) = Port::new(&rexx, message_port, Some(PORT)) else { std::process::exit(33) };
     let Some(list) = dos.LockDosList(VOLUMES | t::LDF_READ) else { std::process::exit(34) };
-    let Some(devices) = core_dos.lock_devices() else { std::process::exit(42) };
+    let Some(devices) = core_dos.lock_devices() else { std::process::exit(47) };
     // An hour's wait, in progress while the child ends.
     let Some(request) = exec.CreateMsgPort().and_then(|reply| exec.CreateIORequest(reply)) else { std::process::exit(35) };
     let Ok(mut timer) = exec.OpenDevice(TimerUnit::VBlank, request) else { std::process::exit(36) };
@@ -213,6 +292,10 @@ pub fn hold(mode: &str) {
             std::mem::forget(library);
             std::mem::forget(file);
             std::mem::forget(core_dos);
+            std::mem::forget(notify);
+            std::mem::forget(search);
+            std::mem::forget(scan);
+            std::mem::forget(directory);
             std::mem::forget(timer);
             std::mem::forget(list);
             std::mem::forget(port);

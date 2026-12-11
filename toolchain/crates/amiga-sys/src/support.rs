@@ -438,10 +438,50 @@ unsafe extern "C" fn arnd(place: t::LONG, exp: t::LONG, text: t::STRPTR) {
     crate::ffp::arnd(place, exp, unsafe { &mut *text.cast() })
 }
 
-/// `ArgArrayInit`'s copy of the CLI arguments, or its Workbench icon and
-/// the icon.library it came from, until `ArgArrayDone`.
-static mut ARGUMENTS: *mut t::STRPTR = null_mut();
-static mut ICON: (*mut t::Library, *mut t::DiskObject) = (null_mut(), null_mut());
+/// What one `ArgArrayInit` made: its copy of the CLI arguments, or its
+/// Workbench icon and the icon.library it came from. Freed by
+/// `ArgArrayDone`, or when the program ends (see [`crate::exit`]).
+struct HeldArgArray {
+    arguments: *mut t::STRPTR,
+    icon: *mut t::Library,
+    object: *mut t::DiskObject,
+}
+
+impl Drop for HeldArgArray {
+    fn drop(&mut self) {
+        // SAFETY: each is NULL or this value's own, freed once here; FreeVec
+        // accepts NULL.
+        unsafe {
+            exec::FreeVec(exec_base(), self.arguments.cast());
+            if !self.object.is_null() {
+                crate::icon::FreeDiskObject(self.icon, self.object);
+                close(self.icon);
+            }
+        }
+    }
+}
+
+/// What the latest `ArgArrayInit` made, until `ArgArrayDone`. Changed only
+/// under Forbid, as any task may call either.
+static mut ARG_ARRAY: Option<crate::exit::Tracked<HeldArgArray>> = None;
+
+/// Lists what an `ArgArrayInit` made as the latest. False, with it freed,
+/// when there is no memory to list it.
+fn keep_arg_array(state: HeldArgArray) -> bool {
+    let Ok(held) = crate::exit::Tracked::new(state) else { return false };
+    let exec = exec_base();
+    // SAFETY: the slot changes only under Forbid, which nothing here breaks.
+    let earlier = unsafe {
+        exec::Forbid(exec);
+        let earlier = core::ptr::replace(&raw mut ARG_ARRAY, Some(held));
+        exec::Permit(exec);
+        earlier
+    };
+    // An earlier call's array may still be read: what made it is freed when
+    // the program ends, as amiga.lib leaves it to then.
+    core::mem::forget(earlier);
+    true
+}
 
 unsafe extern "C" fn arg_array_init(argc: t::LONG, argv: *mut t::CONST_STRPTR) -> *mut t::STRPTR {
     unsafe {
@@ -456,32 +496,34 @@ unsafe extern "C" fn arg_array_init(argc: t::LONG, argv: *mut t::CONST_STRPTR) -
                 close(icon);
                 return null_mut();
             }
-            ICON = (icon, object);
+            if !keep_arg_array(HeldArgArray { arguments: null_mut(), icon, object }) {
+                return null_mut();
+            }
             return (*object).do_ToolTypes;
         }
         if argc == 1 {
             return null_mut();
         }
         let array = exec::AllocVec(exec_base(), (argc as u32).wrapping_mul(4), t::MEMF_CLEAR).cast::<t::STRPTR>();
-        if !array.is_null() {
-            array.copy_from_nonoverlapping(argv.add(1).cast(), argc as usize - 1);
-            ARGUMENTS = array;
+        if array.is_null() {
+            return null_mut();
         }
-        array
+        array.copy_from_nonoverlapping(argv.add(1).cast(), argc as usize - 1);
+        if keep_arg_array(HeldArgArray { arguments: array, icon: null_mut(), object: null_mut() }) { array } else { null_mut() }
     }
 }
 
 unsafe extern "C" fn arg_array_done() {
-    unsafe {
-        exec::FreeVec(exec_base(), ARGUMENTS.cast());
-        let (icon, object) = ICON;
-        if !object.is_null() {
-            crate::icon::FreeDiskObject(icon, object);
-            close(icon);
-        }
-        ARGUMENTS = null_mut();
-        ICON = (null_mut(), null_mut());
-    }
+    let exec = exec_base();
+    // SAFETY: the slot changes only under Forbid; what it held is freed
+    // after Permit, as freeing a DiskObject may wait.
+    let latest = unsafe {
+        exec::Forbid(exec);
+        let latest = core::ptr::replace(&raw mut ARG_ARRAY, None);
+        exec::Permit(exec);
+        latest
+    };
+    drop(latest);
 }
 
 /// `FindToolType`, NULL for a NULL array.

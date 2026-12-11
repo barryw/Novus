@@ -412,6 +412,7 @@ pub fn check() -> crate::Check {
     dos_list(&dos)?;
     notify(&dos, &exec)?;
     exall(&dos)?;
+    forgotten(&dos, &exec)?;
     matching(&dos, &exec)?;
 
     // Every lock and file is released: the directory can go.
@@ -852,6 +853,100 @@ fn exall(dos: &Dos) -> crate::Check {
         let _ = dos.ExAll(&mut control).map_err(failed)?.map(Iterator::count);
     }
     drop(directory);
+    Ok(())
+}
+
+/// Owners forgotten are given back when the handle they were made from is
+/// dropped: a search and a scan let go of their directory, notifications of
+/// their signals, and objects, arguments and a program of their memory.
+fn forgotten(dos: &Dos, exec: &Exec) -> crate::Check {
+    println!("ndk: dos owners forgotten, then their handle dropped");
+    let failed = |error: Error| error.to_string();
+    // A shared lock on the directory, as a search or a scan holds, keeps an exclusive one out.
+    let directory_held = || dos.Lock(c"RAM:ndkdos/ex", Access::Write).is_err();
+    ensure!(!directory_held());
+
+    let other = Dos::open(37).map_err(crate::text)?;
+    std::mem::forget(other.MatchFirst(c"RAM:ndkdos/ex/f0#?", 64, 0, 0).map_err(failed)?);
+    let held = directory_held();
+    drop(other);
+    if !held || directory_held() {
+        return Err(format!("MatchFirst: directory locked {held} while forgotten, {} after the handle", directory_held()));
+    }
+
+    // A scan in progress, a large one not started, and the lock they read.
+    if !(40..47).contains(&dos.version()) {
+        let other = Dos::open(37).map_err(crate::text)?;
+        let lock = other.Lock(c"RAM:ndkdos/ex", Access::Read).map_err(failed)?;
+        let mut scan = ExAllControl::new(&other, &lock, 512, ExAllType::Comment, None).map_err(failed)?;
+        // Some entries, not all: the scan is left in progress.
+        let first = other.ExAll(&mut scan).map_err(failed)?.map_or(0, Iterator::count);
+        let before = free();
+        let large = ExAllControl::new(&other, &lock, 65_536, ExAllType::Name, None).map_err(failed)?;
+        let with_large = free();
+        std::mem::forget(large);
+        std::mem::forget(scan);
+        std::mem::forget(lock);
+        let held = directory_held();
+        drop(other);
+        let (after, free_after) = (directory_held(), free());
+        if !(1..FILES).contains(&first) || !held || after || with_large + 65_536 > before || free_after + 2048 < before {
+            return Err(format!("ExAll: {first} entries first; directory locked {held} while forgotten, {after} after; free {before}, {with_large} with the large scan, {free_after} after"));
+        }
+    }
+
+    // Notifications hold a signal of this task each, by signal or by port,
+    // and when ended tell of no change.
+    let me = exec.FindTask(None).ok_or("FindTask(NULL) returned NULL")?;
+    // SAFETY: the calling task's own structure, read only.
+    let signals = || unsafe { (*me.as_ptr()).tc_SigAlloc };
+    let before = signals();
+    let other = Dos::open(37).map_err(crate::text)?;
+    std::mem::forget(other.StartNotify(c"RAM:ndkdos/ex/f00", NotifyBy::Signal, 0, 0).map_err(failed)?);
+    std::mem::forget(other.StartNotify(c"RAM:ndkdos/ex", NotifyBy::Message, 0, 0).map_err(failed)?);
+    let held = signals();
+    drop(other);
+    let bits = held & !before;
+    exec.SetSignal(0, bits);
+    make(dos, c"RAM:ndkdos/ex/f00", 0)?;
+    let told = arrives(dos, || exec.SetSignal(0, 0) & bits != 0);
+    if bits.count_ones() != 2 || signals() != before || told {
+        return Err(format!("StartNotify: signals {before:#x}, {held:#x} while forgotten, {:#x} after the handle; told of a change after {told}", signals()));
+    }
+
+    // Objects, parsed arguments and a loaded program hold memory.
+    let path = std::env::current_exe().map_err(crate::text)?;
+    let program = std::ffi::CString::new(path.to_str().ok_or("program name")?).map_err(crate::text)?;
+    // One long argument on a line, which ReadArgs copies into memory of its own.
+    let line = format!("{}\n", "n".repeat(200));
+    let file = dos.Open(c"RAM:ndkdos/args", OpenMode::New).map_err(failed)?;
+    ensure!(dos.Write(&file, line.as_bytes()) == Ok(line.len()));
+    dos.Close(file).map_err(failed)?;
+    let before = free();
+    let other = Dos::open(37).map_err(crate::text)?;
+    for _ in 0..40 {
+        std::mem::forget(other.AllocDosObject(DosObjectType::Fib).ok_or("AllocDosObject failed")?);
+    }
+    let objects = free();
+    let mut array = [0i32; 1];
+    for _ in 0..16 {
+        let file = dos.Open(c"RAM:ndkdos/args", OpenMode::Old).map_err(failed)?;
+        // SAFETY: the file stays open until the process's own input is selected again below.
+        let input = unsafe { amiga_sys::dos::SelectInput(dos.as_raw(), file.as_raw()) };
+        let parsed = other.ReadArgs(c"NAME/A", &mut array);
+        // SAFETY: this is the input stream the process had.
+        unsafe { amiga_sys::dos::SelectInput(dos.as_raw(), input) };
+        std::mem::forget(parsed.map_err(failed)?);
+    }
+    let parsed = free();
+    // SAFETY: this program's own file is a load module the linker wrote; nothing runs in the copy.
+    std::mem::forget(unsafe { other.LoadSeg(&program) }.map_err(failed)?);
+    let loaded = free();
+    drop(other);
+    let after = free();
+    if before < objects + 40 * 260 || objects < parsed + 16 * 200 || parsed < loaded + 10_000 || after + 4096 < before {
+        return Err(format!("objects, arguments, program: free {before}, {objects} with the objects, {parsed} with the arguments, {loaded} with the program, {after} after the handle"));
+    }
     Ok(())
 }
 

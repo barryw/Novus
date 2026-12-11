@@ -95,9 +95,10 @@ fn arguments(dos: &Dos) -> Result<(), Error> {
     let args: Args = dos.ReadArgs(c"FROM/A,ALL/S", &mut array)?;
     let _: (NonNull<t::RDArgs>, bool) = (args.as_raw(), array[1] != 0);
     dos.FreeArgs(args);
-    let kept: NonNull<t::RDArgs> = dos.ReadArgs(c"FROM/A,ALL/S", &mut array)?.into_raw();
+    // SAFETY: from_raw below takes the arguments back.
+    let kept: NonNull<t::RDArgs> = unsafe { dos.ReadArgs(c"FROM/A,ALL/S", &mut array)?.into_raw() };
     // SAFETY: compile-only.
-    drop(unsafe { Args::from_raw(dos, kept) });
+    let back: Args = unsafe { Args::from_raw(dos, kept) }?;
     let position: Option<usize> = dos.FindArg(c"FROM/A,ALL/S", c"ALL");
     let number: Option<(usize, i32)> = dos.StrToLong(c" 42");
     Ok(())
@@ -107,9 +108,10 @@ fn objects(dos: &Dos) -> Option<()> {
     let object: DosObject = dos.AllocDosObject(DosObjectType::ExAllControl)?;
     let _: (NonNull<core::ffi::c_void>, DosObjectType) = (object.as_raw(), object.kind());
     dos.FreeDosObject(object);
-    let kept = dos.AllocDosObject(DosObjectType::Fib)?.into_raw();
+    // SAFETY: from_raw below takes the object back.
+    let kept = unsafe { dos.AllocDosObject(DosObjectType::Fib)?.into_raw() };
     // SAFETY: compile-only.
-    drop(unsafe { DosObject::from_raw(dos, DosObjectType::Fib, kept) });
+    let back: DosObject = unsafe { DosObject::from_raw(dos, DosObjectType::Fib, kept) }?;
     for kind in [DosObjectType::FileHandle, DosObjectType::StdPkt, DosObjectType::RdArgs] {
         dos.AllocDosObject(kind)?;
     }
@@ -117,10 +119,10 @@ fn objects(dos: &Dos) -> Option<()> {
     let program: SegList = unsafe { dos.LoadSeg(c"C:Dir") }.ok()?;
     let list: t::BPTR = program.as_raw();
     dos.UnLoadSeg(program);
+    // SAFETY: compile-only; from_raw below takes the program back.
+    let kept: t::BPTR = unsafe { dos.LoadSeg(c"C:Dir").ok()?.into_raw() };
     // SAFETY: compile-only.
-    let kept: t::BPTR = unsafe { dos.LoadSeg(c"C:Dir") }.ok()?.into_raw();
-    // SAFETY: compile-only.
-    drop(unsafe { SegList::from_raw(dos, kept) });
+    let back: SegList = unsafe { SegList::from_raw(dos, kept) }.ok()?;
     // The vectors the review table marks safe.
     let _: (u32, i32) = (dos.MaxCli(), dos.CheckSignal(t::SIGBREAKF_CTRL_C as i32));
     let _: Error = Error::NO_STREAM;

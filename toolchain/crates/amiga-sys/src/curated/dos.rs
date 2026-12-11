@@ -209,17 +209,44 @@ impl<'a> Lock<'a> {
     }
 }
 
-/// What a process's `pr_WindowPtr` was, put back when dropped: also when a
-/// panic unwinds, before the window it may name is closed.
-struct WindowPtr {
+/// What a process's `pr_WindowPtr` was, put back when the call that changed
+/// it returns, or when the program ends inside that call (see
+/// [`crate::exit`]). A command runs in the Shell's process, and the Shell
+/// would show its next requester on a window the command has closed.
+struct HeldWindowPtr {
     process: *mut t::Process,
     saved: t::APTR,
+    /// The guard listed before this one in [`WINDOW_GUARDS`].
+    next: *mut HeldWindowPtr,
 }
 
-impl Drop for WindowPtr {
+/// Every [`HeldWindowPtr`] in its node, newest first, so that a window that
+/// closes is taken out of the values they put back. Changed only under Forbid.
+static mut WINDOW_GUARDS: *mut HeldWindowPtr = core::ptr::null_mut();
+
+impl Drop for HeldWindowPtr {
     fn drop(&mut self) {
-        // SAFETY: the process is the calling one, which owns the field.
-        unsafe { (*self.process).pr_WindowPtr = self.saved };
+        let exec = crate::exec_base();
+        let me: *mut HeldWindowPtr = self;
+        // SAFETY: the guards are linked and unlinked under Forbid, each while
+        // its node lives. The field is the process's own, so it is put back
+        // only by that process: at exit the main task, and a thread that set
+        // it is gone with its process.
+        unsafe {
+            crate::exec::Forbid(exec);
+            let mut link = &raw mut WINDOW_GUARDS;
+            while !(*link).is_null() {
+                if *link == me {
+                    *link = self.next;
+                    break;
+                }
+                link = &raw mut (**link).next;
+            }
+            crate::exec::Permit(exec);
+            if crate::exec::FindTask(exec, core::ptr::null()) == self.process.cast() {
+                (*self.process).pr_WindowPtr = self.saved;
+            }
+        }
     }
 }
 
@@ -252,13 +279,26 @@ pub fn requesters_on<'w, R>(
 }
 
 /// Points the calling process's requesters back at the Workbench screen
-/// when they are on `window`, which is closing.
+/// when they are on `window`, which is closing: now, and when a
+/// [`requesters_on`] or [`without_requesters`] that is still running puts
+/// back the value it found.
 pub(crate) fn forget_window(window: t::APTR) {
     if crate::in_process() {
+        let exec = crate::exec_base();
         // SAFETY: the calling task is a process, so its Task starts a Process,
-        // whose `pr_WindowPtr` it alone uses.
+        // whose `pr_WindowPtr` it alone uses. The guards are walked under
+        // Forbid, while each is linked and its node lives.
         unsafe {
-            let process = (*crate::exec_base()).ThisTask.cast::<t::Process>();
+            let process = (*exec).ThisTask.cast::<t::Process>();
+            crate::exec::Forbid(exec);
+            let mut guard = WINDOW_GUARDS;
+            while !guard.is_null() {
+                if (*guard).process == process && (*guard).saved == window {
+                    (*guard).saved = core::ptr::null_mut();
+                }
+                guard = (*guard).next;
+            }
+            crate::exec::Permit(exec);
             if (*process).pr_WindowPtr == window {
                 (*process).pr_WindowPtr = core::ptr::null_mut();
             }
@@ -267,18 +307,53 @@ pub(crate) fn forget_window(window: t::APTR) {
 }
 
 /// Runs `run` with the calling process's `pr_WindowPtr` set to `to`, which
-/// must stay -1 or an open window until `run` returns.
+/// must stay -1 or an open window until `run` returns. With no memory to
+/// list the old value for the program's end, the field is left as it is:
+/// a requester then shows where it would have without this call.
 fn with_window_ptr<R>(to: t::APTR, run: impl FnOnce() -> R) -> R {
     if !crate::in_process() {
         return run();
     }
+    let Some(node) = crate::exit::Reserved::new() else { return run() };
+    let exec = crate::exec_base();
     // SAFETY: the calling task is a process, so its Task starts a Process,
-    // whose `pr_WindowPtr` it alone uses.
+    // whose `pr_WindowPtr` it alone uses. The guard names no parent. It is
+    // linked under Forbid once in its node, where it stays until dropped.
     let _restore = unsafe {
-        let process = (*crate::exec_base()).ThisTask.cast::<t::Process>();
-        WindowPtr { process, saved: core::mem::replace(&mut (*process).pr_WindowPtr, to) }
+        let process = (*exec).ThisTask.cast::<t::Process>();
+        let saved = core::mem::replace(&mut (*process).pr_WindowPtr, to);
+        let mut held = node.list(HeldWindowPtr { process, saved, next: core::ptr::null_mut() }, crate::exit::Parent::NONE);
+        crate::exec::Forbid(exec);
+        held.next = WINDOW_GUARDS;
+        WINDOW_GUARDS = &mut *held;
+        crate::exec::Permit(exec);
+        held
     };
     run()
+}
+
+/// The current directory a process had before [`Library::CurrentDir`],
+/// made current again when its scope ends, or when the program ends inside
+/// it (see [`crate::exit`]). A command runs in the Shell's process, whose
+/// current directory must not be left a lock the command releases.
+struct HeldCurrentDir {
+    dos: Base,
+    task: *mut t::Task,
+    previous: t::BPTR,
+}
+
+impl Drop for HeldCurrentDir {
+    fn drop(&mut self) {
+        // SAFETY: `previous` is the lock CurrentDir handed back, which the
+        // process still owns. The current directory is the process's own, so
+        // only that process puts it back: at exit the main task, and a thread
+        // that changed it is gone with its process.
+        unsafe {
+            if crate::exec::FindTask(crate::exec_base(), core::ptr::null()) == self.task {
+                CurrentDir(self.dos, self.previous);
+            }
+        }
+    }
 }
 
 impl Library {
@@ -503,22 +578,43 @@ pub enum DosObjectType {
     RdArgs = t::DOS_RDARGS,
 }
 
-/// A DOS object from [`Library::AllocDosObject`], freed when dropped. It is
+/// A DOS object from [`Library::AllocDosObject`], freed when dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]). It is
 /// reached through its pointer.
 pub struct DosObject<'a> {
-    dos: &'a Library,
+    dos: core::marker::PhantomData<&'a Library>,
     kind: DosObjectType,
     object: core::ptr::NonNull<core::ffi::c_void>,
+    held: crate::exit::Tracked<HeldDosObject>,
+}
+
+/// A DOS object to free, listed by [`crate::exit`].
+struct HeldDosObject {
+    dos: Base,
+    kind: t::ULONG,
+    object: *mut core::ffi::c_void,
+}
+
+impl Drop for HeldDosObject {
+    fn drop(&mut self) {
+        // SAFETY: AllocDosObject returned this object for this type, nothing
+        // else frees it, and any task may free it.
+        unsafe { FreeDosObject(self.dos, self.kind, self.object) };
+    }
 }
 
 impl<'a> DosObject<'a> {
-    /// Wraps an object obtained elsewhere, which this value then owns.
+    /// Takes over an object obtained elsewhere. With no memory to list it
+    /// the object is freed and the result is `None`.
     ///
     /// # Safety
     /// `object` must have come from `AllocDosObject` with the type `kind`
     /// names, be in use by nothing else, and be freed by nothing else.
-    pub unsafe fn from_raw(dos: &'a Library, kind: DosObjectType, object: core::ptr::NonNull<core::ffi::c_void>) -> Self {
-        Self { dos, kind, object }
+    pub unsafe fn from_raw(dos: &'a Library, kind: DosObjectType, object: core::ptr::NonNull<core::ffi::c_void>) -> Option<Self> {
+        let state = HeldDosObject { dos: dos.as_raw(), kind: kind as t::ULONG, object: object.as_ptr() };
+        // SAFETY: the value borrows `dos`; an unlisted state frees the object when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, dos.parent()) }.ok()?;
+        Some(Self { dos: core::marker::PhantomData, kind, object, held })
     }
 
     /// The object, for raw vector calls.
@@ -528,17 +624,12 @@ impl<'a> DosObject<'a> {
     pub fn kind(&self) -> DosObjectType { self.kind }
 
     /// Gives up the object without freeing it.
-    pub fn into_raw(self) -> core::ptr::NonNull<core::ffi::c_void> {
-        let object = self.object;
-        core::mem::forget(self);
-        object
-    }
-}
-
-impl Drop for DosObject<'_> {
-    fn drop(&mut self) {
-        // SAFETY: AllocDosObject returned this object for this type and nothing else frees it.
-        unsafe { FreeDosObject(self.dos.as_raw(), self.kind as t::ULONG, self.object.as_ptr()) };
+    ///
+    /// # Safety
+    /// Something must free the object: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<core::ffi::c_void> {
+        core::mem::forget(self.held.into_inner());
+        self.object
     }
 }
 
@@ -578,68 +669,108 @@ pub struct Pattern<'b>(&'b [u8]);
 pub struct PatternNoCase<'b>(&'b [u8]);
 
 /// Arguments parsed by [`Library::ReadArgs`]. The strings, numbers and
-/// arrays its result array points to are freed when this is dropped.
+/// arrays its result array points to are freed when this is dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]).
 pub struct Args<'a> {
-    dos: &'a Library,
+    dos: core::marker::PhantomData<&'a Library>,
     args: core::ptr::NonNull<t::RDArgs>,
+    held: crate::exit::Tracked<HeldArgs>,
+}
+
+/// Parsed arguments to free, listed by [`crate::exit`].
+struct HeldArgs {
+    dos: Base,
+    args: *mut t::RDArgs,
+}
+
+impl Drop for HeldArgs {
+    fn drop(&mut self) {
+        // SAFETY: ReadArgs returned and allocated this RDArgs, nothing else
+        // frees it, and any task may free it.
+        unsafe { FreeArgs(self.dos, self.args) };
+    }
 }
 
 impl<'a> Args<'a> {
-    /// Wraps the result of a raw `ReadArgs` call, which this value then owns.
+    /// Takes over the result of a raw `ReadArgs` call. With no memory to
+    /// list it the arguments are freed and the error is
+    /// `ERROR_NO_FREE_STORE`.
     ///
     /// # Safety
     /// `args` must be what `ReadArgs` returned when it allocated the `RDArgs`
     /// itself, and nothing else may pass it to `FreeArgs`.
-    pub unsafe fn from_raw(dos: &'a Library, args: core::ptr::NonNull<t::RDArgs>) -> Self { Self { dos, args } }
+    pub unsafe fn from_raw(dos: &'a Library, args: core::ptr::NonNull<t::RDArgs>) -> Result<Self, Error> {
+        let state = HeldArgs { dos: dos.as_raw(), args: args.as_ptr() };
+        // SAFETY: the value borrows `dos`; an unlisted state frees the arguments when dropped.
+        match unsafe { crate::exit::Tracked::with_parent(state, dos.parent()) } {
+            Ok(held) => Ok(Self { dos: core::marker::PhantomData, args, held }),
+            Err(_) => Err(error(t::ERROR_NO_FREE_STORE)),
+        }
+    }
 
     /// The `RDArgs`, for raw vector calls.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::RDArgs> { self.args }
 
     /// Gives up the arguments without freeing them.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::RDArgs> {
-        let args = self.args;
-        core::mem::forget(self);
-        args
+    ///
+    /// # Safety
+    /// Something must free the arguments: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::RDArgs> {
+        core::mem::forget(self.held.into_inner());
+        self.args
     }
 }
 
-impl Drop for Args<'_> {
-    fn drop(&mut self) {
-        // SAFETY: ReadArgs returned and allocated this RDArgs and nothing else frees it.
-        unsafe { FreeArgs(self.dos.as_raw(), self.args.as_ptr()) };
-    }
-}
-
-/// A program loaded by [`Library::LoadSeg`], unloaded when dropped.
+/// A program loaded by [`Library::LoadSeg`], unloaded when dropped, or when
+/// the program ends if it is forgotten (see [`crate::exit`]). Code in it
+/// that is to run on after that, as a process started from it, needs
+/// [`SegList::into_raw`].
 pub struct SegList<'a> {
-    dos: &'a Library,
+    dos: core::marker::PhantomData<&'a Library>,
+    list: t::BPTR,
+    held: crate::exit::Tracked<HeldSegList>,
+}
+
+/// A program to unload, listed by [`crate::exit`].
+struct HeldSegList {
+    dos: Base,
     list: t::BPTR,
 }
 
+impl Drop for HeldSegList {
+    fn drop(&mut self) {
+        // SAFETY: LoadSeg returned this list, nothing else unloads it, no
+        // code in it runs, and any task may unload it.
+        unsafe { UnLoadSeg(self.dos, self.list) };
+    }
+}
+
 impl<'a> SegList<'a> {
-    /// Wraps a segment list obtained elsewhere, which this value then owns.
+    /// Takes over a segment list obtained elsewhere. With no memory to list
+    /// it the program is unloaded and the error is `ERROR_NO_FREE_STORE`.
     ///
     /// # Safety
     /// `list` must be a segment list from `LoadSeg` that nothing else
     /// unloads, and no code in it may run when this value is dropped.
-    pub unsafe fn from_raw(dos: &'a Library, list: t::BPTR) -> Self { Self { dos, list } }
+    pub unsafe fn from_raw(dos: &'a Library, list: t::BPTR) -> Result<Self, Error> {
+        // SAFETY: the value borrows `dos`; an unlisted state unloads the program when dropped.
+        match unsafe { crate::exit::Tracked::with_parent(HeldSegList { dos: dos.as_raw(), list }, dos.parent()) } {
+            Ok(held) => Ok(Self { dos: core::marker::PhantomData, list, held }),
+            Err(_) => Err(error(t::ERROR_NO_FREE_STORE)),
+        }
+    }
 
     /// The segment list, for raw vector calls. Code in it must not be
     /// running when this value is dropped.
     pub fn as_raw(&self) -> t::BPTR { self.list }
 
     /// Gives up the segment list without unloading it.
-    pub fn into_raw(self) -> t::BPTR {
-        let list = self.list;
-        core::mem::forget(self);
-        list
-    }
-}
-
-impl Drop for SegList<'_> {
-    fn drop(&mut self) {
-        // SAFETY: LoadSeg returned this list and nothing else unloads it.
-        unsafe { UnLoadSeg(self.dos.as_raw(), self.list) };
+    ///
+    /// # Safety
+    /// Something must unload the program: nothing does at exit.
+    pub unsafe fn into_raw(self) -> t::BPTR {
+        core::mem::forget(self.held.into_inner());
+        self.list
     }
 }
 
@@ -784,21 +915,21 @@ impl Library {
     }
 
     /// Runs `scope` with the directory of `lock` as the process's current
-    /// directory (`CurrentDir`), and puts the previous one back afterwards.
-    /// The NDK vector exchanges two locks and leaves the caller to keep
-    /// both alive and restore the first; this method does that.
+    /// directory (`CurrentDir`), and puts the previous one back afterwards,
+    /// or when the program ends inside `scope` (see [`crate::exit`]). The
+    /// NDK vector exchanges two locks and leaves the caller to keep both
+    /// alive and restore the first; this method does that.
     pub fn CurrentDir<R>(&self, lock: &Lock<'_>, scope: impl FnOnce() -> R) -> Result<R, Error> {
-        /// Makes a lock the current directory again when dropped.
-        struct Restore<'a>(&'a Library, t::BPTR);
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                // SAFETY: this is the lock CurrentDir returned, which its owner still holds.
-                unsafe { CurrentDir(self.0.as_raw(), self.1) };
-            }
-        }
         self.process()?;
-        // SAFETY: the lock is held for the whole call and the caller is a process.
-        let _restore = Restore(self, unsafe { CurrentDir(self.as_raw(), lock.lock) });
+        let node = crate::exit::Reserved::new().ok_or(error(t::ERROR_NO_FREE_STORE))?;
+        // SAFETY: the lock is held for the whole call and the caller is a
+        // process. The guard is dropped before this returns, while `self`
+        // and the lock are borrowed.
+        let _restore = unsafe {
+            let previous = CurrentDir(self.as_raw(), lock.lock);
+            let task = crate::exec::FindTask(crate::exec_base(), core::ptr::null());
+            node.list(HeldCurrentDir { dos: self.as_raw(), task, previous }, self.parent())
+        };
         Ok(scope())
     }
 
@@ -813,7 +944,8 @@ impl Library {
         self.process()?;
         // SAFETY: the name is NUL-terminated, so the overlay arguments are not read; the caller is a process and vouches for the file.
         let list = unsafe { LoadSeg(self.as_raw(), name.as_ptr().cast()) };
-        if list.is_null() { Err(self.failure()) } else { Ok(SegList { dos: self, list }) }
+        // SAFETY: LoadSeg returned the list, which nothing else unloads.
+        if list.is_null() { Err(self.failure()) } else { unsafe { SegList::from_raw(self, list) } }
     }
 
     /// Unloads a program (`UnLoadSeg`), as dropping it does.
@@ -859,10 +991,16 @@ impl Library {
     /// Allocates a DOS object with no tags (`AllocDosObject`). It is freed
     /// when the result is dropped.
     pub fn AllocDosObject(&self, type_: DosObjectType) -> Option<DosObject<'_>> {
+        let object = core::ptr::NonNull::new(self.alloc_object(type_))?;
+        // SAFETY: AllocDosObject returned the object for this type, and nothing else has it.
+        unsafe { DosObject::from_raw(self, type_, object) }
+    }
+
+    /// A DOS object with no tags from the raw `AllocDosObject`, or NULL.
+    fn alloc_object(&self, type_: DosObjectType) -> *mut core::ffi::c_void {
         let tags = t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 };
         // SAFETY: the type is one dos/dos.h defines and the tag list is empty and terminated.
-        let object = core::ptr::NonNull::new(unsafe { AllocDosObject(self.as_raw(), type_ as t::ULONG, &tags) })?;
-        Some(DosObject { dos: self, kind: type_, object })
+        unsafe { AllocDosObject(self.as_raw(), type_ as t::ULONG, &tags) }
     }
 
     /// Frees a DOS object (`FreeDosObject`), as dropping it does.
@@ -1222,9 +1360,14 @@ impl Library {
         if options > array.len() || options > t::MAX_TEMPLATE_ITEMS as usize || !modifiers || multiples > 1 || template.ends_with(b"/") {
             return Err(error(t::ERROR_BAD_TEMPLATE));
         }
+        // Taken first: freeing the arguments after a success would leave `array` pointing at freed memory.
+        let node = crate::exit::Reserved::new().ok_or(error(t::ERROR_NO_FREE_STORE))?;
         // SAFETY: the template is NUL-terminated with the modifiers the Autodoc defines and at most one `/M`, `array` has an entry for each of its options, DOS allocates the RDArgs, and the caller is a process with input and output streams.
         let args = unsafe { ReadArgs(self.as_raw(), arg_template.as_ptr().cast(), array.as_mut_ptr(), core::ptr::null_mut()) };
-        core::ptr::NonNull::new(args).map(|args| Args { dos: self, args }).ok_or_else(|| self.failure())
+        let args = core::ptr::NonNull::new(args).ok_or_else(|| self.failure())?;
+        // SAFETY: the value borrows `self`, so it cannot outlive the handle's open.
+        let held = unsafe { node.list(HeldArgs { dos: self.as_raw(), args: args.as_ptr() }, self.parent()) };
+        Ok(Args { dos: core::marker::PhantomData, args, held })
     }
 
     /// Frees parsed arguments (`FreeArgs`), as dropping them does.
@@ -1680,34 +1823,76 @@ pub enum NotifyBy {
 
 /// A request to be told when a file or directory changes, from
 /// [`Library::StartNotify`]. It owns the `NotifyRequest`, the name in it,
-/// and the message port or signal the handler uses. Dropping it ends the
-/// request (`EndNotify`), replies every message still at the port, and
-/// frees all of it. It cannot leave the task that started it.
+/// and the message port or signal the handler uses. Dropping it, or the
+/// program ending if it is forgotten (see [`crate::exit`]), ends the request
+/// (`EndNotify`), replies every message still at the port, and frees all of
+/// it. It cannot leave the task that started it.
 ///
 /// The Autodoc calls `EndNotify` safe after a `StartNotify` that failed.
 /// Kickstart 3.2 crashes in it when the name led to no handler, so the
 /// request is ended only if it was sent to one (`nr_Handler`).
 pub struct Notify<'a> {
-    dos: &'a Library,
+    dos: core::marker::PhantomData<&'a Library>,
+    held: crate::exit::Tracked<HeldNotify>,
+}
+
+/// A notification request to end and free, listed by [`crate::exit`].
+struct HeldNotify {
+    dos: Base,
     /// A block from `alloc_vec`: the request, then the name.
     request: core::ptr::NonNull<t::NotifyRequest>,
 }
 
+impl Drop for HeldNotify {
+    fn drop(&mut self) {
+        let exec = crate::exec_base();
+        let request = self.request.as_ptr();
+        // SAFETY: the request was passed to StartNotify, or is ready for it,
+        // and is as that left it, with the filing system it was sent to in
+        // `nr_Handler`. EndNotify removes and replies what is queued at the
+        // port; whatever is found there afterwards is replied too before the
+        // port goes. At exit this may be another task than the one that
+        // started the request: the port is deleted from any task, and the
+        // signal is freed only in the task it is of, gone with that task
+        // otherwise.
+        unsafe {
+            if !(*request).nr_Handler.is_null() {
+                EndNotify(self.dos, request);
+            }
+            let flags = (*request).nr_Flags;
+            if flags & t::NRF_SEND_MESSAGE != 0 {
+                let port = (*request).nr_stuff.nr_Msg.nr_Port;
+                loop {
+                    let message = crate::exec::GetMsg(exec, port);
+                    if message.is_null() {
+                        break;
+                    }
+                    crate::exec::ReplyMsg(exec, message);
+                }
+                crate::exec::delete_port(port);
+            } else if flags & t::NRF_SEND_SIGNAL != 0 && crate::exec::FindTask(exec, core::ptr::null()) == (*request).nr_stuff.nr_Signal.nr_Task {
+                crate::exec::FreeSignal(exec, (*request).nr_stuff.nr_Signal.nr_SignalNum as t::BYTE);
+            }
+            free_vec(request.cast());
+        }
+    }
+}
+
 impl Notify<'_> {
     /// The request, for raw vector calls. It must not be changed.
-    pub fn as_raw(&self) -> core::ptr::NonNull<t::NotifyRequest> { self.request }
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::NotifyRequest> { self.held.request }
 
     /// The request's message port, for one that sends messages.
     fn port(&self) -> Option<core::ptr::NonNull<t::MsgPort>> {
         // SAFETY: the request is alive, and with NRF_SEND_MESSAGE its `nr_stuff` is `nr_Msg`, set by StartNotify below.
-        unsafe { ((*self.request.as_ptr()).nr_Flags & t::NRF_SEND_MESSAGE != 0).then(|| (*self.request.as_ptr()).nr_stuff.nr_Msg.nr_Port).and_then(core::ptr::NonNull::new) }
+        unsafe { ((*self.held.request.as_ptr()).nr_Flags & t::NRF_SEND_MESSAGE != 0).then(|| (*self.held.request.as_ptr()).nr_stuff.nr_Msg.nr_Port).and_then(core::ptr::NonNull::new) }
     }
 
     /// The signal that arrives when the object changes, as a mask for
     /// `Wait`: the signal itself, or the signal of the message port.
     pub fn signal_mask(&self) -> t::ULONG {
         // SAFETY: the request and its port are alive; without a port its `nr_stuff` is `nr_Signal`.
-        let bit = unsafe { self.port().map_or((*self.request.as_ptr()).nr_stuff.nr_Signal.nr_SignalNum, |port| (*port.as_ptr()).mp_SigBit) };
+        let bit = unsafe { self.port().map_or((*self.held.request.as_ptr()).nr_stuff.nr_Signal.nr_SignalNum, |port| (*port.as_ptr()).mp_SigBit) };
         1u32.checked_shl(bit.into()).unwrap_or(0)
     }
 
@@ -1724,32 +1909,6 @@ impl Notify<'_> {
                 crate::exec::ReplyMsg(crate::exec_base(), message);
             }
             !message.is_null()
-        }
-    }
-}
-
-impl Drop for Notify<'_> {
-    fn drop(&mut self) {
-        let exec = crate::exec_base();
-        let request = self.request.as_ptr();
-        // SAFETY: the request was passed to StartNotify and is as that call left it, with the filing system it was sent to in `nr_Handler`; the caller is the process that started it. EndNotify removes and replies what is queued at the port; whatever is found there afterwards is replied too before the port goes. The signal was allocated in this task.
-        unsafe {
-            if !(*request).nr_Handler.is_null() {
-                EndNotify(self.dos.as_raw(), request);
-            }
-            if let Some(port) = self.port() {
-                loop {
-                    let message = crate::exec::GetMsg(exec, port.as_ptr());
-                    if message.is_null() {
-                        break;
-                    }
-                    crate::exec::ReplyMsg(exec, message);
-                }
-                crate::exec::DeleteMsgPort(exec, port.as_ptr());
-            } else if (*request).nr_Flags & t::NRF_SEND_SIGNAL != 0 {
-                crate::exec::FreeSignal(exec, (*request).nr_stuff.nr_Signal.nr_SignalNum as t::BYTE);
-            }
-            free_vec(request.cast());
         }
     }
 }
@@ -1780,19 +1939,70 @@ pub enum ExAllType {
 
 /// One scan of a directory with [`Library::ExAll`]: the `ExAllControl` from
 /// `AllocDosObject`, the buffer, the tokenized pattern, and a borrow of the
-/// directory's lock. Dropping it ends a scan that is not finished.
+/// directory's lock. Dropping it ends a scan that is not finished and frees
+/// all of it, as does the program's end if it is forgotten (see
+/// [`crate::exit`]).
 pub struct ExAllControl<'a> {
-    control: DosObject<'a>,
+    control: core::ptr::NonNull<t::ExAllControl>,
+    held: crate::exit::Tracked<HeldScan>,
+    /// True once the scan has ended.
+    done: bool,
+    dos: core::marker::PhantomData<&'a Library>,
+    locked: core::marker::PhantomData<&'a Lock<'a>>,
+}
+
+/// A directory scan to end and free, listed by [`crate::exit`] as made from
+/// the lock it reads, which must not be released before it ends.
+struct HeldScan {
+    dos: Base,
     lock: t::BPTR,
-    /// A block from `alloc_vec`: `size` bytes of buffer, then the pattern.
+    /// From `AllocDosObject`, freed here.
+    control: *mut t::ExAllControl,
+    /// A block from `alloc_vec`: `size` bytes of buffer, then the pattern;
+    /// NULL if there was no memory for it.
     buffer: *mut u8,
     size: t::LONG,
     data: ExAllType,
     /// True between an `ExAll` call that returned non-zero and the end.
     more: bool,
-    /// True once the scan has ended.
-    done: bool,
-    locked: core::marker::PhantomData<&'a Lock<'a>>,
+}
+
+impl HeldScan {
+    /// One more `ExAll` call with the scan's arguments; true if the scan
+    /// goes on.
+    ///
+    /// # Safety
+    /// The caller must be a process and the scan not have ended.
+    unsafe fn call(&mut self) -> bool {
+        let raw = self.control;
+        // SAFETY: the lock is on a directory and held, the buffer is longword aligned and `size` bytes, the control block is from AllocDosObject with `eac_LastKey` zero at first and untouched since, its pattern is NULL or tokenized, and lock, buffer, size and type are the same at every call of the scan.
+        self.more = unsafe {
+            (*raw).eac_Entries = 0;
+            ExAll(self.dos, self.lock, self.buffer.cast(), self.size, self.data as t::LONG, raw)
+        } != 0;
+        self.more
+    }
+}
+
+impl Drop for HeldScan {
+    fn drop(&mut self) {
+        // SAFETY: a handle that closes nothing, to read the version.
+        let version = unsafe { Library::from_raw(self.dos) }.version();
+        if self.more && version >= 47 {
+            // SAFETY: these are the arguments of the ExAll call that returned non-zero, and the scan has not ended; the vector exists from V39.
+            unsafe { ExAllEnd(self.dos, self.lock, self.buffer.cast(), self.size, self.data as t::LONG, self.control) };
+            // The scan has ended: nothing may call ExAll for it again.
+            self.more = false;
+        }
+        // V37 has no ExAllEnd, and that of V39 is not called: on Kickstart 3.0, for a scan of RAM:, it returns with D2 changed to 1035 (ACTION_EXAMINE_ALL_END) and all chip memory gone from the free list. There the scan is run to its end, as the Autodoc requires of V37.
+        // SAFETY: a process made the scan, which has not ended; at exit the main task, a process, ends it before its lock is released.
+        while self.more && unsafe { self.call() } {}
+        // SAFETY: the scan has ended, so nothing uses the buffer, the pattern in it or the control block. FreeVec accepts NULL.
+        unsafe {
+            free_vec(self.buffer);
+            FreeDosObject(self.dos, t::DOS_EXALLCONTROL, self.control.cast());
+        }
+    }
 }
 
 impl<'a> ExAllControl<'a> {
@@ -1830,12 +2040,17 @@ impl<'a> ExAllControl<'a> {
         }
         let size = (size + 3) & !3;
         let room = pattern.map_or(0, |pattern| pattern.to_bytes().len() * 2 + 2);
-        let control = dos.AllocDosObject(DosObjectType::ExAllControl).ok_or(error(t::ERROR_NO_FREE_STORE))?;
-        let scan = Self { control, lock: lock.lock, buffer: alloc_vec(size + room), size: size as t::LONG, data, more: false, done: false, locked: core::marker::PhantomData };
-        if scan.buffer.is_null() {
+        let control = core::ptr::NonNull::new(dos.alloc_object(DosObjectType::ExAllControl)).ok_or(error(t::ERROR_NO_FREE_STORE))?.cast::<t::ExAllControl>();
+        let state = HeldScan { dos: dos.as_raw(), lock: lock.lock, control: control.as_ptr(), buffer: alloc_vec(size + room), size: size as t::LONG, data, more: false };
+        // Dropping an owned lock first ends a scan of it that was forgotten.
+        let parent = lock.held.as_ref().map_or(dos.parent(), |held| held.parent());
+        // SAFETY: the value borrows the lock and `dos`; an unlisted state frees the control block and the buffer when dropped.
+        let held = unsafe { crate::exit::Tracked::with_parent(state, parent) }.map_err(|_| error(t::ERROR_NO_FREE_STORE))?;
+        let scan = Self { control, held, done: false, dos: core::marker::PhantomData, locked: core::marker::PhantomData };
+        if scan.held.buffer.is_null() {
             return Err(error(t::ERROR_NO_FREE_STORE));
         }
-        let raw = scan.as_raw().as_ptr();
+        let raw = control.as_ptr();
         // SAFETY: AllocDosObject made the control block, which nothing else uses yet.
         unsafe {
             (*raw).eac_LastKey = 0;
@@ -1844,7 +2059,7 @@ impl<'a> ExAllControl<'a> {
         }
         if let Some(pattern) = pattern {
             // SAFETY: the pattern is NUL-terminated, `room` bytes after the buffer are writable, and the caller is a process.
-            let tokens = unsafe { scan.buffer.add(size) };
+            let tokens = unsafe { scan.held.buffer.add(size) };
             if unsafe { ParsePatternNoCase(dos.as_raw(), pattern.as_ptr().cast(), tokens, room as t::LONG) } < 0 {
                 return Err(dos.failure());
             }
@@ -1855,7 +2070,7 @@ impl<'a> ExAllControl<'a> {
     }
 
     /// The `ExAllControl`, for raw vector calls.
-    pub fn as_raw(&self) -> core::ptr::NonNull<t::ExAllControl> { self.control.object.cast() }
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::ExAllControl> { self.control }
 
     /// One more `ExAll` call with the scan's arguments; true if the scan
     /// goes on.
@@ -1863,29 +2078,9 @@ impl<'a> ExAllControl<'a> {
     /// # Safety
     /// The caller must be a process and the scan not have ended.
     unsafe fn call(&mut self) -> bool {
-        let raw = self.as_raw().as_ptr();
-        // SAFETY: the lock is on a directory and held, the buffer is longword aligned and `size` bytes, the control block is from AllocDosObject with `eac_LastKey` zero at first and untouched since, its pattern is NULL or tokenized, and lock, buffer, size and type are the same at every call of the scan.
-        self.more = unsafe {
-            (*raw).eac_Entries = 0;
-            ExAll(self.control.dos.as_raw(), self.lock, self.buffer.cast(), self.size, self.data as t::LONG, raw)
-        } != 0;
-        self.done = !self.more;
-        self.more
-    }
-}
-
-impl Drop for ExAllControl<'_> {
-    fn drop(&mut self) {
-        let dos = self.control.dos;
-        if self.more && dos.version() >= 47 {
-            // SAFETY: these are the arguments of the ExAll call that returned non-zero, and the scan has not ended; the vector exists from V39.
-            unsafe { ExAllEnd(dos.as_raw(), self.lock, self.buffer.cast(), self.size, self.data as t::LONG, self.as_raw().as_ptr()) };
-        }
-        // V37 has no ExAllEnd, and that of V39 is not called: on Kickstart 3.0, for a scan of RAM:, it returns with D2 changed to 1035 (ACTION_EXAMINE_ALL_END) and all chip memory gone from the free list. There the scan is run to its end, as the Autodoc requires of V37.
-        // SAFETY: the value cannot leave its task, which was a process when it made it, and the scan has not ended.
-        while self.more && unsafe { self.call() } {}
-        // SAFETY: the scan has ended, so nothing uses the buffer or the pattern in it.
-        unsafe { free_vec(self.buffer) };
+        // SAFETY: as the caller promises.
+        self.done = !unsafe { self.held.call() };
+        !self.done
     }
 }
 
@@ -2007,32 +2202,52 @@ const APF_GIVEN: u32 = t::APF_DOWILD | t::APF_DODOT | t::APF_FollowHLinks;
 const APF_CHANGED: u32 = t::APF_DODIR | t::APF_DIDDIR;
 
 /// A search by [`Library::MatchFirst`]: the `AnchorPath`, longword aligned,
-/// with its buffer for the full path. `MatchEnd` is called when it is
-/// dropped.
+/// with its buffer for the full path. `MatchEnd` is called, releasing the
+/// locks the search holds, when it is dropped, or when the program ends if
+/// it is forgotten (see [`crate::exit`]).
 pub struct AnchorPath<'a> {
-    dos: &'a Library,
-    /// A block from `alloc_vec`: the `AnchorPath`, then its buffer.
-    anchor: core::ptr::NonNull<t::AnchorPath>,
+    dos: core::marker::PhantomData<&'a Library>,
     /// True while the last call found a match, so that `MatchNext` may follow.
     matched: bool,
+    held: crate::exit::Tracked<HeldAnchor>,
+}
+
+/// A search to end and free, listed by [`crate::exit`].
+struct HeldAnchor {
+    dos: Base,
+    /// A block from `alloc_vec`: the `AnchorPath`, then its buffer.
+    anchor: core::ptr::NonNull<t::AnchorPath>,
+}
+
+impl Drop for HeldAnchor {
+    fn drop(&mut self) {
+        // SAFETY: MatchFirst was called with this AnchorPath, at this
+        // address, and MatchEnd not yet. A process calls it: the one that
+        // searched, or at exit the main task, as MatchEnd only releases
+        // locks and frees memory. Nothing uses the block afterwards.
+        unsafe {
+            MatchEnd(self.dos, self.anchor.as_ptr());
+            free_vec(self.anchor.as_ptr().cast());
+        }
+    }
 }
 
 impl AnchorPath<'_> {
     /// The `AnchorPath`, for raw reads: `ap_Current->an_Lock` is a lock on
     /// the directory of the match, DOS's own, until the next `MatchNext`.
-    pub fn as_raw(&self) -> core::ptr::NonNull<t::AnchorPath> { self.anchor }
+    pub fn as_raw(&self) -> core::ptr::NonNull<t::AnchorPath> { self.held.anchor }
 
     /// What `Examine` says of the match (`ap_Info`).
     pub fn info(&self) -> &t::FileInfoBlock {
         // SAFETY: the block is alive and only `MatchNext`, which borrows this value exclusively, writes to it.
-        unsafe { &(*self.anchor.as_ptr()).ap_Info }
+        unsafe { &(*self.held.anchor.as_ptr()).ap_Info }
     }
 
     /// The full path of the match (`ap_Buf`); empty when
     /// [`Library::MatchFirst`] was given no room for it.
     pub fn path(&self) -> &core::ffi::CStr {
         // SAFETY: `ap_Strlen` bytes from `ap_Buf` on are in the block, which was cleared when allocated.
-        let bytes = unsafe { core::slice::from_raw_parts((&raw const (*self.anchor.as_ptr()).ap_Buf).cast::<u8>(), (*self.anchor.as_ptr()).ap_Strlen as usize) };
+        let bytes = unsafe { core::slice::from_raw_parts((&raw const (*self.held.anchor.as_ptr()).ap_Buf).cast::<u8>(), (*self.held.anchor.as_ptr()).ap_Strlen as usize) };
         core::ffi::CStr::from_bytes_until_nul(bytes).unwrap_or(c"")
     }
 
@@ -2041,7 +2256,7 @@ impl AnchorPath<'_> {
     /// has just left, `APF_DirChanged`, `APF_NOMEMERR`.
     pub fn flags(&self) -> u8 {
         // SAFETY: the block is alive.
-        unsafe { (*self.anchor.as_ptr()).ap_Flags as u8 }
+        unsafe { (*self.held.anchor.as_ptr()).ap_Flags as u8 }
     }
 
     /// Sets `APF_DODIR`, to enter the directory just matched at the next
@@ -2057,24 +2272,14 @@ impl AnchorPath<'_> {
         let enter = self.matched && kind > 0 && kind != t::ST_SOFTLINK as t::LONG;
         let changed = u32::from(flags) & if enter { APF_CHANGED } else { t::APF_DIDDIR };
         // SAFETY: the block is alive, and these two flags are the program's to change between calls.
-        unsafe { (*self.anchor.as_ptr()).ap_Flags = ((u32::from(self.flags()) & !APF_CHANGED) | changed) as t::BYTE };
+        unsafe { (*self.held.anchor.as_ptr()).ap_Flags = ((u32::from(self.flags()) & !APF_CHANGED) | changed) as t::BYTE };
     }
 
     /// The break signals that ended the search with `ERROR_BREAK`
     /// (`ap_FoundBreak`).
     pub fn found_break(&self) -> t::ULONG {
         // SAFETY: the block is alive.
-        unsafe { (*self.anchor.as_ptr()).ap_FoundBreak as t::ULONG }
-    }
-}
-
-impl Drop for AnchorPath<'_> {
-    fn drop(&mut self) {
-        // SAFETY: MatchFirst was called with this AnchorPath, at this address, and MatchEnd not yet; the value cannot leave its task, a process. Nothing uses the block afterwards.
-        unsafe {
-            MatchEnd(self.dos.as_raw(), self.anchor.as_ptr());
-            free_vec(self.anchor.as_ptr().cast());
-        }
+        unsafe { (*self.held.anchor.as_ptr()).ap_FoundBreak as t::ULONG }
     }
 }
 
@@ -2328,6 +2533,7 @@ impl Library {
         }
         let exec = crate::exec_base();
         let bytes = name.to_bytes_with_nul();
+        let node = crate::exit::Reserved::new().ok_or(error(t::ERROR_NO_FREE_STORE))?;
         let block = alloc_vec(size_of::<t::NotifyRequest>() + bytes.len()).cast::<t::NotifyRequest>();
         let request = core::ptr::NonNull::new(block).ok_or(error(t::ERROR_NO_FREE_STORE))?;
         // SAFETY: the block holds a cleared NotifyRequest and room for the name after it; a port or signal made here is the calling task's.
@@ -2357,7 +2563,9 @@ impl Library {
         }
         // SAFETY: as above; the flags are set last, so that only a request with its port or signal says it has one.
         unsafe { (*block).nr_Flags = by as t::ULONG | flags };
-        let notify = Notify { dos: self, request };
+        // SAFETY: the value borrows `self`, so it cannot outlive the handle's open.
+        let held = unsafe { node.list(HeldNotify { dos: self.as_raw(), request }, self.parent()) };
+        let notify = Notify { dos: core::marker::PhantomData, held };
         // SAFETY: the caller is a process; the request has a NUL-terminated name, one of the two flags with its port or its task and signal, and zeroes elsewhere; it, the name and the port or signal stay as they are until EndNotify in `drop`.
         if unsafe { StartNotify(self.as_raw(), block) } == 0 {
             let failure = self.failure();
@@ -2405,10 +2613,11 @@ impl Library {
                 return Err(failure);
             }
         }
-        let start = control.buffer as usize;
+        let scan = &control.held;
+        let start = scan.buffer as usize;
         // SAFETY: the control block is alive, and ExAll set its count of entries.
-        let left = unsafe { (*control.as_raw().as_ptr()).eac_Entries };
-        Ok(Some(ExAllEntries { next: control.buffer.cast(), left, start, end: start + control.size as usize, data: control.data, buffer: core::marker::PhantomData }))
+        let left = unsafe { (*scan.control).eac_Entries };
+        Ok(Some(ExAllEntries { next: scan.buffer.cast(), left, start, end: start + scan.size as usize, data: scan.data, buffer: core::marker::PhantomData }))
     }
 
     /// Finds the first file or directory that matches a pattern
@@ -2440,6 +2649,8 @@ impl Library {
         if strlen > i16::MAX as usize || u32::from(flags) & !APF_GIVEN != 0 || break_bits & !BREAKS != 0 {
             return Err(error(t::ERROR_BAD_NUMBER));
         }
+        // Taken first: MatchEnd is due from the MatchFirst call on, whatever it returns.
+        let node = crate::exit::Reserved::new().ok_or(error(t::ERROR_NO_FREE_STORE))?;
         let block = alloc_vec(size_of::<t::AnchorPath>() + strlen).cast::<t::AnchorPath>();
         let anchor = core::ptr::NonNull::new(block).ok_or(error(t::ERROR_NO_FREE_STORE))?;
         // SAFETY: the block holds a cleared AnchorPath, longword aligned, and `strlen` bytes after it.
@@ -2448,8 +2659,10 @@ impl Library {
             (*block).ap_Flags = flags as t::BYTE;
             (*block).ap_Strlen = strlen as t::WORD;
         }
-        // From here `drop` calls MatchEnd, which every MatchFirst needs whatever it returned.
-        let mut search = AnchorPath { dos: self, anchor, matched: false };
+        // From here dropping the state calls MatchEnd, which every MatchFirst needs whatever it returned.
+        // SAFETY: the value borrows `self`, so it cannot outlive the handle's open.
+        let held = unsafe { node.list(HeldAnchor { dos: self.as_raw(), anchor }, self.parent()) };
+        let mut search = AnchorPath { dos: core::marker::PhantomData, matched: false, held };
         // SAFETY: the pattern is NUL-terminated, the AnchorPath is set up with no search open in it and stays at its address until MatchEnd, and the caller is a process.
         let failure = unsafe { MatchFirst(self.as_raw(), pat.as_ptr().cast(), block) };
         if failure != 0 {
@@ -2468,7 +2681,7 @@ impl Library {
             return Ok(false);
         }
         // SAFETY: MatchFirst and every MatchNext since returned zero for this AnchorPath, which is at the same address with only the two flags changed, and the caller is a process.
-        let failure = unsafe { MatchNext(self.as_raw(), anchor.anchor.as_ptr()) };
+        let failure = unsafe { MatchNext(self.as_raw(), anchor.held.anchor.as_ptr()) };
         anchor.matched = failure == 0;
         if failure == 0 || failure == t::ERROR_NO_MORE_ENTRIES as t::LONG { Ok(anchor.matched) } else { Err(Error { code: failure }) }
     }

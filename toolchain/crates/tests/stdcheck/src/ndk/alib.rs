@@ -718,6 +718,17 @@ fn arguments() -> Check {
         };
         alib::ArgArrayDone();
         result?;
+        // A second ArgArrayInit before ArgArrayDone leaves the first array
+        // as it was: it is freed when the program ends, not by this Done.
+        // Freed memory would hold the allocator's links in its first words.
+        let first = alib::ArgArrayInit(4, argv.as_mut_ptr());
+        let second = alib::ArgArrayInit(4, argv.as_mut_ptr());
+        alib::ArgArrayDone();
+        let kept = if first.is_null() { None } else { Some(core::slice::from_raw_parts(first, 4).to_vec()) };
+        let expected: Vec<_> = argv[1..].iter().map(|&argument| argument.cast_mut()).chain([null_mut()]).collect();
+        if first == second || kept.as_ref() != Some(&expected) {
+            return Err(format!("two ArgArrayInit calls: {first:?} and {second:?}, the first holding {kept:?} after ArgArrayDone, not {expected:?}"));
+        }
         // Without tool types, the defaults.
         ensure!(alib::ArgString(null_mut(), s(c"NAME"), none) == none.cast_mut() && alib::ArgInt(null_mut(), s(c"CX_PRIORITY"), 3) == 3);
     }
