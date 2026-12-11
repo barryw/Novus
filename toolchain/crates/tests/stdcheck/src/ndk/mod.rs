@@ -33,7 +33,7 @@ mod keymap;
 mod layers;
 mod listbrowser;
 mod locale;
-mod lowlevel;
+pub mod lowlevel;
 mod mathffp;
 mod mathieeedoubbas;
 mod mathieeedoubtrans;

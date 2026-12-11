@@ -3,6 +3,9 @@
 use amiga_sys::lowlevel::JoyPort;
 use amiga_sys::types as t;
 use amiga_sys::Lowlevel;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 pub fn check() -> crate::Check {
     let Ok(lowlevel) = Lowlevel::open(40) else {
@@ -85,5 +88,154 @@ pub fn check() -> crate::Check {
     let elapsed = lowlevel.ElapsedTime(&mut context);
     println!("ndk: lowlevel: 0.5 s measured as {:.3}", f64::from(elapsed) / 65536.0);
     ensure!((0x4000..0x2_0000).contains(&elapsed));
+    interrupts(&lowlevel)?;
+    forgotten_interrupts(&lowlevel)
+}
+
+// Adds one to the long A1 points at: an interrupt routine as lowlevel.library
+// calls it, which keeps the registers it must and returns 0 in D0. The
+// assembler takes no memory operand for ADDQ: $5291 is `addq.l #1,(a1)`.
+std::arch::global_asm!(".globl novus_lowlevel_count\nnovus_lowlevel_count:\n.short 0x5291\nmoveq #0,%d0\nrts");
+
+unsafe extern "C" {
+    fn novus_lowlevel_count();
+}
+
+/// What each routine counts in: a long the interrupt adds to.
+static COUNTS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+fn routine() -> t::APTR {
+    novus_lowlevel_count as *const () as t::APTR
+}
+
+fn count(index: usize) -> t::APTR {
+    COUNTS[index].as_ptr().cast()
+}
+
+/// Whether the count at `index` goes up within half a second.
+fn counting(index: usize) -> bool {
+    let start = COUNTS[index].load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(500));
+    COUNTS[index].load(Ordering::Relaxed) != start
+}
+
+/// Each routine runs while added, and no more once its owner is dropped.
+fn interrupts(lowlevel: &Lowlevel) -> crate::Check {
+    // SAFETY: the routine adds to a static long and keeps the interrupt rules.
+    let vblank = unsafe { lowlevel.AddVBlankInt(routine(), count(0)) }.ok_or("the vertical blank interrupt is taken")?;
+    ensure!(counting(0));
+    // One vertical blank routine in the whole system.
+    // SAFETY: as above.
+    ensure!(unsafe { lowlevel.AddVBlankInt(routine(), count(0)) }.is_none());
+    drop(vblank);
+    ensure!(!counting(0));
+
+    // SAFETY: as above.
+    let timer = unsafe { lowlevel.AddTimerInt(routine(), count(1)) }.ok_or("no CIA timer free")?;
+    ensure!(!counting(1));
+    ensure!(!timer.start_timer(90_001, true) && timer.start_timer(10_000, true));
+    ensure!(counting(1));
+    timer.stop_timer();
+    ensure!(!counting(1));
+    ensure!(timer.start_timer(10_000, true));
+    drop(timer);
+    ensure!(!counting(1));
+
+    // Nobody types: the keyboard routine is only added and removed.
+    // SAFETY: as above.
+    let keyboard = unsafe { lowlevel.AddKBInt(routine(), count(2)) }.ok_or("the keyboard interrupt is taken")?;
+    // SAFETY: as above.
+    ensure!(unsafe { lowlevel.AddKBInt(routine(), count(2)) }.is_none());
+    ensure!(!keyboard.start_timer(10_000, true));
+    drop(keyboard);
+    println!("ndk: lowlevel: vertical blank, timer and keyboard routines added and removed");
     Ok(())
+}
+
+/// Each source is free: a routine can be added to it, and is removed again.
+/// Names those that are not.
+fn taken(lowlevel: &Lowlevel) -> Vec<&'static str> {
+    let mut taken = Vec::new();
+    // SAFETY: the routine adds to a static long and keeps the interrupt
+    // rules; each is removed at once.
+    unsafe {
+        if lowlevel.AddKBInt(routine(), count(2)).is_none() {
+            taken.push("keyboard");
+        }
+        if lowlevel.AddTimerInt(routine(), count(1)).is_none() {
+            taken.push("timer");
+        }
+        if lowlevel.AddVBlankInt(routine(), count(0)).is_none() {
+            taken.push("vertical blank");
+        }
+    }
+    taken
+}
+
+/// A child that adds all three and ends without removing them, in each way a
+/// program can end, leaves each source free.
+fn forgotten_interrupts(lowlevel: &Lowlevel) -> crate::Check {
+    let program = std::env::current_exe().map_err(crate::text)?;
+    let _ = std::fs::remove_file(HELD);
+    for (mode, code) in [("forget", 0), ("exit", 7), ("panic", 20), ("crash", 20), ("break", 5)] {
+        let mut child = Command::new(&program).args(["--novus-child-lowlevel", mode]).spawn().map_err(crate::text)?;
+        if mode == "break" {
+            let started = Instant::now();
+            while std::fs::metadata(HELD).is_err() {
+                if started.elapsed() > Duration::from_secs(20) || child.try_wait().map_err(crate::text)?.is_some() {
+                    let _ = child.kill();
+                    return Err("break: the child did not take hold".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            child.kill().map_err(crate::text)?;
+        }
+        let status = child.wait().map_err(crate::text)?;
+        let _ = std::fs::remove_file(HELD);
+        if status.code() != Some(code) {
+            return Err(format!("{mode}: the child returned {:?}, not {code}", status.code()));
+        }
+        let taken = taken(lowlevel);
+        if !taken.is_empty() {
+            return Err(format!("{mode}: still added after the child ended: {}", taken.join(", ")));
+        }
+    }
+    println!("ndk: lowlevel: routines of a child that forgot, exited, panicked, crashed or was broken were removed");
+    Ok(())
+}
+
+/// The file a child writes once it holds all three.
+const HELD: &str = "T:novus-lowlevel-held";
+
+/// The child: adds a routine to each source, sees two of them run, and ends
+/// in the way `mode` names without removing any.
+pub fn hold(mode: &str) {
+    let Ok(lowlevel) = Lowlevel::open(40) else { std::process::exit(30) };
+    // SAFETY: the routine adds to a static long and keeps the interrupt rules.
+    let (Some(keyboard), Some(timer), Some(vblank)) = (unsafe { lowlevel.AddKBInt(routine(), count(2)) },
+        unsafe { lowlevel.AddTimerInt(routine(), count(1)) }, unsafe { lowlevel.AddVBlankInt(routine(), count(0)) }) else {
+        std::process::exit(31);
+    };
+    if !timer.start_timer(10_000, true) || !counting(0) || !counting(1) {
+        std::process::exit(32);
+    }
+    match mode {
+        "exit" => std::process::exit(7),
+        "panic" => panic!("deliberate panic while holding interrupts"),
+        // SAFETY: none; the CPU exception ILLEGAL takes is the point.
+        "crash" => unsafe { core::arch::asm!(".short 0x4afc") },
+        "break" => {
+            let _ = std::fs::write(HELD, b"held");
+            // std ends the program with code 5 when a sleep sees Ctrl-C.
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        _ => {
+            std::mem::forget(keyboard);
+            std::mem::forget(timer);
+            std::mem::forget(vblank);
+            std::mem::forget(lowlevel);
+        }
+    }
 }

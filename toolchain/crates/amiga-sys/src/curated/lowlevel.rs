@@ -76,7 +76,171 @@ impl Drop for JoyPort<'_> {
     fn drop(&mut self) {}
 }
 
+/// A routine the library calls from an interrupt, added with
+/// [`Library::AddKBInt`], [`Library::AddTimerInt`] or
+/// [`Library::AddVBlankInt`]. Dropping this value removes it (`RemKBInt`,
+/// `RemTimerInt` after `StopTimerInt`, `RemVBlankInt`), and so does the end
+/// of the program however it ends, if it is forgotten or the program panics,
+/// exits, is broken with Ctrl-C or crashes first (see [`crate::exit`]). That
+/// is before the heap is freed and the program unloaded, so the routine and
+/// its data need only last as long as the program. Once removed, the
+/// routine is called no more: the library calls it from an interrupt, which
+/// runs to its end before the removing task goes on.
+pub struct Interrupt<'a> {
+    lowlevel: core::marker::PhantomData<&'a Library>,
+    held: crate::exit::Tracked<HeldInterrupt>,
+}
+
+/// What a routine was added to, which says how it is removed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Keyboard,
+    Timer,
+    VBlank,
+}
+
+/// A routine to remove, listed by [`crate::exit`].
+struct HeldInterrupt {
+    lowlevel: Base,
+    source: Source,
+    handle: t::APTR,
+    /// An open of the library of this value's own, as [`JoyPort`] has: the
+    /// routine must be removed through an open library, also when the
+    /// handle it came from did not open it.
+    pin: *mut t::Library,
+}
+
+impl Drop for HeldInterrupt {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from the add of this source and is removed
+        // once, here; the open is this value's own, closed after it. The
+        // Autodoc does not say that RemTimerInt stops the timer, so it is
+        // stopped first.
+        unsafe {
+            match self.source {
+                Source::Keyboard => RemKBInt(self.lowlevel, self.handle),
+                Source::Timer => {
+                    StopTimerInt(self.lowlevel, self.handle);
+                    RemTimerInt(self.lowlevel, self.handle);
+                }
+                Source::VBlank => RemVBlankInt(self.lowlevel, self.handle),
+            }
+            crate::exec::CloseLibrary(crate::exec_base(), self.pin);
+        }
+    }
+}
+
+impl Interrupt<'_> {
+    /// Starts the timer of a routine added with [`Library::AddTimerInt`]
+    /// (`StartTimerInt`): the routine runs `microseconds` from now, and every
+    /// `microseconds` after that if `continuous`. False, and nothing
+    /// started, for a routine of another source, or for more than 90,000
+    /// microseconds, the most the Autodoc allows.
+    pub fn start_timer(&self, microseconds: u32, continuous: bool) -> bool {
+        if self.held.source != Source::Timer || microseconds > 90_000 {
+            return false;
+        }
+        // SAFETY: the handle is a timer interrupt's, not yet removed, and the
+        // interval is in range.
+        unsafe { StartTimerInt(self.held.lowlevel, self.held.handle, microseconds, t::BOOL::from(continuous)) };
+        true
+    }
+
+    /// Stops the timer [`Interrupt::start_timer`] started (`StopTimerInt`);
+    /// nothing for a routine of another source.
+    pub fn stop_timer(&self) {
+        if self.held.source == Source::Timer {
+            // SAFETY: the handle is a timer interrupt's, not yet removed.
+            unsafe { StopTimerInt(self.held.lowlevel, self.held.handle) };
+        }
+    }
+}
+
+// As for JoyPort: the listed state removes the routine.
+impl Drop for Interrupt<'_> {
+    fn drop(&mut self) {}
+}
+
+/// Adds `routine` with `data` to `source` and lists it for removal.
+///
+/// # Safety
+/// As for the method of that source.
+unsafe fn add_interrupt(lowlevel: &Library, source: Source, routine: t::APTR, data: t::APTR) -> Option<Interrupt<'_>> {
+    // SAFETY: ExecBase is valid and NAME is NUL-terminated; the caller
+    // vouches for the routine and its data. A handle not listed is removed
+    // when the state is dropped.
+    unsafe {
+        let pin = crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), 0);
+        if pin.is_null() {
+            return None;
+        }
+        let base = lowlevel.as_raw();
+        let handle = match source {
+            Source::Keyboard => AddKBInt(base, routine, data),
+            Source::Timer => AddTimerInt(base, routine, data),
+            Source::VBlank => AddVBlankInt(base, routine, data),
+        };
+        if handle.is_null() {
+            crate::exec::CloseLibrary(crate::exec_base(), pin);
+            return None;
+        }
+        let state = HeldInterrupt { lowlevel: base, source, handle, pin };
+        let held = crate::exit::Tracked::with_parent(state, lowlevel.parent()).ok()?;
+        Some(Interrupt { lowlevel: core::marker::PhantomData, held })
+    }
+}
+
 impl Library {
+    /// Adds `routine` to the keyboard interrupt (`AddKBInt`): it is called
+    /// for each key the keyboard sends, whichever window has the input
+    /// focus, until the result is dropped. `None` if another routine has the
+    /// keyboard, as only one in the whole system can, or without memory to
+    /// list the result.
+    ///
+    /// # Safety
+    /// `routine` must be code that follows the interrupt rules: it is entered
+    /// in an interrupt with the rawkey code in D0, `data` in A1 and `routine`
+    /// in A5, must preserve A2-A4, A7 and D2-D7, and must return with D0 set
+    /// to 0. The routine and whatever `data` points to must stay valid until
+    /// the result is dropped or the program ends.
+    pub unsafe fn AddKBInt(&self, routine: t::APTR, data: t::APTR) -> Option<Interrupt<'_>> {
+        // SAFETY: as the caller promises.
+        unsafe { add_interrupt(self, Source::Keyboard, routine, data) }
+    }
+
+    /// Takes a CIA timer for `routine` (`AddTimerInt`), which runs once
+    /// [`Interrupt::start_timer`] starts the timer, until the result is
+    /// dropped. `None` if no CIA timer is free, or without memory to list
+    /// the result.
+    ///
+    /// # Safety
+    /// `routine` must be code that follows the interrupt rules: it is entered
+    /// in an interrupt with `data` in A1 and `routine` in A5, must preserve
+    /// A2-A4, A7 and D2-D7, and must return with D0 set to 0. The routine and
+    /// whatever `data` points to must stay valid until the result is dropped
+    /// or the program ends. The program may hold one such result at a time:
+    /// the Autodoc allows no second call before the first is removed.
+    pub unsafe fn AddTimerInt(&self, routine: t::APTR, data: t::APTR) -> Option<Interrupt<'_>> {
+        // SAFETY: as the caller promises.
+        unsafe { add_interrupt(self, Source::Timer, routine, data) }
+    }
+
+    /// Adds `routine` to the vertical blank interrupt (`AddVBlankInt`): it is
+    /// called every vertical blank until the result is dropped. `None` if
+    /// another routine has the vertical blank, as only one in the whole
+    /// system can, or without memory to list the result.
+    ///
+    /// # Safety
+    /// `routine` must be code that follows the interrupt rules: it is entered
+    /// in the vertical blank interrupt with `data` in A1 and `routine` in A5,
+    /// must preserve A2-A4, A7 and D2-D7, and must return with D0 set to 0.
+    /// The routine and whatever `data` points to must stay valid until the
+    /// result is dropped or the program ends.
+    pub unsafe fn AddVBlankInt(&self, routine: t::APTR, data: t::APTR) -> Option<Interrupt<'_>> {
+        // SAFETY: as the caller promises.
+        unsafe { add_interrupt(self, Source::VBlank, routine, data) }
+    }
+
     /// The device on a joystick or mouse port and its state (`ReadJoyPort`):
     /// compare the result masked with `JP_TYPE_MASK` to the `JP_TYPE_`
     /// values, then test the `JPF_` bits. A port another task is reading
