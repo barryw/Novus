@@ -1655,6 +1655,11 @@ fn environment() -> Check {
     barrier.wait();
     let (value, enumerated) = worker.join().map_err(|_| "thread panicked")?;
     ensure!(value.is_err() && !enumerated);
+    mark("threads share one environment");
+    // In a child, where NOVUS_ENV_BASE is a local variable before the program starts.
+    let status = process::Command::new(env::current_exe().map_err(text)?)
+        .arg("--novus-child-env-threads").env("NOVUS_ENV_BASE", "base").status().map_err(text)?;
+    ensure!(status.code() == Some(15));
     let dos = Dos::open(0).ok_or("cannot open dos.library")?;
     let flags = t::LDF_ASSIGNS | t::LDF_VOLUMES | t::LDF_READ;
     let t_present = unsafe {
@@ -1683,6 +1688,59 @@ fn environment() -> Check {
     mark("temp dir remove");
     fs::remove_file(&probe).map_err(text)?;
     mark("done");
+    Ok(())
+}
+
+/// Run as a child with NOVUS_ENV_BASE among its process's local variables:
+/// every thread sees that variable and every change any thread makes, and so
+/// does a command started on any thread.
+fn env_threads() -> Check {
+    // The Shell's internal `Set` lists a command's local variables; a third
+    // copy of this program would not fit in the memory of the smallest setup.
+    let command = |file: &str| -> Result<Vec<(String, String)>, String> {
+        let output = fs::File::create(file).map_err(text)?;
+        let status = process::Command::new("Set").stdout(output).status().map_err(text)?;
+        let listing = fs::read_to_string(file).map_err(text)?;
+        let _ = fs::remove_file(file);
+        ensure!(status.success());
+        Ok(listing.lines().filter_map(|line| {
+            let (name, value) = line.split_once(char::is_whitespace)?;
+            Some((name.to_owned(), value.trim().to_owned()))
+        }).filter(|(name, _)| name.starts_with("NOVUS_ENV_")).collect())
+    };
+    let all: Vec<(String, String)> = [("NOVUS_ENV_AFTER", "after"), ("NOVUS_ENV_BASE", "base"),
+        ("NOVUS_ENV_BEFORE", "before"), ("NOVUS_ENV_THREAD", "thread")]
+        .map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    let sorted = |mut listing: Vec<(String, String)>| { listing.sort(); listing };
+    ensure!(env::var("NOVUS_ENV_BASE").map_err(text)? == "base");
+    // SAFETY: no other thread exists yet.
+    unsafe { env::set_var("NOVUS_ENV_BEFORE", "before") };
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let worker = thread::spawn(move || {
+        let seen = (env::var("NOVUS_ENV_BASE").ok(), env::var("NOVUS_ENV_BEFORE").ok(),
+            env::vars().any(|(name, value)| name == "NOVUS_ENV_BASE" && value == "base"));
+        let _ = ready_tx.send(());
+        let _ = go_rx.recv();
+        let after = env::var("NOVUS_ENV_AFTER").ok();
+        // SAFETY: the main thread waits in join and touches no variable.
+        unsafe { env::set_var("NOVUS_ENV_THREAD", "thread") };
+        (seen, after, command("RAM:novus-env-thread.txt").map(sorted))
+    });
+    ready_rx.recv().map_err(text)?;
+    // SAFETY: the thread waits for `go` and reads nothing meanwhile.
+    unsafe { env::set_var("NOVUS_ENV_AFTER", "after") };
+    go_tx.send(()).map_err(text)?;
+    let (seen, after, thread_command) = worker.join().map_err(|_| "thread panicked")?;
+    let main_command = command("RAM:novus-env-main.txt").map(sorted);
+    println!("env threads: thread saw {seen:?}, after {after:?}, its command {thread_command:?}; \
+        main sees {:?}, its command {main_command:?}", env::var("NOVUS_ENV_THREAD").ok());
+    ensure!(seen == (Some("base".into()), Some("before".into()), true));
+    ensure!(after.as_deref() == Some("after"));
+    ensure!(env::var("NOVUS_ENV_THREAD").map_err(text)? == "thread");
+    ensure!(env::vars().any(|(name, value)| name == "NOVUS_ENV_THREAD" && value == "thread"));
+    ensure!(thread_command? == all);
+    ensure!(main_command? == all);
     Ok(())
 }
 
@@ -3481,7 +3539,92 @@ fn memory() -> Check {
     fallible.try_reserve_exact(32).map_err(text)?;
     fallible.push(9);
     ensure!(fallible == [7, 9]);
-    Ok(())
+    process_start_without_copy()
+}
+
+/// dos.library 47's `CreateNewProc` that cannot copy the caller's local
+/// variables returns NULL and keeps the process and its stack (OS_DEFECTS.md).
+/// A `std` thread and an `amiga-core` worker ask for no copy, so with a local
+/// variable too large to copy, starting one must lose nothing.
+fn process_start_without_copy() -> Check {
+    struct Idle;
+    impl amiga::Work for Idle {
+        fn run(&mut self, _: u32) {}
+    }
+    const VARIABLE: &std::ffi::CStr = c"NovusCopyVarsProbe";
+    const THREAD: &std::ffi::CStr = c"NovusCopyVarsThread";
+    const WORKER: &std::ffi::CStr = c"NovusCopyVarsWorker";
+    const STACK: u32 = 64 * 1024;
+    let base = amiga::sys::exec_base();
+    let dos = Dos::open(0).ok_or("cannot open dos.library")?;
+    let free = |requirements| unsafe { exec::AvailMem(base, requirements) };
+    // Has the low-memory handlers expunge what they can now, so that they do
+    // not free memory while it is measured.
+    let expunge = || unsafe {
+        let memory = exec::AllocMem(base, 0x7fff_fff0, t::MEMF_PUBLIC);
+        if !memory.is_null() {
+            exec::FreeMem(base, memory, 0x7fff_fff0);
+        }
+    };
+    let gone = |name: &std::ffi::CStr| (0..250).any(|_| unsafe {
+        exec::Forbid(base);
+        let task = exec::FindTask(base, name.as_ptr().cast());
+        exec::Permit(base);
+        task.is_null() || { dos::Delay(dos.raw(), 1); false }
+    });
+    let thread = || thread::Builder::new().name("NovusCopyVarsThread".into())
+        .stack_size(STACK as usize).spawn(|| ()).is_ok_and(|handle| handle.join().is_ok());
+    let worker = || amiga::Worker::start(&dos, WORKER, Idle).is_ok();
+    // The bytes a start lost, and whether it started.
+    let lost = |start: &dyn Fn() -> bool, name: &std::ffi::CStr| -> Result<(i64, bool), String> {
+        unsafe { dos::Delay(dos.raw(), 5) };
+        expunge();
+        let before = free(t::MEMF_ANY);
+        let started = start();
+        ensure!(gone(name));
+        unsafe { dos::Delay(dos.raw(), 5) };
+        Ok((i64::from(before) - i64::from(free(t::MEMF_ANY)), started))
+    };
+    // What a first start keeps for good is not counted.
+    ensure!(thread() && worker());
+    // A variable of SIZE, then every free block of SIZE or more cut down to
+    // half of it: no block can hold a copy, and the halves hold a process.
+    const SIZE: u32 = 512 * 1024;
+    let mut taken: Vec<(*mut std::ffi::c_void, u32)> = Vec::with_capacity(64);
+    // Never grows the list, which would allocate while memory is short.
+    let take = |taken: &mut Vec<_>, size| {
+        let memory = if taken.len() < taken.capacity() { unsafe { exec::AllocMem(base, size, t::MEMF_ANY) } } else { std::ptr::null_mut() };
+        !memory.is_null() && { taken.push((memory, size)); true }
+    };
+    expunge();
+    let result = (|| -> Check {
+        ensure!(take(&mut taken, SIZE));
+        let set = unsafe { dos::SetVar(dos.raw(), VARIABLE.as_ptr().cast(), taken[0].0.cast(), SIZE as i32,
+            (t::GVF_LOCAL_ONLY | t::GVF_BINARY_VAR) as i32) };
+        ensure!(set != 0);
+        loop {
+            let largest = free(t::MEMF_ANY | t::MEMF_LARGEST);
+            if largest < SIZE {
+                break;
+            }
+            ensure!(take(&mut taken, largest - SIZE / 2));
+        }
+        let largest = free(t::MEMF_ANY | t::MEMF_LARGEST);
+        ensure!(largest >= STACK + 65_536);
+        let (thread_lost, thread_started) = lost(&thread, THREAD)?;
+        let (worker_lost, worker_started) = lost(&worker, WORKER)?;
+        println!("process start without copy: variable {SIZE}, largest block {largest}: \
+            thread started {thread_started}, lost {thread_lost}; worker started {worker_started}, lost {worker_lost}");
+        ensure!(thread_lost == 0 && worker_lost == 0);
+        Ok(())
+    })();
+    unsafe {
+        dos::DeleteVar(dos.raw(), VARIABLE.as_ptr().cast(), t::GVF_LOCAL_ONLY);
+        for &(memory, size) in &taken {
+            exec::FreeMem(base, memory, size);
+        }
+    }
+    result
 }
 
 /// m68k returns pointers in A0 and integers in D0, so LLVM must not merge two
@@ -3777,6 +3920,13 @@ fn main() {
             && env::vars_os().any(|(name, value)| name == "NOVUS_CHILD_TEST"
                 && value.len() == 70_000);
         process::exit(if valid { 14 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-env-threads") {
+        if let Err(error) = env_threads() {
+            println!("FAIL env threads: {error}");
+            process::exit(20);
+        }
+        process::exit(15);
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-env-absent") {
         // The named other variable, if any, must still have been inherited.
