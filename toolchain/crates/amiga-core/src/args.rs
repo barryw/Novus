@@ -521,8 +521,10 @@ mod os {
         let mut template = template(specs).ok_or(error(ERROR_BAD_TEMPLATE))?.into_bytes();
         template.push(0);
         // DOS answers only a process; a plain task has no reply port.
-        let dos = crate::Dos::startup().filter(|_| sys::in_process()).ok_or(error(-1))?;
-        let base = dos.raw();
+        let startup = crate::Dos::startup().filter(|_| sys::in_process()).ok_or(error(-1))?;
+        let base = startup.raw();
+        // SAFETY: the startup code keeps dos.library open until the program ends.
+        let dos = unsafe { sys::Dos::from_raw(base) };
         // A toggle not given keeps its initial value, so that is its default.
         let mut array: Vec<t::LONG> = specs.iter().map(|spec| if spec.kind == ArgKind::Toggle(true) { -1 } else { 0 }).collect();
         // Workbench and other launchers give no command line in the input stream.
@@ -530,15 +532,14 @@ mod os {
         let shell = line.is_none() && !crate::started_from_workbench() && unsafe { !sys::Cli(base).is_null() && !sys::Input(base).is_null() };
         let mut source = latin1(line.unwrap_or(""), b"\n");
         let help = help.map(|help| latin1(help, b"\0"));
-        // SAFETY: DOS allocates and clears the RDArgs; it is freed below.
-        let rdargs = unsafe { sys::AllocDosObject(base, t::DOS_RDARGS, null()) }.cast::<t::RDArgs>();
-        if rdargs.is_null() {
-            return Err(error(ERROR_NO_FREE_STORE));
-        }
-        // SAFETY: the RDArgs is ours; the source, help, template and array
-        // outlive ReadArgs and FreeArgs; the array has a slot per option.
-        // FreeArgs releases what ReadArgs attached, which it also does
-        // after a failure, and leaves the RDArgs to FreeDosObject.
+        // The RDArgs and what ReadArgs attaches to it are given back however
+        // the program ends, also while the values are copied out.
+        let object = dos.AllocDosObject(sys::dos::DosObjectType::RdArgs).ok_or(error(ERROR_NO_FREE_STORE))?;
+        let rdargs = object.as_raw().cast::<t::RDArgs>().as_ptr();
+        // SAFETY: DOS allocated and cleared the RDArgs, which `object` owns;
+        // the source, help, template and array outlive `parsed`, which frees
+        // what ReadArgs attached, also after a failure; the array has a slot
+        // per option.
         unsafe {
             if !shell {
                 // A string source ends with a newline, and `?` in it is an argument.
@@ -549,15 +550,16 @@ mod os {
             if let Some(help) = &help {
                 (*rdargs).RDA_ExtHelp = help.as_ptr().cast_mut();
             }
-            let parsed = sys::ReadArgs(base, template.as_ptr(), array.as_mut_ptr(), rdargs);
-            let result = if parsed.is_null() {
-                Err(error(sys::IoErr(base)))
-            } else {
-                Ok(ArgValues(specs.iter().zip(&array).map(|(spec, &slot)| value(spec.kind, slot)).collect()))
-            };
-            sys::FreeArgs(base, rdargs);
-            sys::FreeDosObject(base, t::DOS_RDARGS, rdargs.cast());
-            result
+            let succeeded = !sys::ReadArgs(base, template.as_ptr(), array.as_mut_ptr(), rdargs).is_null();
+            let failure = sys::IoErr(base);
+            // With no memory to list them they are freed, and nothing is read.
+            let parsed = sys::dos::Args::from_object(&object).map_err(|_| error(ERROR_NO_FREE_STORE))?;
+            if !succeeded {
+                return Err(error(failure));
+            }
+            let values = ArgValues(specs.iter().zip(&array).map(|(spec, &slot)| value(spec.kind, slot)).collect());
+            drop(parsed);
+            Ok(values)
         }
     }
 
