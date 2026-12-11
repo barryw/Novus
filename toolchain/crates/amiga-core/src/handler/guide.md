@@ -65,7 +65,11 @@ both at boot.
 stays in the DOS list, and its next use loads `L:<package>` again, so a new
 build takes effect. DOS unloads the old code once the handler's process has
 ended, unless another device, `FileSystem.resource`, or the resident list
-holds the same image.
+holds the same image. A unit whose node names no file to load, as an RDB
+partition or a `mount_default_filesystem` unit does, keeps its image
+instead, and its next use fails with `ERROR_OBJECT_IN_USE` until the
+machine restarts: with no code in the node, DOS could start its standard
+file handler on the partition.
 
 A loaded image runs one handler: its statics are that handler's. A second
 unit started from the same image, as partitions that share one

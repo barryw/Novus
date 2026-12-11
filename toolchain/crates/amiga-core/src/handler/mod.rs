@@ -48,6 +48,14 @@ unsafe fn take_startup(dos: dos::Base) -> *mut t::DosPacket {
 /// `FileSystem.resource` entry, or resident segment. A shared image stays
 /// loaded, as it did before, since unloading it would leave its other
 /// holders pointing at freed memory.
+///
+/// A node that names no handler to load (`dn_Handler` zero, as an RDB
+/// partition's or a [`crate::mount::mount_default_filesystem`] unit's has)
+/// keeps the image, which then stays loaded: with no code at all, the node
+/// would be one that `AddBootNode`'s Autodoc gives "the standard dos file
+/// handler", which could take this filesystem's partition for its own. The
+/// next start of the unit runs the image again, and the startup code
+/// refuses it.
 #[cfg(target_arch = "m68k")]
 unsafe fn take_image(node: *mut t::DeviceNode, process: *mut t::Process) {
     let exec = exec_base();
@@ -55,6 +63,9 @@ unsafe fn take_image(node: *mut t::DeviceNode, process: *mut t::Process) {
     // keeps the lists read below from changing and is how the resident list
     // must be read.
     unsafe {
+        if (*node).dn_Handler.is_null() {
+            return;
+        }
         exec::Forbid(exec);
         let image = (*node).dn_SegList;
         (*node).dn_SegList = t::BPTR(0);

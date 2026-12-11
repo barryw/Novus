@@ -15,6 +15,7 @@
 //! waiting for ever.
 
 use amiga_core::Dos;
+use amiga_core::mount::{HandlerImage, MountSpec, mount_default_filesystem, remove_dos_node};
 use amiga_sys::{dos, exec, exec_base, types as t};
 use std::ffi::{CStr, CString};
 use std::fmt::Write;
@@ -55,8 +56,9 @@ fn main() {
         Err(message) => println!("FAIL handler {message}"),
     }
     let Some(target) = arguments.next() else { return };
-    let checks: [(&str, Check); 5] = [("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
-        ("start without memory", starved_start), ("shared image", shared_image)];
+    let checks: [(&str, Check); 6] = [("serve stop", serve_stops), ("serve panic", serve_panics), ("run panic", run_panics),
+        ("start without memory", starved_start), ("shared image", shared_image),
+        ("restart of a unit with no handler name", unnamed_restart)];
     for (name, check) in checks {
         match check(&dos, &target) {
             Ok(()) => println!("PASS handler {name}"),
@@ -176,6 +178,31 @@ impl Handler {
                 self.segment.0);
         }
         Ok(())
+    }
+
+    /// The handler DOS started for listed device `node`.
+    fn adopt(dos: &Dos, node: *mut t::DosList) -> Result<Self, String> {
+        // SAFETY: Forbid keeps the process, its name, and its segment array
+        // from going while they are read.
+        let (port, process, name, segment) = unsafe {
+            exec::Forbid(exec_base());
+            let port = (*node).dol_Task;
+            if port.is_null() {
+                exec::Permit(exec_base());
+                return Err("no handler serves the unit".into());
+            }
+            let process = port.byte_sub(offset_of!(t::Process, pr_MsgPort)).cast::<t::Process>();
+            let name = CStr::from_ptr((*process).pr_Task.tc_Node.ln_Name.cast()).to_owned();
+            let segment = started_from(process);
+            exec::Permit(exec_base());
+            (port, process, name, segment)
+        };
+        let hunks = hunks(segment);
+        let image = hunks.iter().map(|(start, end)| end - start + 8).sum();
+        // SAFETY: as in `load`.
+        let before = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
+        Ok(Self { dos: dos.raw(), name: Box::leak(name.into_boxed_c_str()), port, process, node: node.cast(), segment, hunks,
+            image, before, unload: String::new() })
     }
 
     /// Whether the process is still there.
@@ -315,10 +342,21 @@ impl Handler {
 fn node(segment: t::BPTR) -> *mut Node {
     // SAFETY: an all-zero DosList is a node with nothing set.
     let node: *mut Node = Box::leak(Box::new(Node(unsafe { core::mem::zeroed() })));
-    // SAFETY: the node is the probe's; the handler variant is the one a device uses.
-    unsafe { (*node).0.dol_misc.dol_handler.dol_SegList = segment };
+    // SAFETY: the node is the probe's; the handler variant is the one a device
+    // uses. Like a mount file's node, it names the file DOS loads the code
+    // from; a BSTR is a BPTR, and the name four-byte aligned.
+    unsafe {
+        let handler = &mut (*node).0.dol_misc.dol_handler;
+        handler.dol_SegList = segment;
+        handler.dol_Handler = t::BSTR((&raw const HANDLER_FILE as usize >> 2) as _);
+    }
     node
 }
+
+/// `L:probehandler` as a BSTR: the handler file a probe node names.
+#[repr(C, align(4))]
+struct HandlerFile([u8; 15]);
+static HANDLER_FILE: HandlerFile = HandlerFile(*b"\x0eL:probehandler");
 
 /// Whether any of `hunks` lies in memory exec holds as free.
 fn freed(hunks: &[(u32, u32)]) -> bool {
@@ -612,4 +650,131 @@ fn shared_image(dos: &Dos, path: &str) -> Result<(), String> {
         return Err(format!("stop {stopped} {error}"));
     }
     first.ended()
+}
+
+/// The segment list DOS started `process` from: entry 3 of its array.
+///
+/// # Safety
+/// `process` must be a live DOS process.
+unsafe fn started_from(process: *mut t::Process) -> t::BPTR {
+    // SAFETY: every process DOS starts has entry 3 (see amiga_core::handler).
+    unsafe { *((((*process).pr_SegList.0 as u32) << 2) as usize as *const t::BPTR).add(3) }
+}
+
+/// A double-density floppy's DosEnvec, with DosType `dos_type`.
+fn floppy(dos_type: u32) -> [u32; 17] {
+    [16, 128, 0, 2, 1, 11, 2, 0, 0, 0, 79, 5, t::MEMF_PUBLIC | t::MEMF_CHIP, 0x0020_0000, 0x7fff_fffe, 0, dos_type]
+}
+
+/// A DosType no filesystem in the ROM or `FileSystem.resource` has.
+const PROBE_FS: u32 = 0x4e4f_5654;
+
+/// Mounts `name` as `mount_default_filesystem` does a partition, with the
+/// image at `path` as its handler: a node with no `dn_Handler`, on the
+/// diskless floppy unit 0 so that no other filesystem started there can
+/// harm a disk. Returns the listed node and the handler DOS started.
+fn mount_probe(dos: &Dos, path: &str, name: &CStr) -> Result<(*mut t::DosList, Handler), String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
+    let image = HandlerImage { bytes: &bytes, global_vec: u32::MAX, stack: 8192, priority: 0 };
+    let spec = MountSpec { name, driver: c"trackdisk.device", unit: 0, env: floppy(PROBE_FS), image: Some(image) };
+    mount_default_filesystem(dos, &spec).map_err(|error| format!("mount {name:?}: {error}"))?;
+    let node = device(dos.raw(), name).ok_or_else(|| format!("{name:?} not in the DOS list"))?;
+    Ok((node, Handler::adopt(dos, node)?))
+}
+
+/// The listed device `name`.
+fn device(dos: dos::Base, name: &CStr) -> Option<*mut t::DosList> {
+    let flags = t::LDF_DEVICES | t::LDF_READ;
+    // SAFETY: the list is read under its lock; the name is NUL-terminated.
+    // DOS keeps a device node's memory until reboot.
+    unsafe {
+        let list = dos::LockDosList(dos, flags);
+        let node = dos::FindDosEntry(dos, list, name.as_ptr().cast(), t::LDF_DEVICES);
+        dos::UnLockDosList(dos, flags);
+        (!node.is_null()).then_some(node)
+    }
+}
+
+/// Takes `name` out of the DOS list and unloads the image its node still
+/// holds, once nothing runs from it.
+fn unmount_probe(dos: &Dos, name: &CStr, node: *mut t::DosList) {
+    let _ = remove_dos_node(dos, name);
+    // SAFETY: the node is out of the list, and no process runs its image.
+    unsafe {
+        let image = core::mem::replace(&mut (*node).dol_misc.dol_handler.dol_SegList, t::BPTR(0));
+        if !image.is_null() {
+            dos::UnLoadSeg(dos.raw(), image);
+        }
+    }
+}
+
+/// A unit whose node names no handler to load (`dn_Handler` zero), as a
+/// partition from an RDB or `mount_default_filesystem` has: once its
+/// handler has stopped, the node must still hold the image. With no code at
+/// all, `AddBootNode`'s Autodoc gives a node "the standard dos file
+/// handler", which would take the partition for its own (DOS 47 fails such
+/// a start with `ERROR_DEVICE_NOT_MOUNTED`). The next request runs the image
+/// again, which refuses with `ERROR_OBJECT_IN_USE`, and it stays loaded.
+fn unnamed_restart(dos: &Dos, path: &str) -> Result<(), String> {
+    const NAME: &CStr = c"HPA";
+    let base = dos.raw();
+    let (node, handler) = mount_probe(dos, path, NAME)?;
+    // SAFETY: DOS keeps the node's memory until reboot.
+    let named = unsafe { (*node.cast::<t::DeviceNode>()).dn_Handler };
+    if !named.is_null() {
+        return Err(format!("the mount's node names a handler ({named:?}): it should not"));
+    }
+    let (stopped, error) = handler.send(t::ACTION_DIE as i32, [0; 3])?;
+    if stopped == 0 {
+        return Err(format!("stop {stopped} {error}"));
+    }
+    handler.gone()?;
+    // SAFETY: DOS keeps the node's memory until reboot.
+    let kept = unsafe { (*node).dol_misc.dol_handler.dol_SegList };
+    if kept.is_null() {
+        let _ = remove_dos_node(dos, NAME);
+        return Err("the stopped handler left its node with no code: DOS may start its standard file handler there".into());
+    }
+    // SAFETY: GetDeviceProc is paired with FreeDeviceProc; the name is
+    // NUL-terminated. A failed start may ask the user; nobody would answer.
+    let (port, error) = amiga_sys::dos::without_requesters(|| unsafe {
+        let process = dos::GetDeviceProc(base, c"HPA:".as_ptr().cast(), ptr::null_mut());
+        if process.is_null() {
+            (ptr::null_mut(), dos::IoErr(base))
+        } else {
+            let port = (*process).dvp_Port;
+            dos::FreeDeviceProc(base, process);
+            (port, 0)
+        }
+    });
+    if !port.is_null() {
+        // SAFETY: the port is a running handler's; Forbid keeps it so. The
+        // root node is DOS's.
+        let (segment, default) = unsafe {
+            exec::Forbid(exec_base());
+            let segment = started_from(port.byte_sub(offset_of!(t::Process, pr_MsgPort)).cast());
+            exec::Permit(exec_base());
+            (segment, (*(*base.cast::<t::DosLibrary>()).dl_Root).rn_FileHandlerSegment)
+        };
+        let _ = remove_dos_node(dos, NAME);
+        let which = if segment == default {
+            "DOS's default filesystem (rn_FileHandlerSegment)"
+        } else if segment == handler.segment {
+            "the handler's image again"
+        } else {
+            "another image"
+        };
+        return Err(format!("the unit started again from {:#x}, {which}; its handler's image was {:#x}", segment.0, handler.segment.0));
+    }
+    // The refused start's process may still be leaving the image's code.
+    handler.gone()?;
+    if freed(&handler.hunks) {
+        let _ = remove_dos_node(dos, NAME);
+        return Err("the image was unloaded while the unit's node still held it".into());
+    }
+    unmount_probe(dos, NAME, node);
+    if error != IN_USE {
+        return Err(format!("the restart failed with {error}, not {IN_USE}"));
+    }
+    Ok(())
 }
