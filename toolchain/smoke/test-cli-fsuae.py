@@ -29,11 +29,32 @@ kickstart = Path(os.environ.get("KICKSTART", str(Path.home() / "Documents/FS-UAE
 if not program.is_file() or not fsuae.is_file() or not kickstart.is_file():
     raise FileNotFoundError("build cli-stub first and provide FS-UAE with A1200 Kickstart")
 
+
+def assemble(source, hunk):
+    """Assembles a standalone smoke/*.s program into the Amiga Hunk file `hunk`."""
+    host, _ = run_path(str(root / "build-toolchain.py"))["host_spec"](
+        platform.system(), platform.machine())
+    llvm = root / "dist" / host / "llvm/bin"
+    obj, elf = hunk.with_suffix(".o"), hunk.with_suffix(".elf")
+    subprocess.run([llvm / "llvm-mc", "-triple=m68k", "-mcpu=M68020",
+                    "-filetype=obj", "-o", obj, Path(__file__).with_name(source)], check=True)
+    subprocess.run([llvm / "ld.lld", "-m", "m68kelf", "--emit-relocs",
+                    "--gc-sections", "-T", root / "amiga-link/amiga.ld",
+                    "-o", elf, obj], check=True)
+    subprocess.run([llvm / "llvm-amiga-hunk", elf, hunk], check=True)
+
+
 with tempfile.TemporaryDirectory() as directory:
     directory = Path(directory)
     drive = directory / "dh0"
     (drive / "S").mkdir(parents=True)
     (drive / package).write_bytes(program.read_bytes())
+    # FS-UAE can leave a packet to the drive unanswered until another one completes
+    # (OS_DEFECTS.md, "In the emulator"); hostdir-kick sends one a second. NOVUS_NO_KICK=1 leaves it out.
+    kick = os.environ.get("NOVUS_NO_KICK") != "1"
+    if kick:
+        assemble("hostdir-kick.s", directory / "hostdir-kick")
+        (drive / "hostdir-kick").write_bytes((directory / "hostdir-kick").read_bytes())
     if mode == "backtrace":
         # Backtrace names come from the linker's symbol file beside the program.
         (drive / f"{package}.sym").write_bytes(Path(f"{program}.sym").read_bytes())
@@ -41,18 +62,8 @@ with tempfile.TemporaryDirectory() as directory:
         (drive / "PathBin").mkdir()
         (drive / "PathBin/std-path-child").write_bytes(program.read_bytes())
     if mode == "resident":
-        host, _ = run_path(str(root / "build-toolchain.py"))["host_spec"](
-            platform.system(), platform.machine())
-        llvm = root / "dist" / host / "llvm/bin"
-        source = Path(__file__).with_name("resident-command.s")
-        obj, elf, hunk = (directory / name for name in ("resident.o", "resident.elf", "resident-fixture"))
-        subprocess.run([llvm / "llvm-mc", "-triple=m68k", "-mcpu=M68020",
-                        "-filetype=obj", "-o", obj, source], check=True)
-        subprocess.run([llvm / "ld.lld", "-m", "m68kelf", "--emit-relocs",
-                        "--gc-sections", "-T", root / "amiga-link/amiga.ld",
-                        "-o", elf, obj], check=True)
-        subprocess.run([llvm / "llvm-amiga-hunk", elf, hunk], check=True)
-        (drive / "resident-fixture").write_bytes(hunk.read_bytes())
+        assemble("resident-command.s", directory / "resident-fixture")
+        (drive / "resident-fixture").write_bytes((directory / "resident-fixture").read_bytes())
     socket_library = os.environ.get("NOVUS_BSDSOCKET") if mode != "network-absent" else None
     if socket_library:
         (drive / "Libs").mkdir()
@@ -93,7 +104,8 @@ with tempfile.TemporaryDirectory() as directory:
                  ' --novus-network-check' if mode.startswith('network') else ' one "two words"',
                  'threadcheck': ' SYS:thread-result.txt'}.get(package, "")
     (drive / "S/Startup-Sequence").write_text(
-        ("Assign L: DH0:L\n" if mode == 'pipe-probe' else "")
+        ("Run >NIL: hostdir-kick\n" if kick else "")
+        + ("Assign L: DH0:L\n" if mode == 'pipe-probe' else "")
         +
         ("Path DH0:PathBin ADD\n" if mode == 'path-search' else "")
         + ("Resident novus-resident DH0:resident-fixture ADD FORCE\n" if mode == 'resident' else "")
