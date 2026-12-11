@@ -102,6 +102,13 @@ pub struct InhibitGuard<'a> {
     held: Tracked<HeldInhibit>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for InhibitGuard<'_> {
+    fn drop(&mut self) {}
+}
+
 /// The longest DOS name with its colon and NUL: a BCPL string's 255 bytes.
 const DEVICE_NAME: usize = 257;
 
@@ -319,6 +326,13 @@ pub struct File<'a> {
     _held: Tracked<HeldFile>,
 }
 
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for File<'_> {
+    fn drop(&mut self) {}
+}
+
 /// One `Open`, closed once.
 struct HeldFile {
     dos: dos::Base,
@@ -380,6 +394,13 @@ pub struct DeviceList<'a> {
     cur: *mut t::DosList,
     left: u32,
     _held: Tracked<HeldDeviceList>,
+}
+
+// Nothing to give back here: the listed state does that. The impl makes the
+// compiler keep what this value borrows alive until it is dropped, so what it
+// was made from cannot be dropped first and free the state under it.
+impl Drop for DeviceList<'_> {
+    fn drop(&mut self) {}
 }
 
 /// One read lock of the device list, given back once.
