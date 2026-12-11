@@ -3619,6 +3619,19 @@ fn core_helpers() -> Check {
     }
     let dos = Dos::open(0).ok_or("cannot open dos.library")?;
     ensure!(dos.format_volume(c"DH0:", c"bad/label", 0x444F5303) == Err(FormatError::InvalidName));
+    // A mount that finds no handler for its filesystem gives back what it made.
+    let spec = amiga_core::mount::MountSpec {
+        name: c"NOVUSX", driver: c"novus-none.device", unit: 0,
+        env: [16, 128, 0, 2, 1, 11, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0x7fff_ffff, 0x4e4f_5600],
+        image: None,
+    };
+    let available = || unsafe { amiga_sys::exec::AvailMem(amiga_sys::exec_base(), amiga_sys::types::MEMF_ANY) };
+    let free = available();
+    let mounted = amiga_core::mount::mount_default_filesystem(&dos, &spec);
+    let after = available();
+    if mounted != Err(amiga_core::mount::MountError::HandlerUnavailable) || after + 64 < free {
+        return Err(format!("line {}: {mounted:?}, free {free} before, {after} after", line!()));
+    }
     ensure!(writeln!(&mut dos.stdout(), "CORE {}", u32::MAX).is_ok());
     let cstring = std::ffi::CString::new(format!("len{}", env::args().count())).map_err(text)?;
     let cstring_view = unsafe { std::ffi::CStr::from_ptr(cstring.as_ptr()) };

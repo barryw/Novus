@@ -315,7 +315,7 @@ impl Drop for HeldPort {
 ///
 /// # Safety
 /// `CreateMsgPort` must have made the port, and nothing may use it after.
-pub(crate) unsafe fn delete_port(port: *mut t::MsgPort) {
+pub unsafe fn delete_port(port: *mut t::MsgPort) {
     let exec = crate::exec_base();
     // SAFETY: as the caller promises; the calling task's fields are its own.
     unsafe {
@@ -339,7 +339,7 @@ pub(crate) unsafe fn delete_port(port: *mut t::MsgPort) {
 ///
 /// # Safety
 /// The port must be a valid `PA_SIGNAL` port that no other task waits on.
-pub(crate) unsafe fn adopt_port(port: *mut t::MsgPort) -> bool {
+pub unsafe fn adopt_port(port: *mut t::MsgPort) -> bool {
     let exec = crate::exec_base();
     // SAFETY: as the caller promises; the port's fields change under Forbid.
     unsafe {

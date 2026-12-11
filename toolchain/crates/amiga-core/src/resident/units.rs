@@ -436,7 +436,12 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
     unsafe {
         let me = exec::FindTask(exec_base(), null());
         let block = (*me).tc_UserData.cast::<UnitBlock<D::Unit>>();
-        let signal = exec::AllocSignal(exec_base(), -1) as u8;
+        // A new task has every user signal free; should none be, the unit
+        // still wakes, on Ctrl-F, rather than waiting on no bit at all.
+        let signal = match exec::AllocSignal(exec_base(), -1) {
+            bit if bit >= 0 => bit as u8,
+            _ => t::SIGBREAKB_CTRL_F as u8,
+        };
         let port = port(block);
         exec::Disable(exec_base());
         (*port).mp_SigBit = signal;

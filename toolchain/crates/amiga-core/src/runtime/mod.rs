@@ -20,7 +20,9 @@ struct Header {
 static mut HEAD: *mut Header = null_mut();
 static mut CLEANUP: Option<fn()> = None;
 
-/// Installs process exit cleanup before application code starts allocating.
+/// Installs process exit cleanup. Optional: the allocator installs it on
+/// its first allocation, so heap blocks are given back however the program
+/// ends.
 pub fn init() {
     unsafe {
         __amiga_at_exit = finish as *const () as usize;
@@ -71,6 +73,10 @@ unsafe impl GlobalAlloc for AmigaAllocator {
             }
             (*header).bytes = bytes;
             exec::Forbid(exec_base());
+            // Heap blocks are freed at exit even if `init` was never called.
+            if __amiga_at_exit == 0 {
+                __amiga_at_exit = finish as *const () as usize;
+            }
             (*header).prev = null_mut();
             (*header).next = HEAD;
             if !HEAD.is_null() {

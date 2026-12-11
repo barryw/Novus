@@ -1,3 +1,4 @@
+use amiga_sys::exit::{Parent, Reserved, Tracked};
 use amiga_sys::{exec, exec_base, types as t};
 use core::{ffi::CStr, mem::size_of, ptr};
 
@@ -6,7 +7,8 @@ use core::{ffi::CStr, mem::size_of, ptr};
 pub enum SemaphoreError {
     /// Another task currently holds the semaphore.
     Busy,
-    /// Exec could not allocate the semaphore and its permanent name.
+    /// Exec could not allocate the semaphore and its permanent name, or
+    /// the claim's place in the program's end.
     NoMemory,
 }
 
@@ -14,14 +16,28 @@ pub enum SemaphoreError {
 ///
 /// The first caller publishes one public-memory semaphore that remains until
 /// reboot, matching the Amiga C convention. Dropping this guard releases its
-/// claim but does not remove the published semaphore. All users of a name must
-/// follow that convention; removing it while another process uses it is unsafe.
-pub struct NamedSemaphore(*mut t::SignalSemaphore);
+/// claim but does not remove the published semaphore; a guard that is
+/// forgotten, or still held when the program panics or exits, is released
+/// when the program ends. All users of a name must follow that convention;
+/// removing it while another process uses it is unsafe.
+pub struct NamedSemaphore(#[allow(dead_code)] Tracked<Claim>);
+
+/// One successful `AttemptSemaphore`, released once.
+struct Claim(*mut t::SignalSemaphore);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // SAFETY: this is one successful claim. Exec releases a claim from
+        // any task, as at the program's end for one a worker made.
+        unsafe { exec::ReleaseSemaphore(exec_base(), self.0) };
+    }
+}
 
 impl NamedSemaphore {
     /// Attempts to claim `name` immediately; never waits for another task.
     pub fn try_acquire(name: &CStr) -> Result<Self, SemaphoreError> {
         let base = exec_base();
+        let node = Reserved::<Claim>::new().ok_or(SemaphoreError::NoMemory)?;
         // SAFETY: Forbid keeps Exec's semaphore list stable during lookup.
         let mut semaphore = unsafe {
             exec::Forbid(base);
@@ -55,18 +71,11 @@ impl NamedSemaphore {
             }
         }
         // SAFETY: published semaphore remains allocated; AttemptSemaphore is
-        // nonblocking and a successful claim is released by Drop.
+        // nonblocking. The claim depends on nothing the program frees first.
         if unsafe { exec::AttemptSemaphore(base, semaphore) } == 0 {
             Err(SemaphoreError::Busy)
         } else {
-            Ok(Self(semaphore))
+            Ok(Self(unsafe { node.list(Claim(semaphore), Parent::NONE) }))
         }
-    }
-}
-
-impl Drop for NamedSemaphore {
-    fn drop(&mut self) {
-        // SAFETY: this guard represents one successful AttemptSemaphore claim.
-        unsafe { exec::ReleaseSemaphore(exec_base(), self.0) };
     }
 }

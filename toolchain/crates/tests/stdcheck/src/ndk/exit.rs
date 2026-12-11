@@ -64,7 +64,8 @@ pub fn check() -> Check {
     }
 
     // A child holding a shared lock, a public port, a library open, the DOS
-    // list and a timer request in progress gives each back however it ends.
+    // list and a timer request in progress gives each back however it ends,
+    // through amiga-sys and through amiga-core's own owners.
     let iff = Iffparse::open(36).map_err(crate::text)?;
     // SAFETY: the base is open; lib_OpenCnt is read, not written.
     let opens = || unsafe { (*iff.as_raw().cast::<t::Library>()).lib_OpenCnt };
@@ -98,7 +99,9 @@ pub fn check() -> Check {
             thread::sleep(Duration::from_millis(20));
         };
         // Everything is held before the child ends.
-        ensure!(!exclusive() && opens() == baseline + 1 && !list_free() && timer_opens() > timers);
+        if exclusive() || opens() != baseline + 2 || list_free() || timer_opens() < timers + 2 {
+            return Err(format!("{mode} held: lock {}, opens {} of {baseline}, list {}, timer opens {} of {timers}", !exclusive(), opens(), !list_free(), timer_opens()));
+        }
         if mode == "break" {
             child.kill().map_err(crate::text)?;
         } else {
@@ -178,9 +181,14 @@ pub fn hold(mode: &str) {
         std::process::exit(30);
     };
     let Ok(lock) = dos.Lock(FILE, Access::Read) else { std::process::exit(31) };
+    let Some(core_dos) = amiga_core::Dos::open(37) else { std::process::exit(38) };
+    let Some(file) = core_dos.open_read(FILE) else { std::process::exit(39) };
+    let Some(library) = amiga_core::Library::open(c"iffparse.library", 36) else { std::process::exit(40) };
+    let Some(device) = amiga_core::IoDevice::open(c"timer.device", t::UNIT_VBLANK) else { std::process::exit(41) };
     let Some(message_port) = exec.CreateMsgPort() else { std::process::exit(32) };
     let Ok(port) = Port::new(&rexx, message_port, Some(PORT)) else { std::process::exit(33) };
     let Some(list) = dos.LockDosList(VOLUMES | t::LDF_READ) else { std::process::exit(34) };
+    let Some(devices) = core_dos.lock_devices() else { std::process::exit(42) };
     // An hour's wait, in progress while the child ends.
     let Some(request) = exec.CreateMsgPort().and_then(|reply| exec.CreateIORequest(reply)) else { std::process::exit(35) };
     let Ok(mut timer) = exec.OpenDevice(TimerUnit::VBlank, request) else { std::process::exit(36) };
@@ -200,6 +208,11 @@ pub fn hold(mode: &str) {
         "exit" => std::process::exit(7),
         _ => {
             // Each before what it borrows.
+            std::mem::forget(devices);
+            std::mem::forget(device);
+            std::mem::forget(library);
+            std::mem::forget(file);
+            std::mem::forget(core_dos);
             std::mem::forget(timer);
             std::mem::forget(list);
             std::mem::forget(port);

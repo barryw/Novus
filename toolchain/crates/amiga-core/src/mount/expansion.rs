@@ -88,8 +88,10 @@ pub fn remove_dos_node(dos: &Dos, name: &CStr) -> Result<(), MountError> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Handler { kind: u32, seg: t::BPTR, global_vec: t::BPTR, stack: u32, priority: i32 }
+/// A handler to bind. `owned` when its segments were loaded for this mount,
+/// so they are unloaded if the mount fails; a live or resource handler's
+/// are the system's.
+struct Handler { kind: u32, seg: t::BPTR, global_vec: t::BPTR, stack: u32, priority: i32, owned: bool }
 
 fn live_handler(dos: &Dos, family: u32) -> Option<Handler> {
     let mut list = dos.lock_devices()?;
@@ -107,7 +109,7 @@ fn live_handler(dos: &Dos, family: u32) -> Option<Handler> {
             if (*node).dn_SegList.is_null() { continue; }
             return Some(Handler { kind: (*node).dn_Type, seg: (*node).dn_SegList,
                 global_vec: (*node).dn_GlobalVec, stack: (*node).dn_StackSize,
-                priority: (*node).dn_Priority });
+                priority: (*node).dn_Priority, owned: false });
         }
     }
     None
@@ -126,7 +128,7 @@ fn resource_handler(family: u32) -> Option<Handler> {
             if (*entry).fse_DosType & 0xffff_ff00 == family && !(*entry).fse_SegList.is_null() {
                 found = Some(Handler { kind: (*entry).fse_Type, seg: (*entry).fse_SegList,
                     global_vec: (*entry).fse_GlobalVec, stack: (*entry).fse_StackSize,
-                    priority: (*entry).fse_Priority });
+                    priority: (*entry).fse_Priority, owned: false });
                 break;
             }
             entry = (*entry).fse_Node.ln_Succ as *const t::FileSysEntry;
@@ -146,7 +148,11 @@ fn image_handler(dos: &Dos, image: &HandlerImage<'_>) -> Result<Handler, MountEr
         let name = CStr::from_bytes_with_nul(&path).unwrap();
         match dos.write_new_file(name, image.bytes) {
             Err(FileError::Exists) => continue,
-            Err(_) => return Err(MountError::HandlerImage),
+            Err(_) => {
+                // A short write leaves part of the image in RAM:.
+                let _ = dos.delete_file(name);
+                return Err(MountError::HandlerImage);
+            }
             Ok(()) => {}
         }
         // SAFETY: name is NUL-terminated and LoadSeg copies image to owned memory.
@@ -154,13 +160,15 @@ fn image_handler(dos: &Dos, image: &HandlerImage<'_>) -> Result<Handler, MountEr
         let _ = dos.delete_file(name);
         if seg.is_null() { return Err(MountError::HandlerImage); }
         return Ok(Handler { kind: t::DLT_DEVICE, seg, global_vec: t::BPTR(image.global_vec as i32),
-            stack: image.stack, priority: image.priority });
+            stack: image.stack, priority: image.priority, owned: true });
     }
     Err(MountError::HandlerImage)
 }
 
 /// Constructs a DOS node and binds a live, resource, or embedded filesystem handler.
-/// The node remains in DOS until reboot, even if its handler cannot start.
+/// The handler is found before the node is made, so a mount with no handler
+/// leaves nothing behind. Once added, the node remains in DOS until reboot,
+/// even if its handler cannot start: expansion has no call that frees it.
 pub fn mount_default_filesystem(dos: &Dos, spec: &MountSpec<'_>) -> Result<(), MountError> {
     let name = spec.name.to_bytes();
     if name.is_empty() || name.len() > 31 || !name.iter().all(|b| b.is_ascii_graphic() && *b != b':' && *b != b'/')
@@ -179,14 +187,6 @@ pub fn mount_default_filesystem(dos: &Dos, spec: &MountSpec<'_>) -> Result<(), M
     }
     let library = Library::open(c"expansion.library", 37).ok_or(MountError::Expansion)?;
     let expansion = library.raw() as expansion::Base;
-    let mut packet = [0u32; 21];
-    packet[0] = spec.name.as_ptr() as u32;
-    packet[1] = spec.driver.as_ptr() as u32;
-    packet[2] = spec.unit;
-    packet[4..].copy_from_slice(&spec.env);
-    // SAFETY: MakeDosNode copies names and environment from this packet.
-    let node = unsafe { sys::MakeDosNode(expansion, packet.as_ptr().cast()) };
-    if node.is_null() { return Err(MountError::MakeNode); }
     let family = spec.env[16] & 0xffff_ff00;
     let default_ffs = family == 0x444f_5300 && spec.env[16] & 0xff <= 7;
     let handler = if default_ffs { None } else {
@@ -196,7 +196,25 @@ pub fn mount_default_filesystem(dos: &Dos, spec: &MountSpec<'_>) -> Result<(), M
             _ => return Err(MountError::HandlerUnavailable),
         }
     };
-    if let Some(handler) = handler {
+    // Segments this mount loaded are unloaded if no node takes them.
+    let unload = |handler: &Option<Handler>| {
+        if let Some(handler) = handler.as_ref().filter(|handler| handler.owned) {
+            // SAFETY: LoadSeg made these segments and nothing else has them.
+            unsafe { sys::UnLoadSeg(dos.raw(), handler.seg) };
+        }
+    };
+    let mut packet = [0u32; 21];
+    packet[0] = spec.name.as_ptr() as u32;
+    packet[1] = spec.driver.as_ptr() as u32;
+    packet[2] = spec.unit;
+    packet[4..].copy_from_slice(&spec.env);
+    // SAFETY: MakeDosNode copies names and environment from this packet.
+    let node = unsafe { sys::MakeDosNode(expansion, packet.as_ptr().cast()) };
+    if node.is_null() {
+        unload(&handler);
+        return Err(MountError::MakeNode);
+    }
+    if let Some(handler) = handler.as_ref() {
         // SAFETY: MakeDosNode returned writable DeviceNode; handler fields come from OS or LoadSeg.
         unsafe {
             (*node).dn_Type = handler.kind;
@@ -210,6 +228,7 @@ pub fn mount_default_filesystem(dos: &Dos, spec: &MountSpec<'_>) -> Result<(), M
     // SAFETY: node was made by MakeDosNode; null configDev keeps it nonbootable.
     if unsafe { sys::AddBootNode(expansion, -128, 0, node, null_mut()) } == 0 {
         // shortcut: MakeDosNode has no public release API; failed node lives until reboot.
+        unload(&handler);
         return Err(MountError::AddNode);
     }
     let mut path = [0u8; 34];

@@ -1,4 +1,5 @@
 use crate::RETURN_WARN;
+use amiga_sys::exit::{Parent, Reserved, Tracked};
 use amiga_sys::{exec, exec_base, types as t};
 use core::{ffi::CStr, mem::size_of, ptr};
 
@@ -18,6 +19,8 @@ pub enum InstanceError {
     Running,
     /// Exec could not create every required message port.
     NoPort,
+    /// There was no memory to list the ports for the program's end.
+    NoMemory,
 }
 
 /// Owns public Exec ports for one application instance.
@@ -25,9 +28,52 @@ pub enum InstanceError {
 /// Port zero accepts requests shaped like the C Configgy launcher protocol:
 /// `Message`, 32-bit section, 32-bit return code. Other ports reserve names
 /// used by compatibility launchers. Drop removes all names and replies to
-/// pending callers before deleting the ports.
+/// pending callers before deleting the ports; ports that are forgotten, or
+/// still held when the program panics or exits, are given back the same way
+/// when the program ends.
 pub struct InstancePorts<const N: usize> {
+    held: Tracked<HeldPorts<N>>,
+}
+
+/// Published ports, removed, drained and deleted once.
+struct HeldPorts<const N: usize> {
     ports: [*mut t::MsgPort; N],
+}
+
+impl<const N: usize> Drop for HeldPorts<N> {
+    fn drop(&mut self) {
+        let base = exec_base();
+        // SAFETY: removal stops new senders before queued requests are
+        // drained. At the program's end the ports may signal a task that
+        // has ended; delete_port allows for that.
+        unsafe {
+            exec::Forbid(base);
+            for &port in &self.ports { exec::RemPort(base, port); }
+            exec::Permit(base);
+            drain(&self.ports, |_| RETURN_WARN);
+            for &port in &self.ports { exec::delete_port(port); }
+        }
+    }
+}
+
+/// Replies to queued requests; calls `handle` only for the first port.
+///
+/// # Safety
+/// Every port must be live.
+unsafe fn drain(ports: &[*mut t::MsgPort], mut handle: impl FnMut(u32) -> i32) {
+    let base = exec_base();
+    for (index, &port) in ports.iter().enumerate() {
+        loop {
+            // SAFETY: each message stays in sender memory until ReplyMsg.
+            let message = unsafe { exec::GetMsg(base, port) };
+            if message.is_null() { break; }
+            if unsafe { (*message).mn_Length as usize } == size_of::<Request>() {
+                let request = message.cast::<Request>();
+                unsafe { (*request).result = if index == 0 { handle((*request).section) } else { RETURN_WARN }; }
+            }
+            unsafe { exec::ReplyMsg(base, message) };
+        }
+    }
 }
 
 impl<const N: usize> InstancePorts<N> {
@@ -37,6 +83,7 @@ impl<const N: usize> InstancePorts<N> {
     /// `conflicts` are checked but not registered, for legacy application names.
     pub fn claim(names: [&'static CStr; N], conflicts: &[&CStr]) -> Result<Self, InstanceError> {
         if N == 0 { return Err(InstanceError::NoPort); }
+        let node = Reserved::<HeldPorts<N>>::new().ok_or(InstanceError::NoMemory)?;
         let base = exec_base();
         let mut ports = [ptr::null_mut(); N];
         for port in &mut ports {
@@ -67,13 +114,14 @@ impl<const N: usize> InstancePorts<N> {
             for port in ports { unsafe { exec::DeleteMsgPort(base, port) }; }
             Err(InstanceError::Running)
         } else {
-            Ok(Self { ports })
+            // SAFETY: the ports depend on nothing the program frees first.
+            Ok(Self { held: unsafe { node.list(HeldPorts { ports }, Parent::NONE) } })
         }
     }
 
     /// Signals to include in the application's `Wait` mask.
     pub fn signal_mask(&self) -> u32 {
-        self.ports.iter().fold(0, |mask, &port| {
+        self.held.ports.iter().fold(0, |mask, &port| {
             // SAFETY: every port stays live until this value drops.
             mask | (1u32 << unsafe { (*port).mp_SigBit })
         })
@@ -83,34 +131,9 @@ impl<const N: usize> InstancePorts<N> {
     ///
     /// The callback receives the requested section and returns an AmigaDOS
     /// return code. Requests on compatibility guard ports receive `RETURN_WARN`.
-    pub fn drain(&self, mut handle: impl FnMut(u32) -> i32) {
-        let base = exec_base();
-        for (index, &port) in self.ports.iter().enumerate() {
-            loop {
-                // SAFETY: each message stays in sender memory until ReplyMsg.
-                let message = unsafe { exec::GetMsg(base, port) };
-                if message.is_null() { break; }
-                if unsafe { (*message).mn_Length as usize } == size_of::<Request>() {
-                    let request = message.cast::<Request>();
-                    unsafe { (*request).result = if index == 0 { handle((*request).section) } else { RETURN_WARN }; }
-                }
-                unsafe { exec::ReplyMsg(base, message) };
-            }
-        }
-    }
-}
-
-impl<const N: usize> Drop for InstancePorts<N> {
-    fn drop(&mut self) {
-        let base = exec_base();
-        // SAFETY: removal stops new senders before queued requests are drained.
-        unsafe {
-            exec::Forbid(base);
-            for &port in &self.ports { exec::RemPort(base, port); }
-            exec::Permit(base);
-        }
-        self.drain(|_| RETURN_WARN);
-        for &port in &self.ports { unsafe { exec::DeleteMsgPort(base, port) }; }
+    pub fn drain(&self, handle: impl FnMut(u32) -> i32) {
+        // SAFETY: every port stays live until this value drops.
+        unsafe { drain(&self.held.ports, handle) }
     }
 }
 

@@ -1,0 +1,17 @@
+[package]
+name = "amiga-typecheck-worker"
+version = "0.1.0"
+edition = "2024"
+description = "Worker data that must, or must not, compile; run by smoke/test-sdk-typecheck.py"
+publish = false
+
+[dependencies]
+amiga = { path = "../.." }
+
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

@@ -154,7 +154,8 @@ impl Disk for BlockDevice {
         self.transfer(t::CMD_WRITE, block, (buf as *const Block).cast_mut().cast())
     }
     fn seg_alloc(&mut self, n: u32) -> *mut u8 {
-        sized_alloc(n)
+        // SAFETY: the trait's caller frees what it keeps with seg_free.
+        unsafe { sized_alloc(n) }
     }
     unsafe fn seg_free(&mut self, p: *mut u8) {
         // SAFETY: forwarded from the trait's contract.

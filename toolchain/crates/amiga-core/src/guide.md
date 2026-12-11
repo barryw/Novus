@@ -136,8 +136,10 @@ a 64 KiB stack. Only one worker may exist per application process. Submit one
 operation, include `signal_mask()` in the window's `Wait` mask, and call
 `poll()` on wake. `data()` and `data_mut()` return `None` while a job is in
 flight. Dropping the worker waits for that job and the child process to exit;
-keep its code loaded until drop finishes. The callback must avoid GUI objects
-and should open its own DOS handle for DOS calls.
+a worker that is forgotten is stopped the same way when the program ends. The
+data moves to the worker's process, so it must be `Send + 'static`. The
+callback must avoid GUI objects and should open its own DOS handle for DOS
+calls.
 
 ```rust,no_run
 use amiga_core::{Dos, Work, Worker};
@@ -157,9 +159,10 @@ fn start(dos: &Dos) {
 
 The owner must keep servicing its event loop until `poll()` completes; close
 requests should wait while `busy()` is true. [`WorkerError`] distinguishes an
-existing worker, port failure and process creation failure. A callback panic
-does not produce a reply and can prevent clean shutdown, so return failures
-through worker data instead of panicking.
+existing worker, port, memory, exit-handler and process creation failures. A
+callback panic ends the worker, not the program: `poll()` reports the job
+ended, `panicked()` is then true, and `submit` refuses further jobs. Return
+expected failures through worker data; a panic is for bugs.
 
 ## One running application instance
 

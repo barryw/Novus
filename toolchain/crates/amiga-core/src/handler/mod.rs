@@ -67,7 +67,7 @@ pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), Handle
     if startup.is_null() { return Err(HandlerError::NoStartupPacket); }
     // SAFETY: the startup packet is live until ReplyPkt. The DOS node and
     // process are checked before either field is dereferenced.
-    unsafe {
+    let node = unsafe {
         let node = baddr::<t::DosList>((*startup).dp_Arg3 as u32);
         let process = exec::FindTask(exec_base(), ptr::null_mut()).cast::<t::Process>();
         if (*startup).dp_Type != t::ACTION_STARTUP as i32 || !is_ram(node) || !is_ram(process) {
@@ -77,14 +77,33 @@ pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), Handle
         spend_image(node.cast());
         (*node).dol_Task = &raw mut (*process).pr_MsgPort;
         dos::ReplyPkt(dos.raw(), startup, -1, 0);
-    }
+        node
+    };
     loop {
         // SAFETY: WaitPkt returns a packet owned by the current handler port.
         let packet = unsafe { dos::WaitPkt(dos.raw()) };
         if packet.is_null() { continue; }
         let action = unsafe { (*packet).dp_Type };
         if action == t::ACTION_DIE as i32 {
-            unsafe { dos::ReplyPkt(dos.raw(), packet, -1, 0) };
+            // SAFETY: under Forbid DOS sees no port for the device from now
+            // on, so it starts a new handler for the next request; packets
+            // already queued are refused. The process ends inside this
+            // Forbid (the startup code keeps it for handlers), so nothing
+            // reaches the port after the last is drained.
+            unsafe {
+                exec::Forbid(exec_base());
+                (*node).dol_Task = ptr::null_mut();
+                loop {
+                    let message = exec::GetMsg(exec_base(), &raw mut (*exec::FindTask(exec_base(), ptr::null_mut()).cast::<t::Process>()).pr_MsgPort);
+                    if message.is_null() { break; }
+                    let queued = (*message).mn_Node.ln_Name.cast::<t::DosPacket>();
+                    let kind = (*queued).dp_Type;
+                    let transfer = [t::ACTION_READ as i32, t::ACTION_WRITE as i32, t::ACTION_SEEK as i32];
+                    let failed = if transfer.contains(&kind) { -1 } else { 0 };
+                    dos::ReplyPkt(dos.raw(), queued, failed, t::ERROR_DEVICE_NOT_MOUNTED as i32);
+                }
+                dos::ReplyPkt(dos.raw(), packet, -1, 0);
+            }
             return Ok(());
         }
         let request = unsafe { Request { action, arguments: [

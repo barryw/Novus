@@ -1,8 +1,10 @@
 //! Libraries, DOS, ports, and device I/O; re-exported at the crate root.
 
+use amiga_sys::exit::{Parent, Reserved, Tracked};
 use amiga_sys::{self as sys, dos, exec_base, types as t};
 use core::ffi::{CStr, c_void};
 use core::fmt;
+use core::marker::PhantomData;
 use core::ptr::null_mut;
 
 /// AmigaDOS process return code for success.
@@ -14,29 +16,43 @@ pub const RETURN_ERROR: i32 = t::RETURN_ERROR as i32;
 /// AmigaDOS process return code for a fatal failure.
 pub const RETURN_FAIL: i32 = t::RETURN_FAIL as i32;
 
-/// An open exec library, closed on drop.
-pub struct Library(*mut t::Library, bool);
+/// An open exec library, closed on drop, or when the program ends if it is
+/// forgotten or still open when the program panics or exits.
+pub struct Library {
+    base: *mut t::Library,
+    /// `None` for a base borrowed from the startup code.
+    held: Option<Tracked<HeldLibrary>>,
+}
+
+/// One `OpenLibrary`, closed once.
+struct HeldLibrary(*mut t::Library);
+
+impl Drop for HeldLibrary {
+    fn drop(&mut self) {
+        // SAFETY: opened in `Library::open` and closed exactly once.
+        unsafe { sys::CloseLibrary(exec_base(), self.0) }
+    }
+}
 
 impl Library {
     /// Opens `name` at `version` or newer; returns `None` when unavailable.
     pub fn open(name: &CStr, version: u32) -> Option<Self> {
+        let node = Reserved::<HeldLibrary>::new()?;
         // SAFETY: `name` is NUL-terminated.
         let base = unsafe { sys::OpenLibrary(exec_base(), name.as_ptr().cast(), version) };
-        (!base.is_null()).then_some(Self(base, true))
+        if base.is_null() { return None; }
+        // SAFETY: an open library depends on nothing the program frees first.
+        Some(Self { base, held: Some(unsafe { node.list(HeldLibrary(base), Parent::NONE) }) })
     }
 
     /// Returns the borrowed NDK library base pointer.
     ///
     /// Pointer becomes invalid when this guard is dropped.
-    pub fn raw(&self) -> *mut t::Library { self.0 }
-}
+    pub fn raw(&self) -> *mut t::Library { self.base }
 
-impl Drop for Library {
-    fn drop(&mut self) {
-        // SAFETY: opened in `open` and closed exactly once.
-        if self.1 {
-            unsafe { sys::CloseLibrary(exec_base(), self.0) }
-        }
+    /// What is made from this library is given back before it is closed.
+    fn parent(&self) -> Parent<'_> {
+        self.held.as_ref().map_or(Parent::NONE, Tracked::parent)
     }
 }
 
@@ -78,22 +94,47 @@ pub enum FormatError {
     Uninhibit,
 }
 
-/// Resumes a DOS handler on drop unless left inhibited for a reboot.
+/// Resumes a DOS handler on drop unless left inhibited for a reboot. A
+/// guard that is forgotten, or held when the program panics or exits,
+/// resumes the handler when the program ends.
 pub struct InhibitGuard<'a> {
-    dos: &'a Dos,
-    device: &'a CStr,
+    _dos: PhantomData<&'a Dos>,
+    held: Tracked<HeldInhibit>,
+}
+
+/// The longest DOS name with its colon and NUL: a BCPL string's 255 bytes.
+const DEVICE_NAME: usize = 257;
+
+/// An inhibited handler, resumed once unless left inhibited.
+struct HeldInhibit {
+    dos: dos::Base,
+    /// The device name with its NUL, copied: the caller's may not outlive
+    /// a forgotten guard.
+    device: [u8; DEVICE_NAME],
     resume: bool,
+}
+
+impl HeldInhibit {
+    /// Resumes the handler once; false when it did not resume.
+    fn resume(&mut self) -> bool {
+        // SAFETY: the name is NUL-terminated; any process may resume a handler.
+        core::mem::take(&mut self.resume)
+            && unsafe { sys::Inhibit(self.dos, self.device.as_ptr().cast(), 0) } != 0
+    }
+}
+
+impl Drop for HeldInhibit {
+    fn drop(&mut self) {
+        self.resume();
+    }
 }
 
 impl InhibitGuard<'_> {
     /// Keeps the handler stopped after the guard is dropped.
-    pub fn leave_inhibited(mut self) { self.resume = false; }
-}
+    pub fn leave_inhibited(mut self) { self.held.resume = false; }
 
-impl Drop for InhibitGuard<'_> {
-    fn drop(&mut self) {
-        if self.resume { let _ = self.dos.set_inhibited(self.device, false); }
-    }
+    /// Resumes the handler now; false when it did not resume.
+    pub fn resume(mut self) -> bool { self.held.resume() }
 }
 
 impl fmt::Display for FormatError {
@@ -112,7 +153,7 @@ impl Dos {
     /// Borrows dos.library already opened by the Amiga process startup code.
     pub fn startup() -> Option<Self> {
         let base = unsafe { core::ptr::addr_of!(__amiga_dos_base).read_volatile() };
-        (base != 0).then_some(Self(Library(base as *mut t::Library, false)))
+        (base != 0).then_some(Self(Library { base: base as *mut t::Library, held: None }))
     }
 
     /// Opens `dos.library` at `version` or newer.
@@ -123,17 +164,23 @@ impl Dos {
     /// Returns the borrowed DOS library base for raw NDK calls.
     pub fn raw(&self) -> dos::Base { self.base() }
 
-    /// Pauses or resumes a DOS device handler. `device` must end in `:`.
-    pub fn set_inhibited(&self, device: &CStr, inhibited: bool) -> bool {
-        if !device.to_bytes().ends_with(b":") { return false; }
-        // SAFETY: device is a NUL-terminated DOS name and this process owns the call.
-        unsafe { sys::Inhibit(self.base(), device.as_ptr().cast(), if inhibited { -1 } else { 0 }) != 0 }
-    }
-
-    /// Inhibits a handler until the returned guard drops.
-    pub fn inhibit<'a>(&'a self, device: &'a CStr) -> Result<InhibitGuard<'a>, FormatError> {
-        self.set_inhibited(device, true).then_some(InhibitGuard { dos: self, device, resume: true })
-            .ok_or(FormatError::Inhibit)
+    /// Inhibits a handler until the returned guard drops. `device` must end
+    /// in `:`.
+    pub fn inhibit(&self, device: &CStr) -> Result<InhibitGuard<'_>, FormatError> {
+        let name = device.to_bytes_with_nul();
+        if !device.to_bytes().ends_with(b":") || name.len() > DEVICE_NAME {
+            return Err(FormatError::InvalidName);
+        }
+        let node = Reserved::<HeldInhibit>::new().ok_or(FormatError::Inhibit)?;
+        let mut held = HeldInhibit { dos: self.base(), device: [0; DEVICE_NAME], resume: false };
+        held.device[..name.len()].copy_from_slice(name);
+        // SAFETY: the name is NUL-terminated; this process owns the call.
+        if unsafe { sys::Inhibit(self.base(), device.as_ptr().cast(), -1) } == 0 {
+            return Err(FormatError::Inhibit);
+        }
+        held.resume = true;
+        // SAFETY: the parent is this DOS base, which outlives the guard.
+        Ok(InhibitGuard { _dos: PhantomData, held: unsafe { node.list(held, self.0.parent()) } })
     }
 
     /// Formats an existing DOS mount; always attempts to resume it afterward.
@@ -144,22 +191,16 @@ impl Dos {
             || label.contains(&b':') || label.contains(&b'/') {
             return Err(FormatError::InvalidName);
         }
-        let base = self.base();
+        let inhibited = self.inhibit(device)?;
         // SAFETY: both names are NUL-terminated; this process owns the DOS call.
-        unsafe {
-            if !self.set_inhibited(device, true) {
-                return Err(FormatError::Inhibit);
-            }
-            let formatted = sys::Format(base, device.as_ptr().cast(), volume.as_ptr().cast(), kind) != 0;
-            let resumed = self.set_inhibited(device, false);
-            if !resumed { Err(FormatError::Uninhibit) }
-            else if !formatted { Err(FormatError::Format) }
-            else { Ok(()) }
-        }
+        let formatted = unsafe { sys::Format(self.base(), device.as_ptr().cast(), volume.as_ptr().cast(), kind) } != 0;
+        if !inhibited.resume() { Err(FormatError::Uninhibit) }
+        else if !formatted { Err(FormatError::Format) }
+        else { Ok(()) }
     }
 
     pub(crate) fn base(&self) -> dos::Base {
-        self.0.0 as dos::Base
+        self.0.base as dos::Base
     }
 
     /// Writes to the process's standard output.
@@ -197,10 +238,14 @@ impl Dos {
     ///
     /// Returns `None` when AmigaDOS cannot open `name`.
     pub fn open_read(&self, name: &CStr) -> Option<File<'_>> {
-        // SAFETY: name is NUL-terminated; Close is paired in File::drop.
+        let node = Reserved::<HeldFile>::new()?;
+        // SAFETY: name is NUL-terminated; the handle is closed once by HeldFile.
         let handle =
             unsafe { sys::Open(self.base(), name.as_ptr().cast(), t::MODE_OLDFILE as i32) };
-        (!handle.is_null()).then_some(File { dos: self, handle })
+        if handle.is_null() { return None; }
+        // SAFETY: the parent is this DOS base, which outlives the file.
+        let held = unsafe { node.list(HeldFile { dos: self.base(), handle }, self.0.parent()) };
+        Some(File { dos: self, handle, _held: held })
     }
 
     /// The handler port behind `SYS:`, compared by identity only.
@@ -221,9 +266,13 @@ impl Dos {
     /// Read-locks the DOS device list until the returned value is dropped.
     /// Do not perform device I/O or DOS calls while holding it.
     pub fn lock_devices(&self) -> Option<DeviceList<'_>> {
-        // SAFETY: released by DeviceList::drop.
+        let node = Reserved::<HeldDeviceList>::new()?;
+        // SAFETY: released once by HeldDeviceList.
         let head = unsafe { sys::LockDosList(self.base(), DEVICE_LIST_READ) };
-        (!head.is_null()).then_some(DeviceList { dos: self, cur: head, left: 256 })
+        if head.is_null() { return None; }
+        // SAFETY: the parent is this DOS base, which outlives the lock.
+        let held = unsafe { node.list(HeldDeviceList(self.base()), self.0.parent()) };
+        Some(DeviceList { dos: self, cur: head, left: 256, _held: held })
     }
 }
 
@@ -262,10 +311,26 @@ impl fmt::Write for DosWriter<'_> {
     }
 }
 
-/// Open AmigaDOS file, closed when dropped.
+/// Open AmigaDOS file, closed when dropped, or when the program ends if it
+/// is forgotten or still open when the program panics or exits.
 pub struct File<'a> {
     dos: &'a Dos,
     handle: t::BPTR,
+    _held: Tracked<HeldFile>,
+}
+
+/// One `Open`, closed once.
+struct HeldFile {
+    dos: dos::Base,
+    handle: t::BPTR,
+}
+
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        // SAFETY: Open succeeded and this value owns the handle; any
+        // process may close it.
+        unsafe { sys::Close(self.dos, self.handle) };
+    }
 }
 
 impl File<'_> {
@@ -304,20 +369,28 @@ impl File<'_> {
     }
 }
 
-impl Drop for File<'_> {
-    fn drop(&mut self) {
-        // SAFETY: Open succeeded and this value owns the handle.
-        unsafe { sys::Close(self.dos.base(), self.handle) };
-    }
-}
 
 const DEVICE_LIST_READ: u32 = t::LDF_DEVICES | t::LDF_READ;
 
 /// A locked walk over DOS devices, bounded so a damaged list cannot hang it.
+/// The lock is given back on drop, or when the program ends if the walk is
+/// forgotten or still held when the program panics or exits.
 pub struct DeviceList<'a> {
     dos: &'a Dos,
     cur: *mut t::DosList,
     left: u32,
+    _held: Tracked<HeldDeviceList>,
+}
+
+/// One read lock of the device list, given back once.
+struct HeldDeviceList(dos::Base);
+
+impl Drop for HeldDeviceList {
+    fn drop(&mut self) {
+        // SAFETY: paired with LockDosList in `lock_devices`. The lock is a
+        // shared semaphore hold, which any task may give back.
+        unsafe { sys::UnLockDosList(self.0, DEVICE_LIST_READ) }
+    }
 }
 
 impl DeviceList<'_> {
@@ -336,38 +409,51 @@ impl DeviceList<'_> {
     }
 }
 
-impl Drop for DeviceList<'_> {
-    fn drop(&mut self) {
-        // SAFETY: paired with LockDosList in `lock_devices`.
-        unsafe { sys::UnLockDosList(self.dos.base(), DEVICE_LIST_READ) }
-    }
-}
-
-struct Port(*mut t::MsgPort);
-
-impl Drop for Port {
-    fn drop(&mut self) {
-        // SAFETY: created by CreateMsgPort and deleted once.
-        unsafe { sys::DeleteMsgPort(exec_base(), self.0) }
-    }
-}
-
-// Request::drop deletes the request; the port field is then dropped after it.
-struct Request(*mut t::IOStdReq, #[allow(dead_code)] Port);
-
-impl Drop for Request {
-    fn drop(&mut self) {
-        // SAFETY: created by CreateIORequest and deleted once.
-        unsafe { sys::DeleteIORequest(exec_base(), self.0.cast()) }
-    }
-}
 
 /// Larger than any standard IORequest: OpenDevice on an arbitrary device writes
 /// its own defaults, and an IOExtTD-sized buffer would let it corrupt the heap.
 const REQUEST_BYTES: u32 = 256;
 
-/// An opened exec device with its reply port and request.
-pub struct IoDevice(Request);
+/// An opened exec device with its reply port and request, closed on drop,
+/// or when the program ends if it is forgotten or still open when the
+/// program panics or exits.
+pub struct IoDevice {
+    request: *mut t::IOStdReq,
+    held: Tracked<HeldDevice>,
+}
+
+/// A reply port, a request on it, and whether the device is open on it and
+/// whether a command is in progress; each given back once.
+struct HeldDevice {
+    port: *mut t::MsgPort,
+    request: *mut t::IOStdReq,
+    open: bool,
+    busy: bool,
+}
+
+impl Drop for HeldDevice {
+    fn drop(&mut self) {
+        let exec = exec_base();
+        // SAFETY: each part was made by `IoDevice::open` and is given back
+        // once, newest first. A command is in progress only when the task
+        // doing it was stopped inside DoIO, at the program's end: it is
+        // aborted and its reply taken, on a port made to signal this task.
+        unsafe {
+            if !self.request.is_null() {
+                if self.busy {
+                    sys::AbortIO(exec, self.request.cast());
+                    if !sys::exec::adopt_port(self.port) {
+                        while sys::CheckIO(exec, self.request.cast()).is_null() {}
+                    }
+                    sys::WaitIO(exec, self.request.cast());
+                }
+                if self.open { sys::CloseDevice(exec, self.request.cast()) }
+                sys::DeleteIORequest(exec, self.request.cast());
+            }
+            if !self.port.is_null() { sys::exec::delete_port(self.port) }
+        }
+    }
+}
 
 impl IoDevice {
     /// Opens an exec device and unit with an owned reply port and request.
@@ -376,22 +462,26 @@ impl IoDevice {
     /// `OpenDevice`.
     pub fn open(name: &CStr, unit: u32) -> Option<Self> {
         let exec = exec_base();
-        // SAFETY: each resource is owned by a guard as soon as it exists.
+        let node = Reserved::<HeldDevice>::new()?;
+        let mut held = HeldDevice { port: null_mut(), request: null_mut(), open: false, busy: false };
+        // SAFETY: each part is in `held` as soon as it exists, which gives
+        // back what was made if a later step fails.
         unsafe {
-            let port = sys::CreateMsgPort(exec);
-            if port.is_null() {
+            held.port = sys::CreateMsgPort(exec);
+            if held.port.is_null() {
                 return None;
             }
-            let port = Port(port);
-            let req = sys::CreateIORequest(exec, port.0, REQUEST_BYTES).cast::<t::IOStdReq>();
-            if req.is_null() {
+            held.request = sys::CreateIORequest(exec, held.port, REQUEST_BYTES).cast::<t::IOStdReq>();
+            if held.request.is_null() {
                 return None;
             }
-            let request = Request(req, port);
-            if sys::OpenDevice(exec, name.as_ptr().cast(), unit, req.cast(), 0) != 0 {
+            if sys::OpenDevice(exec, name.as_ptr().cast(), unit, held.request.cast(), 0) != 0 {
                 return None;
             }
-            Some(Self(request))
+            held.open = true;
+            let request = held.request;
+            // SAFETY: a device depends on nothing the program frees first.
+            Some(Self { request, held: node.list(held, Parent::NONE) })
         }
     }
 
@@ -400,30 +490,30 @@ impl IoDevice {
     /// # Safety
     /// `data` must be valid for what `command` does with `length` bytes.
     pub unsafe fn do_io(&mut self, command: u32, data: *mut c_void, length: u32, offset: u32) -> (i8, u32) {
-        let r = self.0.0;
-        // SAFETY: the request is open and idle because all I/O here is synchronous.
+        let r = self.request;
+        // SAFETY: the request is open and idle because all I/O here is
+        // synchronous; `busy` tells the program's end a command is running.
         unsafe {
             (*r).io_Command = command as u16;
             (*r).io_Data = data;
             (*r).io_Length = length;
             (*r).io_Offset = offset;
             (*r).io_Actual = 0;
+            self.held.busy = true;
             let err = sys::DoIO(exec_base(), r.cast()) as i8;
+            self.held.busy = false;
             (err, (*r).io_Actual)
         }
     }
 }
 
-impl Drop for IoDevice {
-    fn drop(&mut self) {
-        // SAFETY: OpenDevice succeeded, and no request is outstanding.
-        unsafe { sys::CloseDevice(exec_base(), self.0.0.cast()) }
-    }
-}
-
 /// Allocates zeroed public memory that remembers its size, for buffers whose
 /// ownership moves into a longer-lived structure.
-pub fn sized_alloc(n: u32) -> *mut u8 {
+///
+/// # Safety
+/// The caller frees a non-null result once with [`sized_free`], or hands it
+/// to something that does.
+pub(crate) unsafe fn sized_alloc(n: u32) -> *mut u8 {
     let Some(total) = n.checked_add(4) else { return null_mut() };
     // SAFETY: the allocation holds the size header plus `n` bytes.
     unsafe {
@@ -440,7 +530,7 @@ pub fn sized_alloc(n: u32) -> *mut u8 {
 ///
 /// # Safety
 /// `p` is null or came from `sized_alloc` and is not used again.
-pub unsafe fn sized_free(p: *mut u8) {
+pub(crate) unsafe fn sized_free(p: *mut u8) {
     if p.is_null() {
         return;
     }
