@@ -99,6 +99,7 @@ fn check(exec: &Exec, dos: &Dos, intuition: &Intuition, workbench: &Workbench, i
     drop(window);
     drop(item);
     drop(port);
-    let kept: NonNull<t::MsgPort> = AppPort::new(exec.CreateMsgPort().unwrap()).into_raw();
+    // SAFETY: compile-only.
+    let kept: NonNull<t::MsgPort> = unsafe { AppPort::new(exec.CreateMsgPort().unwrap()).into_raw() };
 }
 fn main() {}

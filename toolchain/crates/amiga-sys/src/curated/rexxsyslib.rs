@@ -99,13 +99,78 @@ impl core::error::Error for PortError {}
 /// command still queued with `RC_FATAL`, waits until every message sent
 /// from it has come back, frees those, and deletes the port. It waits for
 /// as long as a receiver keeps a message.
+///
+/// A port that is forgotten is dropped so when the program ends (see
+/// [`crate::exit`]).
 pub struct Port<'a> {
     library: &'a Library,
     port: NonNull<t::MsgPort>,
+    held: crate::exit::Tracked<HeldPort>,
+}
+
+/// An ARexx port to take down, listed by [`crate::exit`].
+struct HeldPort {
+    rexx: Base,
+    port: *mut t::MsgPort,
     /// The public name, in Exec memory, or NULL.
     name: *mut u8,
     /// How many messages sent from here have not come back.
     pending: Cell<usize>,
+}
+
+impl Drop for HeldPort {
+    fn drop(&mut self) {
+        let exec = crate::exec_base();
+        // SAFETY: the port and its name are this value's own. Once out of
+        // the list no new sender finds the port; what is queued is replied
+        // or freed, and every message still out is waited for, as it will
+        // be replied here. At exit the port may signal a task that is gone:
+        // it is made to signal this one, or, with no signal free, polled.
+        unsafe {
+            let rexx = Library::from_raw(self.rexx);
+            let port = NonNull::new_unchecked(self.port);
+            let waits = crate::exec::adopt_port(self.port);
+            if !self.name.is_null() {
+                crate::exec::RemPort(exec, self.port);
+            }
+            loop {
+                while take(&rexx, port, &self.pending).is_some() {}
+                if self.pending.get() == 0 {
+                    break;
+                }
+                if waits {
+                    crate::exec::WaitPort(exec, self.port);
+                }
+            }
+            crate::exec::delete_port(self.port);
+            crate::exec::FreeVec(exec, self.name.cast());
+        }
+    }
+}
+
+/// Takes the next message off `port`, as [`Port::GetMsg`] does.
+fn take<'p, 'a: 'p>(library: &'a Library, port: NonNull<t::MsgPort>, pending: &Cell<usize>) -> Option<Arrived<'p, 'a>> {
+    let exec = crate::exec_base();
+    loop {
+        // SAFETY: the port is valid; a message taken off it is readable
+        // as an Exec message, and as a RexxMsg once its length says so.
+        // One that is not ours to keep goes back to its sender; one
+        // that was replied here by mistake has nobody waiting for it.
+        unsafe {
+            let message = NonNull::new(crate::exec::GetMsg(exec, port.as_ptr()))?;
+            let (kind, length) = ((*message.as_ptr()).mn_Node.ln_Type, (*message.as_ptr()).mn_Length);
+            if u32::from(kind) == t::NT_REPLYMSG {
+                if pending.get() > 0 {
+                    pending.set(pending.get() - 1);
+                    return Some(Arrived::Reply(RexxMsg { library, message: message.cast() }));
+                }
+            } else if usize::from(length) >= size_of::<t::RexxMsg>() {
+                return Some(Arrived::Command(Command { library, message: message.cast(), port: PhantomData }));
+            } else {
+                crate::exec::ReplyMsg(exec, message.as_ptr());
+            }
+        }
+    }
 }
 
 /// What [`Port::GetMsg`] took off the port.
@@ -156,6 +221,7 @@ impl<'a> Port<'a> {
     /// ```
     pub fn new(rexx: &'a Library, port: crate::exec::MsgPort<'a>, name: Option<&CStr>) -> Result<Self, PortError> {
         let (exec, raw, mut copy) = (crate::exec_base(), port.as_raw().as_ptr(), core::ptr::null_mut::<u8>());
+        let node = crate::exit::Reserved::new().ok_or(PortError::NoMemory)?;
         // SAFETY: the port is valid by its guard, which is given up only
         // when this value has taken the port over. The name is copied to
         // memory that lasts until the port is out of the public list again;
@@ -185,7 +251,13 @@ impl<'a> Port<'a> {
                 }
             }
         }
-        Ok(Self { library: rexx, port: port.into_raw(), name: copy, pending: Cell::new(0) })
+        // SAFETY: the listed state deletes the port, and the value borrows
+        // `rexx`, so it cannot outlive the handle's open.
+        let (port, held) = unsafe {
+            let port = port.into_raw();
+            (port, node.list(HeldPort { rexx: rexx.as_raw(), port: port.as_ptr(), name: copy, pending: Cell::new(0) }, rexx.parent()))
+        };
+        Ok(Self { library: rexx, port, held })
     }
 
     /// The port, for raw vector calls. It belongs to the guard, and so does
@@ -218,29 +290,7 @@ impl<'a> Port<'a> {
     /// the `RexxMsg` another application sends directly
     /// ([`Library::IsRexxMsg`]). So a command is taken for what the sender
     /// of a message of this size says it is, as in every ARexx host.
-    pub fn GetMsg(&self) -> Option<Arrived<'_, 'a>> {
-        let exec = crate::exec_base();
-        loop {
-            // SAFETY: the port is valid; a message taken off it is readable
-            // as an Exec message, and as a RexxMsg once its length says so.
-            // One that is not ours to keep goes back to its sender; one
-            // that was replied here by mistake has nobody waiting for it.
-            unsafe {
-                let message = NonNull::new(crate::exec::GetMsg(exec, self.port.as_ptr()))?;
-                let (kind, length) = ((*message.as_ptr()).mn_Node.ln_Type, (*message.as_ptr()).mn_Length);
-                if u32::from(kind) == t::NT_REPLYMSG {
-                    if self.pending.get() > 0 {
-                        self.pending.set(self.pending.get() - 1);
-                        return Some(Arrived::Reply(RexxMsg { library: self.library, message: message.cast() }));
-                    }
-                } else if usize::from(length) >= size_of::<t::RexxMsg>() {
-                    return Some(Arrived::Command(Command { library: self.library, message: message.cast(), port: PhantomData }));
-                } else {
-                    crate::exec::ReplyMsg(exec, message.as_ptr());
-                }
-            }
-        }
-    }
+    pub fn GetMsg(&self) -> Option<Arrived<'_, 'a>> { take(self.library, self.port, &self.held.pending) }
 
     /// Sends a message to the public port `name` (Exec's `PutMsg`):
     /// `c"REXX"` for ARexx itself, which runs the program in slot 0, or
@@ -276,32 +326,8 @@ impl<'a> Port<'a> {
             }
         }
         core::mem::forget(msg);
-        self.pending.set(self.pending.get() + 1);
+        self.held.pending.set(self.held.pending.get() + 1);
         Ok(())
-    }
-}
-
-impl Drop for Port<'_> {
-    fn drop(&mut self) {
-        let exec = crate::exec_base();
-        // SAFETY: the port and its name are this value's own. Once out of
-        // the list no new sender finds the port; what is queued is replied
-        // or freed, and every message still out is waited for, as it will
-        // be replied here.
-        unsafe {
-            if !self.name.is_null() {
-                crate::exec::RemPort(exec, self.port.as_ptr());
-            }
-            loop {
-                while self.GetMsg().is_some() {}
-                if self.pending.get() == 0 {
-                    break;
-                }
-                self.WaitPort();
-            }
-            crate::exec::DeleteMsgPort(exec, self.port.as_ptr());
-            crate::exec::FreeVec(exec, self.name.cast());
-        }
     }
 }
 

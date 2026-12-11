@@ -616,7 +616,8 @@ pub struct Arg<'r> {
 impl Arg<'_> {
     /// A lock of the program's own on the directory of the file: a
     /// `DupLock` of `wa_Lock`, which belongs to the requester. `None` when
-    /// the entry has no lock or it cannot be duplicated.
+    /// the entry has no lock, it cannot be duplicated, or there is no memory
+    /// for the result.
     pub fn wa_Lock<'d>(&self, dos: &'d crate::dos::Library) -> Option<crate::dos::Lock<'d>> {
         if self.wa_Lock.0 == 0 {
             return None;
@@ -625,7 +626,7 @@ impl Arg<'_> {
         // the caller is the process the requester belongs to.
         let lock = unsafe { crate::dos::DupLock(dos.as_raw(), self.wa_Lock) };
         // SAFETY: DupLock returned a lock nothing else releases.
-        (lock.0 != 0).then(|| unsafe { crate::dos::Lock::from_raw(dos, lock) })
+        if lock.0 == 0 { None } else { unsafe { crate::dos::Lock::from_raw(dos, lock) }.ok() }
     }
 }
 

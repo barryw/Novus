@@ -250,8 +250,8 @@ pub fn run_detached(dos: &Dos, command: &CStr) -> Result<(), dos::Error> {
     // SYS_ tags that end with TAG_DONE and point to nothing; input and
     // output are two different open handles.
     if unsafe { dos.SystemTagList(command, &tags) } != -1 {
-        // The asynchronous shell closes both when it ends.
-        let _ = (input.into_raw(), output.into_raw());
+        // SAFETY: the asynchronous shell closes both when it ends.
+        let _ = unsafe { (input.into_raw(), output.into_raw()) };
         return Ok(());
     }
     let error = dos::Error { code: dos.IoErr() };
@@ -259,7 +259,8 @@ pub fn run_detached(dos: &Dos, command: &CStr) -> Result<(), dos::Error> {
     // before V47 the failed call may have closed the input already, so
     // there it is left alone.
     if dos.version() < 47 {
-        let _ = input.into_raw();
+        // SAFETY: the failed call may have closed it; it is never closed here.
+        let _ = unsafe { input.into_raw() };
     }
     Err(error)
 }

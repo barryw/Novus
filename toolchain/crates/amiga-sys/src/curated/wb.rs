@@ -121,10 +121,14 @@ impl<'a> AppPort<'a> {
 
     /// Gives up the port without deleting it. Its messages are still to be
     /// replied, and it must outlive whatever was added with it.
-    pub fn into_raw(self) -> NonNull<t::MsgPort> {
-        let port = self.as_raw();
-        core::mem::forget(self);
-        port
+    ///
+    /// # Safety
+    /// Something must delete the port: nothing does at exit.
+    pub unsafe fn into_raw(self) -> NonNull<t::MsgPort> {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so the port is taken once; the
+        // caller deletes it.
+        unsafe { ManuallyDrop::take(&mut this.port).into_raw() }
     }
 
     /// Counts one more, or with `false` one less, of what sends to the port.
@@ -140,6 +144,11 @@ impl Drop for AppPort<'_> {
             while self.get_msg().is_some() {}
             // SAFETY: the port is not used again, and no message is left at it.
             unsafe { ManuallyDrop::drop(&mut self.port) };
+        } else {
+            // Workbench may still send to the port, so it is kept for good,
+            // and not deleted at exit either.
+            // SAFETY: the port is taken once and never deleted.
+            unsafe { ManuallyDrop::take(&mut self.port).into_raw() };
         }
     }
 }
@@ -187,11 +196,10 @@ impl AppMessage<'_> {
         (0..self.am_NumArgs()).map(move |index| {
             // SAFETY: `am_ArgList` has `am_NumArgs` entries, valid until
             // the reply, which the borrow of the message precedes. A lock
-            // that is not zero is a valid one, and it is never released
-            // here: the guard made for it is not dropped.
+            // that is not zero is a valid one, and it is only borrowed.
             unsafe {
                 let argument = list.add(index).read();
-                let lock = (!argument.wa_Lock.is_null()).then(|| ManuallyDrop::new(crate::dos::Lock::from_raw(dos, argument.wa_Lock)));
+                let lock = (!argument.wa_Lock.is_null()).then(|| crate::dos::Lock::borrowed(dos, argument.wa_Lock));
                 let name = if argument.wa_Name.is_null() { c"" } else { CStr::from_ptr(argument.wa_Name.cast()) };
                 WBArg { lock, name }
             }
@@ -232,7 +240,7 @@ impl Drop for AppMessage<'_> {
 /// One argument of an [`AppMessage`]: the NDK's `WBArg` with a lock and a
 /// name that cannot outlive the message.
 pub struct WBArg<'m> {
-    lock: Option<ManuallyDrop<crate::dos::Lock<'m>>>,
+    lock: Option<crate::dos::Lock<'m>>,
     name: &'m CStr,
 }
 
@@ -240,7 +248,7 @@ impl<'m> WBArg<'m> {
     /// `wa_Lock`: a lock on the directory the object is in, or on the
     /// object itself when the name is empty. It is Workbench's and is not
     /// released here. `None` when the argument has none.
-    pub fn wa_Lock(&self) -> Option<&crate::dos::Lock<'m>> { self.lock.as_deref() }
+    pub fn wa_Lock(&self) -> Option<&crate::dos::Lock<'m>> { self.lock.as_ref() }
 
     /// `wa_Name`: the object's name, relative to the lock.
     pub fn wa_Name(&self) -> &'m CStr { self.name }

@@ -218,14 +218,15 @@ pub fn check() -> crate::Check {
 
         // A borrowed port is not deleted.
         // SAFETY: `port` owns the port and outlives the borrow.
-        let borrowed = std::mem::ManuallyDrop::new(unsafe { amiga_sys::exec::MsgPort::from_raw(&exec, raw) });
+        let borrowed = unsafe { amiga_sys::exec::MsgPort::borrowed(&exec, raw) };
         ensure!(exec.GetMsg(&borrowed).is_none() && borrowed.signal_mask() == port.signal_mask());
         exec.DeleteMsgPort(port);
         ensure!(allocated_signals() == before);
-        let kept = exec.CreateMsgPort().ok_or("CreateMsgPort failed")?.into_raw();
+        // SAFETY: the guard below takes the port over again.
+        let kept = unsafe { exec.CreateMsgPort().ok_or("CreateMsgPort failed")?.into_raw() };
         ensure!(allocated_signals() != before);
         // SAFETY: into_raw gave up the port, which this guard deletes once.
-        drop(unsafe { amiga_sys::exec::MsgPort::from_raw(&exec, kept) });
+        drop(unsafe { amiga_sys::exec::MsgPort::from_raw(&exec, kept) }.ok_or("no memory")?);
         ensure!(allocated_signals() == before);
     }
 
@@ -243,12 +244,13 @@ pub fn check() -> crate::Check {
         ensure!(message.mn_ReplyPort == raw.as_ptr() && message.mn_Length as usize == size_of::<t::IOStdReq>());
         let port = exec.DeleteIORequest(request);
         ensure!(port.as_raw() == raw && allocated_signals() == before | mask);
-        let kept = exec.CreateIORequest::<t::IORequest>(port).ok_or("CreateIORequest failed")?.into_raw();
+        // SAFETY: the guard below takes request and port over again.
+        let kept = unsafe { exec.CreateIORequest::<t::IORequest>(port).ok_or("CreateIORequest failed")?.into_raw() };
         // SAFETY: the request is valid; into_raw deleted neither it nor its port.
         ensure!(allocated_signals() == before | mask && unsafe { (*kept.as_ptr()).io_Message.mn_ReplyPort } == raw.as_ptr());
         ensure!(exec.AvailMem(t::MEMF_ANY) < free);
         // SAFETY: into_raw gave up the request and its port, which this guard deletes once.
-        drop(unsafe { amiga_sys::exec::IORequest::from_raw(&exec, kept) });
+        drop(unsafe { amiga_sys::exec::IORequest::from_raw(&exec, kept) }.ok_or("no memory")?);
         ensure!(allocated_signals() == before && exec.AvailMem(t::MEMF_ANY) == free);
     }
 

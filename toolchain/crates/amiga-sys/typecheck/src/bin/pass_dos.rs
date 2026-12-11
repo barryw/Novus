@@ -9,7 +9,7 @@ use core::ptr::NonNull;
 fn locks<'a>(dos: &'a Dos, directory: &'a Lock<'a>) -> Result<File<'a>, Error> {
     let created: Lock = dos.CreateDir(c"RAM:new")?;
     let copy: Lock = dos.DupLock(directory)?;
-    let parent: Option<Lock> = dos.ParentDir(directory);
+    let parent: Option<Lock> = dos.ParentDir(directory)?;
     let same: i32 = dos.SameLock(&copy, directory)?;
     let device: bool = dos.SameDevice(&copy, directory);
     let volume: t::InfoData = dos.Info(directory)?;
@@ -157,9 +157,10 @@ fn lists<'a>(dos: &'a Dos, kept: Lock<'a>) -> Option<Lock<'a>> {
     drop(nested);
     dos.UnLockDosList(list);
     let list = dos.LockDosList(t::LDF_DEVICES | t::LDF_READ)?;
-    let head = list.into_raw();
     // SAFETY: compile-only.
-    drop(unsafe { DosListLock::from_raw(dos, t::LDF_DEVICES | t::LDF_READ, head) });
+    let head = unsafe { list.into_raw() };
+    // SAFETY: compile-only.
+    let _: Option<DosListLock> = unsafe { DosListLock::from_raw(dos, t::LDF_DEVICES | t::LDF_READ, head) };
 
     // An assign takes its lock on success and hands it back on failure.
     let back: Lock = match dos.AssignLock(c"WORK", Some(kept)) {

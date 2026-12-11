@@ -172,7 +172,8 @@ fn requests(timer: &Timer) -> Check {
         ensure!(request.signal_mask() == mask && exec.SendIO(&mut request, Command::AddRequest(HOUR)));
 
         // Given up in progress and taken on again by the raw vectors' rules.
-        let raw = request.into_raw();
+        // SAFETY: the raw vectors below take it back and the guards take it over again.
+        let raw = unsafe { request.into_raw() };
         // SAFETY: the request is open on timer.device and in progress, and its port is this
         // task's; AbortIO and WaitIO take it back. Then it is idle, open on UNIT_MICROHZ, and
         // owned by nothing: the guards take it and its port over.
@@ -180,7 +181,7 @@ fn requests(timer: &Timer) -> Check {
             ensure!(amiga_sys::exec::CheckIO(exec.as_raw(), raw.as_ptr().cast()).is_null());
             amiga_sys::exec::AbortIO(exec.as_raw(), raw.as_ptr().cast());
             ensure!(amiga_sys::exec::WaitIO(exec.as_raw(), raw.as_ptr().cast()) == t::IOERR_ABORTED as i8);
-            DeviceRequest::from_raw(IORequest::from_raw(&exec, raw), Unit::MicroHz)
+            DeviceRequest::from_raw(IORequest::from_raw(&exec, raw).ok_or("no memory")?, Unit::MicroHz)
         };
         ensure!(request.as_raw() == raw && request.signal_mask() == mask && !request.in_progress());
         ensure!(exec.DoIO(&mut request, micros(1_000)) == Some(0));

@@ -77,73 +77,135 @@ pub enum ConsoleMode {
     Raw = 1,
 }
 
-/// An open file. One returned by [`Library::Open`] is closed when dropped;
-/// one returned by [`Library::Input`] or [`Library::Output`] belongs to the
+/// An open file. One returned by [`Library::Open`] is closed when dropped,
+/// or when the program ends if it is forgotten (see [`crate::exit`]); one
+/// returned by [`Library::Input`] or [`Library::Output`] belongs to the
 /// process and is left open.
 pub struct File<'a> {
-    dos: &'a Library,
+    dos: core::marker::PhantomData<&'a Library>,
     handle: t::BPTR,
-    owned: bool,
+    /// The handle while this value owns it; none when it is borrowed.
+    held: Option<crate::exit::Tracked<HeldFile>>,
+}
+
+/// A file to close, listed by [`crate::exit`].
+struct HeldFile {
+    dos: Base,
+    handle: t::BPTR,
+}
+
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this value's own, and any task may close a file.
+        unsafe { Close(self.dos, self.handle) };
+    }
 }
 
 impl<'a> File<'a> {
-    /// Wraps a file handle obtained elsewhere.
+    /// Takes over a handle a vector returned, in `node`.
+    fn own(dos: &'a Library, handle: t::BPTR, node: crate::exit::Reserved<HeldFile>) -> Self {
+        // SAFETY: the value borrows `dos`, so it cannot outlive the handle's open.
+        let held = unsafe { node.list(HeldFile { dos: dos.as_raw(), handle }, dos.parent()) };
+        Self { dos: core::marker::PhantomData, handle, held: Some(held) }
+    }
+
+    /// Takes over a file handle obtained elsewhere. With no memory to list
+    /// it the file is closed and the error is `ERROR_NO_FREE_STORE`.
     ///
     /// # Safety
-    /// `handle` must be an open file handle that stays open while the `File`
-    /// is used. With `owned`, nothing else may close it.
-    pub unsafe fn from_raw(dos: &'a Library, handle: t::BPTR, owned: bool) -> Self {
-        Self { dos, handle, owned }
+    /// `handle` must be an open file handle nothing else closes.
+    pub unsafe fn from_raw(dos: &'a Library, handle: t::BPTR) -> Result<Self, Error> {
+        match crate::exit::Reserved::new() {
+            Some(node) => Ok(Self::own(dos, handle, node)),
+            None => {
+                // SAFETY: the handle is the caller's to close.
+                unsafe { Close(dos.as_raw(), handle) };
+                Err(error(t::ERROR_NO_FREE_STORE))
+            }
+        }
     }
+
+    /// Borrows a file handle something else owns; dropping the result
+    /// leaves it open.
+    ///
+    /// # Safety
+    /// `handle` must stay open while the result is used.
+    pub unsafe fn borrowed(_dos: &'a Library, handle: t::BPTR) -> Self { Self { dos: core::marker::PhantomData, handle, held: None } }
 
     /// The file handle, for raw vector calls.
     pub fn as_raw(&self) -> t::BPTR { self.handle }
 
     /// Gives up the handle without closing it.
-    pub fn into_raw(self) -> t::BPTR {
-        let handle = self.handle;
-        core::mem::forget(self);
-        handle
-    }
-}
-
-impl Drop for File<'_> {
-    fn drop(&mut self) {
-        if self.owned {
-            // SAFETY: Open returned this handle and nothing else closes it.
-            unsafe { Close(self.dos.as_raw(), self.handle) };
+    ///
+    /// # Safety
+    /// Something must close the file: nothing does at exit.
+    pub unsafe fn into_raw(self) -> t::BPTR {
+        if let Some(held) = self.held {
+            core::mem::forget(held.into_inner());
         }
+        self.handle
     }
 }
 
-/// A lock on a file or directory, released when dropped.
+/// A lock on a file or directory, released when dropped, or when the
+/// program ends if it is forgotten (see [`crate::exit`]).
 pub struct Lock<'a> {
-    dos: &'a Library,
+    dos: core::marker::PhantomData<&'a Library>,
+    lock: t::BPTR,
+    /// The lock while this value owns it; none when it is borrowed.
+    held: Option<crate::exit::Tracked<HeldLock>>,
+}
+
+/// A lock to release, listed by [`crate::exit`].
+struct HeldLock {
+    dos: Base,
     lock: t::BPTR,
 }
 
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // SAFETY: the lock is this value's own, and any task may release a lock.
+        unsafe { UnLock(self.dos, self.lock) };
+    }
+}
+
 impl<'a> Lock<'a> {
-    /// Wraps a lock obtained elsewhere, which this value then owns.
+    /// Takes over a lock a vector returned. With no memory to list it the
+    /// lock is released and the error is `ERROR_NO_FREE_STORE`.
+    fn own(dos: &'a Library, lock: t::BPTR) -> Result<Self, Error> {
+        // SAFETY: the value borrows `dos`, so it cannot outlive the handle's open.
+        match unsafe { crate::exit::Tracked::with_parent(HeldLock { dos: dos.as_raw(), lock }, dos.parent()) } {
+            Ok(held) => Ok(Self { dos: core::marker::PhantomData, lock, held: Some(held) }),
+            Err(_) => Err(error(t::ERROR_NO_FREE_STORE)),
+        }
+    }
+
+    /// Takes over a lock obtained elsewhere. With no memory to list it the
+    /// lock is released and the error is `ERROR_NO_FREE_STORE`.
     ///
     /// # Safety
     /// `lock` must be a lock nothing else releases.
-    pub unsafe fn from_raw(dos: &'a Library, lock: t::BPTR) -> Self { Self { dos, lock } }
+    pub unsafe fn from_raw(dos: &'a Library, lock: t::BPTR) -> Result<Self, Error> { Self::own(dos, lock) }
+
+    /// Borrows a lock something else owns, such as one in a Workbench
+    /// argument; dropping the result leaves it held.
+    ///
+    /// # Safety
+    /// `lock` must stay held while the result is used.
+    pub unsafe fn borrowed(_dos: &'a Library, lock: t::BPTR) -> Self { Self { dos: core::marker::PhantomData, lock, held: None } }
 
     /// The lock, for raw vector calls.
     pub fn as_raw(&self) -> t::BPTR { self.lock }
 
     /// Gives up the lock without releasing it.
-    pub fn into_raw(self) -> t::BPTR {
-        let lock = self.lock;
-        core::mem::forget(self);
-        lock
-    }
-}
-
-impl Drop for Lock<'_> {
-    fn drop(&mut self) {
-        // SAFETY: Lock returned this lock and nothing else releases it.
-        unsafe { UnLock(self.dos.as_raw(), self.lock) };
+    ///
+    /// # Safety
+    /// Something must release the lock: nothing does at exit.
+    pub unsafe fn into_raw(self) -> t::BPTR {
+        if let Some(held) = self.held {
+            core::mem::forget(held.into_inner());
+        }
+        self.lock
     }
 }
 
@@ -247,7 +309,7 @@ impl Library {
         self.process().ok()?;
         // SAFETY: the caller is a process; its input handle outlives the call.
         let handle = unsafe { Input(self.as_raw()) };
-        (!handle.is_null()).then_some(File { dos: self, handle, owned: false })
+        (!handle.is_null()).then_some(File { dos: core::marker::PhantomData, handle, held: None })
     }
 
     /// The process's output file handle (`Output`), if it has one. It is not
@@ -256,7 +318,7 @@ impl Library {
         self.process().ok()?;
         // SAFETY: the caller is a process; its output handle outlives the call.
         let handle = unsafe { Output(self.as_raw()) };
-        (!handle.is_null()).then_some(File { dos: self, handle, owned: false })
+        (!handle.is_null()).then_some(File { dos: core::marker::PhantomData, handle, held: None })
     }
 
     /// Opens a file (`Open`). The file is closed when the result is dropped;
@@ -272,19 +334,19 @@ impl Library {
     /// ```
     pub fn Open(&self, name: &core::ffi::CStr, mode: OpenMode) -> Result<File<'_>, Error> {
         self.process()?;
+        let node = crate::exit::Reserved::new().ok_or(error(t::ERROR_NO_FREE_STORE))?;
         // SAFETY: the name is NUL-terminated and the caller is a process.
         let handle = unsafe { Open(self.as_raw(), name.as_ptr().cast(), mode as t::LONG) };
-        if handle.is_null() { Err(self.failure()) } else { Ok(File { dos: self, handle, owned: true }) }
+        if handle.is_null() { Err(self.failure()) } else { Ok(File::own(self, handle, node)) }
     }
 
     /// Closes a file (`Close`) and reports whether buffered data was written.
     /// A file the process owns, from `Input` or `Output`, is left open.
     pub fn Close(&self, file: File<'_>) -> Result<(), Error> {
-        if !file.owned {
-            return Ok(());
-        }
-        // SAFETY: Open returned the handle; into_raw stops the drop closing it again.
-        if unsafe { Close(self.as_raw(), file.into_raw()) } != 0 { Ok(()) } else { Err(self.failure()) }
+        let Some(held) = file.held else { return Ok(()) };
+        let held = core::mem::ManuallyDrop::new(held.into_inner());
+        // SAFETY: Open returned the handle, which is no longer listed or closed when dropped.
+        if unsafe { Close(self.as_raw(), held.handle) } != 0 { Ok(()) } else { Err(self.failure()) }
     }
 
     /// Reads up to `buffer.len()` bytes (`Read`). Returns how many were read;
@@ -384,7 +446,7 @@ impl Library {
         self.process()?;
         // SAFETY: the name is NUL-terminated and the caller is a process.
         let lock = unsafe { Lock(self.as_raw(), name.as_ptr().cast(), access as t::LONG) };
-        if lock.is_null() { Err(self.failure()) } else { Ok(Lock { dos: self, lock }) }
+        if lock.is_null() { Err(self.failure()) } else { Lock::own(self, lock) }
     }
 
     /// Releases a lock (`UnLock`), as dropping it does.
@@ -604,7 +666,7 @@ impl Library {
 
     /// A lock a vector returned, or the error for a zero one.
     fn locked(&self, lock: t::BPTR) -> Result<Lock<'_>, Error> {
-        if lock.is_null() { Err(self.failure()) } else { Ok(Lock { dos: self, lock }) }
+        if lock.is_null() { Err(self.failure()) } else { Lock::own(self, lock) }
     }
 
     /// The process's output stream, for the vectors that write to it.
@@ -785,13 +847,13 @@ impl Library {
     }
 
     /// A lock on the directory that holds what `lock` is on (`ParentDir`).
-    /// `None` for the root of a filing system, and when the caller is not a
-    /// process; the Autodoc names no other failure.
-    pub fn ParentDir(&self, lock: &Lock<'_>) -> Option<Lock<'_>> {
-        self.process().ok()?;
+    /// `None` for the root of a filing system. An error when the caller is
+    /// not a process or there is no memory for the result.
+    pub fn ParentDir(&self, lock: &Lock<'_>) -> Result<Option<Lock<'_>>, Error> {
+        self.process()?;
         // SAFETY: the lock is held and the caller is a process.
         let parent = unsafe { ParentDir(self.as_raw(), lock.lock) };
-        (!parent.is_null()).then_some(Lock { dos: self, lock: parent })
+        if parent.is_null() { Ok(None) } else { Lock::own(self, parent).map(Some) }
     }
 
     /// Allocates a DOS object with no tags (`AllocDosObject`). It is freed
@@ -919,14 +981,15 @@ impl Library {
         if let Err(failure) = self.process() {
             return Err((failure, lock));
         }
+        let Some(node) = crate::exit::Reserved::new() else { return Err((error(t::ERROR_NO_FREE_STORE), lock)) };
         // SAFETY: the lock is held and the caller is a process.
         let handle = unsafe { OpenFromLock(self.as_raw(), lock.lock) };
         if handle.is_null() {
             return Err((self.failure(), lock));
         }
-        // The file owns the lock now.
-        lock.into_raw();
-        Ok(File { dos: self, handle, owned: true })
+        // SAFETY: the file owns the lock now, and closing it releases the lock.
+        unsafe { lock.into_raw() };
+        Ok(File::own(self, handle, node))
     }
 
     /// A shared lock on the directory an open file is in (`ParentOfFH`).
@@ -1380,53 +1443,75 @@ static DOS_LIST_LOCKS: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomi
 /// itself holds: copy the names out, drop this, then ask the handlers.
 pub struct DosListLock<'a> {
     dos: &'a Library,
-    flags: t::ULONG,
     head: core::ptr::NonNull<t::DosList>,
+    held: crate::exit::Tracked<HeldDosList>,
+}
+
+/// A lock on the DOS list to undo, listed by [`crate::exit`].
+struct HeldDosList {
+    dos: Base,
+    flags: t::ULONG,
+}
+
+impl Drop for HeldDosList {
+    fn drop(&mut self) {
+        DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: the list was locked with these flags once for this value.
+        // At exit the task that locked it may be gone; unlocking from this
+        // one is the only way the list is ever free again.
+        unsafe { UnLockDosList(self.dos, self.flags) };
+    }
 }
 
 impl<'a> DosListLock<'a> {
-    /// Counts a lock that is held.
-    fn held(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>) -> Self {
+    /// Counts a lock that is held, and lists it in `node`.
+    fn held(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>, node: crate::exit::Reserved<HeldDosList>) -> Self {
         DOS_LIST_LOCKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        Self { dos, flags, head }
+        // SAFETY: the value borrows `dos`, so it cannot outlive the handle's open.
+        let held = unsafe { node.list(HeldDosList { dos: dos.as_raw(), flags }, dos.parent()) };
+        Self { dos, head, held }
     }
 
-    /// Wraps a lock on the DOS list obtained elsewhere, which this value
-    /// then undoes.
+    /// Takes over a lock on the DOS list obtained elsewhere, which this
+    /// value then undoes. With no memory to list it the list is unlocked
+    /// and the result is `None`.
     ///
     /// # Safety
     /// `head` must be what `LockDosList` or a successful
     /// `AttemptLockDosList` returned for `flags`, in the calling task, and
     /// nothing else may undo that call.
-    pub unsafe fn from_raw(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>) -> Self { Self::held(dos, flags, head) }
+    pub unsafe fn from_raw(dos: &'a Library, flags: t::ULONG, head: core::ptr::NonNull<t::DosList>) -> Option<Self> {
+        match crate::exit::Reserved::new() {
+            Some(node) => Some(Self::held(dos, flags, head, node)),
+            None => {
+                // SAFETY: the caller locked the list with these flags.
+                unsafe { UnLockDosList(dos.as_raw(), flags) };
+                None
+            }
+        }
+    }
 
     /// What `LockDosList` returned, for raw vector calls. It is not an entry.
     pub fn as_raw(&self) -> core::ptr::NonNull<t::DosList> { self.head }
 
     /// The flags the list was locked with, which `UnLockDosList` needs.
-    pub fn flags(&self) -> t::ULONG { self.flags }
+    pub fn flags(&self) -> t::ULONG { self.held.flags }
 
     /// Gives up the lock without undoing it: the list stays locked until
     /// the raw `UnLockDosList` is called with [`DosListLock::flags`].
-    pub fn into_raw(self) -> core::ptr::NonNull<t::DosList> {
+    ///
+    /// # Safety
+    /// Something must unlock the list: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::DosList> {
         DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-        let head = self.head;
-        core::mem::forget(self);
-        head
+        core::mem::forget(self.held.into_inner());
+        self.head
     }
 
     /// Every entry of the kinds in `flags`, first to last, as repeated
     /// [`Library::NextDosEntry`] calls give them. None for kinds that are
     /// not locked.
     pub fn entries(&self, flags: t::ULONG) -> DosEntries<'_> { DosEntries { list: self, at: None, flags } }
-}
-
-impl Drop for DosListLock<'_> {
-    fn drop(&mut self) {
-        DOS_LIST_LOCKS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: this task locked the list with these flags, once for this value, which cannot leave the task.
-        unsafe { UnLockDosList(self.dos.as_raw(), self.flags) };
-    }
 }
 
 /// The entries of a locked DOS list, from [`DosListLock::entries`].
@@ -1998,7 +2083,7 @@ impl Library {
     /// and `flags` has nothing but kinds and `LDF_READ` or `LDF_WRITE`.
     fn list_kinds(&self, list: &DosListLock<'_>, flags: t::ULONG) -> Option<t::ULONG> {
         let kinds = flags & LDF_KINDS;
-        (kinds != 0 && kinds & !list.flags == 0 && flags & !(LDF_KINDS | LDF_ACCESS) == 0).then_some(kinds)
+        (kinds != 0 && kinds & !list.flags() == 0 && flags & !(LDF_KINDS | LDF_ACCESS) == 0).then_some(kinds)
     }
 
     /// Locks the DOS list (`LockDosList`), waiting until it is free.
@@ -2056,8 +2141,9 @@ impl Library {
         if (access != t::LDF_READ && access != t::LDF_WRITE) || flags & LDF_KINDS == 0 || flags & !(LDF_KINDS | LDF_ACCESS) != 0 || nested >= t::BYTE::MAX - 1 {
             return None;
         }
+        let node = crate::exit::Reserved::new()?;
         let head = lock(flags);
-        (head as usize > 1).then(|| DosListLock::held(self, flags, core::ptr::NonNull::new(head).unwrap_or(core::ptr::NonNull::dangling())))
+        (head as usize > 1).then(|| DosListLock::held(self, flags, core::ptr::NonNull::new(head).unwrap_or(core::ptr::NonNull::dangling()), node))
     }
 
     /// Unlocks the DOS list (`UnLockDosList`), as dropping the lock does.
@@ -2145,7 +2231,8 @@ impl Library {
             return Err((self.failure(), lock));
         }
         // The assign owns the lock now.
-        lock.map(Lock::into_raw);
+        // SAFETY: the assign releases it.
+        lock.map(|lock| unsafe { lock.into_raw() });
         Ok(())
     }
 
@@ -2180,8 +2267,8 @@ impl Library {
         if unsafe { AssignAdd(self.as_raw(), name.as_ptr().cast(), lock.lock) } == 0 {
             return Err((self.failure(), lock));
         }
-        // The assign owns the lock now.
-        lock.into_raw();
+        // SAFETY: the assign owns the lock now.
+        unsafe { lock.into_raw() };
         Ok(())
     }
 

@@ -16,6 +16,8 @@ include!(concat!(env!("OUT_DIR"), "/ndk_bindings.rs"));
 mod safe;
 pub use safe::{IntoMutPtr, IntoPtr, TagValue, Tags};
 
+pub mod exit;
+
 mod ffp;
 mod support;
 

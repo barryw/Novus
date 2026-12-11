@@ -19,6 +19,7 @@ mod datebrowser;
 mod diskfont;
 mod dos;
 mod exec;
+pub mod exit;
 mod expansion;
 mod gadtools;
 mod graphics;
@@ -65,6 +66,7 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("diskfont", diskfont::check),
     ("dos", dos::check),
     ("exec", exec::check),
+    ("exit", exit::check),
     ("expansion", expansion::check),
     ("gadtools", gadtools::check),
     ("graphics", graphics::check),

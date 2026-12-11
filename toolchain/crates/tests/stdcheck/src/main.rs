@@ -3264,7 +3264,8 @@ fn ndk_handles() -> Check {
         ensure!(dos.Lock(name, Access::Read).is_err());
 
         // A handle taken out of its guard is the caller's to close.
-        let raw = dos.Open(name, OpenMode::New).map_err(dos_error)?.into_raw();
+        // SAFETY: the handle is closed below.
+        let raw = unsafe { dos.Open(name, OpenMode::New).map_err(dos_error)?.into_raw() };
         // SAFETY: into_raw gave up the open handle, which is closed here once.
         ensure!(unsafe { amiga_sys::dos::Close(dos.as_raw(), raw) } != 0);
         ensure!(dos.DeleteFile(name) == Ok(()));
@@ -3767,6 +3768,10 @@ fn main() {
         let valid = env::var_os("NOVUS_CHILD_TEST").is_none()
             && env::var("NOVUS_CHILD_OTHER").ok().as_deref() == other;
         process::exit(if valid { 14 } else { 20 });
+    }
+    if args.get(1).is_some_and(|arg| arg == "--novus-child-hold") {
+        ndk::exit::hold(args.get(2).map_or("", String::as_str));
+        return;
     }
     if args.get(1).is_some_and(|arg| arg == "--novus-child-break") {
         if !std::os::amigaos::process::set_break_exit(false) {

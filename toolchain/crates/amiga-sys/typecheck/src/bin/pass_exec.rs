@@ -88,9 +88,12 @@ fn ports(exec: &Exec) {
     exec.DeleteMsgPort(port);
     if let Some(port) = exec.CreateMsgPort() {
         // SAFETY: compile-only.
-        let borrowed = core::mem::ManuallyDrop::new(unsafe { amiga_sys::exec::MsgPort::from_raw(exec, port.as_raw()) });
+        let borrowed = unsafe { amiga_sys::exec::MsgPort::borrowed(exec, port.as_raw()) };
         let _ = exec.GetMsg(&borrowed);
-        let _: NonNull<t::MsgPort> = port.into_raw();
+        // SAFETY: compile-only.
+        let raw: NonNull<t::MsgPort> = unsafe { port.into_raw() };
+        // SAFETY: compile-only.
+        let _: Option<amiga_sys::exec::MsgPort<'_>> = unsafe { amiga_sys::exec::MsgPort::from_raw(exec, raw) };
     }
 }
 
@@ -103,9 +106,11 @@ fn requests(exec: &Exec) {
     let _: (NonNull<t::IORequest>, u32) = (plain.as_raw(), plain.signal_mask());
     let port: amiga_sys::exec::MsgPort<'_> = exec.DeleteIORequest(plain);
     let Some(standard) = exec.CreateIORequest::<t::IOStdReq>(port) else { return };
-    let raw: NonNull<t::IOStdReq> = standard.into_raw();
     // SAFETY: compile-only.
-    let port = exec.DeleteIORequest(unsafe { IORequest::from_raw(exec, raw) });
+    let raw: NonNull<t::IOStdReq> = unsafe { standard.into_raw() };
+    // SAFETY: compile-only.
+    let Some(standard) = (unsafe { IORequest::from_raw(exec, raw) }) else { return };
+    let port = exec.DeleteIORequest(standard);
     // The request's type follows from the unit it is opened on.
     let Some(request) = exec.CreateIORequest(port) else { return };
     let opened: Result<DeviceRequest<'_, Unit>, i8> = exec.OpenDevice(Unit::VBlank, request);
@@ -123,9 +128,12 @@ fn requests(exec: &Exec) {
     let closed: IORequest<'_, t::timerequest> = exec.CloseDevice(request);
     let Ok(mut request) = exec.OpenDevice(Unit::EClock, closed) else { return };
     let _: bool = exec.SendIO(&mut request, Command::AddEClock(t::EClockVal { ev_hi: 0, ev_lo: 1 }));
-    let raw: NonNull<t::timerequest> = request.into_raw();
     // SAFETY: compile-only.
-    drop(unsafe { DeviceRequest::from_raw(IORequest::from_raw(exec, raw), Unit::EClock) });
+    let raw: NonNull<t::timerequest> = unsafe { request.into_raw() };
+    // SAFETY: compile-only.
+    let Some(request) = (unsafe { IORequest::from_raw(exec, raw) }) else { return };
+    // SAFETY: compile-only.
+    drop(unsafe { DeviceRequest::from_raw(request, Unit::EClock) });
 }
 
 /// One struct owns a window's timer beside other things, with `&mut self` methods.

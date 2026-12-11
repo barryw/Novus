@@ -121,7 +121,8 @@ fn messages(exec: &Exec, dos: &Dos) -> Check {
     ensure!(dos.Info(&ram).is_ok());
     dos.UnLock(ram);
     // A port given up is not deleted: the raw vector deletes it.
-    let port = AppPort::new(exec.CreateMsgPort().ok_or("no port")?).into_raw();
+    // SAFETY: the raw vector below deletes the port.
+    let port = unsafe { AppPort::new(exec.CreateMsgPort().ok_or("no port")?).into_raw() };
     // SAFETY: CreateMsgPort made this port, nothing was sent to it, and it is deleted once.
     unsafe { amiga_sys::exec::DeleteMsgPort(exec.as_raw(), port.as_ptr()) };
     Ok(())
@@ -242,7 +243,10 @@ fn checked() -> Check {
         *free = exec.AvailMem(t::MEMF_ANY);
     }
     println!("ndk: wb: free after each round: {free:?}");
-    ensure!(free[6..].iter().all(|after| after.abs_diff(free[5]) < 2048));
+    // A leak lowers what is free from round to round; a round with more
+    // free than the others is no leak (see ndk/icon.rs).
+    let settled = free[3..6].iter().copied().min().unwrap_or(0);
+    ensure!(free[6..].iter().all(|&after| after + 2048 >= settled));
     ensure!(free[11] + 4096 > free[0]);
     Ok(())
 }

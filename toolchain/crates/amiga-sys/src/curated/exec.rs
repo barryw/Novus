@@ -224,27 +224,110 @@ impl Drop for Disabled<'_> {
     }
 }
 
-/// A message port from [`Library::CreateMsgPort`], deleted when dropped. It
+/// A message port from [`Library::CreateMsgPort`], deleted when dropped, or
+/// when the program ends if it is forgotten (see [`crate::exit`]). It
 /// signals the task that created it, and cannot leave that task.
 ///
-/// A port that something else owns, such as a window's, can be borrowed as
-/// `ManuallyDrop::new(MsgPort::from_raw(..))`.
+/// A port that something else owns, such as a window's, can be borrowed
+/// with [`MsgPort::borrowed`].
 pub struct MsgPort<'a> {
     exec: &'a Library,
     port: core::ptr::NonNull<t::MsgPort>,
+    /// The port while this value owns it; none when it is borrowed.
+    held: Option<crate::exit::Tracked<HeldPort>>,
+}
+
+/// A port to delete, listed by [`crate::exit`].
+struct HeldPort {
+    port: *mut t::MsgPort,
+}
+
+impl Drop for HeldPort {
+    fn drop(&mut self) {
+        // SAFETY: CreateMsgPort made the port, which is this value's own.
+        unsafe { delete_port(self.port) };
+    }
+}
+
+/// Deletes a port `CreateMsgPort` made, from any task. Deleting a port frees
+/// its signal in the calling task; when the port signals another task, as
+/// at exit for one a thread made, the calling task's own allocation of that
+/// bit is put back as it was.
+///
+/// # Safety
+/// `CreateMsgPort` must have made the port, and nothing may use it after.
+pub(crate) unsafe fn delete_port(port: *mut t::MsgPort) {
+    let exec = crate::exec_base();
+    // SAFETY: as the caller promises; the calling task's fields are its own.
+    unsafe {
+        let me = FindTask(exec, core::ptr::null());
+        if (*port).mp_SigTask == me.cast() {
+            DeleteMsgPort(exec, port);
+        } else {
+            Forbid(exec);
+            let bit = 1u32.checked_shl((*port).mp_SigBit.into()).unwrap_or(0);
+            let had = (*me).tc_SigAlloc & bit;
+            DeleteMsgPort(exec, port);
+            (*me).tc_SigAlloc |= had;
+            Permit(exec);
+        }
+    }
+}
+
+/// Makes a port that signals another task signal the calling one, so that
+/// it can be waited on here, as at exit for one a thread made. False when
+/// the calling task has no free signal.
+///
+/// # Safety
+/// The port must be a valid `PA_SIGNAL` port that no other task waits on.
+pub(crate) unsafe fn adopt_port(port: *mut t::MsgPort) -> bool {
+    let exec = crate::exec_base();
+    // SAFETY: as the caller promises; the port's fields change under Forbid.
+    unsafe {
+        let me = FindTask(exec, core::ptr::null());
+        if (*port).mp_SigTask == me.cast() {
+            return true;
+        }
+        let bit = AllocSignal(exec, -1);
+        if bit < 0 {
+            return false;
+        }
+        Forbid(exec);
+        (*port).mp_SigTask = me.cast();
+        (*port).mp_SigBit = bit as t::UBYTE;
+        Permit(exec);
+        true
+    }
 }
 
 impl<'a> MsgPort<'a> {
-    /// Wraps a message port obtained elsewhere, which this value then owns.
+    /// Takes over a port made in the calling task.
+    fn own(exec: &'a Library, port: core::ptr::NonNull<t::MsgPort>) -> Option<Self> {
+        // SAFETY: the value borrows `exec`, so it cannot outlive the handle's open.
+        match unsafe { crate::exit::Tracked::with_parent(HeldPort { port: port.as_ptr() }, exec.parent()) } {
+            Ok(held) => Some(Self { exec, port, held: Some(held) }),
+            Err(_) => None,
+        }
+    }
+
+    /// Takes over a message port obtained elsewhere. With no memory to list
+    /// it the port is deleted and the result is `None`.
     ///
     /// # Safety
-    /// `port` must be an initialized message port that stays valid while this
-    /// value is used, whose arrival action is `PA_SIGNAL` and whose
-    /// `mp_SigTask` is the calling task. Unless the value is kept from
-    /// dropping, `CreateMsgPort` must have made the port, nothing else may
-    /// delete it, and every message sent to it must have been replied before
-    /// the value is dropped.
-    pub unsafe fn from_raw(exec: &'a Library, port: core::ptr::NonNull<t::MsgPort>) -> Self { Self { exec, port } }
+    /// `port` must be an initialized message port whose arrival action is
+    /// `PA_SIGNAL` and whose `mp_SigTask` is the calling task. `CreateMsgPort`
+    /// must have made it, nothing else may delete it, and every message sent
+    /// to it must have been replied before the value is dropped.
+    pub unsafe fn from_raw(exec: &'a Library, port: core::ptr::NonNull<t::MsgPort>) -> Option<Self> { Self::own(exec, port) }
+
+    /// Borrows a port something else owns, such as a window's; dropping the
+    /// result leaves it as it is.
+    ///
+    /// # Safety
+    /// `port` must be an initialized message port that stays valid while the
+    /// result is used, whose arrival action is `PA_SIGNAL` and whose
+    /// `mp_SigTask` is the calling task.
+    pub unsafe fn borrowed(exec: &'a Library, port: core::ptr::NonNull<t::MsgPort>) -> Self { Self { exec, port, held: None } }
 
     /// The port, for raw vector calls. Whoever sends a message to it must see
     /// that it is replied before the port is deleted.
@@ -257,18 +340,14 @@ impl<'a> MsgPort<'a> {
     }
 
     /// Gives up the port without deleting it.
-    pub fn into_raw(self) -> core::ptr::NonNull<t::MsgPort> {
-        let port = self.port;
-        core::mem::forget(self);
-        port
-    }
-}
-
-impl Drop for MsgPort<'_> {
-    fn drop(&mut self) {
-        // SAFETY: CreateMsgPort returned this port and nothing else deletes
-        // it; only unsafe code can have sent it a message, and answers for it.
-        unsafe { DeleteMsgPort(self.exec.as_raw(), self.port.as_ptr()) };
+    ///
+    /// # Safety
+    /// Something must delete the port: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<t::MsgPort> {
+        if let Some(held) = self.held {
+            core::mem::forget(held.into_inner());
+        }
+        self.port
     }
 }
 
@@ -352,10 +431,23 @@ impl<'a, R: Request> IORequest<'a, R> {
     /// deleted by nothing else. Its `mn_ReplyPort` must be a port that
     /// `CreateMsgPort` made in the calling task, that nothing else deletes,
     /// that holds no message, and that nothing else is sent or replied to.
-    pub unsafe fn from_raw(exec: &'a Library, request: core::ptr::NonNull<R>) -> Self {
+    ///
+    /// With no memory to list the port, request and port are deleted and the
+    /// result is `None`.
+    pub unsafe fn from_raw(exec: &'a Library, request: core::ptr::NonNull<R>) -> Option<Self> {
         // SAFETY: the caller vouches for the request and for its reply port, which is not NULL.
-        let port = unsafe { MsgPort::from_raw(exec, core::ptr::NonNull::new_unchecked((*request.as_ptr().cast::<t::IORequest>()).io_Message.mn_ReplyPort)) };
-        Self { exec, request, port }
+        let reply = unsafe { core::ptr::NonNull::new_unchecked((*request.as_ptr().cast::<t::IORequest>()).io_Message.mn_ReplyPort) };
+        let Some(node) = crate::exit::Reserved::<HeldPort>::new() else {
+            // SAFETY: both are the caller's to delete, the request first.
+            unsafe {
+                DeleteIORequest(exec.as_raw(), request.as_ptr().cast());
+                DeleteMsgPort(exec.as_raw(), reply.as_ptr());
+            }
+            return None;
+        };
+        // SAFETY: the value borrows `exec`.
+        let held = unsafe { node.list(HeldPort { port: reply.as_ptr() }, exec.parent()) };
+        Some(Self { exec, request, port: MsgPort { exec, port: reply, held: Some(held) } })
     }
 
     /// The request, for raw vector calls. It is the system's memory: what
@@ -368,9 +460,13 @@ impl<'a, R: Request> IORequest<'a, R> {
 
     /// Gives up the request and its reply port, which is its
     /// `mn_ReplyPort`, without deleting either.
-    pub fn into_raw(self) -> core::ptr::NonNull<R> {
+    ///
+    /// # Safety
+    /// Something must delete both: nothing does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<R> {
         let (request, port) = self.into_parts();
-        port.into_raw();
+        // SAFETY: as the caller promises.
+        unsafe { port.into_raw() };
         request
     }
 
@@ -445,10 +541,14 @@ impl<'a, U: Unit> DeviceRequest<'a, U> {
 
     /// Gives up the request without closing or deleting anything: it stays
     /// open on its device, and in progress if it was.
-    pub fn into_raw(self) -> core::ptr::NonNull<U::Request> {
+    ///
+    /// # Safety
+    /// Something must close the device and delete request and port: nothing
+    /// does at exit.
+    pub unsafe fn into_raw(self) -> core::ptr::NonNull<U::Request> {
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so the request is moved out once.
-        unsafe { core::ptr::read(&this.request) }.into_raw()
+        unsafe { core::ptr::read(&this.request).into_raw() }
     }
 
     /// Writes `command` into the request and marks it active. False, with
@@ -775,7 +875,7 @@ impl Library {
     pub fn CreateMsgPort(&self) -> Option<MsgPort<'_>> {
         // SAFETY: CreateMsgPort takes no arguments.
         let port = core::ptr::NonNull::new(unsafe { CreateMsgPort(self.as_raw()) })?;
-        Some(MsgPort { exec: self, port })
+        MsgPort::own(self, port)
     }
 
     /// Deletes a message port (`DeleteMsgPort`), as dropping it does.

@@ -924,7 +924,8 @@ impl Library {
                 unsafe { dispose(node) };
                 return Err(BrokerError::SysErr);
             }
-            port = given.into_raw().as_ptr();
+            // SAFETY: the broker's port block deletes the port with its last share.
+            port = unsafe { given.into_raw() }.as_ptr();
             // SAFETY: both blocks are new; the node has the port's one share.
             unsafe {
                 block.write(Port { port, users: 1 });

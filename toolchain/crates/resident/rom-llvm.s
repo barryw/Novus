@@ -26,3 +26,9 @@ id_string:
     .ascii "@NAME@ 1.0 (Rust resource)"
     .byte 13,10,0
     .p2align 1
+
+    .globl __amiga_release_hook
+    .p2align 1,0
+; Resident code has no program end: amiga_sys::exit lists nothing.
+__amiga_release_hook:
+    .long 1

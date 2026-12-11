@@ -1348,7 +1348,10 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
     let levels: Vec<u32> = methods.keys().copied().filter(|version| *version > floor).collect();
     let later = levels.first().map_or(String::new(), |version| format!(" [`Library::v{version}`] and later levels add the vectors of later versions."));
     writeln!(output, "\n/// `{name}`, open. Its methods are the NDK vectors.{later}")?;
-    writeln!(output, "pub struct Library {{\n    base: Base,\n    owned: bool,{}\n}}\n\nimpl Library {{", if device { "\n    request: *mut t::IORequest," } else { "" })?;
+    writeln!(output, "pub struct Library {{\n    base: Base,\n    /// The open, given back when dropped or when the program ends; none for\n    /// a base from elsewhere or a resource.\n    opened: Option<crate::exit::Tracked<Opened>>,\n}}\n")?;
+    writeln!(output, "/// What [`Library`] opened, listed by [`crate::exit`].{}\nstruct Opened {{\n    base: Base,{}\n}}\n",
+        if resource { "\n#[allow(dead_code)]" } else { "" }, if device { "\n    request: *mut t::IORequest," } else { "" })?;
+    writeln!(output, "impl Library {{")?;
     if device {
         writeln!(output, "    /// Bytes of the I/O request `open` opens the device with: more than any NDK device's request.")?;
         writeln!(output, "    const REQUEST: u32 = 128;\n")?;
@@ -1361,13 +1364,13 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
         writeln!(output, "        unsafe {{\n            let request = crate::exec::AllocMem(exec, Self::REQUEST, t::MEMF_PUBLIC | t::MEMF_CLEAR).cast::<t::IORequest>();\n            if request.is_null() {{ return failed; }}")?;
         writeln!(output, "            (*request).io_Message.mn_Node.ln_Type = t::NT_MESSAGE as u8;\n            (*request).io_Message.mn_Length = Self::REQUEST as u16;")?;
         writeln!(output, "            if crate::exec::OpenDevice(exec, NAME.as_ptr().cast(), {unit}, request, 0) != 0 {{\n                crate::exec::FreeMem(exec, request.cast(), Self::REQUEST);\n                return failed;\n            }}")?;
-        writeln!(output, "            Ok(Self {{ base: (*request).io_Device.cast(), owned: true, request }})\n        }}\n    }}\n")?;
+        writeln!(output, "            Self::opened(Opened {{ base: (*request).io_Device.cast(), request }}, failed)\n        }}\n    }}\n")?;
     } else if resource {
         writeln!(output, "    /// Finds `{name}`. A resource is not closed.")?;
         writeln!(output, "    pub fn open() -> Result<Self, crate::OpenError> {{")?;
         writeln!(output, "        // SAFETY: ExecBase is valid for the life of the system and NAME is NUL-terminated.")?;
         writeln!(output, "        let base = unsafe {{ crate::exec::OpenResource(crate::exec_base(), NAME.as_ptr().cast()) }};")?;
-        writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version: 0 }}) }} else {{ Ok(Self {{ base: base.cast(), owned: false }}) }}\n    }}\n")?;
+        writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version: 0 }}) }} else {{ Ok(Self {{ base: base.cast(), opened: None }}) }}\n    }}\n")?;
     } else if library.libname.is_some() && !device {
         // nonvolatile.library locks a file while it opens: "you must open and use its
         // functionality from a DOS process, not an EXEC task" (nonvolatile.doc).
@@ -1380,10 +1383,18 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
         }
         writeln!(output, "        // SAFETY: ExecBase is valid for the life of the system and NAME is NUL-terminated.")?;
         writeln!(output, "        let base = unsafe {{ crate::exec::OpenLibrary(crate::exec_base(), NAME.as_ptr().cast(), version) }};")?;
-        writeln!(output, "        if base.is_null() {{ Err(crate::OpenError {{ name: NAME, version }}) }} else {{ Ok(Self {{ base: base.cast(), owned: true }}) }}\n    }}\n")?;
+        writeln!(output, "        if base.is_null() {{ return Err(crate::OpenError {{ name: NAME, version }}); }}")?;
+        writeln!(output, "        Self::opened(Opened {{ base: base.cast() }}, Err(crate::OpenError {{ name: NAME, version }}))\n    }}\n")?;
     }
     writeln!(output, "    /// Wraps a base obtained elsewhere. It is not closed when dropped.\n    ///\n    /// # Safety\n    /// `base` must be the open base of `{name}`{}, and stay open while the handle is used.", if device || resource { String::new() } else { format!(", version {floor} or later") })?;
-    writeln!(output, "    pub unsafe fn from_raw(base: Base) -> Self {{ Self {{ base, owned: false{} }} }}\n", if device { ", request: core::ptr::null_mut()" } else { "" })?;
+    writeln!(output, "    pub unsafe fn from_raw(base: Base) -> Self {{ Self {{ base, opened: None }} }}\n")?;
+    if !resource {
+        writeln!(output, "    /// Lists what `open` opened; if there is no memory to, closes it and gives `failed`.")?;
+        writeln!(output, "    #[allow(dead_code)]\n    fn opened(opened: Opened, failed: Result<Self, crate::OpenError>) -> Result<Self, crate::OpenError> {{")?;
+        writeln!(output, "        let base = opened.base;\n        match crate::exit::Tracked::new(opened) {{\n            Ok(opened) => Ok(Self {{ base, opened: Some(opened) }}),\n            Err(_) => failed,\n        }}\n    }}\n")?;
+    }
+    writeln!(output, "    /// The parent of states made from what this handle opened (see\n    /// [`crate::exit`]); none for a base from elsewhere.")?;
+    writeln!(output, "    pub fn parent(&self) -> crate::exit::Parent<'_> {{\n        self.opened.as_ref().map_or(crate::exit::Parent::NONE, |opened| opened.parent())\n    }}\n")?;
     writeln!(output, "    /// The base pointer, for raw vector calls.\n    pub fn as_raw(&self) -> Base {{ self.base }}\n")?;
     writeln!(output, "    /// The open library's version (`lib_Version`).\n    pub fn version(&self) -> u16 {{\n        // SAFETY: every library, device and resource base starts with a Library node.\n        unsafe {{ (*self.base.cast::<t::Library>()).lib_Version }}\n    }}")?;
     for version in &levels {
@@ -1395,11 +1406,15 @@ fn emit_handle(output: &mut String, library: &Library, methods: &BTreeMap<u32, S
         writeln!(output, "\n{text}")?;
     }
     let close = if device {
-        "unsafe {\n                crate::exec::CloseDevice(crate::exec_base(), self.request);\n                crate::exec::FreeMem(crate::exec_base(), self.request.cast(), Self::REQUEST);\n            }"
+        "unsafe {\n                crate::exec::CloseDevice(crate::exec_base(), self.request);\n                crate::exec::FreeMem(crate::exec_base(), self.request.cast(), Library::REQUEST);\n            }"
     } else {
         "unsafe { crate::exec::CloseLibrary(crate::exec_base(), self.base.cast()) };"
     };
-    writeln!(output, "}}\n\nimpl Drop for Library {{\n    fn drop(&mut self) {{\n        if self.owned {{\n            // SAFETY: open() opened this base and nothing borrowed from the handle outlives it.\n            {close}\n        }}\n    }}\n}}")?;
+    if !resource {
+        writeln!(output, "}}\n\nimpl Drop for Opened {{\n    fn drop(&mut self) {{\n        // SAFETY: open() opened this base, and what was made from it is gone:\n        // dropped with its owner or, if that was forgotten, before this (crate::exit).\n        {close}\n    }}\n}}")?;
+    } else {
+        writeln!(output, "}}\n\n/// A resource is found, not opened: nothing to give back.\nimpl Drop for Opened {{\n    fn drop(&mut self) {{}}\n}}")?;
+    }
     let mut lower = "&'a Library".to_string();
     let mut target = "Library".to_string();
     for version in &levels {
@@ -2042,7 +2057,7 @@ mod tests {
         assert!(source.contains("pub fn v40(&self) -> Option<V40<'_>> {\n        (self.version() >= 40).then(|| V40(V39(self)))"));
         assert!(source.contains("pub struct V39<'a>(&'a Library);"));
         assert!(source.contains("pub struct V40<'a>(V39<'a>);"));
-        let library = &source[source.find("impl Library {").unwrap()..source.find("impl Drop for Library").unwrap()];
+        let library = &source[source.find("impl Library {").unwrap()..source.find("impl Drop for Opened").unwrap()];
         let v39 = &source[source.find("impl V39<'_> {").unwrap()..source.find("pub struct V40").unwrap()];
         let v40 = &source[source.find("impl V40<'_> {").unwrap()..];
         assert!(library.contains("fn Plain(&self") && !library.contains("fn Newer(") && !library.contains("fn Newest("));
@@ -2056,8 +2071,12 @@ mod tests {
     fn handle_closes_only_a_library_it_opened() {
         let source = typed_source();
         assert!(source.contains("pub fn open(version: u32) -> Result<Self, crate::OpenError>"));
-        assert!(source.contains("pub unsafe fn from_raw(base: Base) -> Self { Self { base, owned: false } }"));
-        assert!(source.contains("if self.owned {"));
+        assert!(source.contains("pub unsafe fn from_raw(base: Base) -> Self { Self { base, opened: None } }"));
+        // What it opened is listed for exit and closed by the listed state's drop.
+        assert!(source.contains("crate::exit::Tracked::new(opened)"));
+        assert!(source.contains("impl Drop for Opened {"));
+        assert!(source.contains("crate::exec::CloseLibrary(crate::exec_base(), self.base.cast())"));
+        assert!(!source.contains("impl Drop for Library"));
         let mut device = parse_sfd(&fixture("typed_lib.sfd")).unwrap();
         device.libname = Some("typed.device".into());
         let mut types = TypeMap { known: &HashSet::new(), opaque: BTreeSet::new() };
@@ -2070,13 +2089,14 @@ mod tests {
         assert!(output.contains("pub fn open() -> Result<Self, crate::OpenError>") && !output.contains("OpenLibrary"), "a device is opened with OpenDevice");
         assert!(output.contains("t::UNIT_VBLANK, request, 0)"));
         assert!(output.contains("crate::exec::CloseDevice(crate::exec_base(), self.request);"));
-        assert!(output.contains("pub unsafe fn from_raw(base: Base) -> Self { Self { base, owned: false, request: core::ptr::null_mut() } }"));
+        assert!(output.contains("pub unsafe fn from_raw(base: Base) -> Self { Self { base, opened: None } }"));
+        assert!(output.contains("Self::opened(Opened { base: (*request).io_Device.cast(), request }, failed)"));
         device.libname = Some("typed.resource".into());
         device.module = "typed".into();
         let mut output = String::new();
         assert!(emit_vectors(&mut output, &device, &mut types, &HashMap::new(), None, None).unwrap());
         assert!(output.contains("pub fn open() -> Result<Self, crate::OpenError>") && output.contains("OpenResource"));
-        assert!(output.contains("Ok(Self { base: base.cast(), owned: false })"), "a resource is never closed");
+        assert!(output.contains("Ok(Self { base: base.cast(), opened: None })"), "a resource is never closed");
     }
 
     #[test]

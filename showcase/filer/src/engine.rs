@@ -273,7 +273,7 @@ impl<'a> Engine<'a> {
             if dos.SameLock(&lock, &top) == Ok(t::LOCK_SAME as i32) {
                 return Ok(true);
             }
-            match dos.ParentDir(&lock) {
+            match dos.ParentDir(&lock).map_err(failed("read", path))? {
                 Some(parent) => lock = parent,
                 None => return Ok(false),
             }

@@ -155,3 +155,9 @@ id_string:
     .byte 13,10,0
     ; Zero fill: llvm-mc m68k hangs filling one odd byte with NOPs.
     .p2align 1,0
+
+    .globl __amiga_release_hook
+    .p2align 1,0
+; Resident code has no program end: amiga_sys::exit lists nothing.
+__amiga_release_hook:
+    .long 1

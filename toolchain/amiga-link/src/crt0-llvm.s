@@ -22,11 +22,13 @@
     .globl    __amiga_main_task
     .globl    __amiga_tls_destructor_hook
     .globl    __amiga_tls_cleanup_hook
+    .globl    __amiga_release_hook
 
     ; STACK_SIZE comes from the linker: `--stack=BYTES`, or its default.
     .set STACK_GUARD, 0xDEADC0DE
     .set STACK_GUARD_LONGS, 16
     .set RETURN_FAIL, 20
+    .set MAX_RELEASE_ENTRIES, 16
     .set MIN_KICKSTART, 37
     .set LIB_VERSION, 20
     .set ATTN_FLAGS, 296
@@ -292,7 +294,7 @@ finish:
 .trap_restored:
     ; Quiesce every std instance before any instance releases shared resources.
     move.l  exit_handler_count,%d6
-    beq     .legacy_exit
+    beq     .release_compact
     lea     exit_handlers,%a5
 .quiesce_handlers:
     move.l  (%a5),%a0
@@ -306,6 +308,9 @@ finish:
     move.l  %d0,%a0
     jsr     (%a0)
 .cleanup_start:
+    ; What the program still holds goes while the threads are stopped and
+    ; before std frees the heap that some of it may use.
+    jsr     release_resources
     ; Reverse order restores nested tc_UserData ownership on the main task.
     move.l  exit_handler_count,%d6
 .cleanup_handlers:
@@ -314,6 +319,11 @@ finish:
     jsr     (%a0)
     sub.l   #1,%d6
     bne     .cleanup_handlers
+    bra     .legacy_exit
+
+.release_compact:
+    ; Without std, before the runtime's exit callback frees the heap.
+    jsr     release_resources
 
 .legacy_exit:
     move.l  __amiga_tls_cleanup_hook,%d0
@@ -356,6 +366,26 @@ return_to_dos:
 .exit:
     move.l  %d7,%d0
     movem.l (%sp)+,%d2-%d7/%a2-%a6
+    rts
+
+; Drops what the program still holds (amiga_sys::exit). The slot is zero
+; when nothing was listed. A fault while releasing ends the program again and
+; comes back here; each state is unlisted before it is dropped, so the next
+; entry goes on with the rest. Entries are limited in case the list is broken.
+release_resources:
+    move.l  __amiga_release_hook,%d0
+    cmpi.l  #1,%d0
+    bls     .release_done
+    cmpi.l  #MAX_RELEASE_ENTRIES,release_entries
+    bcc     .release_done
+    move.l  release_entries,%d1
+    add.l   #1,%d1
+    move.l  %d1,release_entries
+    movem.l %d0-%d7/%a0-%a6,-(%sp)
+    move.l  %d0,%a0
+    jsr     (%a0)
+    movem.l (%sp)+,%d0-%d7/%a0-%a6
+.release_done:
     rts
 
 ; extern "C" fn __amiga_exit(code: i32) -> !
@@ -595,6 +625,10 @@ __amiga_command_length:
 __amiga_wb_message:
     .space 4*    1
 __amiga_at_exit:
+    .space 4*    1
+__amiga_release_hook:
+    .space 4*    1
+release_entries:
     .space 4*    1
 exit_handler_count:
     .space 4*    1

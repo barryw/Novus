@@ -453,7 +453,6 @@ mod os {
     use alloc::{string::String, vec::Vec};
     use amiga_sys::{self as sys, types as t};
     use core::ffi::CStr;
-    use core::mem::ManuallyDrop;
     use core::ptr::null;
 
     const ERROR_NO_FREE_STORE: i32 = 103;
@@ -581,8 +580,8 @@ mod os {
             if tool.wa_Lock.is_null() || tool.wa_Name.is_null() {
                 return Vec::new();
             }
-            // SAFETY: Workbench keeps the lock and name until the reply; the lock is never released here.
-            let (lock, name) = unsafe { (ManuallyDrop::new(sys::dos::Lock::from_raw(&dos, tool.wa_Lock)), CStr::from_ptr(tool.wa_Name.cast())) };
+            // SAFETY: Workbench keeps the lock and name until the reply; the lock is only borrowed.
+            let (lock, name) = unsafe { (sys::dos::Lock::borrowed(&dos, tool.wa_Lock), CStr::from_ptr(tool.wa_Name.cast())) };
             dos.CurrentDir(&lock, || icon.GetDiskObject(name)).ok().flatten()
         } else {
             let mut program = [0u8; 256];

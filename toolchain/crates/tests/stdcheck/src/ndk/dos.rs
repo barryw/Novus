@@ -50,9 +50,9 @@ pub fn check() -> crate::Check {
     ensure!(copy.as_raw() != directory.as_raw());
     ensure!(dos.SameLock(&copy, &directory) == Ok(t::LOCK_SAME as i32));
     let _ = dos.SameDevice(&copy, &directory);
-    let root = dos.ParentDir(&directory).ok_or("ParentDir of a directory in the root")?;
+    let root = dos.ParentDir(&directory).map_err(|_| "ParentDir failed")?.ok_or("ParentDir of a directory in the root")?;
     ensure!(dos.SameLock(&root, &directory) == Ok(t::LOCK_SAME_VOLUME as i32));
-    ensure!(dos.ParentDir(&root).is_none());
+    ensure!(matches!(dos.ParentDir(&root), Ok(None)));
     let mut name = [0u8; 64];
     ensure!(dos.NameFromLock(&directory, &mut name).map_err(failed)?.to_bytes().ends_with(b":ndkdos"));
     ensure!(dos.NameFromLock(&directory, &mut name[..4]).err() == Some(code(t::ERROR_LINE_TOO_LONG)));
@@ -538,9 +538,10 @@ fn dos_list(dos: &Dos) -> crate::Check {
         ensure!(matches!(dos.AssignLock(c"ndkassign", None), Err((error, None)) if error == code(t::ERROR_OBJECT_IN_USE)));
         let attempted = third.is_some();
         drop(third);
-        let head = again.into_raw();
+        // SAFETY: the guard takes `head` over again at once.
+        let head = unsafe { again.into_raw() };
         // SAFETY: `head` is what this task's LockDosList returned for these flags, not yet undone.
-        dos.UnLockDosList(unsafe { amiga_sys::dos::DosListLock::from_raw(dos, ALL | t::LDF_READ, head) });
+        dos.UnLockDosList(unsafe { amiga_sys::dos::DosListLock::from_raw(dos, ALL | t::LDF_READ, head) }.ok_or("no memory")?);
         drop(list);
         println!("     AttemptLockDosList for reading under a read lock: {attempted}");
     }
