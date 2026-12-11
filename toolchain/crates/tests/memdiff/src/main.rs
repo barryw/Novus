@@ -28,6 +28,17 @@
 //! almost no CPU time.
 //! `memdiff hang TICKS FILE` writes FILE.0 or FILE.1 every TICKS ticks with where
 //! each task waits: started with `Run` before a program that may hang.
+//! `memdiff munge [--yield] PROGRAM ARGS` runs PROGRAM on this process as MungWall
+//! would: every freed block is filled with $DEADBEEF and held back from reuse
+//! for a while, every new block not asked to be cleared is filled with
+//! $ABADCAFE, system-wide. A base or function pointer read from freed memory
+//! then faults where it is used, and a write to freed memory is reported with
+//! the code that freed the block. A message sent to a port in a freed block is
+//! reported with its sender, and a block freed with a public port or semaphore
+//! still listed in it with who freed it; that block is kept as it was. Any
+//! report makes the exit code 20. With `--yield` each munged free also ends
+//! the freeing task's turn, as a quantum running out there would, which
+//! opens the windows between two tasks that a race needs.
 //!
 //! Everything the watcher uses is allocated before the first record, so its
 //! own memory never moves. Run `Avail FLUSH` before each record, so that
@@ -884,6 +895,948 @@ fn fault(sticky: bool, from: u32, program: &str, words: &[&str]) {
     }
 }
 
+/// What the munge patches keep. Changed under Forbid, by the patches only
+/// while `armed`, and by `munge` only while not.
+#[repr(C)]
+struct Munge {
+    /// Nonzero while blocks are munged and held.
+    armed: u32,
+    /// Nonzero to switch tasks after each block munged, as a quantum that
+    /// ran out there would: `--yield`.
+    yields: u32,
+    /// AllocMem, FreeMem and AvailMem as they were.
+    old_alloc: u32,
+    old_free: u32,
+    old_avail: u32,
+    /// PutMsg and ReplyMsg as they were.
+    old_put: u32,
+    old_reply: u32,
+    /// Calls seen, held, and passed on unmunged.
+    allocs: u32,
+    frees: u32,
+    held_total: u32,
+    /// Blocks held: the oldest's index in `ring`, how many, their bytes.
+    head: u32,
+    count: u32,
+    bytes: u32,
+    /// Blocks found written after their free; the first `REPORTS` are in `report`.
+    reports: u32,
+    /// The program's code, where a free's caller is looked for on its stack.
+    text_start: u32,
+    text_end: u32,
+    /// Each: block, size, offset of the first changed long word, its value,
+    /// changed long words, freeing task, the free's return address, the
+    /// first address in the program's code above that on the stack, and
+    /// the freeing task's name, its first 12 bytes.
+    report: [[u32; 12]; REPORTS],
+    /// Blocks freed with a node still on exec's public port or semaphore
+    /// list in them, kept as they were and never freed; the first `REPORTS`
+    /// are in `listed`.
+    lists: u32,
+    /// Each: block, size, the node, 0 for a port or 1 for a semaphore, the
+    /// freeing task, FreeMem's return address, the node's name pointer.
+    listed: [[u32; 8]; REPORTS],
+    /// Messages sent to a port in a freed block; the first `REPORTS` are in `sent`.
+    sends: u32,
+    /// Each: port, message, sending task, PutMsg's or ReplyMsg's return
+    /// address, the first address in the program's code above that on the
+    /// stack, and the sending task's name, its first 12 bytes.
+    sent: [[u32; 8]; REPORTS],
+    /// Each held block: block, size, freeing task, return address, program
+    /// address, and the freeing task's name, its first 12 bytes. Last: the
+    /// patches reach every other field with a 16-bit displacement.
+    ring: [[u32; 8]; HELD],
+}
+
+const _: () = assert!(core::mem::offset_of!(Munge, ring) < 0x8000, "the patches reach fields before the ring with 16-bit displacements");
+
+/// Freed blocks held back from reuse, at most: a power of two.
+const HELD: usize = 1024;
+/// Bytes held at most.
+const HELD_BYTES: u32 = 8 << 20;
+/// Reports kept.
+const REPORTS: usize = 32;
+/// What a freed block is filled with: odd, so a library base, function or
+/// vector read from it faults when called through.
+const FREED: u32 = 0xdead_beef;
+/// What a new block not asked to be cleared is filled with.
+const FRESH: u32 = 0xabad_cafe;
+
+static mut MUNGE: Munge = Munge {
+    armed: 0, yields: 0, old_alloc: 0, old_free: 0, old_avail: 0, old_put: 0, old_reply: 0, allocs: 0, frees: 0, held_total: 0, head: 0, count: 0, bytes: 0,
+    reports: 0, text_start: 0, text_end: 0, report: [[0; 12]; REPORTS], ring: [[0; 8]; HELD],
+    lists: 0, listed: [[0; 8]; REPORTS], sends: 0, sent: [[0; 8]; REPORTS],
+};
+
+/// AllocMem's patch: fills a block not asked to be cleared with `FRESH`.
+/// When memory runs out it frees every held block, checking each, and asks
+/// again: to the program, held blocks are free memory.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_alloc_mem() {
+    core::arch::naked_asm!(
+        "movem.l %d1-%d4/%a0-%a2,-(%sp)",
+        "move.l %d0,%d2",
+        "move.l %d1,%d3",
+        "lea {munge},%a2",
+        "move.l ({allocs},%a2),%d1",
+        "addq.l #1,%d1",
+        "move.l %d1,({allocs},%a2)",
+        "move.l %d3,%d1",
+        "move.l ({old_alloc},%a2),%a0",
+        "jsr (%a0)",
+        "tst.l %d0",
+        "bne 4f",
+        "tst.l ({count},%a2)",
+        "beq 2f",
+        "add.b #1,({nest},%a6)",
+        "3:",
+        "jsr {evict}",
+        "tst.l ({count},%a2)",
+        "bne 3b",
+        "jsr (-138,%a6)",
+        "move.l %d2,%d0",
+        "move.l %d3,%d1",
+        "move.l ({old_alloc},%a2),%a0",
+        "jsr (%a0)",
+        "tst.l %d0",
+        "beq 2f",
+        "4:",
+        "tst.l ({armed},%a2)",
+        "beq 2f",
+        "btst #16,%d3",
+        "bne 2f",
+        "move.l %d0,%a0",
+        "addq.l #3,%d2",
+        "lsr.l #2,%d2",
+        "beq 2f",
+        "move.l #{fresh},%d1",
+        "1:",
+        "move.l %d1,(%a0)+",
+        "subq.l #1,%d2",
+        "bne 1b",
+        "2:",
+        "movem.l (%sp)+,%d1-%d4/%a0-%a2",
+        "rts",
+        munge = sym MUNGE,
+        evict = sym munge_evict,
+        allocs = const core::mem::offset_of!(Munge, allocs),
+        count = const core::mem::offset_of!(Munge, count),
+        nest = const core::mem::offset_of!(t::ExecBase, TDNestCnt),
+        armed = const core::mem::offset_of!(Munge, armed),
+        old_alloc = const core::mem::offset_of!(Munge, old_alloc),
+        fresh = const FRESH,
+    )
+}
+
+/// Frees the oldest held block, first checking it still holds `FREED`
+/// throughout and reporting it if not. In: A2 `MUNGE`, A6 ExecBase, under
+/// Forbid, at least one block held. Changes D0-D1, D4, A0-A1.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_evict() {
+    core::arch::naked_asm!(
+        "movem.l %d2-%d3/%a3,-(%sp)",
+        "move.l ({head},%a2),%d4",
+        "lsl.l #5,%d4",
+        "lea ({ring},%a2),%a3",
+        "adda.l %d4,%a3",
+        "move.l (%a3),%a0",
+        "move.l (4,%a3),%d3",
+        "lsr.l #2,%d3",
+        "moveq #0,%d4",
+        "moveq #0,%d0",
+        "move.l %d0,%a1",
+        "move.l #{freed},%d1",
+        "1:",
+        "move.l (%a0)+,%d0",
+        "cmp.l %d0,%d1",
+        "beq 2f",
+        "addq.l #1,%d4",
+        "move.l %a1,%d0",
+        "bne 2f",
+        "lea (-4,%a0),%a1",
+        "2:",
+        "subq.l #1,%d3",
+        "bne 1b",
+        "tst.l %d4",
+        "beq 3f",
+        "move.l ({reports},%a2),%d0",
+        "addq.l #1,%d0",
+        "move.l %d0,({reports},%a2)",
+        "subq.l #1,%d0",
+        "cmpi.l #{report_max},%d0",
+        "bcc 3f",
+        // 48 bytes a report.
+        "move.l %d0,%d1",
+        "lsl.l #5,%d0",
+        "lsl.l #4,%d1",
+        "add.l %d1,%d0",
+        "lea ({report},%a2),%a0",
+        "adda.l %d0,%a0",
+        "move.l (%a3),(%a0)",
+        "move.l (4,%a3),(4,%a0)",
+        "move.l %a1,%d0",
+        "sub.l (%a3),%d0",
+        "move.l %d0,(8,%a0)",
+        "move.l (%a1),(12,%a0)",
+        "move.l %d4,(16,%a0)",
+        "move.l (8,%a3),(20,%a0)",
+        "move.l (12,%a3),(24,%a0)",
+        "move.l (16,%a3),(28,%a0)",
+        "move.l (20,%a3),(32,%a0)",
+        "move.l (24,%a3),(36,%a0)",
+        "move.l (28,%a3),(40,%a0)",
+        "3:",
+        "move.l (%a3),%a1",
+        "move.l (4,%a3),%d0",
+        "move.l ({old_free},%a2),%a0",
+        "jsr (%a0)",
+        "move.l ({head},%a2),%d0",
+        "addq.l #1,%d0",
+        "move.l #{mask},%d1",
+        "and.l %d1,%d0",
+        "move.l %d0,({head},%a2)",
+        "move.l ({count},%a2),%d0",
+        "subq.l #1,%d0",
+        "move.l %d0,({count},%a2)",
+        "move.l ({bytes},%a2),%d0",
+        "sub.l (4,%a3),%d0",
+        "move.l %d0,({bytes},%a2)",
+        "movem.l (%sp)+,%d2-%d3/%a3",
+        "rts",
+        head = const core::mem::offset_of!(Munge, head),
+        count = const core::mem::offset_of!(Munge, count),
+        bytes = const core::mem::offset_of!(Munge, bytes),
+        reports = const core::mem::offset_of!(Munge, reports),
+        report = const core::mem::offset_of!(Munge, report),
+        ring = const core::mem::offset_of!(Munge, ring),
+        old_free = const core::mem::offset_of!(Munge, old_free),
+        report_max = const REPORTS,
+        mask = const HELD - 1,
+        freed = const FREED,
+    )
+}
+
+/// FreeMem's patch: fills the block with `FREED` and holds it, freeing the
+/// oldest held block when there is no room. A block that holds the caller's
+/// stack, its task or the code that called is passed on as it is: exec
+/// frees a task's own memory as the task ends, and goes on using it.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_free_mem() {
+    core::arch::naked_asm!(
+        // Room for the address to go on to, then the registers used.
+        "subq.l #4,%sp",
+        "movem.l %d0-%d4/%a0-%a3,-(%sp)",
+        "lea {munge},%a2",
+        "move.l ({frees},%a2),%d4",
+        "addq.l #1,%d4",
+        "move.l %d4,({frees},%a2)",
+        "tst.l ({armed},%a2)",
+        "beq 8f",
+        "move.l %a1,%d2",
+        "beq 8f",
+        "move.l %d0,%d3",
+        "beq 8f",
+        "moveq #7,%d4",
+        "and.l %d2,%d4",
+        "bne 8f",
+        "addq.l #7,%d3",
+        "moveq #-8,%d4",
+        "and.l %d4,%d3",
+        "move.l %sp,%d4",
+        "sub.l %d2,%d4",
+        "cmp.l %d3,%d4",
+        "bcs 8f",
+        "move.l ({this_task},%a6),%d4",
+        "sub.l %d2,%d4",
+        "cmp.l %d3,%d4",
+        "bcs 8f",
+        "move.l (40,%sp),%d4",
+        "sub.l %d2,%d4",
+        "cmp.l %d3,%d4",
+        "bcs 8f",
+        // Nor code still to run: a return address into the block in the
+        // 256 bytes of stack above, as when a detached program unloads its
+        // own code under Forbid and goes on to its end in it. A return
+        // address follows a JSR or BSR; other pointers into the block, as
+        // the block's own address, do not count.
+        "lea (44,%sp),%a0",
+        "move.l #128,%d1",
+        "19:",
+        "move.l (%a0),%d4",
+        "lea (2,%a0),%a0",
+        "move.l %d4,%d0",
+        "sub.l %d2,%d0",
+        "cmp.l %d3,%d0",
+        "bcc 20f",
+        "btst #0,%d4",
+        "bne 20f",
+        "move.l %d4,%a1",
+        // JSR (An)
+        "move.w (-2,%a1),%d0",
+        "lsr.w #3,%d0",
+        "cmpi.w #0x09d2,%d0",
+        "beq 8f",
+        // BSR.B
+        "move.b (-2,%a1),%d0",
+        "cmpi.b #0x61,%d0",
+        "beq 8f",
+        // BSR.W, JSR abs.W, JSR (d16,An), JSR (d8,An,Xn)
+        "move.w (-4,%a1),%d0",
+        "cmpi.w #0x6100,%d0",
+        "beq 8f",
+        "cmpi.w #0x4eb8,%d0",
+        "beq 8f",
+        "lsr.w #3,%d0",
+        "cmpi.w #0x09d5,%d0",
+        "beq 8f",
+        "cmpi.w #0x09d6,%d0",
+        "beq 8f",
+        // JSR abs.L, BSR.L
+        "move.w (-6,%a1),%d0",
+        "cmpi.w #0x4eb9,%d0",
+        "beq 8f",
+        "cmpi.w #0x61ff,%d0",
+        "beq 8f",
+        "20:",
+        "subq.l #1,%d1",
+        "bne 19b",
+        // Nor a task's structure: RemTask frees it, then reads the memory
+        // list in it for what to free next.
+        "cmpi.l #{task_size},%d3",
+        "bcs 9f",
+        "move.l %d2,%a0",
+        "move.b ({ln_type},%a0),%d4",
+        "cmpi.b #{nt_task},%d4",
+        "beq 10f",
+        "cmpi.b #{nt_process},%d4",
+        "bne 9f",
+        "10:",
+        "tst.l ({mem_tail},%a0)",
+        "beq 8f",
+        "9:",
+        "add.b #1,({nest},%a6)",
+        // A public port or semaphore still listed in the block: the block is
+        // reported and kept as it is, so that the list stays whole.
+        "moveq #0,%d1",
+        "lea ({port_list},%a6),%a0",
+        "13:",
+        "move.l (%a0),%a0",
+        "14:",
+        "move.l (%a0),%d4",
+        "beq 15f",
+        "move.l %a0,%d0",
+        "sub.l %d2,%d0",
+        "cmp.l %d3,%d0",
+        "bcs 16f",
+        "move.l %d4,%a0",
+        "bra 14b",
+        "15:",
+        "tst.l %d1",
+        "bne 1f",
+        "moveq #1,%d1",
+        "lea ({semaphore_list},%a6),%a0",
+        "bra 13b",
+        "16:",
+        "move.l ({lists},%a2),%d4",
+        "addq.l #1,%d4",
+        "move.l %d4,({lists},%a2)",
+        "subq.l #1,%d4",
+        "cmpi.l #{report_max},%d4",
+        "bcc 17f",
+        "lsl.l #5,%d4",
+        "lea ({listed},%a2),%a1",
+        "adda.l %d4,%a1",
+        "move.l %d2,(%a1)",
+        "move.l %d3,(4,%a1)",
+        "move.l %a0,(8,%a1)",
+        "move.l %d1,(12,%a1)",
+        "move.l ({this_task},%a6),(16,%a1)",
+        "move.l (40,%sp),(20,%a1)",
+        "move.l ({ln_name},%a0),(24,%a1)",
+        "17:",
+        "jsr (-138,%a6)",
+        "movem.l (%sp)+,%d0-%d4/%a0-%a3",
+        "addq.l #4,%sp",
+        "rts",
+        // Room: fewer than HELD blocks, and the bytes under the limit.
+        "1:",
+        "move.l ({count},%a2),%d4",
+        "beq 3f",
+        "cmpi.l #{held},%d4",
+        "bcc 2f",
+        "move.l ({bytes},%a2),%d4",
+        "add.l %d3,%d4",
+        "cmpi.l #{held_bytes},%d4",
+        "bls 3f",
+        "2:",
+        "jsr {evict}",
+        "bra 1b",
+        "3:",
+        "move.l %d2,%a0",
+        "move.l %d3,%d4",
+        "lsr.l #2,%d4",
+        "move.l #{freed},%d1",
+        "4:",
+        "move.l %d1,(%a0)+",
+        "subq.l #1,%d4",
+        "bne 4b",
+        "move.l ({head},%a2),%d4",
+        "add.l ({count},%a2),%d4",
+        "move.l #{mask},%d1",
+        "and.l %d1,%d4",
+        "lsl.l #5,%d4",
+        "lea ({ring},%a2),%a0",
+        "adda.l %d4,%a0",
+        "move.l %d2,(%a0)",
+        "move.l %d3,(4,%a0)",
+        "move.l ({this_task},%a6),(8,%a0)",
+        "move.l (40,%sp),(12,%a0)",
+        // The freeing task's name, as much as fits.
+        "moveq #0,%d4",
+        "move.l %d4,(20,%a0)",
+        "move.l %d4,(24,%a0)",
+        "move.l %d4,(28,%a0)",
+        "move.l ({this_task},%a6),%a1",
+        "move.l ({ln_name},%a1),%d1",
+        "beq 12f",
+        "move.l %d1,%a1",
+        "lea (20,%a0),%a3",
+        "moveq #12,%d4",
+        "11:",
+        "move.b (%a1)+,%d1",
+        "beq 12f",
+        "move.b %d1,(%a3)+",
+        "subq.l #1,%d4",
+        "bne 11b",
+        "12:",
+        // The first address in the program's code above the return address.
+        "moveq #0,%d1",
+        "move.l %d1,(16,%a0)",
+        "lea (44,%sp),%a1",
+        "move.l #512,%d4",
+        "5:",
+        "move.l (%a1),%d1",
+        "lea (2,%a1),%a1",
+        "cmp.l ({text_start},%a2),%d1",
+        "bcs 6f",
+        "cmp.l ({text_end},%a2),%d1",
+        "bcc 6f",
+        "move.l %d1,(16,%a0)",
+        "bra 7f",
+        "6:",
+        "subq.l #1,%d4",
+        "bne 5b",
+        "7:",
+        "move.l ({count},%a2),%d4",
+        "addq.l #1,%d4",
+        "move.l %d4,({count},%a2)",
+        "move.l ({bytes},%a2),%d4",
+        "add.l %d3,%d4",
+        "move.l %d4,({bytes},%a2)",
+        "move.l ({held_total},%a2),%d4",
+        "addq.l #1,%d4",
+        "move.l %d4,({held_total},%a2)",
+        // With --yield, Permit switches to the next task ready, as at the
+        // end of a quantum: exec's own flag for that, SAR, the sign of
+        // SysFlags, which Permit tests.
+        "tst.l ({yields},%a2)",
+        "beq 18f",
+        "bset #7,({sys_flags},%a6)",
+        "18:",
+        "jsr (-138,%a6)",
+        "movem.l (%sp)+,%d0-%d4/%a0-%a3",
+        "addq.l #4,%sp",
+        "rts",
+        // Passed on unmunged, with every register as it came.
+        "8:",
+        "move.l ({old_free},%a2),(36,%sp)",
+        "movem.l (%sp)+,%d0-%d4/%a0-%a3",
+        "rts",
+        munge = sym MUNGE,
+        evict = sym munge_evict,
+        frees = const core::mem::offset_of!(Munge, frees),
+        armed = const core::mem::offset_of!(Munge, armed),
+        head = const core::mem::offset_of!(Munge, head),
+        count = const core::mem::offset_of!(Munge, count),
+        bytes = const core::mem::offset_of!(Munge, bytes),
+        held_total = const core::mem::offset_of!(Munge, held_total),
+        ring = const core::mem::offset_of!(Munge, ring),
+        text_start = const core::mem::offset_of!(Munge, text_start),
+        text_end = const core::mem::offset_of!(Munge, text_end),
+        old_free = const core::mem::offset_of!(Munge, old_free),
+        this_task = const core::mem::offset_of!(t::ExecBase, ThisTask),
+        nest = const core::mem::offset_of!(t::ExecBase, TDNestCnt),
+        task_size = const size_of::<t::Task>(),
+        ln_type = const core::mem::offset_of!(t::Node, ln_Type),
+        ln_name = const core::mem::offset_of!(t::Node, ln_Name),
+        port_list = const core::mem::offset_of!(t::ExecBase, PortList),
+        yields = const core::mem::offset_of!(Munge, yields),
+        sys_flags = const core::mem::offset_of!(t::ExecBase, SysFlags),
+        semaphore_list = const core::mem::offset_of!(t::ExecBase, SemaphoreList),
+        lists = const core::mem::offset_of!(Munge, lists),
+        listed = const core::mem::offset_of!(Munge, listed),
+        report_max = const REPORTS,
+        mem_tail = const core::mem::offset_of!(t::Task, tc_MemEntry) + core::mem::offset_of!(t::List, lh_Tail),
+        nt_task = const t::NT_TASK,
+        nt_process = const t::NT_PROCESS,
+        held = const HELD,
+        held_bytes = const HELD_BYTES,
+        mask = const HELD - 1,
+        freed = const FREED,
+    )
+}
+
+/// Reports a message sent to a port in a freed block: one that DeleteMsgPort
+/// freed is `FREED` in its first long word and in its list's head. In: A0
+/// where the return address of PutMsg or ReplyMsg is on the stack, A1 the
+/// message, A2 `MUNGE`, A3 the port, A6 ExecBase. Changes D0-D1, A0, A3.
+/// Interrupt code sends too: the report is written with interrupts off.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_sent() {
+    core::arch::naked_asm!(
+        "cmpi.l #{freed},(%a3)",
+        "bne 9f",
+        "cmpi.l #{freed},({lh_head},%a3)",
+        "bne 9f",
+        "move.l %a4,-(%sp)",
+        "lea {custom},%a4",
+        "move.w #{off},({intena},%a4)",
+        "add.b #1,({id_nest},%a6)",
+        "move.l ({sends},%a2),%d0",
+        "addq.l #1,%d0",
+        "move.l %d0,({sends},%a2)",
+        "subq.l #1,%d0",
+        "cmpi.l #{report_max},%d0",
+        "bcc 8f",
+        "lsl.l #5,%d0",
+        "move.l %a3,%d1",
+        "lea ({sent},%a2),%a3",
+        "adda.l %d0,%a3",
+        "move.l %d1,(%a3)",
+        "move.l %a1,(4,%a3)",
+        "move.l ({this_task},%a6),(8,%a3)",
+        "move.l (%a0)+,(12,%a3)",
+        "moveq #0,%d1",
+        "move.l %d1,(16,%a3)",
+        "move.l #512,%d0",
+        "1:",
+        "move.l (%a0),%d1",
+        "lea (2,%a0),%a0",
+        "cmp.l ({text_start},%a2),%d1",
+        "bcs 2f",
+        "cmp.l ({text_end},%a2),%d1",
+        "bcc 2f",
+        "move.l %d1,(16,%a3)",
+        "bra 3f",
+        "2:",
+        "subq.l #1,%d0",
+        "bne 1b",
+        "3:",
+        "moveq #0,%d1",
+        "move.l %d1,(20,%a3)",
+        "move.l %d1,(24,%a3)",
+        "move.l %d1,(28,%a3)",
+        "move.l ({this_task},%a6),%a0",
+        "move.l ({ln_name},%a0),%d1",
+        "beq 8f",
+        "move.l %d1,%a0",
+        "lea (20,%a3),%a3",
+        "moveq #12,%d0",
+        "4:",
+        "move.b (%a0)+,%d1",
+        "beq 8f",
+        "move.b %d1,(%a3)+",
+        "subq.l #1,%d0",
+        "bne 4b",
+        "8:",
+        "sub.b #1,({id_nest},%a6)",
+        "bge 7f",
+        "move.w #{on},({intena},%a4)",
+        "7:",
+        "move.l (%sp)+,%a4",
+        "9:",
+        "rts",
+        freed = const FREED,
+        lh_head = const core::mem::offset_of!(t::MsgPort, mp_MsgList) + core::mem::offset_of!(t::List, lh_Head),
+        custom = const 0x00df_f000u32,
+        off = const t::INTF_INTEN,
+        on = const t::INTF_SETCLR | t::INTF_INTEN,
+        intena = const core::mem::offset_of!(t::Custom, intena),
+        id_nest = const core::mem::offset_of!(t::ExecBase, IDNestCnt),
+        sends = const core::mem::offset_of!(Munge, sends),
+        sent = const core::mem::offset_of!(Munge, sent),
+        report_max = const REPORTS,
+        this_task = const core::mem::offset_of!(t::ExecBase, ThisTask),
+        text_start = const core::mem::offset_of!(Munge, text_start),
+        text_end = const core::mem::offset_of!(Munge, text_end),
+        ln_name = const core::mem::offset_of!(t::Node, ln_Name),
+    )
+}
+
+/// PutMsg's patch: A0 the port, A1 the message.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_put_msg() {
+    core::arch::naked_asm!(
+        "subq.l #4,%sp",
+        "movem.l %d0-%d1/%a0-%a3,-(%sp)",
+        "lea {munge},%a2",
+        "move.l ({old_put},%a2),(24,%sp)",
+        "tst.l ({armed},%a2)",
+        "beq 1f",
+        "move.l %a0,%d0",
+        "beq 1f",
+        "move.l %d0,%a3",
+        "lea (28,%sp),%a0",
+        "jsr {sent}",
+        "1:",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a3",
+        "rts",
+        munge = sym MUNGE,
+        sent = sym munge_sent,
+        old_put = const core::mem::offset_of!(Munge, old_put),
+        armed = const core::mem::offset_of!(Munge, armed),
+    )
+}
+
+/// ReplyMsg's patch: A1 the message, whose reply port is the one sent to.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_reply_msg() {
+    core::arch::naked_asm!(
+        "subq.l #4,%sp",
+        "movem.l %d0-%d1/%a0-%a3,-(%sp)",
+        "lea {munge},%a2",
+        "move.l ({old_reply},%a2),(24,%sp)",
+        "tst.l ({armed},%a2)",
+        "beq 1f",
+        "move.l %a1,%d0",
+        "beq 1f",
+        "move.l ({reply_port},%a1),%d0",
+        "beq 1f",
+        "move.l %d0,%a3",
+        "lea (28,%sp),%a0",
+        "jsr {sent}",
+        "1:",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a3",
+        "rts",
+        munge = sym MUNGE,
+        sent = sym munge_sent,
+        old_reply = const core::mem::offset_of!(Munge, old_reply),
+        armed = const core::mem::offset_of!(Munge, armed),
+        reply_port = const core::mem::offset_of!(t::Message, mn_ReplyPort),
+    )
+}
+
+/// The library function `address` is in, as "name LVO -N +offset": the
+/// vector whose `jmp` goes to the nearest entry at or below it, within 16K.
+fn routine(address: u32) -> Option<String> {
+    let base = amiga_sys::exec_base() as *mut t::ExecBase;
+    let mut best: Option<(u32, u32, [u8; 32])> = None;
+    // SAFETY: under Forbid the library list does not change; each library's
+    // vectors lie below its base, lib_NegSize bytes of six-byte entries.
+    unsafe {
+        amiga_sys::exec::Forbid(base);
+        let mut node = (*base).LibList.lh_Head;
+        while !(*node).ln_Succ.is_null() {
+            let library = node as *const t::Library;
+            let entries = u32::from((*library).lib_NegSize) / 6;
+            for index in 1..=entries {
+                let entry = (library as u32) - index * 6;
+                if *(entry as *const u16) != 0x4ef9 {
+                    continue;
+                }
+                let target = core::ptr::read_unaligned((entry + 2) as *const u32);
+                if target <= address && address - target < 0x4000 && best.is_none_or(|(_, start, _)| target > start) {
+                    let mut name = [0u8; 32];
+                    let text = (*node).ln_Name as *const u8;
+                    if !text.is_null() {
+                        let bytes = core::ffi::CStr::from_ptr(text.cast()).to_bytes();
+                        name[..bytes.len().min(31)].copy_from_slice(&bytes[..bytes.len().min(31)]);
+                    }
+                    best = Some((index * 6, target, name));
+                }
+            }
+            node = (*node).ln_Succ;
+        }
+        amiga_sys::exec::Permit(base);
+    }
+    let (lvo, start, name) = best?;
+    let name = String::from_utf8_lossy(&name[..name.iter().position(|&byte| byte == 0).unwrap_or(32)]).into_owned();
+    Some(format!("{name} LVO -{lvo} +{:#x}", address - start))
+}
+
+/// The freeing task's name in a munge report, as much as was kept.
+fn munge_name(entry: &[u32; 12]) -> String {
+    let bytes: Vec<u8> = entry[8..].iter().flat_map(|long| long.to_be_bytes()).take_while(|&byte| byte != 0).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A munge report of a block freed with a public port or semaphore listed in it.
+fn listed_line(entry: &[u32; 8], at: &dyn Fn(u32) -> String) -> String {
+    let [block, size, node, list, task, caller, name, _] = *entry;
+    // SAFETY: the block was kept, so a name inside it is as it was; one
+    // elsewhere may have gone, and is read for 31 bytes at most.
+    let name = if name == 0 {
+        String::new()
+    } else {
+        let bytes = unsafe { core::slice::from_raw_parts(name as *const u8, 31) };
+        String::from_utf8_lossy(&bytes[..bytes.iter().position(|&byte| byte == 0).unwrap_or(31)]).into_owned()
+    };
+    format!(
+        "block {block:08x} of {size} bytes freed by task {task:08x} from {} with {} {node:08x} {name:?} still listed",
+        at(caller),
+        if list == 0 { "port" } else { "semaphore" }
+    )
+}
+
+/// The sending task's name in a munge report of a message sent to a freed
+/// port, as much as was kept.
+fn sent_name(entry: &[u32; 8]) -> String {
+    let bytes: Vec<u8> = entry[5..].iter().flat_map(|long| long.to_be_bytes()).take_while(|&byte| byte != 0).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// AvailMem's patch: frees every held block, checking each, so that what a
+/// program counts as free is what it would be without the patches.
+#[unsafe(naked)]
+unsafe extern "C" fn munge_avail_mem() {
+    core::arch::naked_asm!(
+        "subq.l #4,%sp",
+        "movem.l %d0-%d4/%a0-%a3,-(%sp)",
+        "lea {munge},%a2",
+        "tst.l ({armed},%a2)",
+        "beq 3f",
+        "add.b #1,({nest},%a6)",
+        "1:",
+        "tst.l ({count},%a2)",
+        "beq 2f",
+        "jsr {evict}",
+        "bra 1b",
+        "2:",
+        "jsr (-138,%a6)",
+        "3:",
+        "move.l ({old_avail},%a2),(36,%sp)",
+        "movem.l (%sp)+,%d0-%d4/%a0-%a3",
+        "rts",
+        munge = sym MUNGE,
+        evict = sym munge_evict,
+        armed = const core::mem::offset_of!(Munge, armed),
+        count = const core::mem::offset_of!(Munge, count),
+        old_avail = const core::mem::offset_of!(Munge, old_avail),
+        nest = const core::mem::offset_of!(t::ExecBase, TDNestCnt),
+    )
+}
+
+/// `memdiff munge [--yield] PROGRAM ARGS`: runs PROGRAM on this process with every
+/// freed block filled with `FREED` and held back from reuse for a while, and
+/// every new block not asked to be cleared filled with `FRESH`, system-wide,
+/// as MungWall does. A library base, vector or function pointer read from
+/// freed memory is then odd and faults where it is used; a write to freed
+/// memory is found when the block is freed for real, and reported with who
+/// freed it. AvailMem frees every held block first, so free memory counts
+/// as it would without the patches.
+fn munge(program: &str, words: &[&str]) {
+    let (yields, program, words) = match (program, words) {
+        ("--yield", [program, words @ ..]) => (1, *program, words),
+        ("--yield", []) => {
+            println!("usage: memdiff munge [--yield] PROGRAM ARGS");
+            return;
+        }
+        _ => (0, program, words),
+    };
+    let exec = Exec::open(37).expect("exec");
+    let dos = Dos::open(37).expect("dos");
+    let state = &raw mut MUNGE;
+    let program = std::ffi::CString::new(program).expect("program");
+    let line = format!("{}\n", shell_line(words));
+    // SAFETY: the file is a program, run once from this load.
+    let segments = match unsafe { dos.LoadSeg(&program) } {
+        Ok(segments) => segments,
+        Err(_) => {
+            println!("memdiff: cannot load {}", program.to_string_lossy());
+            return;
+        }
+    };
+    let base = exec.as_raw() as *mut t::ExecBase;
+    let patches = [munge_alloc_mem as *const core::ffi::c_void, munge_free_mem as _, munge_avail_mem as _, munge_put_msg as _, munge_reply_msg as _];
+    const OFFSETS: [i32; 5] = [-198, -210, -216, -366, -378];
+    let forbidden = exec.Forbid();
+    // SAFETY: under Forbid no other task runs between a patch going in and
+    // its original being stored; nothing is munged until `armed` is set.
+    unsafe {
+        let code = (segments.as_raw().0 as u32) << 2;
+        (*state).text_start = code + 4;
+        (*state).text_end = code - 4 + *((code - 4) as *const u32);
+        for (index, (&offset, &patch)) in OFFSETS.iter().zip(&patches).enumerate() {
+            let old = amiga_sys::exec::SetFunction(exec.as_raw(), base.cast(), offset, patch) as u32;
+            match index {
+                0 => (*state).old_alloc = old,
+                1 => (*state).old_free = old,
+                2 => (*state).old_avail = old,
+                3 => (*state).old_put = old,
+                _ => (*state).old_reply = old,
+            }
+        }
+        (*state).yields = yields;
+        core::ptr::write_volatile(&raw mut (*state).armed, 1);
+    }
+    exec.Permit(forbidden);
+    // Whether AllocVec and FreeVec go through the patched functions.
+    // SAFETY: a block freed as it was made; the counters are read while this
+    // task is the only one that could call, which is near enough for a yes.
+    let (vec_alloc, vec_free) = unsafe {
+        let (allocs, frees) = (core::ptr::read_volatile(&raw const (*state).allocs), core::ptr::read_volatile(&raw const (*state).frees));
+        let block = amiga_sys::exec::AllocVec(exec.as_raw(), 16, t::MEMF_ANY);
+        let vec_alloc = core::ptr::read_volatile(&raw const (*state).allocs) != allocs;
+        amiga_sys::exec::FreeVec(exec.as_raw(), block);
+        (vec_alloc, core::ptr::read_volatile(&raw const (*state).frees) != frees)
+    };
+    println!("memdiff: munge: AllocVec through AllocMem {vec_alloc}, FreeVec through FreeMem {vec_free}");
+    let at = |address: u32| match place(segments.as_raw(), address) {
+        Some((hunk, offset)) => format!("hunk {hunk} +{offset:#x}"),
+        None => match routine(address) {
+            Some(routine) => format!("{address:08x} ({routine})"),
+            None => format!("{address:08x}"),
+        },
+    };
+    let describe = |entry: &[u32; 12]| {
+        let [block, size, offset, value, changed, task, caller, inside, ..] = *entry;
+        format!(
+            "memdiff: munge: block {block:08x} of {size} bytes freed by task {task:08x} {:?} from {}{}: {changed} long words written after, the first at +{offset} ({value:08x})\n",
+            munge_name(entry),
+            at(caller),
+            if inside != 0 { format!(" in {}", at(inside)) } else { String::new() }
+        )
+    };
+    // A program that hangs never returns to print what was found: each new
+    // report goes to MUNGE_REPORTS (default SYS:munge.txt) as it is found.
+    let reports_path = std::env::var("MUNGE_REPORTS").unwrap_or_else(|_| "SYS:munge.txt".into());
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let (done, at_text) = (done.clone(), (segments.as_raw().0 as u32) << 2);
+        let path = reports_path.clone();
+        std::thread::spawn(move || {
+            let state = &raw mut MUNGE;
+            let dos = Dos::open(37).expect("dos");
+            let mut written = 0;
+            let mut text = String::new();
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                dos.Delay(25);
+                // SAFETY: a long word read; the reports below it are written
+                // before it counts them, under Forbid.
+                let (reports, report, sends, sent, lists, listed) = unsafe {
+                    amiga_sys::exec::Disable(amiga_sys::exec_base());
+                    let copy = (
+                        core::ptr::read_volatile(&raw const (*state).reports),
+                        (*state).report,
+                        core::ptr::read_volatile(&raw const (*state).sends),
+                        (*state).sent,
+                        core::ptr::read_volatile(&raw const (*state).lists),
+                        (*state).listed,
+                    );
+                    amiga_sys::exec::Enable(amiga_sys::exec_base());
+                    copy
+                };
+                if reports + sends + lists != written {
+                    text.clear();
+                    for entry in listed.iter().take((lists as usize).min(REPORTS)) {
+                        let _ = writeln!(text, "{}", listed_line(entry, &|address| format!("{address:08x}")));
+                    }
+                    for entry in sent.iter().take((sends as usize).min(REPORTS)) {
+                        let [port, message, task, caller, inside, ..] = *entry;
+                        let _ = writeln!(text, "munge: message {message:08x} sent by task {task:08x} {:?} from {caller:08x} program {inside:08x} (code at {at_text:08x}) to a freed port {port:08x}", sent_name(entry));
+                    }
+                    for entry in report.iter().take((reports as usize).min(REPORTS)) {
+                        let [block, size, offset, value, changed, task, caller, inside, ..] = *entry;
+                        let _ = writeln!(text, "munge: block {block:08x} of {size} bytes freed by task {task:08x} {:?} from {caller:08x} program {inside:08x} (code at {at_text:08x}): {changed} long words written after, the first at +{offset} ({value:08x})", munge_name(entry));
+                    }
+                    let _ = std::fs::write(&path, &text);
+                    written = reports + sends + lists;
+                }
+            }
+        })
+    };
+    // While it runs, the Shell's command is the program, as when the Shell
+    // runs it itself: `memdiff hang` then places its code by name and hunk.
+    let mut name = [0u8; 256];
+    let name = dos.GetProgramName(&mut name).map(|name| name.to_owned()).ok();
+    let leaf = program.to_bytes().rsplit(|&byte| byte == b'/' || byte == b':').next().unwrap_or_default();
+    dos.SetProgramName(&std::ffi::CString::new(leaf).expect("leaf"));
+    // SAFETY: this process's own CLI structure, if it has one; the module is
+    // put back before the segments are unloaded.
+    let cli = unsafe { (((*((*base).ThisTask as *const t::Process)).pr_CLI.0 as u32) << 2) as *mut t::CommandLineInterface };
+    let module = (!cli.is_null()).then(|| unsafe { core::mem::replace(&mut (*cli).cli_Module, segments.as_raw()) });
+    // SAFETY: the segments are a program that returns to RunCommand; the
+    // line ends with a newline, as RunCommand wants.
+    let code = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), line.len() as i32) };
+    if let Some(module) = module {
+        // SAFETY: as above.
+        unsafe { (*cli).cli_Module = module };
+    }
+    if let Some(name) = name {
+        dos.SetProgramName(&name);
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = watcher.join();
+    // Every held block checked and freed, then the patches stop munging.
+    let forbidden = exec.Forbid();
+    // SAFETY: AvailMem's patch checks and frees every held block; under
+    // Forbid no other task frees meanwhile, and `armed` is cleared before
+    // Permit.
+    let (allocs, frees, held, reports, report, sends, sent, lists, listed) = unsafe {
+        amiga_sys::exec::AvailMem(exec.as_raw(), t::MEMF_ANY);
+        core::ptr::write_volatile(&raw mut (*state).armed, 0);
+        ((*state).allocs, (*state).frees, (*state).held_total, (*state).reports, (*state).report, (*state).sends, (*state).sent, (*state).lists, (*state).listed)
+    };
+    exec.Permit(forbidden);
+    println!("memdiff: munge: code {code}: {allocs} allocations, {frees} frees, {held} munged, {reports} written after free, {sends} sent to a freed port, {lists} freed while listed");
+    for entry in listed.iter().take((lists as usize).min(REPORTS)) {
+        println!("memdiff: munge: {}", listed_line(entry, &at));
+    }
+    for entry in report.iter().take((reports as usize).min(REPORTS)) {
+        print!("{}", describe(entry));
+    }
+    for entry in sent.iter().take((sends as usize).min(REPORTS)) {
+        let [port, message, task, caller, inside, ..] = *entry;
+        println!(
+            "memdiff: munge: message {message:08x} sent by task {task:08x} {:?} from {}{} to a freed port {port:08x}",
+            sent_name(entry),
+            at(caller),
+            if inside != 0 { format!(" in {}", at(inside)) } else { String::new() }
+        );
+    }
+    let forbidden = exec.Forbid();
+    // SAFETY: under Forbid; each vector is put back only if it is still the
+    // patch, since something patched over it would otherwise be cut off.
+    let kept = unsafe {
+        let mut kept = false;
+        for (index, (&offset, &patch)) in OFFSETS.iter().zip(&patches).enumerate() {
+            let old = match index {
+                0 => (*state).old_alloc,
+                1 => (*state).old_free,
+                2 => (*state).old_avail,
+                3 => (*state).old_put,
+                _ => (*state).old_reply,
+            };
+            let current = amiga_sys::exec::SetFunction(exec.as_raw(), base.cast(), offset, old as *const _);
+            if current as *const core::ffi::c_void != patch {
+                amiga_sys::exec::SetFunction(exec.as_raw(), base.cast(), offset, current);
+                kept = true;
+            }
+        }
+        kept
+    };
+    exec.Permit(forbidden);
+    drop(segments);
+    if kept {
+        // The patches stay in use, so their code must stay loaded.
+        println!("memdiff: another program patched the same functions; waiting for ever");
+        exec.Wait(0);
+    }
+    if reports + sends + lists != 0 {
+        std::process::exit(20);
+    }
+}
+
 /// One task as `hang` saw it.
 struct Seen {
     name: [u8; 32],
@@ -1357,6 +2310,7 @@ fn main() {
             };
             fault(mode == "starve", from, rest[0], &rest[1..]);
         }
+        ["munge", ref rest @ ..] if !rest.is_empty() => munge(rest[0], &rest[1..]),
         ["hang", ticks, path] => match ticks.parse::<u32>() {
             Ok(ticks) if ticks > 0 => hang(ticks, path),
             _ => {
@@ -1372,7 +2326,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND | fail [+N] PROGRAM ARGS | starve [+N] PROGRAM ARGS | time [-n N] PROGRAM ARGS | sleep TICKS | hang TICKS FILE");
+            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND | fail [+N] PROGRAM ARGS | starve [+N] PROGRAM ARGS | time [-n N] PROGRAM ARGS | sleep TICKS | hang TICKS FILE | munge [--yield] PROGRAM ARGS");
             std::process::exit(20);
         }
     }
