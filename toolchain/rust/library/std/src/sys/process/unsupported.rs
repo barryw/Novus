@@ -11,6 +11,8 @@ use crate::sys::fs::File;
 use crate::sys::fs::OpenOptions;
 use crate::sys::unsupported;
 #[cfg(target_os = "amigaos")]
+use crate::sys::pal::held::{self, Held};
+#[cfg(target_os = "amigaos")]
 use crate::sys::pal::syscall::{self as sys, addr};
 #[cfg(target_os = "amigaos")]
 use crate::sys::pal::{RETURN_FAIL, SHARED_LOCK, to_native};
@@ -164,6 +166,8 @@ impl Command {
         let bare = to_native(&self.program)?;
         let is_bare = !bare[..bare.len() - 1].contains(&b':') &&
             !bare[..bare.len() - 1].contains(&b'/');
+        // Made before anything is loaded, so that what is loaded is listed at once.
+        let mut launch = Box::new(Launch { program: Held::new(), home: Held::new(), directory: Held::new() });
         let (segment, home_dir, resident) = if is_bare {
             if let Some((segment, resident)) = find_resident(&bare) {
                 (segment, 0, resident)
@@ -190,20 +194,20 @@ impl Command {
             let (segment, home_dir) = load_program(&program)?;
             (segment, home_dir, 0)
         };
-        let mut child_started = false;
-        let launched = self.spawn_segment(segment, &arguments, &command_name, home_dir, resident, &default, variables, &mut child_started);
-        if launched.is_err() && !child_started {
-            // CreateNewProc owns explicit NP_HomeDir only on success.
-            unsafe {
-                if resident != 0 { release_resident(resident); }
-                else { sys::unload_seg(segment); sys::unlock(home_dir); }
+        // SAFETY: the launch is boxed, so its nodes stay where they are.
+        unsafe {
+            if resident != 0 {
+                launch.program.list(resident, release_resident);
+            } else {
+                launch.program.list(segment, held::unload_seg);
+                launch.home.list(home_dir, held::unlock);
             }
         }
-        launched
+        self.spawn_segment(segment, &arguments, &command_name, home_dir, resident, &default, variables, &mut launch)
     }
 
     #[cfg(target_os = "amigaos")]
-    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, child_started: &mut bool) -> io::Result<(Process, StdioPipes)> {
+    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, launch: &mut Launch) -> io::Result<(Process, StdioPipes)> {
         let mut files = Vec::new();
         let mut pipes = StdioPipes { stdin: None, stdout: None, stderr: None };
         // Before V47 `NP_Error` does not work, so the child entry stub sets `pr_CES` itself.
@@ -277,17 +281,13 @@ impl Command {
                 }
             }
         }
-        let directory = if let Some(dir) = &self.cwd {
+        if let Some(dir) = &self.cwd {
             let name = to_native(dir)?;
-            let lock = unsafe { sys::lock(addr(name.as_ptr()), SHARED_LOCK) };
-            if lock == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            let lock = held::acquired(unsafe { sys::lock(addr(name.as_ptr()), SHARED_LOCK) })?;
+            // SAFETY: the launch is boxed, so the node stays where it is.
+            unsafe { launch.directory.list(lock, held::unlock) };
             tags.extend_from_slice(&[0x8000_03f2, lock]); // NP_CurrentDir
-            lock
-        } else {
-            0
-        };
+        }
         let state = Box::into_raw(Box::new(ChildState {
             status: AtomicI32::new(0),
             finished: AtomicU32::new(0),
@@ -315,14 +315,12 @@ impl Command {
         let task = unsafe { sys::create_new_proc(addr(tags.as_ptr())) };
         if task == 0 {
             ACTIVE_CHILDREN.fetch_sub(1, Ordering::AcqRel);
-            if directory != 0 {
-                // CreateNewProc owns explicit NP_CurrentDir only on success.
-                unsafe { sys::unlock(directory) };
-            }
+            // CreateNewProc owns explicit NP_HomeDir and NP_CurrentDir only
+            // on success: the launch's drop gives back what it holds.
             unsafe { drop(Box::from_raw(state)) };
             return Err(io::Error::new(io::ErrorKind::OutOfMemory, "cannot create DOS child process"));
         }
-        *child_started = true;
+        launch.hand_over();
         let mut process = Process { task, state };
         if with_environment {
             while unsafe { (*state).launch_ready.load(Ordering::Acquire) } == 0 {
@@ -339,6 +337,36 @@ impl Command {
             }
         }
         Ok((process, pipes))
+    }
+}
+
+/// What a launch holds until CreateNewProc gives it to the child: the
+/// program's segments or its resident entry's use, the program's home
+/// directory and the child's current directory. Dropping it gives back what
+/// the child did not take, as the program's end does if it comes first.
+#[cfg(target_os = "amigaos")]
+struct Launch {
+    program: Held,
+    home: Held,
+    directory: Held,
+}
+
+#[cfg(target_os = "amigaos")]
+impl Launch {
+    /// The child owns all of it now.
+    fn hand_over(&mut self) {
+        self.program.take();
+        self.home.take();
+        self.directory.take();
+    }
+}
+
+#[cfg(target_os = "amigaos")]
+impl Drop for Launch {
+    fn drop(&mut self) {
+        self.directory.release();
+        self.home.release();
+        self.program.release();
     }
 }
 

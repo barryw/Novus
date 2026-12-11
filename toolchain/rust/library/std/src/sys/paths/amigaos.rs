@@ -2,6 +2,7 @@ use crate::ffi::{OsStr, OsString};
 use crate::{fmt, io};
 use crate::path::{Path, PathBuf};
 use crate::sync::OnceLock;
+use crate::sys::pal::held::{Lock, acquired};
 use crate::sys::pal::syscall::{self as sys, addr};
 use crate::sys::pal::{SHARED_LOCK, native_path, read_system_name, remember_directory};
 
@@ -10,14 +11,9 @@ pub fn getcwd() -> io::Result<PathBuf> {
         return Err(io::const_error!(io::ErrorKind::Unsupported, "current directory requires a DOS process"));
     }
     // SAFETY: the empty string is valid and names the current directory.
-    let lock = unsafe { sys::lock(addr(c"".as_ptr()), SHARED_LOCK) };
-    if lock == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `lock` is live for the closure and released once afterward.
-    let name = read_system_name(|buffer, length| unsafe { sys::name_from_lock(lock, buffer, length) });
-    unsafe { sys::unlock(lock) };
-    name.map(PathBuf::from)
+    let lock = Lock::new(|| acquired(unsafe { sys::lock(addr(c"".as_ptr()), SHARED_LOCK) }))?;
+    // SAFETY: `lock` is live for the closure.
+    read_system_name(|buffer, length| unsafe { sys::name_from_lock(lock.raw(), buffer, length) }).map(PathBuf::from)
 }
 
 pub fn chdir(path: &Path) -> io::Result<()> {

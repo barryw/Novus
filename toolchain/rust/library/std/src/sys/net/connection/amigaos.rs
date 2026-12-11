@@ -6,6 +6,7 @@ use crate::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, ToSocke
 use crate::sync::mpsc;
 use crate::sync::{Arc, Mutex};
 use crate::sys::net::connection::each_addr;
+use crate::sys::pal::held::Held;
 use crate::sys::pal::syscall::{self as sys, addr};
 use crate::time::{Duration, Instant};
 
@@ -184,16 +185,28 @@ struct State {
     nonblocking: bool,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
+    /// The parked socket, listed while it is parked: a socket parked belongs
+    /// to no task, so nothing else closes it if the program ends first.
+    held: Held,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        if self.parked < 0 { return; }
-        if let Ok(base) = Base::open() {
-            let fd = unsafe { base.invoke::<-144>(self.parked as u32, AF_INET, self.kind, 0, 0, 0, 0) };
-            if fd >= 0 { unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) }; }
-        }
+        self.held.release();
     }
+}
+
+/// Closes the socket of `KIND` parked as `id`.
+fn close_parked<const KIND: u32>(id: u32) {
+    if let Ok(base) = Base::open() {
+        let fd = unsafe { base.invoke::<-144>(id, AF_INET, KIND, 0, 0, 0, 0) };
+        if fd >= 0 { unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) }; }
+    }
+}
+
+/// What closes a parked socket of `kind`.
+fn closer(kind: u32) -> unsafe fn(u32) {
+    if kind == SOCK_STREAM { close_parked::<SOCK_STREAM> } else { close_parked::<SOCK_DGRAM> }
 }
 
 #[derive(Clone)]
@@ -201,13 +214,23 @@ struct Socket(Arc<Mutex<State>>);
 
 impl Socket {
     fn new(kind: u32) -> io::Result<Self> {
+        let socket = Self::unparked(kind);
         let base = Base::open()?;
         let fd = base.checked(unsafe { base.invoke::<-30>(AF_INET, kind, 0, 0, 0, 0, 0) })
             .map_err(|error| io::Error::new(error.kind(), format!("socket create: {error}")))?;
-        Self::from_fd(&base, fd, kind)
+        socket.adopt(&base, fd)
     }
 
-    fn from_fd(base: &Base, fd: i32, kind: u32) -> io::Result<Self> {
+    /// State for a socket of `kind`, made before the socket, so that a
+    /// socket that succeeds is parked and listed without an allocation.
+    fn unparked(kind: u32) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            parked: -1, kind, nonblocking: false, read_timeout: None, write_timeout: None, held: Held::new(),
+        })))
+    }
+
+    /// Parks `fd`, open in `base`, as this socket.
+    fn adopt(self, base: &Base, fd: i32) -> io::Result<Self> {
         let mut enabled = 1u32;
         let configured = base.checked(unsafe { base.invoke::<-114>(fd as u32, FIONBIO, 0, 0, addr(&raw mut enabled), 0, 0) });
         if let Err(error) = configured {
@@ -218,9 +241,18 @@ impl Socket {
         let result = base.checked(id)
             .map_err(|error| io::Error::new(error.kind(), format!("socket park: {error}")));
         if result.is_err() { unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) }; }
-        Ok(Self(Arc::new(Mutex::new(State {
-            parked: result?, kind, nonblocking: false, read_timeout: None, write_timeout: None,
-        }))))
+        self.park(result?);
+        Ok(self)
+    }
+
+    /// Records that the socket is parked as `id`, and lists it.
+    fn park(&self, id: i32) {
+        let mut state = self.0.lock().unwrap();
+        let kind = state.kind;
+        state.parked = id;
+        // SAFETY: the state is in the Arc, where it stays; it is not listed
+        // while it is not parked.
+        unsafe { state.held.list(id as u32, closer(kind)) };
     }
 
     fn with<T>(&self, operation: impl FnOnce(&Base, i32) -> io::Result<T>) -> io::Result<T> {
@@ -231,9 +263,16 @@ impl Socket {
             base.invoke::<-144>(state.parked as u32, AF_INET, state.kind, 0, 0, 0, 0)
         }).map_err(|error| io::Error::new(error.kind(), format!("socket obtain: {error}")))?;
         state.parked = -1;
+        // The socket is this task's base's until it is parked again.
+        state.held.take();
         let result = operation(&base, fd);
+        let kind = state.kind;
         state.parked = match base.checked(unsafe { base.invoke::<-150>(fd as u32, u32::MAX, 0, 0, 0, 0, 0) }) {
-            Ok(id) => id,
+            Ok(id) => {
+                // SAFETY: the state is in the Arc, where it stays.
+                unsafe { state.held.list(id as u32, closer(kind)) };
+                id
+            }
             Err(error) => {
                 unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) };
                 return Err(io::Error::new(error.kind(), format!("socket repark: {error}")));
@@ -415,6 +454,7 @@ impl TcpStream {
     pub fn connect<A: ToSocketAddrs>(destination: A) -> io::Result<Self> {
         each_addr(destination, |address| {
             let native = SockAddrIn::from_addr(address)?;
+            let socket = Socket::unparked(SOCK_STREAM);
             let base = Base::open()?;
             let fd = base.checked(unsafe { base.invoke::<-30>(AF_INET, SOCK_STREAM, 0, 0, 0, 0, 0) })?;
             let connected = base.checked(unsafe { base.invoke::<-54>(fd as u32, 16, 0, 0, addr(&raw const native), 0, 0) });
@@ -422,7 +462,7 @@ impl TcpStream {
                 unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) };
                 return Err(error);
             }
-            Ok(Self(Socket::from_fd(&base, fd, SOCK_STREAM)?))
+            Ok(Self(socket.adopt(&base, fd)?))
         })
     }
 
@@ -536,33 +576,23 @@ fn listener_request<T>(commands: &mpsc::Sender<ListenerCommand>,
 
 fn listener_loop(native: SockAddrIn, commands: mpsc::Receiver<ListenerCommand>,
                  ready: mpsc::Sender<io::Result<SocketAddr>>) {
-    let base = match Base::open() {
-        Ok(base) => base,
+    // Parked between calls, as every socket is: this thread can be ended
+    // while it waits, and the program's end then closes the socket.
+    let setup = Socket::new(SOCK_STREAM).and_then(|socket| {
+        let address = socket.with(|base, fd| {
+            base.checked(unsafe { base.invoke::<-36>(fd as u32, 16, 0, 0, addr(&raw const native), 0, 0) })?;
+            base.checked(unsafe { base.invoke::<-42>(fd as u32, 128, 0, 0, 0, 0, 0) })?;
+            let mut address = SockAddrIn::default();
+            let mut length = 16u32;
+            base.checked(unsafe { base.invoke::<-102>(fd as u32, 0, 0, 0, addr(&raw mut address), addr(&raw mut length), 0) })?;
+            address.into_addr()
+        })?;
+        Ok((socket, address))
+    });
+    let socket = match setup {
+        Ok((socket, address)) => { let _ = ready.send(Ok(address)); socket }
         Err(error) => { let _ = ready.send(Err(error)); return; }
     };
-    let fd = match base.checked(unsafe { base.invoke::<-30>(AF_INET, SOCK_STREAM, 0, 0, 0, 0, 0) }) {
-        Ok(fd) => fd,
-        Err(error) => { let _ = ready.send(Err(error)); return; }
-    };
-    let setup = (|| -> io::Result<SocketAddr> {
-        base.checked(unsafe { base.invoke::<-36>(fd as u32, 16, 0, 0, addr(&raw const native), 0, 0) })?;
-        base.checked(unsafe { base.invoke::<-42>(fd as u32, 128, 0, 0, 0, 0, 0) })?;
-        let mut enabled = 1u32;
-        base.checked(unsafe { base.invoke::<-114>(fd as u32, FIONBIO, 0, 0, addr(&raw mut enabled), 0, 0) })?;
-        let mut address = SockAddrIn::default();
-        let mut length = 16u32;
-        base.checked(unsafe { base.invoke::<-102>(fd as u32, 0, 0, 0, addr(&raw mut address), addr(&raw mut length), 0) })?;
-        address.into_addr()
-    })();
-    let address = match setup {
-        Ok(address) => address,
-        Err(error) => {
-            let _ = ready.send(Err(error));
-            unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) };
-            return;
-        }
-    };
-    let _ = ready.send(Ok(address));
 
     let mut pending = VecDeque::new();
     let mut nonblocking = false;
@@ -571,30 +601,21 @@ fn listener_loop(native: SockAddrIn, commands: mpsc::Receiver<ListenerCommand>,
         if let Some(command) = command {
             match command {
                 ListenerCommand::Accept(reply) => pending.push_back(reply),
-                ListenerCommand::SetOption(level, name, value, reply) => {
-                    let result = base.checked(unsafe { base.invoke::<-90>(fd as u32, level, name, 4, addr(&raw const value), 0, 0) }).map(|_| ());
-                    let _ = reply.send(result);
-                }
-                ListenerCommand::GetOption(level, name, reply) => {
-                    let mut value = 0i32;
-                    let mut length = 4u32;
-                    let result = base.checked(unsafe { base.invoke::<-96>(fd as u32, level, name, 0, addr(&raw mut value), addr(&raw mut length), 0) })
-                        .and_then(|_| if length == 4 { Ok(value) } else { Err(io::Error::new(ErrorKind::InvalidData, "invalid socket option size")) });
-                    let _ = reply.send(result);
-                }
+                ListenerCommand::SetOption(level, name, value, reply) => { let _ = reply.send(socket.set_option(level, name, value)); }
+                ListenerCommand::GetOption(level, name, reply) => { let _ = reply.send(socket.option(level, name)); }
                 ListenerCommand::SetNonblocking(value, reply) => { nonblocking = value; let _ = reply.send(Ok(())); }
             }
         } else if pending.is_empty() { break; }
 
         if let Some(reply) = pending.front() {
-            let mut address = SockAddrIn::default();
-            let mut length = 16u32;
-            let accepted = base.checked(unsafe { base.invoke::<-48>(fd as u32, 0, 0, 0, addr(&raw mut address), addr(&raw mut length), 0) });
-            let result = match accepted {
-                Ok(fd) => Socket::from_fd(&base, fd, SOCK_STREAM)
-                    .and_then(|socket| address.into_addr().map(|address| (TcpStream(socket), address))),
-                Err(error) => Err(error),
-            };
+            let accepted = Socket::unparked(SOCK_STREAM);
+            let result = socket.with(|base, fd| {
+                let mut address = SockAddrIn::default();
+                let mut length = 16u32;
+                let fd = base.checked(unsafe { base.invoke::<-48>(fd as u32, 0, 0, 0, addr(&raw mut address), addr(&raw mut length), 0) })?;
+                accepted.adopt(base, fd)
+                    .and_then(|socket| address.into_addr().map(|address| (TcpStream(socket), address)))
+            });
             if !matches!(&result, Err(error) if error.kind() == ErrorKind::WouldBlock && !nonblocking) {
                 let _ = reply.send(result);
                 pending.pop_front();
@@ -603,7 +624,6 @@ fn listener_loop(native: SockAddrIn, commands: mpsc::Receiver<ListenerCommand>,
             }
         }
     }
-    unsafe { base.invoke::<-120>(fd as u32, 0, 0, 0, 0, 0, 0) };
 }
 
 pub struct TcpListener {

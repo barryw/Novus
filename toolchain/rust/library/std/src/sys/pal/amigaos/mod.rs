@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod crash;
+pub(crate) mod held;
 pub(crate) use crash::capture_callers;
 pub(crate) use crash::locate as locate_hunk;
 pub(crate) use crash::symbol_name;
@@ -70,6 +71,9 @@ unsafe extern "C" fn release_process_resources() {
                 callback();
             }
         }
+        // Once the callbacks have waited for child processes, which close
+        // the files they were given, and before the heap goes.
+        held::release_all();
         // A call the program ended inside, then a set_current_dir before it,
         // then the variables: what a Shell command changed in the Shell's process.
         crate::sys::thread::put_back_main();

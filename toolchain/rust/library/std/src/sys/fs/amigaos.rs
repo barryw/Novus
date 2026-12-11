@@ -6,6 +6,7 @@ use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
 use crate::path::{Component, Path, PathBuf};
 use crate::sync::{Arc, Mutex, MutexGuard};
 pub use crate::sys::fs::common::{ExtraHomeDirs, ExtraMediaDirs, exists};
+use crate::sys::pal::held::{Held, Lock, acquired};
 use crate::sys::pal::syscall::{self as sys, FileInfoBlock, addr};
 use crate::sys::pal::{
     ERROR_NO_MORE_ENTRIES, ERROR_OBJECT_EXISTS, ERROR_OBJECT_NOT_FOUND, SHARED_LOCK, from_native,
@@ -55,14 +56,13 @@ fn resolved_parent_path(path: &Path) -> io::Result<Vec<u8>> {
             break;
         }
         let name = native_path(parent)?;
-        let lock = unsafe { sys::lock(addr(name.as_ptr()), SHARED_LOCK) };
-        if lock == 0 {
+        let Ok(lock) = Lock::new(|| acquired(unsafe { sys::lock(addr(name.as_ptr()), SHARED_LOCK) })) else {
             continue;
-        }
+        };
         let canonical = read_system_name(|buffer, length| unsafe {
-            sys::name_from_lock(lock, buffer, length)
+            sys::name_from_lock(lock.raw(), buffer, length)
         });
-        unsafe { sys::unlock(lock) };
+        drop(lock);
         let canonical = canonical?;
         let Ok(suffix) = path.strip_prefix(parent) else { continue };
         return native_path(&PathBuf::from(canonical).join(suffix));
@@ -160,9 +160,22 @@ pub struct File {
     append: bool,
 }
 
-struct Handle(u32, Mutex<Option<u64>>);
+/// The open handle, the cursor past the end of the file, and the handle's
+/// listing, which closes it if the program ends without the last File.
+struct Handle(u32, Mutex<Option<u64>>, Held);
 
 impl Handle {
+    /// Opens a handle with `open` into state made before it, where it is
+    /// listed as soon as it exists.
+    fn open(open: impl FnOnce() -> io::Result<u32>) -> io::Result<Arc<Handle>> {
+        let mut state = Arc::new(Handle(0, Mutex::new(None), Held::new()));
+        let handle = Arc::get_mut(&mut state).unwrap();
+        handle.0 = open()?;
+        // SAFETY: the Arc's contents stay where they are until it is dropped.
+        unsafe { handle.2.list(handle.0, crate::sys::pal::held::close) };
+        Ok(state)
+    }
+
     fn cursor(&self) -> MutexGuard<'_, Option<u64>> {
         self.1.lock().unwrap_or_else(|poison| poison.into_inner())
     }
@@ -170,8 +183,8 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: the last File owner closes this handle once.
-        unsafe { sys::close(self.0) };
+        // The last File owner closes the handle once.
+        self.2.release();
     }
 }
 
@@ -280,17 +293,10 @@ impl FileType {
 }
 
 pub struct ReadDir {
-    lock: u32,
+    lock: Lock,
     info: Box<FileInfoBlock>,
     root: PathBuf,
     finished: bool,
-}
-
-impl Drop for ReadDir {
-    fn drop(&mut self) {
-        // SAFETY: the lock is held and owned by this iterator.
-        unsafe { sys::unlock(self.lock) };
-    }
 }
 
 impl ReadDir {
@@ -313,7 +319,7 @@ impl Iterator for ReadDir {
             return None;
         }
         // SAFETY: the lock is held and `info` was initialized by Examine.
-        let advanced = unsafe { sys::ex_next(self.lock, addr(&raw mut *self.info)) } != 0;
+        let advanced = unsafe { sys::ex_next(self.lock.raw(), addr(&raw mut *self.info)) } != 0;
         if !advanced {
             self.finished = true;
             // SAFETY: IoErr has no preconditions.
@@ -435,8 +441,7 @@ impl File {
                 return Err(io::Error::last_os_error());
             }
         }
-        let file = File { handle: Arc::new(Handle(create_exclusive(path)?, Mutex::new(None))), readable: options.read, writable, append: options.append };
-        Ok(file)
+        Ok(File { handle: Handle::open(|| create_exclusive(path))?, readable: options.read, writable, append: options.append })
     }
 
     fn open_named(path: &Path, options: &OpenOptions) -> io::Result<File> {
@@ -449,9 +454,9 @@ impl File {
             MODE_OLDFILE
         };
         // SAFETY: call_path passes a valid NUL-terminated name.
-        let handle = call_path(path, true, &mut |name| unsafe { sys::open(name, mode) })?;
+        let handle = Handle::open(|| call_path(path, true, &mut |name| unsafe { sys::open(name, mode) }))?;
 
-        let file = File { handle: Arc::new(Handle(handle, Mutex::new(None))), readable: options.read, writable, append: options.append };
+        let file = File { handle, readable: options.read, writable, append: options.append };
         if options.truncate && mode == MODE_OLDFILE {
             file.truncate(0)?;
         }
@@ -848,8 +853,7 @@ impl DirBuilder {
         if !path.as_os_str().is_empty()
             && path.components().all(|component| component == Component::CurDir)
         {
-            let lock = lock_path(path)?;
-            unsafe { sys::unlock(lock) };
+            drop(lock_path(path)?);
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         // SAFETY: call_path passes a valid name, and the returned lock is released here.
@@ -859,19 +863,19 @@ impl DirBuilder {
     }
 }
 
-fn lock_path(path: &Path) -> io::Result<u32> {
+/// A shared lock on `path`, for a call that ends before anything can end
+/// the program.
+fn locked(path: &Path) -> io::Result<u32> {
     // SAFETY: call_path passes a valid NUL-terminated name.
     call_path(path, true, &mut |name| unsafe { sys::lock(name, SHARED_LOCK) })
 }
 
-pub struct Dir {
-    lock: u32,
+fn lock_path(path: &Path) -> io::Result<Lock> {
+    Lock::new(|| locked(path))
 }
 
-impl Drop for Dir {
-    fn drop(&mut self) {
-        unsafe { sys::unlock(self.lock) };
-    }
+pub struct Dir {
+    lock: Lock,
 }
 
 impl Dir {
@@ -899,8 +903,7 @@ impl Dir {
     }
 
     pub fn duplicate(&self) -> io::Result<Self> {
-        let lock = unsafe { sys::dup_lock(self.lock) };
-        if lock == 0 { Err(io::Error::last_os_error()) } else { Ok(Self { lock }) }
+        Ok(Self { lock: Lock::new(|| acquired(unsafe { sys::dup_lock(self.lock.raw()) }))? })
     }
 
     fn with_current<T>(&self, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -908,7 +911,7 @@ impl Dir {
         if !crate::sys::thread::is_dos_process() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS file operations require a DOS process"));
         }
-        let temporary = unsafe { sys::dup_lock(self.lock) };
+        let temporary = unsafe { sys::dup_lock(self.lock.raw()) };
         if temporary == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -918,13 +921,13 @@ impl Dir {
     }
 
     fn name(&self) -> io::Result<PathBuf> {
-        read_system_name(|buffer, length| unsafe { sys::name_from_lock(self.lock, buffer, length) })
+        read_system_name(|buffer, length| unsafe { sys::name_from_lock(self.lock.raw(), buffer, length) })
             .map(PathBuf::from)
     }
 
     pub fn self_metadata(&self) -> io::Result<FileAttr> {
         let mut info = FileInfoBlock::new();
-        check(unsafe { sys::examine(self.lock, addr(&raw mut info)) })?;
+        check(unsafe { sys::examine(self.lock.raw(), addr(&raw mut info)) })?;
         Ok(FileAttr::from(&info))
     }
 
@@ -964,7 +967,7 @@ impl Dir {
 
 impl fmt::Debug for Dir {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Dir").field("lock", &self.lock).finish()
+        f.debug_struct("Dir").field("lock", &self.lock.raw()).finish()
     }
 }
 
@@ -972,11 +975,7 @@ pub fn readdir(path: &Path) -> io::Result<ReadDir> {
     let lock = lock_path(path)?;
     let mut info = Box::new(FileInfoBlock::new());
     // SAFETY: the lock is held and `info` is longword aligned.
-    if unsafe { sys::examine(lock, addr(&raw mut *info)) } == 0 {
-        let error = io::Error::last_os_error();
-        unsafe { sys::unlock(lock) };
-        return Err(error);
-    }
+    check(unsafe { sys::examine(lock.raw(), addr(&raw mut *info)) })?;
     let directory = ReadDir { lock, info, root: path.to_path_buf(), finished: false };
     if !FileAttr::from(&*directory.info).file_type.directory {
         return Err(io::const_error!(io::ErrorKind::NotADirectory, "not a directory"));
@@ -1151,17 +1150,15 @@ pub fn readlink(path: &Path) -> io::Result<PathBuf> {
     let name = to_native(path.file_name().ok_or(io::ErrorKind::InvalidInput)?)?;
     let lock = lock_path(parent)?;
     let port = unsafe {
-        crate::ptr::with_exposed_provenance::<u32>(((lock as usize) << 2) + 12).read()
+        crate::ptr::with_exposed_provenance::<u32>(((lock.raw() as usize) << 2) + 12).read()
     };
     if port == 0 {
-        unsafe { sys::unlock(lock) };
         return Err(io::const_error!(io::ErrorKind::Unsupported, "filesystem does not support ReadLink"));
     }
-    let target = read_system_name(|buffer, length| unsafe {
-        sys::read_link(port, lock, addr(name.as_ptr()), buffer, length)
-    });
-    unsafe { sys::unlock(lock) };
-    target.map(PathBuf::from)
+    read_system_name(|buffer, length| unsafe {
+        sys::read_link(port, lock.raw(), addr(name.as_ptr()), buffer, length)
+    })
+    .map(PathBuf::from)
 }
 
 pub fn symlink(original: &Path, link: &Path) -> io::Result<()> {
@@ -1176,13 +1173,11 @@ pub fn link(source: &Path, destination: &Path) -> io::Result<()> {
     }
     let lock = lock_path(source)?;
     // SAFETY: the source lock and destination name remain valid for MakeLink.
-    let result = call_path(destination, false, &mut |name| unsafe { sys::make_link(name, lock, 0) }).map(|_| ());
-    unsafe { sys::unlock(lock) };
-    result
+    call_path(destination, false, &mut |name| unsafe { sys::make_link(name, lock.raw(), 0) }).map(|_| ())
 }
 
 pub fn stat(path: &Path) -> io::Result<FileAttr> {
-    let lock = lock_path(path)?;
+    let lock = locked(path)?;
     let mut info = FileInfoBlock::new();
     // SAFETY: the lock is held and `info` is longword aligned.
     let result = check(unsafe { sys::examine(lock, addr(&raw mut info)) }).map(|()| FileAttr::from(&info));
@@ -1204,8 +1199,6 @@ pub fn lstat(path: &Path) -> io::Result<FileAttr> {
 
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
     let lock = lock_path(path)?;
-    // SAFETY: the lock is live for the closure and released once afterward.
-    let name = read_system_name(|buffer, length| unsafe { sys::name_from_lock(lock, buffer, length) });
-    unsafe { sys::unlock(lock) };
-    name.map(PathBuf::from)
+    // SAFETY: the lock is live for the closure.
+    read_system_name(|buffer, length| unsafe { sys::name_from_lock(lock.raw(), buffer, length) }).map(PathBuf::from)
 }
