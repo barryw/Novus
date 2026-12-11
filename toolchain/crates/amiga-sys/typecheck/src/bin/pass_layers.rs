@@ -13,7 +13,8 @@ fn info(layers: &Layers) {
         layers.UnlockLayerInfo(raw);
     }
     layers.DisposeLayerInfo(info);
-    let kept: NonNull<t::Layer_Info> = layers.NewLayerInfo().unwrap().into_raw();
+    // SAFETY: compile-only; the next line takes it back.
+    let kept: NonNull<t::Layer_Info> = unsafe { layers.NewLayerInfo().unwrap().into_raw() };
     // SAFETY: compile-only.
     drop(unsafe { amiga_sys::layers::LayerInfo::from_raw(layers, kept) });
 }

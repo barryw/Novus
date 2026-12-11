@@ -31,7 +31,8 @@ pub fn check() -> Check {
     ensure!(lost < 4096);
 
     // into_raw gives the Layer_Info up, from_raw takes it back.
-    let raw = layers.NewLayerInfo().ok_or("NewLayerInfo failed")?.into_raw();
+    // SAFETY: the next line takes it back.
+    let raw = unsafe { layers.NewLayerInfo().ok_or("NewLayerInfo failed")?.into_raw() };
     // SAFETY: into_raw gave up the Layer_Info, which has no layers.
     drop(unsafe { amiga_sys::layers::LayerInfo::from_raw(&layers, raw) });
     ensure!(before - free() < 4096);
