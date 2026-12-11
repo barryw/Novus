@@ -277,8 +277,9 @@ impl Dos {
         // SAFETY: released once by HeldDeviceList.
         let head = unsafe { sys::LockDosList(self.base(), DEVICE_LIST_READ) };
         if head.is_null() { return None; }
-        // SAFETY: the parent is this DOS base, which outlives the lock.
-        let held = unsafe { node.list(HeldDeviceList(self.base()), self.0.parent()) };
+        // SAFETY: the parent is this DOS base, which outlives the lock;
+        // ExecBase is valid, and ThisTask is the task that locked.
+        let held = unsafe { node.list(HeldDeviceList(self.base(), (*exec_base()).ThisTask), self.0.parent()) };
         Some(DeviceList { dos: self, cur: head, left: 256, _held: held })
     }
 }
@@ -403,14 +404,14 @@ impl Drop for DeviceList<'_> {
     fn drop(&mut self) {}
 }
 
-/// One read lock of the device list, given back once.
-struct HeldDeviceList(dos::Base);
+/// One read lock of the device list and the task that took it, given back
+/// once.
+struct HeldDeviceList(dos::Base, *mut t::Task);
 
 impl Drop for HeldDeviceList {
     fn drop(&mut self) {
-        // SAFETY: paired with LockDosList in `lock_devices`. The lock is a
-        // shared semaphore hold, which any task may give back.
-        unsafe { sys::UnLockDosList(self.0, DEVICE_LIST_READ) }
+        // SAFETY: paired with LockDosList in `lock_devices`, by this task.
+        unsafe { dos::unlock_dos_list_of(self.0, DEVICE_LIST_READ, self.1) }
     }
 }
 
