@@ -14,6 +14,7 @@ use amiga_sys::rexxsyslib::{Arrived, Port};
 use amiga_sys::timer::{Command as TimerCommand, Unit as TimerUnit};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::CStr;
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -50,38 +51,53 @@ static ALLOCATOR: Trap = Trap;
 /// `usize::MAX` for none.
 static TRAP_SIZE: AtomicUsize = AtomicUsize::new(usize::MAX);
 static TRAP_CODE: AtomicI32 = AtomicI32::new(0);
+/// A [`TRAP_CODE`] that fails the allocation instead, which std answers by
+/// ending the program.
+const FAIL: i32 = i32::MIN;
 
 /// Ends the program with `code` at the next allocation of `size` bytes, or
-/// of any size when `size` is zero.
+/// of any size when `size` is zero; with [`FAIL`], fails that allocation.
 fn arm(size: usize, code: i32) {
     TRAP_CODE.store(code, Ordering::Relaxed);
     TRAP_SIZE.store(size, Ordering::Release);
 }
 
-fn spring(size: usize) {
+/// True if this allocation is to fail.
+fn spring(size: usize) -> bool {
     let armed = TRAP_SIZE.load(Ordering::Acquire);
     if armed != usize::MAX && (armed == 0 || armed == size) {
         TRAP_SIZE.store(usize::MAX, Ordering::Relaxed);
-        std::process::exit(TRAP_CODE.load(Ordering::Relaxed));
+        match TRAP_CODE.load(Ordering::Relaxed) {
+            FAIL => return true,
+            code => std::process::exit(code),
+        }
     }
+    false
 }
 
-// SAFETY: every call is passed on to the system allocator unchanged.
+// SAFETY: every call is passed on to the system allocator unchanged, or
+// fails as an allocator may.
 unsafe impl GlobalAlloc for Trap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        spring(layout.size());
+        if spring(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: as the caller promises.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        spring(layout.size());
+        if spring(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: as the caller promises.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        spring(size);
+        if spring(size) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: as the caller promises.
         unsafe { System.realloc(pointer, layout, size) }
     }
@@ -444,6 +460,30 @@ pub fn check() -> Check {
         (Ok(first), Ok(second)) => failures.push(format!("args-exit: codes {first} and {second}, not 6; {before_parse} bytes free before the second run, {after_parse} after")),
         (Err(failure), _) | (_, Err(failure)) => failures.push(failure),
     }
+
+    // A command that ends while it holds std's own owners, a File open for
+    // writing, a ReadDir and a Dir, gives back the handle and both locks
+    // however it ends: the file can be deleted, each directory locked
+    // exclusively, and the memory the file's contents took comes back.
+    for (mode, code) in [("std-hold-panic", 20), ("std-hold-exit", 9), ("std-hold-alloc", 20), ("std-hold-break", 5)] {
+        let path = |name: &str| std::ffi::CString::new(format!("{}{name}", held_directory(mode))).map_err(crate::text);
+        let (base, directory, file) = (path("")?, path("/dir")?, path("/held")?);
+        fs::create_dir_all(Path::new(directory.to_str().map_err(crate::text)?)).map_err(crate::text)?;
+        // Nothing of this program's is allocated from here to `after`.
+        let before = free();
+        let result = nested(mode);
+        let deleted = dos.DeleteFile(&file).is_ok();
+        let dir_free = dos.Lock(&directory, Access::Write).is_ok();
+        let base_free = dos.Lock(&base, Access::Write).is_ok();
+        // Whatever is still held keeps its entry; the rest goes.
+        let _ = (dos.DeleteFile(&directory), dos.DeleteFile(&base));
+        let after = free();
+        match result {
+            Ok(result) if result == code && deleted && dir_free && base_free && after + (HELD as i64) / 2 >= before => (),
+            Ok(result) => failures.push(format!("{mode}: code {result} (expected {code}); held file deleted {deleted}, ReadDir's directory free {base_free}, Dir's directory free {dir_free}; {before} bytes free before, {after} after")),
+            Err(failure) => failures.push(failure),
+        }
+    }
     drop(segments);
     let _ = fs::remove_file("T:novus-exit");
     let _ = fs::remove_file("T:novus-exit.info");
@@ -510,8 +550,7 @@ pub fn nest(mode: &str) {
             std::process::exit(33);
         }
         // Ends at the first allocation inside a std::fs::Dir call, which runs
-        // with the directory as the process's current one. RAM: is locked, as
-        // std keeps a Dir's lock when the program ends inside a call.
+        // with a lock on the directory as the process's current one.
         "std-directory-exit" => {
             let Ok(directory) = fs::Dir::open("RAM:") else { std::process::exit(34) };
             arm(0, 6);
@@ -535,7 +574,46 @@ pub fn nest(mode: &str) {
             let _ = Line::parse_args(&line);
             std::process::exit(33);
         }
+        mode if mode.starts_with("std-hold-") => hold_std(&exec, mode),
         _ => std::process::exit(31),
+    }
+}
+
+/// The bytes the held file is written with: enough that keeping them
+/// shows in AvailMem.
+const HELD: usize = 16 * 1024;
+
+/// The directory, with a `dir` inside, in which a `std-hold-` command holds
+/// std's owners.
+fn held_directory(mode: &str) -> String {
+    format!("RAM:novus-{mode}")
+}
+
+/// `std-hold-HOW`: holds a File open for writing, a ReadDir and a Dir, and
+/// ends while it holds them as HOW says.
+fn hold_std(exec: &Exec, mode: &str) -> ! {
+    let base = held_directory(mode);
+    let Ok(mut file) = fs::File::create(format!("{base}/held")) else { std::process::exit(50) };
+    if file.write_all(&vec![0x55; HELD]).is_err() {
+        std::process::exit(51);
+    }
+    let Ok(_entries) = fs::read_dir(&base) else { std::process::exit(52) };
+    let Ok(_directory) = fs::Dir::open(format!("{base}/dir")) else { std::process::exit(53) };
+    match mode {
+        "std-hold-panic" => panic!("deliberate panic holding std's owners"),
+        "std-hold-exit" => std::process::exit(9),
+        "std-hold-alloc" => {
+            arm(0, FAIL);
+            std::hint::black_box(Vec::<u8>::with_capacity(64));
+            std::process::exit(54)
+        }
+        "std-hold-break" => {
+            // The user's Ctrl-C, which std sees at its next sleep.
+            exec.SetSignal(t::SIGBREAKF_CTRL_C, t::SIGBREAKF_CTRL_C);
+            thread::sleep(Duration::from_millis(20));
+            std::process::exit(55)
+        }
+        _ => std::process::exit(56),
     }
 }
 
