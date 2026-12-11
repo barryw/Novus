@@ -212,11 +212,12 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
             _ => quote!(#ident(#(#casts),*)),
         };
         let body = if result == "()" { quote!({ #call; 0 }) } else { quote!(#call as u32) };
+        // A panic in the function returns 0 to its caller and breaks the library.
         generated.push(quote! {
             #[doc(hidden)]
             #[allow(unused_variables)]
             extern "C" fn #bridge(__novus_base: #base_type, #(#parameters: u32),*) -> u32 {
-                #body
+                ::amiga::library::call_export(|| #body)
             }
             #[doc(hidden)]
             #[allow(non_upper_case_globals, dead_code)]

@@ -19,7 +19,8 @@
 //!
 //! [`export_class!`]: crate::export_class!
 
-use super::{ClassContext, ClassHooks};
+use super::guard::set_broken;
+use super::{ClassContext, ClassHooks, broken, catch, super_method};
 use amiga_sys::{alib, exec, exec_base, graphics, intuition, types as t};
 use core::ffi::CStr;
 use core::marker::PhantomData;
@@ -109,10 +110,15 @@ pub unsafe extern "C" fn init<H: ClassHooks>(base: *mut ClassContext) -> i32 {
         (*base).class = class;
         (*base).dependency = dependency;
         (*base).intuition = intuition;
-        if !H::initialize(class) {
+        if catch(|| H::initialize(class)) != Some(true) {
             let user_data = (*class).cl_UserData;
-            intuition::FreeClass(intuition.cast(), class);
-            H::expunge(user_data);
+            if intuition::FreeClass(intuition.cast(), class) == 0 {
+                // The hook made objects of the class, which use this code:
+                // keep it loaded, refusing opens, until expunge frees it.
+                set_broken();
+                return 1;
+            }
+            catch(|| H::expunge(user_data));
             close();
             return 0;
         }
@@ -123,24 +129,27 @@ pub unsafe extern "C" fn init<H: ClassHooks>(base: *mut ClassContext) -> i32 {
     1
 }
 
-/// Runs [`ClassHooks::open`]; 0 rejects the `OpenLibrary`.
+/// Runs [`ClassHooks::open`]; 0 rejects the `OpenLibrary`, as does a panic,
+/// and every open once the class is broken.
 ///
 /// # Safety
 /// `base` must be a class library base [`init`] accepted.
 #[doc(hidden)]
 pub unsafe extern "C" fn open<H: ClassHooks>(base: *mut ClassContext) -> i32 {
     // SAFETY: the caller passes a live base.
-    i32::from(H::open(unsafe { (*base).class }))
+    let class = unsafe { (*base).class };
+    i32::from(!broken() && catch(|| H::open(class)) == Some(true))
 }
 
-/// Runs [`ClassHooks::close`].
+/// Runs [`ClassHooks::close`], broken or not.
 ///
 /// # Safety
 /// `base` must be a class library base [`init`] accepted.
 #[doc(hidden)]
 pub unsafe extern "C" fn close<H: ClassHooks>(base: *mut ClassContext) {
     // SAFETY: the caller passes a live base.
-    H::close(unsafe { (*base).class })
+    let class = unsafe { (*base).class };
+    catch(|| H::close(class));
 }
 
 /// Frees the class and closes its libraries; 0 while objects or subclasses
@@ -155,13 +164,17 @@ pub unsafe extern "C" fn expunge<H: ClassHooks>(base: *mut ClassContext) -> i32 
         let class = (*base).class;
         let intuition = (*base).intuition as intuition::Base;
         let user_data = (*class).cl_UserData;
+        let public = (*class).cl_Flags & t::CLF_INLIST != 0;
+        // FreeClass takes a public class off the public list whether or not
+        // it frees it (intuition.doc, FreeClass). A class still in use stays
+        // loaded, so a public one goes back on the list for new objects.
         if intuition::FreeClass(intuition, class) == 0 {
-            if H::CLASS_ID.is_some() {
+            if public {
                 intuition::AddClass(intuition, class);
             }
             return 0;
         }
-        H::expunge(user_data);
+        catch(|| H::expunge(user_data));
         if !(*base).dependency.is_null() {
             exec::CloseLibrary(exec_base(), (*base).dependency);
         }
@@ -182,6 +195,11 @@ pub unsafe extern "C" fn value<H: ClassHooks>(base: *mut ClassContext) -> u32 {
 
 /// Dispatcher bridge: [`ClassHooks::dispatch`] with C linkage.
 ///
+/// A method that panics returns 0, or `GMR_NOREUSE` for the input methods,
+/// which would otherwise keep a gadget active with 0. Once the class is
+/// broken, `OM_NEW` returns 0, `OM_DISPOSE` still runs so that objects are
+/// freed, and every other method goes to the superclass.
+///
 /// # Safety
 /// Arguments must be the live ones Intuition passes the class dispatcher.
 #[doc(hidden)]
@@ -190,8 +208,22 @@ pub unsafe extern "C" fn dispatch_hook<H: ClassHooks>(
     object: t::APTR,
     message: t::Msg,
 ) -> u32 {
-    // SAFETY: forwarded from the dispatcher hook unchanged.
-    unsafe { H::dispatch(class, object, message) }
+    // SAFETY: Intuition passes a live message, or null.
+    let method = if message.is_null() { None } else { Some(unsafe { (*message).MethodID }) };
+    // SAFETY: the arguments go on unchanged, to the class or its superclass.
+    let run = || unsafe { H::dispatch(class, object, message) };
+    let forward = || unsafe { super_method(class, object, message) };
+    match method {
+        Some(t::OM_NEW) | None if broken() => 0,
+        Some(t::OM_DISPOSE) => catch(run).unwrap_or(0),
+        Some(_) if broken() => forward(),
+        _ => catch(run).unwrap_or_else(|| failed(method.unwrap_or(0))),
+    }
+}
+
+/// What a method returns when its handler panics.
+fn failed(method: u32) -> u32 {
+    if matches!(method, t::GM_GOACTIVE | t::GM_HANDLEINPUT) { t::GMR_NOREUSE } else { 0 }
 }
 
 /// A value carried in the 32-bit data word of an attribute tag or a method
@@ -857,19 +889,25 @@ impl<T: Definition> ClassHooks for Boopsi<T> {
                 };
                 let mut call = Call { raw, redraw: null_mut(), _call: PhantomData };
                 let value = held.value();
-                let result = if id == t::OM_GET {
-                    // SAFETY: the method ID says the message is an opGet.
-                    let message = unsafe { &*(raw.message as *const t::opGet) };
-                    value.get(message.opg_AttrID).map(|data| {
-                        if !message.opg_Storage.is_null() {
-                            // SAFETY: the caller supplies storage for the value.
-                            unsafe { *message.opg_Storage = data };
-                        }
-                        1
-                    })
-                } else {
-                    let mut fields = Fields { message, next: 0, _message: PhantomData };
-                    value.standard(&mut call).or_else(|| value.method(id, &mut fields))
+                let handled = catch(|| {
+                    if id == t::OM_GET {
+                        // SAFETY: the method ID says the message is an opGet.
+                        let message = unsafe { &*(raw.message as *const t::opGet) };
+                        value.get(message.opg_AttrID).map(|data| {
+                            if !message.opg_Storage.is_null() {
+                                // SAFETY: the caller supplies storage for the value.
+                                unsafe { *message.opg_Storage = data };
+                            }
+                            1
+                        })
+                    } else {
+                        let mut fields = Fields { message, next: 0, _message: PhantomData };
+                        value.standard(&mut call).or_else(|| value.method(id, &mut fields))
+                    }
+                });
+                let Some(result) = handled else {
+                    held.abandon();
+                    return failed(id);
                 };
                 held.release();
                 let result = result.unwrap_or_else(|| raw.forward());
@@ -998,8 +1036,9 @@ unsafe fn redraw(object: *mut t::Object, info: *mut t::GadgetInfo) {
 }
 
 /// OM_NEW: the superclass makes the object, then the instance data is built
-/// and the initial attributes apply. A refusal disposes of the object
-/// through the superclass, so the unbuilt instance data is never dropped.
+/// and the initial attributes apply. A refusal or a panic disposes of the
+/// object through the superclass, dropping the instance data first if it
+/// was built, so unbuilt instance data is never dropped.
 unsafe fn new<T: Definition>(raw: Raw) -> u32 {
     let created = raw.forward() as *mut t::Object;
     if created.is_null() {
@@ -1007,32 +1046,51 @@ unsafe fn new<T: Definition>(raw: Raw) -> u32 {
     }
     let made = Raw { object: created, ..raw };
     let slot = unsafe { Slot::<T>::at(made) };
-    let Some(value) = T::new() else {
-        let mut dispose = [t::OM_DISPOSE];
-        unsafe { alib::DoSuperMethodA(raw.class, created, dispose.as_mut_ptr().cast()) };
-        return 0;
-    };
-    // SAFETY: the instance area belongs to this class and is not built yet.
-    unsafe {
-        slot.write(Slot { state: BUSY, value: MaybeUninit::new(value) });
-        let message = &*(raw.message as *const t::opSet);
-        let value = (*slot).value.assume_init_mut();
-        each_tag(message.ops_AttrList, |tag, data| {
-            value.apply(INIT, tag, data);
-        });
-        (*slot).state = READY;
+    let mut built = false;
+    let accepted = catch(|| {
+        let Some(value) = T::new() else { return false };
+        // SAFETY: the instance area belongs to this class and is not built
+        // yet; the message of OM_NEW is an opSet.
+        unsafe {
+            slot.write(Slot { state: BUSY, value: MaybeUninit::new(value) });
+            built = true;
+            let message = &*(raw.message as *const t::opSet);
+            let value = (*slot).value.assume_init_mut();
+            each_tag(message.ops_AttrList, |tag, data| {
+                value.apply(INIT, tag, data);
+            });
+        }
+        true
+    });
+    if accepted == Some(true) {
+        // SAFETY: built above; READY lets methods use it.
+        unsafe { (*slot).state = READY };
+        return created as u32;
     }
-    created as u32
+    if built {
+        // SAFETY: built, and no method has seen the object yet. A drop that
+        // panics leaves the rest undropped; the object goes all the same.
+        catch(|| unsafe { (*slot).value.assume_init_drop() });
+    }
+    let mut dispose = [t::OM_DISPOSE];
+    // SAFETY: the superclass made the object and frees it.
+    unsafe { alib::DoSuperMethodA(raw.class, created, dispose.as_mut_ptr().cast()) };
+    0
 }
 
 /// OM_DISPOSE: drops the instance data, then the superclass frees the object.
+///
+/// Instance data whose handler panicked is dropped here too. Instance data a
+/// handler still holds, on another task or further up this one, cannot be
+/// dropped under it and is left: disposing of an object in use is the
+/// caller's error, and the superclass frees the object regardless.
 unsafe fn dispose<T: Definition>(raw: Raw) -> u32 {
-    if let Some(held) = unsafe { Slot::<T>::acquire(raw) } {
-        // SAFETY: acquired instance data is built; nothing else holds it.
-        unsafe {
-            (*held.0).value.assume_init_drop();
-            (*held.0).state = 0;
-        }
+    if let Some(held) = unsafe { Slot::<T>::claim(raw) } {
+        // SAFETY: claimed instance data is built and nothing else holds it.
+        // A drop that panics leaves the rest undropped; the object goes all
+        // the same.
+        catch(|| unsafe { (*held.0).value.assume_init_drop() });
+        unsafe { (*held.0).state = 0 };
     }
     raw.forward()
 }
@@ -1048,8 +1106,13 @@ unsafe fn set<T: Definition>(raw: Raw, when: u8) -> u32 {
     };
     let value = held.value();
     let mut changed = false;
-    unsafe {
+    // SAFETY: Intuition passes a valid tag list or null.
+    let applied = catch(|| unsafe {
         each_tag(message.ops_AttrList, |tag, data| changed |= value.apply(when, tag, data));
+    });
+    if applied.is_none() {
+        held.abandon();
+        return result;
     }
     held.release();
     if changed && T::GADGET && !message.ops_GInfo.is_null() {
@@ -1080,7 +1143,8 @@ unsafe fn each_tag(mut item: *const t::TagItem, mut apply: impl FnMut(u32, u32))
 }
 
 /// Instance data marked [`READY`] when built and idle, [`BUSY`] while a
-/// handler holds it. Other values mean not built.
+/// handler holds it, [`ABANDONED`] after a handler panicked on it. Other
+/// values mean not built.
 #[repr(C)]
 struct Slot<T> {
     state: u32,
@@ -1089,6 +1153,9 @@ struct Slot<T> {
 
 const READY: u32 = 0x4E56_5231;
 const BUSY: u32 = 0x4E56_5242;
+/// Built, but a handler panicked part way through changing it: only
+/// OM_DISPOSE touches it again, to drop it.
+const ABANDONED: u32 = 0x4E56_5258;
 
 impl<T> Slot<T> {
     /// Bytes reserved in each object: the slot plus room to align it, since
@@ -1106,17 +1173,28 @@ impl<T> Slot<T> {
 
     /// Takes the built, idle instance data of the object.
     unsafe fn acquire(raw: Raw) -> Option<Held<T>> {
+        unsafe { Self::take(raw, false) }
+    }
+
+    /// Takes the built instance data of the object to drop it: idle, or left
+    /// by a handler that panicked.
+    unsafe fn claim(raw: Raw) -> Option<Held<T>> {
+        unsafe { Self::take(raw, true) }
+    }
+
+    unsafe fn take(raw: Raw, abandoned: bool) -> Option<Held<T>> {
         let slot = unsafe { Self::at(raw) };
         let exec = exec_base();
         // SAFETY: Forbid makes the test and the mark one step for every task.
         let taken = unsafe {
             exec::Forbid(exec);
-            let ready = (*slot).state == READY;
-            if ready {
+            let state = (*slot).state;
+            let free = state == READY || (abandoned && state == ABANDONED);
+            if free {
                 (*slot).state = BUSY;
             }
             exec::Permit(exec);
-            ready
+            free
         };
         taken.then_some(Held(slot))
     }
@@ -1134,5 +1212,12 @@ impl<T> Held<T> {
     fn release(self) {
         // SAFETY: the slot is held, so it is live.
         unsafe { (*self.0).state = READY };
+    }
+
+    /// Gives up instance data a handler panicked on: only OM_DISPOSE takes it
+    /// again, since the panic may have left it half changed.
+    fn abandon(self) {
+        // SAFETY: the slot is held, so it is live.
+        unsafe { (*self.0).state = ABANDONED };
     }
 }

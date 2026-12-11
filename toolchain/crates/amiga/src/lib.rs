@@ -122,7 +122,7 @@ pub mod library {
     }
     #[cfg(all(target_arch = "m68k", feature = "resident"))]
     #[doc(hidden)]
-    pub use amiga_core::resident::{LibraryHandle, close_opener, open_opener, with_opener};
+    pub use amiga_core::resident::{LibraryHandle, call_export, close_opener, open_opener, with_opener};
 }
 /// Declarative Exec devices: see [`amiga_device`](prelude::amiga_device).
 ///

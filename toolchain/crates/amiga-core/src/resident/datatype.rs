@@ -11,8 +11,8 @@
 //! including 3.2. The decoder runs on the task that opens the file, such as
 //! MultiView; it may read and allocate, and owns nothing after it returns.
 
-use super::ClassHooks;
 use super::class::close_libraries;
+use super::{ClassHooks, catch};
 use amiga_sys::{alib, datatypes, dos, exec, exec_base, types as t};
 use core::ffi::CStr;
 use core::marker::PhantomData;
@@ -201,9 +201,17 @@ impl Picture<'_> {
         for y in 0..height {
             // SAFETY: the allocation holds row_bytes bytes.
             let pixels = unsafe { core::slice::from_raw_parts_mut(row, row_bytes as usize) };
-            if let Err(error) = fill(y, pixels) {
-                result = Err(error);
-                break;
+            // A panic in `fill` fails the picture here, so the row is freed.
+            match catch(|| fill(y, pixels)) {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    result = Err(error);
+                    break;
+                }
+                None => {
+                    result = Err(Error::Unsupported);
+                    break;
+                }
             }
             let mut write = t::pdtBlitPixelArray {
                 MethodID: t::PDTM_WRITEPIXELARRAY,
@@ -321,7 +329,9 @@ unsafe fn decode<D: Decode>(class: *mut t::IClass, object: *mut t::Object, dos: 
             return Err(Error::NoMemory);
         }
         let mut file = File { dos, handle, buffer, position: 0, length: 0, _file: PhantomData };
-        let result = D::decode(&mut file, &mut picture);
+        // A decoder that panics fails the picture as one that cannot show it,
+        // and the buffer is freed all the same.
+        let result = catch(|| D::decode(&mut file, &mut picture)).unwrap_or(Err(Error::Unsupported));
         exec::FreeMem(exec_base(), buffer.cast(), BUFFER);
         result?;
     }

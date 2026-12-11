@@ -4,10 +4,15 @@
 use amiga::device::prelude::*;
 
 // Two units of 256 bytes each, served by unit tasks: CMD_READ, CMD_WRITE,
-// CMD_UPDATE, and CMD_CLEAR, plus a quick size query.
+// CMD_UPDATE, and CMD_CLEAR, plus a quick size query, and test commands
+// that hold a unit task or panic.
 #[amiga_device(name = "device-async-smoke.device", version = 1, revision = 0, unit = Store, units = 2, device_type = 14)]
 mod store {
     use amiga::device::prelude::*;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    /// Set by command 25 to end a command 22.
+    static RELEASED: AtomicBool = AtomicBool::new(false);
 
     /// One unit's bytes and its write count.
     pub struct Store {
@@ -63,5 +68,40 @@ mod store {
     #[command(21)]
     pub fn writes(store: &Store) -> Result<u32, i8> {
         Ok(store.writes)
+    }
+
+    /// Command 22: keeps the unit task busy until command 25 releases it,
+    /// so a test can close the unit while a handler runs. Gives up with
+    /// error 1 after io_Offset rounds; io_Actual is the rounds it waited.
+    #[command(22)]
+    pub fn hold(rounds: u32) -> Result<u32, i8> {
+        let mut waited = 0;
+        while !RELEASED.load(Ordering::Acquire) {
+            if waited == rounds {
+                return Err(1);
+            }
+            waited += 1;
+        }
+        RELEASED.store(false, Ordering::Relaxed);
+        Ok(waited)
+    }
+
+    /// Command 23: panics on the unit task.
+    #[command(23)]
+    pub fn fail() -> i8 {
+        panic!("device-async-smoke command 23")
+    }
+
+    /// Command 24: panics inside BeginIO, on the caller's task.
+    #[command(24, quick)]
+    pub fn fail_quick() -> i8 {
+        panic!("device-async-smoke command 24")
+    }
+
+    /// Command 25: releases command 22.
+    #[command(25, quick)]
+    pub fn release() -> i8 {
+        RELEASED.store(true, Ordering::Release);
+        0
     }
 }

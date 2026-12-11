@@ -70,7 +70,8 @@ mod library;
 /// `State::default()`, dropped by `CloseLibrary`. An export whose first
 /// parameter is `&mut State` or `&State` gets the caller's state. Without it,
 /// all openers share one base. `State::default` and `Drop` run under `Forbid`
-/// in the opener's task: they must not wait or panic.
+/// in the opener's task: they must not wait. A function that panics returns 0
+/// and breaks the library, which then refuses every open.
 ///
 /// C names are the function names in `CamelCase`. The build writes the
 /// library and a `NAME-dev` directory with `FD/NAME_lib.fd`,

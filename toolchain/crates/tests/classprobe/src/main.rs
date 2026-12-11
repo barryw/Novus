@@ -1,15 +1,17 @@
 //! Opens the boopsi-stub image class from its file, makes objects by public
 //! class ID, gets and sets attributes, draws into an off-screen bitmap and
 //! reads the pixels back, calls its method, and checks that creating and
-//! disposing objects leaves free memory unchanged.
+//! disposing objects leaves free memory unchanged. `panic` mode calls the
+//! stub's panicking method and checks that only that call fails.
 
 use amiga_core::Library;
 use amiga_sys::{alib, exec, exec_base, graphics, intuition, types as t};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 const FILL_PEN: u32 = 0x8550_0001;
 const DRAWS: u32 = 0x8550_0002;
 const ADD: u32 = 0x8550_0101;
+const FAIL: u32 = 0x8550_0102;
 const WIDTH: i16 = 32;
 const HEIGHT: i16 = 16;
 const DEPTH: usize = 2;
@@ -334,13 +336,107 @@ fn gadget_checks(
     Ok(())
 }
 
+/// Exec's Forbid and Disable nesting: (-1, -1) outside both.
+fn nesting() -> (i8, i8) {
+    // SAFETY: plain reads of two ExecBase bytes.
+    unsafe { ((*exec_base()).TDNestCnt, (*exec_base()).IDNestCnt) }
+}
+
+/// Whether a library of this name is in Exec's list.
+fn loaded(name: &CStr) -> bool {
+    // SAFETY: the library list is read under Forbid.
+    unsafe {
+        exec::Forbid(exec_base());
+        let found = exec::FindName(exec_base(), &raw mut (*exec_base()).LibList, name.as_ptr().cast());
+        exec::Permit(exec_base());
+        !found.is_null()
+    }
+}
+
+/// A request Exec cannot satisfy makes it expunge every unused library.
+fn flush() {
+    // SAFETY: the allocation fails; nothing is returned to free.
+    let memory = unsafe { exec::AllocMem(exec_base(), 0x7fff_fff0, t::MEMF_PUBLIC) };
+    assert!(memory.is_null());
+}
+
+/// Loads the class, makes an object, and calls the method that panics: the
+/// call returns 0 with the caller's Forbid intact, the object still answers
+/// through its superclass and can be disposed, the class makes no new
+/// objects and refuses new opens, and it expunges.
+fn panic_cycle(path: &CStr, name: &CStr, id: &CStr, intuition: intuition::Base) -> Result<(), String> {
+    let class = Library::open(path, 1).ok_or("cannot open class library")?;
+    let probe = Probe { intuition, graphics: core::ptr::null_mut(), id: id.into() };
+    let object = probe.new_object(&[(t::IA_Width, 16), (t::IA_Height, 8)])?;
+    let mut fail = [FAIL];
+    // SAFETY: Forbid and Permit pair up around the call.
+    let (answer, inside) = unsafe {
+        exec::Forbid(exec_base());
+        let answer = alib::DoMethodA(object.cast(), fail.as_mut_ptr().cast());
+        let inside = nesting();
+        exec::Permit(exec_base());
+        (answer, inside)
+    };
+    let mut checks = Vec::new();
+    if answer != 0 || inside != (0, -1) {
+        checks.push(format!("panicking method returned {answer} with nesting {inside:?}, expected 0 with (0, -1)"));
+    }
+    match probe.get(object, t::IA_Width) {
+        Ok(16) => {}
+        other => checks.push(format!("superclass width after the panic: {other:?}, expected Ok(16)")),
+    }
+    if let Ok(pen) = probe.get(object, FILL_PEN) {
+        checks.push(format!("class attribute still answered after the panic: {pen}"));
+    }
+    if let Ok(extra) = probe.new_object(&[]) {
+        probe.dispose(extra);
+        checks.push("broken class made a new object".into());
+    }
+    let reopened = Library::open(name, 1);
+    if reopened.is_some() {
+        checks.push("broken class library opened again".into());
+    }
+    drop(reopened);
+    probe.dispose(object);
+    drop(class);
+    flush();
+    if loaded(name) {
+        checks.push("broken class library still loaded after a flush".into());
+    }
+    if checks.is_empty() { Ok(()) } else { Err(checks.join("; ")) }
+}
+
+/// Two panic cycles; free memory must not move over the second.
+fn check_panic(path: &CStr, id: &CStr) -> Result<(), String> {
+    // The library's name is the file part of its path.
+    let file = path.to_bytes().rsplit(|&byte| byte == b'/' || byte == b':').next().unwrap_or_default();
+    let name = CString::new(file).map_err(|_| "invalid class path")?;
+    let intuition = unsafe { exec::OpenLibrary(exec_base(), c"intuition.library".as_ptr().cast(), 37) };
+    if intuition.is_null() {
+        return Err("intuition.library unavailable".into());
+    }
+    flush();
+    let result = panic_cycle(path, &name, id, intuition.cast()).and_then(|()| {
+        let before = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
+        panic_cycle(path, &name, id, intuition.cast())?;
+        let after = unsafe { exec::AvailMem(exec_base(), t::MEMF_ANY) };
+        if before == after {
+            Ok(())
+        } else {
+            Err(format!("free memory moved from {before} to {after} over a panic cycle"))
+        }
+    });
+    unsafe { exec::CloseLibrary(exec_base(), intuition) };
+    result
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    let (path, id, gadget) = match args.as_slice() {
-        [_, path, id] => (path, id, false),
-        [_, path, id, mode] if mode == "gadget" => (path, id, true),
+    let (path, id, mode) = match args.as_slice() {
+        [_, path, id] => (path, id, ""),
+        [_, path, id, mode] if mode == "gadget" || mode == "panic" => (path, id, mode.as_str()),
         _ => {
-            println!("FAIL classprobe arguments: <class-file> <class-id> [gadget]");
+            println!("FAIL classprobe arguments: <class-file> <class-id> [gadget|panic]");
             return;
         }
     };
@@ -348,6 +444,14 @@ fn main() {
         println!("FAIL classprobe arguments");
         return;
     };
+    if mode == "panic" {
+        match check_panic(&path, &id) {
+            Ok(()) => println!("PASS class panic fails only its call"),
+            Err(error) => println!("FAIL class panic: {error}"),
+        }
+        return;
+    }
+    let gadget = mode == "gadget";
     let Some(class) = Library::open(&path, 1) else {
         println!("FAIL class: cannot open class library");
         return;

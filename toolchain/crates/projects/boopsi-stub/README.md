@@ -59,8 +59,11 @@ data word, and instance data over 65535 bytes are compile errors.
 it. Methods run on the caller's task, which for gadgets is often
 `input.device`: do not wait, do DOS I/O, or allocate in `draw`, `render`, or
 the input handlers. A method that reaches an object while one of its
-handlers runs goes to the superclass. A panic hangs the task that called the
-method, so avoid code that can panic.
+handlers runs goes to the superclass. A handler that panics returns 0
+(`GMR_NOREUSE` from the input handlers) and breaks the class: it makes no new
+objects, sends other methods to the superclass, and still disposes objects
+and expunges. What the handler held when it panicked is not freed, so avoid
+code that can panic. `FAIL` is a test method that panics; delete it.
 
 `amiga_core::resident::ClassHooks` with `amiga_core::export_class!` remains the
 path for raw dispatchers. Reference: [Intuition MakeClass](https://developer.amigaos3.net/autodocs/intuition.library/MakeClass).

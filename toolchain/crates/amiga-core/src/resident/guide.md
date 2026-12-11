@@ -53,7 +53,13 @@ must release any resources it acquired before returning.
 
 Callbacks must not unwind into Exec. With the `alloc` feature this runtime's
 global allocator takes memory from Exec (`MEMF_PUBLIC`); never allocate in
-code that may run in an interrupt. Its panic handler
-spins the calling task if a callback panics. Keep hooks bounded, infallible,
-and synchronized across callers. The standard `amiga` executable runtime and
-its `std` APIs are for DOS processes, not resident vectors.
+code that may run in an interrupt. A callback that panics fails only its call,
+with the interface's failure value: `OpenLibrary` and `OpenDevice` fail, a
+request ends with `IOERR_ABORTED`, a function or class method returns 0
+(`GMR_NOREUSE` for `GM_GOACTIVE` and `GM_HANDLEINPUT`), and a `Forbid` or
+`Disable` taken during the call is given back. Nothing is unwound: what the
+call held when it panicked stays held. The resident is then broken: it opens
+no more, starts no new work, and still closes, disposes, and expunges. Keep
+hooks bounded, infallible, and synchronized across callers. The standard
+`amiga` executable runtime and its `std` APIs are for DOS processes, not
+resident vectors.

@@ -1,20 +1,24 @@
 //! Cold-start ROM resident that installs an Exec resource.
 #![no_std]
 
-use amiga_core::resident::RomHooks;
+use amiga_core::resident::{RomHooks, RomResource};
 
 struct Example;
 
 impl RomHooks for Example {
-    // Optional example: initialize resource data before publication.
-    // Remove /* and */ to enable.
-    /*
-    fn initialize(resource: &mut amiga_core::resident::RomResource) -> bool {
-        // Put permanent state in Exec-allocated RAM, never in writable ROM.
-        resource.value = 0x1234_5678;
+    fn initialize(resource: &mut RomResource) -> bool {
+        // Test hook for romprobe's `panic` mode: while a public port named
+        // rom-stub.panic exists, initialization panics, which must reject
+        // the resident and free its resource. Delete it in a real resident.
+        if amiga_core::public_port_exists(c"rom-stub.panic") {
+            panic!("rom-stub test panic");
+        }
+        // Optional: initialize resource data before publication. Put
+        // permanent state in Exec-allocated RAM, never in writable ROM.
+        // resource.value = 0x1234_5678;
+        let _ = resource;
         true
     }
-    */
 }
 
 amiga_core::export_rom_resource!(Example);

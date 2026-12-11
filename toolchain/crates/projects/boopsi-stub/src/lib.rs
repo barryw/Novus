@@ -10,6 +10,9 @@ pub const FILL_PEN: u32 = 0x8550_0001;
 pub const DRAWS: u32 = 0x8550_0002;
 /// Method that adds its `amount` to the draw counter and returns the sum.
 pub const ADD: u32 = 0x8550_0101;
+/// Test method that panics, for classprobe's `panic` mode: the call must
+/// fail alone. Delete it in a real class.
+pub const FAIL: u32 = 0x8550_0102;
 
 #[amiga_class(name = "boopsi-stub.image", version = 1, revision = 0, superclass = "imageclass", public)]
 mod stub {
@@ -52,6 +55,11 @@ mod stub {
         fn add(&mut self, message: &Add) -> u32 {
             self.draws = self.draws.wrapping_add(message.amount);
             self.draws
+        }
+
+        #[method(FAIL)]
+        fn fail(&mut self) -> u32 {
+            panic!("boopsi-stub test panic")
         }
     }
 }

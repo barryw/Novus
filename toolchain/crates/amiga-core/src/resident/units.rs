@@ -9,12 +9,18 @@
 //! `BeginIO` and `AbortIO` may be called from any task or from an interrupt.
 //! They touch shared fields only inside `Disable`, never allocate, and never
 //! wait. `OpenDevice` and `CloseDevice` run under `Forbid` on the caller's
-//! task: they allocate a unit and start or remove its task.
+//! task: they allocate a unit and start its task, or tell the task to end
+//! and wait until it has.
+//!
+//! A handler that panics ends its request with `IOERR_ABORTED`. The device
+//! is then broken: it opens no more units, runs no more handlers (their
+//! requests end with `IOERR_ABORTED` too), and each unit task replies its
+//! queued requests the same way and ends. Closing still frees every unit.
 
-use super::DeviceContext;
+use super::{DeviceContext, broken, catch};
 use amiga_sys::{exec, exec_base, types as t};
 use core::mem::size_of;
-use core::ptr::{self, null, null_mut};
+use core::ptr::{self, null, null_mut, read_volatile};
 
 /// What an `#[amiga_device]` definition gives the device runtime.
 pub trait DeviceDefinition: 'static {
@@ -169,6 +175,12 @@ struct UnitBlock<U> {
     /// Request a handler is running, by the unit task or a quick `BeginIO`.
     current: *mut t::IORequest,
     stopped: bool,
+    /// Set by the last close: the unit task ends after its current request.
+    closing: bool,
+    /// Set by the unit task, under the `Forbid` it ends in.
+    ended: bool,
+    /// Task waiting in the last close for the unit task to end, or null.
+    closer: *mut t::Task,
     state: U,
 }
 
@@ -218,9 +230,21 @@ unsafe fn flush<U>(block: *mut UnitBlock<U>) {
     }
 }
 
+/// Runs the handler of one request; a panic in it ends the request with
+/// `IOERR_ABORTED`.
+unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::IORequest) {
+    // SAFETY: the caller made `io` the unit's current request, which gives
+    // it the unit's state until it clears `current`.
+    let state = unsafe { &mut (*block).state };
+    if catch(|| D::run(state, &mut Request(io))).is_none() {
+        // SAFETY: the request is still the device's until it is replied.
+        unsafe { (*io).io_Error = t::IOERR_ABORTED as i8 };
+    }
+}
+
 /// Opens unit `unit`, making its state and task on its first open.
 pub fn device_open<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle, unit: u32, _flags: u32) -> i32 {
-    if unit >= D::UNITS {
+    if unit >= D::UNITS || broken() {
         return t::IOERR_OPENFAIL;
     }
     // SAFETY: Exec calls Open under Forbid with its live base and request;
@@ -260,7 +284,11 @@ unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u3
         new_list(&raw mut (*port).mp_MsgList, t::NT_MESSAGE);
         (*block).number = number;
         (*block).bytes = bytes;
-        ptr::write(&raw mut (*block).state, D::Unit::default());
+        // A panic in `default` writes no state, so only the memory goes.
+        if catch(|| ptr::write(&raw mut (*block).state, D::Unit::default())).is_none() {
+            exec::FreeMem(exec_base(), block.cast(), bytes);
+            return null_mut();
+        }
         let task = &raw mut (*block).task;
         (*task).tc_Node.ln_Type = t::NT_TASK as u8;
         (*task).tc_Node.ln_Name = (*device).header.dd_Library.lib_Node.ln_Name;
@@ -271,7 +299,7 @@ unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u3
         (*task).tc_SPReg = (*task).tc_SPUpper;
         (*task).tc_UserData = block.cast();
         if exec::AddTask(exec_base(), task, unit_task::<D> as *const () as t::APTR, null_mut()).is_null() {
-            ptr::drop_in_place(&raw mut (*block).state);
+            catch(|| ptr::drop_in_place(&raw mut (*block).state));
             exec::FreeMem(exec_base(), block.cast(), bytes);
             return null_mut();
         }
@@ -283,10 +311,17 @@ unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u3
 
 /// Closes a request's unit; its last close ends the task and drops the state.
 ///
-/// Requests still queued are replied with `IOERR_ABORTED`. A requester must
-/// finish its I/O before `CloseDevice`, as for any Exec device.
+/// The last close tells the unit task to end and waits until it has: a
+/// handler it is running finishes and its request is replied, and requests
+/// still queued are replied with `IOERR_ABORTED`. A requester must finish its
+/// I/O before `CloseDevice`, as for any Exec device. A handler that never
+/// returns keeps the closing task waiting.
 pub fn device_close<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle) {
+    let exec = exec_base();
     // SAFETY: Exec calls Close under Forbid with a request this device opened.
+    // Waiting breaks that Forbid, so the unit leaves the device's list first
+    // and no other open finds it. The device stays loaded meanwhile, since
+    // its open count drops only after Close returns.
     unsafe {
         let block = (*request.0).io_Unit.cast::<UnitBlock<D::Unit>>();
         if block.is_null() {
@@ -301,12 +336,32 @@ pub fn device_close<D: DeviceDefinition>(device: DeviceHandle, request: RequestH
             link = &raw mut (**link).next;
         }
         *link = (*block).next;
+        exec::SetSignal(exec, 0, t::SIGF_SINGLE);
+        exec::Disable(exec);
+        (*block).closing = true;
+        let running = !(*block).ended;
+        if running {
+            (*block).closer = exec::FindTask(exec, null());
+            let port = port(block);
+            // A task that has not run yet sees `closing` before it waits.
+            if (*port).mp_Flags == t::PA_SIGNAL as u8 {
+                exec::Signal(exec, (*port).mp_SigTask.cast(), 1 << (*port).mp_SigBit);
+            }
+        }
+        exec::Enable(exec);
+        if running {
+            // The unit task signals as it ends, so a stray signal only loops.
+            while !read_volatile(&raw const (*block).ended) {
+                exec::Wait(exec, t::SIGF_SINGLE);
+            }
+            // Semaphores wait on this signal too, and expect it clear.
+            exec::SetSignal(exec, 0, t::SIGF_SINGLE);
+        }
+        // The task has ended: Exec removed it under the Forbid it set
+        // `ended` in, so nothing runs on its stack any more.
         flush(block);
-        // Under Forbid the unit task is waiting or ready, never inside Disable,
-        // and holds nothing: its last request was replied.
-        exec::RemTask(exec_base(), &raw mut (*block).task);
-        ptr::drop_in_place(&raw mut (*block).state);
-        exec::FreeMem(exec_base(), block.cast(), (*block).bytes);
+        catch(|| ptr::drop_in_place(&raw mut (*block).state));
+        exec::FreeMem(exec, block.cast(), (*block).bytes);
     }
 }
 
@@ -365,10 +420,17 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
         };
         exec::Disable(exec_base());
         let list = &raw mut (*port(block)).mp_MsgList;
-        if quick && (*block).current.is_null() && !(*block).stopped && (*list).lh_TailPred == list.cast() {
+        if broken() {
+            // A broken device runs no more handlers. Checked inside this
+            // Disable, so no request joins a queue its unit task has flushed.
+            (*io).io_Error = t::IOERR_ABORTED as i8;
+            if (*io).io_Flags & quick_flag == 0 {
+                exec::ReplyMsg(exec_base(), io.cast());
+            }
+        } else if quick && (*block).current.is_null() && !(*block).stopped && (*list).lh_TailPred == list.cast() {
             (*block).current = io;
             exec::Enable(exec_base());
-            D::run(&mut (*block).state, &mut Request(io));
+            run::<D>(block, io);
             exec::Disable(exec_base());
             (*block).current = null_mut();
             if (*io).io_Flags & quick_flag == 0 {
@@ -429,10 +491,11 @@ unsafe fn device_query<D: DeviceDefinition>(io: *mut t::IORequest) {
     }
 }
 
-/// Body of a unit task: runs queued requests in order and replies to each.
+/// Body of a unit task: runs queued requests in order and replies to each,
+/// until the unit's last close or a panic in the device ends it.
 extern "C" fn unit_task<D: DeviceDefinition>() {
-    // SAFETY: `start_unit` put the unit in tc_UserData; the task is removed
-    // before the unit is freed.
+    // SAFETY: `start_unit` put the unit in tc_UserData; the last close frees
+    // the unit only once this task has ended.
     unsafe {
         let me = exec::FindTask(exec_base(), null());
         let block = (*me).tc_UserData.cast::<UnitBlock<D::Unit>>();
@@ -448,9 +511,15 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
         (*port).mp_SigTask = me.cast();
         (*port).mp_Flags = t::PA_SIGNAL as u8;
         exec::Enable(exec_base());
-        loop {
+        'serve: loop {
             loop {
                 exec::Disable(exec_base());
+                if (*block).closing || broken() {
+                    // Nothing signals this task once it stops listening.
+                    (*port).mp_Flags = t::PA_IGNORE as u8;
+                    exec::Enable(exec_base());
+                    break 'serve;
+                }
                 // A quick BeginIO may be running a handler; it wakes us after.
                 let io = if (*block).stopped || !(*block).current.is_null() {
                     null_mut()
@@ -463,13 +532,24 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
                 }
                 (*block).current = io;
                 exec::Enable(exec_base());
-                D::run(&mut (*block).state, &mut Request(io));
+                run::<D>(block, io);
                 exec::Disable(exec_base());
                 exec::ReplyMsg(exec_base(), io.cast());
                 (*block).current = null_mut();
                 exec::Enable(exec_base());
             }
             exec::Wait(exec_base(), 1 << signal);
+        }
+        // Once the device is broken, queued requests are not run.
+        flush(block);
+        // Returning under Forbid ends this task in Exec's finalizer, which
+        // removes it before any other task runs: the closer frees this
+        // stack only after that.
+        exec::Forbid(exec_base());
+        (*block).ended = true;
+        let closer = (*block).closer;
+        if !closer.is_null() {
+            exec::Signal(exec_base(), closer, t::SIGF_SINGLE);
         }
     }
 }

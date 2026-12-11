@@ -35,6 +35,9 @@ with tempfile.TemporaryDirectory() as directory:
         "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image >SYS:class-result.txt\n"
         "romprobe SYS:rom-stub.rommod rom-stub.resource >SYS:rom-result.txt\n"
         "handlerprobe SYS:L/handler-stub.handler SYS:L/probehandler.handler >SYS:handler-result.txt\n"
+        # Last: a panic that is not caught hangs the machine here.
+        "romprobe SYS:rom-stub.rommod rom-stub.resource panic >SYS:rom-panic-result.txt\n"
+        "classprobe SYS:Libs/boopsi-stub.image boopsi-stub.image panic >SYS:class-panic-result.txt\n"
     )
     config = directory / "test.fs-uae"
     config.write_text(
@@ -53,6 +56,8 @@ with tempfile.TemporaryDirectory() as directory:
                 "handler-result.txt": "PASS DOS handler startup, dispatch, and stop\n"
                                       "PASS handler serve stop\nPASS handler serve panic\n"
                                       "PASS handler run panic",
+                "rom-panic-result.txt": "PASS ROM resident panic refused",
+                "class-panic-result.txt": "PASS class panic fails only its call",
             }
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:

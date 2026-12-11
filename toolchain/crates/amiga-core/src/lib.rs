@@ -19,7 +19,10 @@
 #![cfg_attr(target_arch = "m68k", doc = include_str!("guide.md"))]
 #![no_std]
 #![deny(missing_docs)]
-#![cfg_attr(all(target_arch = "m68k", feature = "alloc"), feature(asm_experimental_arch))]
+#![cfg_attr(
+    all(target_arch = "m68k", any(feature = "alloc", feature = "resident")),
+    feature(asm_experimental_arch)
+)]
 #![cfg_attr(all(feature = "std", target_arch = "m68k"), feature(amigaos_ext))]
 // `chip!` declares link sections for crates that forbid unsafe code.
 #![cfg_attr(target_arch = "m68k", feature(allow_internal_unsafe), allow(internal_features))]

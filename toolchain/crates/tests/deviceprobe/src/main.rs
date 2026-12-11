@@ -3,19 +3,31 @@
 //! and DEVS:device-macro-smoke.device: concurrent queued I/O on two units,
 //! STOP/AbortIO/START, FLUSH, RESET, quick I/O, NSCMD_DEVICEQUERY, payload
 //! checks, unit open counts, exclusive units, fresh unit state, expunge, and
-//! memory after expunge. Prints PASS or FAIL lines.
+//! memory after expunge. Then the last close of a unit whose task is inside a
+//! handler, and handlers that panic on the unit task and inside BeginIO.
+//! Prints PASS or FAIL lines.
 
 use amiga_sys::{exec, exec_base, types as t};
 use core::ffi::CStr;
 use core::mem::size_of;
 use core::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
 
 const ASYNC: &CStr = c"device-async-smoke.device";
 const EXCLUSIVE: &CStr = c"device-macro-smoke.device";
 const MANY: usize = 32;
 const SIZE: u16 = 20;
 const WRITES: u16 = 21;
+/// Holds the unit task until RELEASE, or for io_Offset rounds.
+const HOLD: u16 = 22;
+/// Panics on the unit task.
+const FAIL: u16 = 23;
+/// Panics inside BeginIO; quick.
+const FAIL_QUICK: u16 = 24;
+/// Ends a HOLD; quick.
+const RELEASE: u16 = 25;
+const ABORTED: i8 = t::IOERR_ABORTED as i8;
 
 static FAILURES: AtomicU32 = AtomicU32::new(0);
 
@@ -184,7 +196,7 @@ fn query(io: Io) {
             next = next.add(1);
         }
     }
-    check!(commands == [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 0x4000], "supported commands {commands:x?}");
+    check!(commands == [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 22, 23, 24, 25, 0x4000], "supported commands {commands:x?}");
 }
 
 fn exercise(port: *mut t::MsgPort, quiet: bool) {
@@ -313,6 +325,139 @@ fn exercise(port: *mut t::MsgPort, quiet: bool) {
     }
 }
 
+/// Exec's Forbid and Disable nesting: (-1, -1) outside both.
+fn nesting() -> (i8, i8) {
+    // SAFETY: plain reads of two ExecBase bytes.
+    unsafe { ((*exec_base()).TDNestCnt, (*exec_base()).IDNestCnt) }
+}
+
+/// Whether the unit's queue is empty; one aligned read, so no Disable.
+fn queue_empty(io: Io) -> bool {
+    // SAFETY: `io` is open, so its unit and the unit's port are live.
+    unsafe {
+        let list = &raw mut (*(*io).io_Unit).unit_MsgPort.mp_MsgList;
+        (*list).lh_TailPred == list.cast()
+    }
+}
+
+/// The last close of a unit whose task is inside a handler must wait for the
+/// handler and reply its request. Another thread releases the handler while
+/// this one is inside CloseDevice.
+fn close_while_running(port: *mut t::MsgPort) {
+    let unit0 = open(ASYNC, 0, port).expect("open unit 0 to hold");
+    let unit1 = open(ASYNC, 1, port).expect("open unit 1 to release");
+    let hold = copy(unit0, port);
+    send(hold, HOLD, null_mut(), 0, 1 << 30);
+    for _ in 0..100 {
+        if queue_empty(unit0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (taken, running) = (queue_empty(unit0), !done(hold));
+    check!(taken && running, "hold before close: taken {taken}, running {running}");
+    // SAFETY: unit 1 stays open until the releaser is joined.
+    let (device, unit) = unsafe { ((*unit1).io_Device as usize, (*unit1).io_Unit as usize) };
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        // SAFETY: a port and request of this thread, on unit 1, freed below.
+        unsafe {
+            let port = exec::CreateMsgPort(exec_base());
+            let io = new_request(port);
+            (*io).io_Device = device as *mut t::Device;
+            (*io).io_Unit = unit as *mut t::Unit;
+            let error = do_io(io, RELEASE, null_mut(), 0, 0).0;
+            delete(io);
+            exec::DeleteMsgPort(exec_base(), port);
+            error
+        }
+    });
+    // SAFETY: unit 0's other request is the hold, which the close must finish.
+    unsafe { exec::CloseDevice(exec_base(), unit0.cast()) };
+    let replied = done(hold);
+    let (error, rounds) = result(hold);
+    check!(replied && error == 0, "request running at the last close: replied {replied}, error {error}, rounds {rounds}");
+    let released = releaser.join();
+    check!(matches!(released, Ok(0)), "release on unit 1: {released:?}");
+    // A request never replied is left alone, in case the device still has it.
+    if replied {
+        wait(hold);
+        delete(hold);
+    }
+    delete(unit0);
+    close(unit1);
+}
+
+/// A handler that panics on the unit task fails its request and the one
+/// queued behind it; the device then runs no handler and opens no unit, but
+/// closes and expunges.
+fn queued_panic(port: *mut t::MsgPort) {
+    let unit0 = open(ASYNC, 0, port).expect("open unit 0 to panic");
+    let unit1 = open(ASYNC, 1, port).expect("open unit 1 beside a panic");
+    let (failing, behind) = (copy(unit0, port), copy(unit0, port));
+    let mut bytes = [7u8; 4];
+    check!(do_io(unit0, t::CMD_STOP as u16, null_mut(), 0, 0).0 == 0, "stop before panic");
+    send(failing, FAIL, null_mut(), 0, 0);
+    send(behind, t::CMD_WRITE as u16, bytes.as_mut_ptr(), 4, 0);
+    check!(do_io(unit0, t::CMD_START as u16, null_mut(), 0, 0).0 == 0, "start into panic");
+    let (failed, queued) = (wait(failing).0, wait(behind).0);
+    check!(failed == ABORTED && queued == ABORTED, "queued panic: request error {failed}, behind it {queued}");
+    broken_device(unit1, port, "queued panic");
+    delete(failing);
+    delete(behind);
+    close(unit0);
+    close(unit1);
+}
+
+/// A quick handler that panics inside BeginIO fails its request inline and
+/// gives back the caller's Forbid as it was.
+fn quick_panic(port: *mut t::MsgPort) {
+    let unit0 = open(ASYNC, 0, port).expect("open unit 0 to panic quick");
+    set(unit0, FAIL_QUICK, null_mut(), 0, 0);
+    // SAFETY: Forbid and Permit pair up around the call; DoIO completes inline.
+    let inside = unsafe {
+        exec::Forbid(exec_base());
+        exec::DoIO(exec_base(), unit0.cast());
+        let inside = nesting();
+        exec::Permit(exec_base());
+        inside
+    };
+    let error = result(unit0).0;
+    check!(error == ABORTED && inside == (0, -1), "quick panic: error {error}, nesting {inside:?} under one Forbid");
+    broken_device(unit0, port, "quick panic");
+    close(unit0);
+}
+
+/// What a broken device still does: built-in commands answer, handlers fail
+/// with IOERR_ABORTED, and no unit opens.
+fn broken_device(io: Io, port: *mut t::MsgPort, after: &str) {
+    let mut bytes = [0u8; 4];
+    let read = do_io(io, t::CMD_READ as u16, bytes.as_mut_ptr(), 4, 0).0;
+    let quick = do_io(io, SIZE, null_mut(), 0, 0).0;
+    let stop = do_io(io, t::CMD_STOP as u16, null_mut(), 0, 0).0;
+    let start = do_io(io, t::CMD_START as u16, null_mut(), 0, 0).0;
+    check!(read == ABORTED && quick == ABORTED && stop == 0 && start == 0,
+           "after {after}: read {read}, quick {quick}, stop {stop}, start {start}");
+    let reopened = open(ASYNC, 1, port);
+    check!(reopened == Err(t::IOERR_OPENFAIL as i8), "open after {after}: {reopened:?}");
+    if let Ok(io) = reopened {
+        close(io);
+    }
+    check!(nesting() == (-1, -1), "nesting after {after}: {:?}", nesting());
+}
+
+/// Each section loads the device fresh, since a panic breaks it for good.
+fn hazards(port: *mut t::MsgPort) {
+    close_while_running(port);
+    flush();
+    queued_panic(port);
+    flush();
+    check!(!loaded(ASYNC), "device expunged after a queued panic");
+    quick_panic(port);
+    flush();
+    check!(!loaded(ASYNC), "device expunged after a quick panic");
+}
+
 fn main() {
     // SAFETY: a fresh port, deleted at the end.
     let port = unsafe { exec::CreateMsgPort(exec_base()) };
@@ -326,10 +471,16 @@ fn main() {
     let after = unsafe { exec::AvailMem(exec_base(), 0) };
     check!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "devices expunged");
     check!(before == after, "memory after expunge: {before} before, {after} after");
+    // Twice again: the first run settles the thread's and the timer's allocations.
+    hazards(port);
+    let before = unsafe { exec::AvailMem(exec_base(), 0) };
+    hazards(port);
+    let after = unsafe { exec::AvailMem(exec_base(), 0) };
+    check!(before == after, "memory over a close while running and two panics: {before} before, {after} after");
     // SAFETY: no request uses the port any more.
     unsafe { exec::DeleteMsgPort(exec_base(), port) };
     match FAILURES.load(Relaxed) {
-        0 => println!("PASS device runtime: async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory"),
+        0 => println!("PASS device runtime: async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics"),
         failures => {
             println!("FAIL device runtime: {failures} checks");
             std::process::exit(20);

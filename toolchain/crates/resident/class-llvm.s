@@ -2,7 +2,6 @@
 ; Generated output name replaces @NAME@ before assembly.
     .globl _start
     .globl class_dispatch_entry
-    .globl abort
 
     .text
 _start:
@@ -145,8 +144,8 @@ class_dispatch_entry:
     move.l (%sp)+,%a6
     rts
 
-abort:
-    illegal                    ; compiler-builtins fatal path
+; `abort`, which compiler-builtins calls when it cannot go on, is in
+; amiga_core::resident: it fails the current call as a panic does.
 
 module_name:
     .asciz "@NAME@"
