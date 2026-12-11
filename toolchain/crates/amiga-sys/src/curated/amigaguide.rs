@@ -28,7 +28,9 @@ pub struct NewAmigaGuide<'s> {
 /// once it has opened the database or failed to, which can take as long as
 /// a requester it shows for a missing volume stays open. If it never
 /// reports, the task that closes it never continues; no other task is held
-/// up.
+/// up. A client that reported failing with `ToolStatusID`, whose process
+/// ends then, is closed once that process has ended: closed sooner,
+/// amigaguide.library 45 can send its shutdown to the process's freed port.
 pub struct AmigaGuide<'a> {
     guide: core::marker::PhantomData<&'a Library>,
     handle: core::ptr::NonNull<core::ffi::c_void>,
@@ -61,6 +63,11 @@ struct HeldGuide {
     active: core::cell::Cell<bool>,
     /// The message taken and not yet replied to, or NULL.
     unreplied: core::cell::Cell<*mut t::AmigaGuideMsg>,
+    /// The client's process once it has reported failing with
+    /// `ToolStatusID`, which it sends only as it ends, with the lower end of
+    /// its stack to tell it from a task made later at the same address; NULL
+    /// before.
+    ending: core::cell::Cell<(*mut t::Task, t::APTR)>,
 }
 
 impl HeldGuide {
@@ -83,6 +90,18 @@ impl HeldGuide {
             self.started.set(true);
             if failed {
                 self.active.set(false);
+                // A failed client's process ends once this is replied to
+                // (amigaguide.library 45 sends ToolStatusID nowhere else).
+                // SAFETY: the reply port is the client process's own, and
+                // the process waits on it for this reply, so the port and
+                // the task it signals are valid here.
+                unsafe {
+                    let port = (*message.as_ptr()).agm_Msg.mn_ReplyPort;
+                    let task = if port.is_null() { core::ptr::null_mut() } else { (*port).mp_SigTask.cast::<t::Task>() };
+                    if !task.is_null() {
+                        self.ending.set((task, (*task).tc_SPLower));
+                    }
+                }
             }
         }
         Some(message)
@@ -133,6 +152,60 @@ impl HeldGuide {
         }
         true
     }
+
+    /// Waits until the client's process that sent `ToolStatusID` has ended,
+    /// looking again each tick. That process deletes its port once the
+    /// message is replied to, and only then clears the client's pointer to
+    /// it (amigaguide.library 45): CloseAmigaGuide in between sends its
+    /// shutdown into the freed port and waits for a reply that never comes.
+    /// A task with no DOS to wait with closes at once.
+    fn wait_ended(&self) {
+        let (task, stack) = self.ending.get();
+        if task.is_null() {
+            return;
+        }
+        let exec = crate::exec_base();
+        // SAFETY: ExecBase is valid; the name is NUL-terminated. A DOS open
+        // here is closed below, once (CloseLibrary accepts NULL).
+        unsafe {
+            let mut dos: *mut t::Library = core::ptr::null_mut();
+            while task_exists(task, stack) {
+                while self.next().is_some() {
+                    self.reply();
+                }
+                if dos.is_null() && crate::in_process() {
+                    dos = crate::exec::OpenLibrary(exec, c"dos.library".as_ptr().cast(), 0);
+                }
+                if dos.is_null() {
+                    break;
+                }
+                crate::dos::Delay(dos.cast(), 1);
+            }
+            crate::exec::CloseLibrary(exec, dos);
+        }
+    }
+}
+
+/// Whether `task`, whose stack's lower end is `stack`, is one of the
+/// system's tasks: the one running, or one ready or waiting.
+fn task_exists(task: *mut t::Task, stack: t::APTR) -> bool {
+    let exec = crate::exec_base();
+    // SAFETY: under Forbid no task is added or removed while the lists are
+    // walked, and a task found on them is valid to read.
+    unsafe {
+        crate::exec::Forbid(exec);
+        let mut found = (*exec).ThisTask == task;
+        for list in [&raw const (*exec).TaskReady, &raw const (*exec).TaskWait] {
+            let mut node = (*list).lh_Head;
+            while !found && !(*node).ln_Succ.is_null() {
+                found = node.cast::<t::Task>() == task;
+                node = (*node).ln_Succ;
+            }
+        }
+        let exists = found && (*task).tc_SPLower == stack;
+        crate::exec::Permit(exec);
+        exists
+    }
 }
 
 impl Drop for HeldGuide {
@@ -146,6 +219,7 @@ impl Drop for HeldGuide {
         if !self.wait_started() {
             self.block = core::ptr::null_mut();
         }
+        self.wait_ended();
         // SAFETY: the open returned this handle and nothing else closes it.
         // Closing it frees the client's signal in the calling task: in
         // another task than the opener that bit is put back as it was. The
@@ -180,6 +254,7 @@ impl<'a> AmigaGuide<'a> {
             started: core::cell::Cell::new(started),
             active: core::cell::Cell::new(started),
             unreplied: core::cell::Cell::new(core::ptr::null_mut()),
+            ending: core::cell::Cell::new((core::ptr::null_mut(), core::ptr::null_mut())),
         };
         // SAFETY: the value borrows `guide`, so it cannot outlive the
         // handle's open; an unlisted state closes the client when dropped.
