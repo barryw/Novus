@@ -391,13 +391,19 @@ pub fn check() -> Check {
         let (after, fields_after) = (nesting(), fields());
         // What a failing command left is undone at once, so that the check
         // can report it and the Shell can go on.
-        // SAFETY: each call undoes one Disable or Forbid of this task's.
+        // SAFETY: each call undoes one Disable or Forbid of this task's, or
+        // one Permit too many.
         unsafe {
             while nesting().0 > before.0 {
                 amiga_sys::exec::Enable(exec.as_raw());
             }
             while nesting().1 > before.1 {
                 amiga_sys::exec::Permit(exec.as_raw());
+            }
+            // One Permit too many leaves this task's next Forbid forbidding
+            // nothing.
+            while nesting().1 < before.1 {
+                amiga_sys::exec::Forbid(exec.as_raw());
             }
         }
         if fields_after != fields_before {
@@ -437,7 +443,7 @@ pub fn check() -> Check {
     if env::temp_dir() != Path::new("T:") {
         failures.push(format!("std's temp_dir is {:?}, not T:, which the requester check needs", env::temp_dir()));
     }
-    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3), ("requesters-panic", 20), ("directory-exit", 4), ("std-requesters-exit", 6), ("std-directory-exit", 6)] {
+    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3), ("dos-list-exit", 10), ("dos-list-thread-exit", 11), ("device-list-thread-exit", 12), ("requesters-panic", 20), ("directory-exit", 4), ("std-requesters-exit", 6), ("std-directory-exit", 6)] {
         match nested(mode) {
             Ok(result) if result != code => failures.push(format!("{mode}: the command returned {result}, not {code}")),
             Ok(_) => (),
@@ -553,6 +559,42 @@ pub fn nest(mode: &str) {
             let _ = dos.CurrentDir(&directory, || std::process::exit(4));
         }
         "forbid" => std::mem::forget(exec.Forbid()),
+        // dos.library's LockDosList also forbids, and UnLockDosList permits:
+        // the lock held at the end is given back with its own Forbid.
+        "dos-list-exit" => {
+            let Some(_list) = dos.LockDosList(VOLUMES | t::LDF_READ) else { std::process::exit(57) };
+            std::process::exit(10);
+        }
+        // A lock still held when the thread that took it has ended is given
+        // back at exit by the main task: UnLockDosList's Permit must not
+        // lower that task's count.
+        "dos-list-thread-exit" => {
+            let held = std::thread::spawn(|| {
+                let Ok(dos) = Dos::open(37) else { return false };
+                let Some(list) = dos.LockDosList(VOLUMES | t::LDF_READ) else { return false };
+                std::mem::forget(list);
+                std::mem::forget(dos);
+                true
+            });
+            if !matches!(held.join(), Ok(true)) {
+                std::process::exit(58);
+            }
+            std::process::exit(11);
+        }
+        // The same through amiga-core's walk of the device list.
+        "device-list-thread-exit" => {
+            let held = std::thread::spawn(|| {
+                let Some(dos) = amiga_core::Dos::open(37) else { return false };
+                let Some(devices) = dos.lock_devices() else { return false };
+                std::mem::forget(devices);
+                std::mem::forget(dos);
+                true
+            });
+            if !matches!(held.join(), Ok(true)) {
+                std::process::exit(59);
+            }
+            std::process::exit(12);
+        }
         "forbid-panic" => {
             let _forbidden = exec.Forbid();
             panic!("deliberate panic inside Forbid");
