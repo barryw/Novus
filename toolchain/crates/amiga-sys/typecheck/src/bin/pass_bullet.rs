@@ -13,7 +13,8 @@ fn check(bullet: &Bullet) {
     // SAFETY: compile-only.
     let error: u32 = unsafe { bullet.SetInfoA(engine.as_raw(), None) };
     bullet.CloseEngine(engine);
-    let kept = bullet.OpenEngine().unwrap().into_raw();
+    // SAFETY: compile-only; the next line takes it back.
+    let kept = unsafe { bullet.OpenEngine().unwrap().into_raw() };
     // SAFETY: compile-only.
     drop(unsafe { Engine::from_raw(bullet, kept) });
 }

@@ -13,7 +13,8 @@ pub fn check() -> Check {
     ensure!(engine.as_raw() != second.as_raw());
     bullet.CloseEngine(second);
     // An engine taken out of its guard and put back is closed once.
-    let raw = engine.into_raw();
+    // SAFETY: the next line takes it back.
+    let raw = unsafe { engine.into_raw() };
     // SAFETY: into_raw gave up the engine, which this guard now owns.
     drop(unsafe { amiga_sys::bullet::Engine::from_raw(&bullet, raw) });
     // Dropping closes: contexts can be made without end.
