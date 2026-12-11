@@ -168,6 +168,11 @@ pub struct RawMode<'a> {
     file: File<'a>,
 }
 
+// Keep the borrowed DOS handle alive until the tracked mode is released.
+impl Drop for RawMode<'_> {
+    fn drop(&mut self) {}
+}
+
 /// A console to set cooked again, listed by [`crate::exit`].
 struct HeldRawMode {
     dos: Base,
@@ -197,7 +202,7 @@ impl<'a> RawMode<'a> {
     /// Sets the console cooked again and gives the file back, for
     /// [`Library::Close`].
     pub fn into_file(self) -> File<'a> {
-        let Self { held, file } = self;
+        let (held, file) = crate::exit::take!(self, held, file);
         drop(held);
         file
     }
