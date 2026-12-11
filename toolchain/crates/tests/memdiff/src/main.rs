@@ -26,6 +26,8 @@
 //! `memdiff sleep TICKS` waits that many 50ths of a second without using the
 //! CPU: `memdiff time memdiff sleep 50` must show about 1 s of wall time and
 //! almost no CPU time.
+//! `memdiff hang TICKS FILE` writes FILE.0 or FILE.1 every TICKS ticks with where
+//! each task waits: started with `Run` before a program that may hang.
 //!
 //! Everything the watcher uses is allocated before the first record, so its
 //! own memory never moves. Run `Avail FLUSH` before each record, so that
@@ -882,6 +884,139 @@ fn fault(sticky: bool, from: u32, program: &str, words: &[&str]) {
     }
 }
 
+/// One task as `hang` saw it.
+struct Seen {
+    name: [u8; 32],
+    kind: u8,
+    state: u8,
+    forbid: i8,
+    disable: i8,
+    waits: u32,
+    has: u32,
+    stack: u32,
+    /// Code addresses on its stack, newest first: a Shell command's or the ROM's.
+    code: [u32; 24],
+    found: usize,
+}
+
+/// `memdiff hang TICKS FILE`: every TICKS ticks, writes FILE.0 or FILE.1
+/// in turn, afresh, with
+/// each task's state, the signals it waits for and has, its Forbid and
+/// Disable counts, and the code addresses on its stack, newest first: as
+/// command, hunk and offset in a Shell command's code, or the address in
+/// ROM. Start it with `Run` before a program that may hang; what the newer
+/// file holds when the program stops is where each task waits. Nothing is written while
+/// task switching stays forbidden: that, too, says where it hangs.
+fn hang(ticks: u32, path: &str) {
+    const ROM: core::ops::Range<u32> = 0x00f8_0000..0x0100_0000;
+    let dos = Dos::open(37).expect("dos");
+    // Room for everything, made before Forbid: nothing allocates under it.
+    let mut seen: Vec<Seen> = Vec::with_capacity(96);
+    // Each hunk of each Shell command: start, end, command, hunk number.
+    let mut code: Vec<(u32, u32, [u8; 32], u32)> = Vec::with_capacity(512);
+    let mut text = String::with_capacity(64 * 1024);
+    let name_of = |name: *const u8| {
+        let mut out = [0u8; 32];
+        if !name.is_null() {
+            // SAFETY: a node or command name, NUL-terminated or cut to fit.
+            let bytes = unsafe { CStr::from_ptr(name.cast()) }.to_bytes();
+            out[..bytes.len().min(31)].copy_from_slice(&bytes[..bytes.len().min(31)]);
+        }
+        out
+    };
+    let show = |name: &[u8; 32]| String::from_utf8_lossy(&name[..name.iter().position(|&b| b == 0).unwrap_or(32)]).into_owned();
+    for round in 1u32.. {
+        dos.Delay(ticks);
+        seen.clear();
+        code.clear();
+        let base = amiga_sys::exec_base() as *const t::ExecBase;
+        // SAFETY: under Forbid no task starts, ends or changes lists while
+        // they are read; each task's stack lies between its saved stack
+        // pointer and the top exec keeps for it. Nothing here allocates.
+        let (forbid, disable) = unsafe {
+            amiga_sys::exec::Forbid(base as *mut _);
+            let mut tasks = [core::ptr::null::<t::Task>(); 96];
+            let mut count = 0;
+            for list in [&raw const (*base).TaskReady, &raw const (*base).TaskWait] {
+                let mut node = (*list).lh_Head as *const t::Node;
+                while !(*node).ln_Succ.is_null() && count < tasks.len() {
+                    tasks[count] = node as *const t::Task;
+                    count += 1;
+                    node = (*node).ln_Succ;
+                }
+            }
+            for &task in &tasks[..count] {
+                if (*task).tc_Node.ln_Type != t::NT_PROCESS as u8 {
+                    continue;
+                }
+                let cli = (((*(task as *const t::Process)).pr_CLI.0 as u32) << 2) as *const t::CommandLineInterface;
+                if cli.is_null() {
+                    continue;
+                }
+                let command = (((*cli).cli_CommandName.0 as u32) << 2) as *const u8;
+                let mut name = [0u8; 32];
+                if !command.is_null() {
+                    let length = (*command as usize).min(31);
+                    name[..length].copy_from_slice(std::slice::from_raw_parts(command.add(1), length));
+                }
+                let mut segment = ((*cli).cli_Module.0 as u32) << 2;
+                let mut hunk = 0;
+                while segment != 0 && hunk < 64 && code.len() < code.capacity() {
+                    // A segment is its length in bytes, the next segment, then code.
+                    code.push((segment + 4, segment - 4 + *((segment - 4) as *const u32), name, hunk));
+                    segment = *(segment as *const u32) << 2;
+                    hunk += 1;
+                }
+            }
+            for &task in &tasks[..count] {
+                let mut one = Seen {
+                    name: name_of((*task).tc_Node.ln_Name as *const u8),
+                    kind: (*task).tc_Node.ln_Type,
+                    state: (*task).tc_State,
+                    forbid: (*task).tc_TDNestCnt,
+                    disable: (*task).tc_IDNestCnt,
+                    waits: (*task).tc_SigWait,
+                    has: (*task).tc_SigRecvd,
+                    stack: (*task).tc_SPReg as u32,
+                    code: [0; 24],
+                    found: 0,
+                };
+                let (mut at, top) = ((*task).tc_SPReg as u32, (*task).tc_SPUpper as u32);
+                while at + 4 <= top && at < one.stack + 16384 && one.found < one.code.len() {
+                    let value = core::ptr::read_unaligned(at as *const u32);
+                    if value & 1 == 0 && (ROM.contains(&value) || code.iter().any(|&(start, end, _, _)| (start..end).contains(&value))) {
+                        one.code[one.found] = value;
+                        one.found += 1;
+                    }
+                    at += 2;
+                }
+                seen.push(one);
+            }
+            let nest = ((*base).TDNestCnt, (*base).IDNestCnt);
+            amiga_sys::exec::Permit(base as *mut _);
+            nest
+        };
+        text.clear();
+        let _ = writeln!(text, "memdiff hang: round {round}, exec Forbid {forbid} Disable {disable}");
+        for one in &seen {
+            let _ = write!(text, "{:?} type {} state {} waits {:#010x} has {:#010x} forbid {} disable {} sp {:08x}:",
+                show(&one.name), one.kind, one.state, one.waits, one.has, one.forbid, one.disable, one.stack);
+            for &address in &one.code[..one.found] {
+                match code.iter().find(|&&(start, end, _, _)| (start..end).contains(&address)) {
+                    Some((start, _, command, hunk)) => { let _ = write!(text, " {}:{hunk}+{:#x}", show(command), address - start); }
+                    None => { let _ = write!(text, " rom:{address:06x}"); }
+                }
+            }
+            text.push('\n');
+        }
+        // Two files in turn: one is whole if the system stops in a write.
+        if let Err(error) = std::fs::write(format!("{path}.{}", round % 2), &text) {
+            eprintln!("memdiff: hang: {path}: {error}");
+            return;
+        }
+    }
+}
+
 /// The check that `fail` finds what a failure path leaves behind: the first
 /// block is freed only when the second allocation succeeds, as in a program
 /// whose failure path is broken.
@@ -1222,6 +1357,13 @@ fn main() {
             };
             fault(mode == "starve", from, rest[0], &rest[1..]);
         }
+        ["hang", ticks, path] => match ticks.parse::<u32>() {
+            Ok(ticks) if ticks > 0 => hang(ticks, path),
+            _ => {
+                eprintln!("memdiff: hang takes a number of ticks from 1, then a file");
+                std::process::exit(20);
+            }
+        },
         ["who", start, length] => match (u32::from_str_radix(start, 16), length.parse()) {
             (Ok(start), Ok(length)) => who(start, length),
             _ => {
@@ -1230,7 +1372,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND | fail [+N] PROGRAM ARGS | starve [+N] PROGRAM ARGS | time [-n N] PROGRAM ARGS | sleep TICKS");
+            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND | fail [+N] PROGRAM ARGS | starve [+N] PROGRAM ARGS | time [-n N] PROGRAM ARGS | sleep TICKS | hang TICKS FILE");
             std::process::exit(20);
         }
     }
