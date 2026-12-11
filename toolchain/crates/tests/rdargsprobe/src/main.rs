@@ -194,16 +194,20 @@ fn start_from_workbench(dos: dos::Base, program: &str, name: &str) -> Result<(),
     let directory = c_string(DIR);
     let program = c_string(program);
     let name = c_string(name);
+    // The current directory is changed only through the SDK, which puts it
+    // back however the probe ends: it runs in the Shell's process.
+    let library = amiga::sys::Dos::open(37).map_err(|error| error.to_string())?;
     // SAFETY: every pointer stays live until the reply arrives. The program
     // replies under Forbid, so its segment is not running when it is unloaded.
+    // The lock is borrowed while it is current and released below.
     unsafe {
         let lock = dos::Lock(dos, directory.as_ptr().cast(), t::SHARED_LOCK);
         if lock.is_null() {
             return Err(String::from("cannot lock RAM:rd"));
         }
-        let previous = dos::CurrentDir(dos, lock);
-        let segment = dos::LoadSeg(dos, program.as_ptr().cast());
-        dos::CurrentDir(dos, previous);
+        let segment = library
+            .CurrentDir(&dos::Lock::borrowed(&library, lock), || dos::LoadSeg(dos, program.as_ptr().cast()))
+            .unwrap_or(t::BPTR::NULL);
         let reply = exec::CreateMsgPort(exec_base());
         let tags = [
             tag(t::NP_Seglist, segment.0 as u32),
