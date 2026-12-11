@@ -26,8 +26,22 @@
 //! `memdiff sleep TICKS` waits that many 50ths of a second without using the
 //! CPU: `memdiff time memdiff sleep 50` must show about 1 s of wall time and
 //! almost no CPU time.
+//! `memdiff timers ROUNDS EVERY KINDS` waits about a tick ROUNDS times in each
+//! of the ways KINDS names (`d` Delay, `v` UNIT_VBLANK, `m` UNIT_MICROHZ) and
+//! prints the round every EVERY rounds: a wait that never ends stops the output.
 //! `memdiff hang TICKS FILE` writes FILE.0 or FILE.1 every TICKS ticks with where
 //! each task waits: started with `Run` before a program that may hang.
+//! `memdiff vhang FRAMES FILE` does the same every FRAMES vertical blanks,
+//! woken by an interrupt server so that it keeps no timer request pending,
+//! and adds the requests on timer.device's own lists. It writes FILE.1,
+//! FILE.2 and so on, one file for each look.
+//! `memdiff vhang FRAMES FILE CLI` looks only when the process of Shell
+//! number CLI has waited FRAMES vertical blanks without once getting the CPU
+//! (a launch hook counts), so that nothing else in the system wakes until
+//! that process stops. `memdiff vhang FRAMES RAM:w CLI KICK` keeps its looks
+//! in RAM: and, after KICK looks in a row at one stop, writes the first and
+//! the last of them to SYS:w.kickN: whether that write ends the stop tells
+//! whether the stop waits on SYS:'s handler.
 //! `memdiff munge [--yield] PROGRAM ARGS` runs PROGRAM on this process as MungWall
 //! would: every freed block is filled with $DEADBEEF and held back from reuse
 //! for a while, every new block not asked to be cleared is filled with
@@ -2611,6 +2625,144 @@ fn munge(program: &str, words: &[&str]) {
     }
 }
 
+/// How `hang` wakes between its looks: after a DOS Delay of so many ticks,
+/// or after so many vertical blanks, counted by an interrupt server.
+enum Wakeup {
+    Delay(u32),
+    /// So many frames, the Shell number whose process must stand still
+    /// that long, or 0 to look every time, and the looks in a row after
+    /// which a file is written to SYS:, or 0 for none.
+    Frames(u32, u32, u32),
+}
+
+/// The frame server's data: the frames counted, the count that wakes,
+/// the task to signal, its signal mask, the task watched or 0, the times
+/// the watched task had been given the CPU at the last frame, and the times
+/// it has been given the CPU, which its launch hook counts.
+static mut FRAMES: [u32; 7] = [0; 7];
+
+/// The watched task's launch hook: counts in `FRAMES[6]`. Exec's dispatcher
+/// calls it, so every register is kept.
+#[unsafe(naked)]
+unsafe extern "C" fn watch_launch() {
+    core::arch::naked_asm!(
+        "move.l %a0,-(%sp)",
+        "move.l %d0,-(%sp)",
+        "lea {frames},%a0",
+        "move.l (24,%a0),%d0",
+        "addq.l #1,%d0",
+        "move.l %d0,(24,%a0)",
+        "move.l (%sp)+,%d0",
+        "move.l (%sp)+,%a0",
+        "rts",
+        frames = sym FRAMES,
+    );
+}
+
+/// The vertical-blank server of `hang`'s frame mode: counts in `FRAMES[0]`,
+/// and at `FRAMES[1]` starts again and signals task `FRAMES[2]` with mask
+/// `FRAMES[3]`. With a task in `FRAMES[4]`, a frame counts only while that
+/// task waits and has not been given the CPU since the last frame;
+/// otherwise the count starts again. Called with A1 the server's data; ends
+/// with Z set, so that the servers after it run.
+#[unsafe(naked)]
+unsafe extern "C" fn hang_frame() {
+    core::arch::naked_asm!(
+        "move.l (16,%a1),%d0",
+        "beq 2f",
+        "move.l %d0,%a0",
+        // tc_State: TS_WAIT is 4.
+        "move.b (15,%a0),%d1",
+        "cmpi.b #4,%d1",
+        "bne 3f",
+        "move.l (24,%a1),%d0",
+        "cmp.l (20,%a1),%d0",
+        "beq 2f",
+        "move.l %d0,(20,%a1)",
+        "3:",
+        "move.l #0,(%a1)",
+        "bra 1f",
+        "2:",
+        "move.l (%a1),%d0",
+        "addq.l #1,%d0",
+        "move.l %d0,(%a1)",
+        "cmp.l (4,%a1),%d0",
+        "bcs 1f",
+        "move.l #0,(%a1)",
+        "move.l (12,%a1),%d0",
+        "move.l (8,%a1),%a1",
+        "move.l 4,%a6",
+        "jsr (-324,%a6)",
+        "1:",
+        "moveq #0,%d0",
+        "rts",
+    );
+}
+
+/// Lists the requests on timer.device's own lists. Its base is private, so
+/// they are found by shape: a list head (first node, NULL, last node) in
+/// the base past its Library node, whose first node points back at it.
+/// Each request is shown as node: command, the time in it (the device may
+/// keep the time it ends there), and the task its reply port signals.
+fn timer_lists(out: &mut String) {
+    const LISTS: usize = 8;
+    const NODES: usize = 16;
+    // Per list: offset, count, then per node: node, command, secs, micros, task.
+    let mut found = [(0u32, 0usize, [[0u32; 5]; NODES]); LISTS];
+    let mut lists = 0;
+    let mut names = [[0u8; 16]; LISTS * NODES];
+    let exec = amiga_sys::exec_base();
+    // SAFETY: under Disable neither the device list nor timer.device's lists
+    // change; every address read lies in the base or in a node whose links
+    // were checked to lead back to the list. Nothing here allocates.
+    let base = unsafe {
+        amiga_sys::exec::Disable(exec);
+        let device = amiga_sys::exec::FindName(exec, &raw mut (*exec).DeviceList, c"timer.device".as_ptr().cast()) as u32;
+        if device != 0 {
+            let size = u32::from((*(device as *const t::Library)).lib_PosSize);
+            let mut offset = size_of::<t::Library>() as u32;
+            while offset + 12 <= size && lists < LISTS {
+                let head = device + offset;
+                let (first, tail, last) = (*(head as *const u32), *((head + 4) as *const u32), *((head + 8) as *const u32));
+                let empty = first == head + 4 && last == head;
+                let linked = first & 1 == 0 && first > 0x400 && *((first + 4) as *const u32) == head;
+                if tail == 0 && !empty && linked {
+                    let (mut node, mut count) = (first, 0);
+                    while count < NODES && node & 1 == 0 && node > 0x400 && *(node as *const u32) != 0 {
+                        let port = *((node + 14) as *const u32);
+                        let task = if port > 0x400 && port & 1 == 0 { *((port + 16) as *const u32) } else { 0 };
+                        found[lists].2[count] = [node, u32::from(*((node + 28) as *const u16)), *((node + 32) as *const u32), *((node + 36) as *const u32), task];
+                        let name = if task > 0x400 && task & 1 == 0 { *((task + 10) as *const u32) } else { 0 };
+                        if name > 0x400 {
+                            let bytes = CStr::from_ptr(name as *const _).to_bytes();
+                            names[lists * NODES + count][..bytes.len().min(15)].copy_from_slice(&bytes[..bytes.len().min(15)]);
+                        }
+                        count += 1;
+                        node = *(node as *const u32);
+                    }
+                    found[lists].0 = offset;
+                    found[lists].1 = count;
+                    lists += 1;
+                    offset += 12;
+                } else {
+                    offset += 2;
+                }
+            }
+        }
+        amiga_sys::exec::Enable(exec);
+        device
+    };
+    let _ = writeln!(out, "timer.device {base:08x}: {lists} lists with requests");
+    for (list, (offset, count, nodes)) in found[..lists].iter().enumerate() {
+        let _ = write!(out, "  +{offset}:");
+        for (index, node) in nodes[..*count].iter().enumerate() {
+            let name = &names[list * NODES + index];
+            let _ = write!(out, " {:08x} cmd {} {}.{:06} task {:08x} {:?};", node[0], node[1], node[2], node[3], node[4], String::from_utf8_lossy(&name[..name.iter().position(|&b| b == 0).unwrap_or(16)]));
+        }
+        out.push('\n');
+    }
+}
+
 /// One task as `hang` saw it.
 struct Seen {
     name: [u8; 32],
@@ -2629,6 +2781,48 @@ struct Seen {
     succ: u32,
     pred: u32,
     list: u8,
+    /// A process's messages queued on its pr_MsgPort, and the first few as
+    /// message and DOS packet type.
+    queued: u32,
+    messages: [(u32, u32); 3],
+    /// DOS packets on its stack: message, ln_Pred, ln_Type, type, port,
+    /// Res1, Res2, Arg1.
+    packet: [[u32; 8]; 2],
+    packets: usize,
+}
+
+/// A semaphore as `hang` saw it: name, address, nest and queue counts,
+/// owner, and the first of its waiters (a shared waiter may be marked in bit 0).
+struct Held {
+    name: [u8; 32],
+    at: u32,
+    nest: i16,
+    queue: i16,
+    owner: u32,
+    waiters: [u32; 4],
+    waiting: usize,
+}
+
+/// The process of Shell number `cli`, or 0.
+fn cli_process(cli: u32) -> u32 {
+    let base = amiga_sys::exec_base();
+    // SAFETY: under Forbid no task starts, ends or changes lists.
+    unsafe {
+        amiga_sys::exec::Forbid(base);
+        let mut found = 0;
+        for list in [&raw const (*base).TaskReady, &raw const (*base).TaskWait] {
+            let mut node = (*list).lh_Head as *const t::Node;
+            while !(*node).ln_Succ.is_null() {
+                let process = node as *const t::Process;
+                if (*node).ln_Type == t::NT_PROCESS as u8 && (*process).pr_CLI.0 != 0 && (*process).pr_TaskNum as u32 == cli {
+                    found = node as u32;
+                }
+                node = (*node).ln_Succ;
+            }
+        }
+        amiga_sys::exec::Permit(base);
+        found
+    }
 }
 
 /// `memdiff hang TICKS FILE`: every TICKS ticks, writes FILE.0 or FILE.1
@@ -2639,11 +2833,58 @@ struct Seen {
 /// ROM. Start it with `Run` before a program that may hang; what the newer
 /// file holds when the program stops is where each task waits. Nothing is written while
 /// task switching stays forbidden: that, too, says where it hangs.
-fn hang(ticks: u32, path: &str) {
+///
+/// With [`Wakeup::Frames`] it is woken by a vertical-blank interrupt server
+/// instead, so that it keeps no timer request pending, and it also lists the
+/// requests on timer.device's own lists.
+fn hang(wakeup: Wakeup, path: &str) {
     const ROM: core::ops::Range<u32> = 0x00f8_0000..0x0100_0000;
     let dos = Dos::open(37).expect("dos");
+    let exec = Exec::open(37).expect("exec");
+    let frames = match &wakeup {
+        Wakeup::Delay(_) => None,
+        Wakeup::Frames(count, cli, _) => {
+            let watched = if *cli == 0 { 0 } else { cli_process(*cli) };
+            if *cli != 0 && watched == 0 {
+                eprintln!("memdiff: vhang: no Shell {cli}");
+                return;
+            }
+            let signal = exec.AllocSignal(-1).expect("signal");
+            // SAFETY: an Interrupt of zeros is valid; the node is filled in
+            // before the server is added, and the server stays for the life
+            // of this process, which waits here for ever.
+            let interrupt: &'static mut t::Interrupt = Box::leak(Box::new(unsafe { core::mem::zeroed() }));
+            interrupt.is_Node.ln_Type = t::NT_INTERRUPT as u8;
+            interrupt.is_Node.ln_Name = c"memdiff hang".as_ptr() as *mut _;
+            interrupt.is_Data = (&raw mut FRAMES).cast();
+            interrupt.is_Code = Some(hang_frame);
+            // SAFETY: FRAMES is set before the server that reads it is added.
+            unsafe {
+                FRAMES = [0, *count, (*amiga_sys::exec_base()).ThisTask as u32, signal.mask(), watched, 0, 0];
+                if watched != 0 {
+                    // The hook stays for good: this process never ends.
+                    let task = watched as *mut t::Task;
+                    amiga_sys::exec::Forbid(amiga_sys::exec_base());
+                    let free = (*task).tc_Flags & t::TF_LAUNCH as u8 == 0;
+                    if free {
+                        (*task).tc_Launch = Some(watch_launch);
+                        (*task).tc_Flags |= t::TF_LAUNCH as u8;
+                    }
+                    amiga_sys::exec::Permit(amiga_sys::exec_base());
+                    if !free {
+                        eprintln!("memdiff: vhang: Shell {cli} has a launch hook already");
+                        return;
+                    }
+                }
+                amiga_sys::exec::AddIntServer(amiga_sys::exec_base(), t::INTB_VERTB as t::LONG, interrupt);
+            }
+            Some(signal)
+        }
+    };
+    let mut timers = String::with_capacity(4096);
     // Room for everything, made before Forbid: nothing allocates under it.
     let mut seen: Vec<Seen> = Vec::with_capacity(96);
+    let mut held: Vec<Held> = Vec::with_capacity(32);
     // Each hunk of each Shell command: start, end, command, hunk number.
     let mut code: Vec<(u32, u32, [u8; 32], u32)> = Vec::with_capacity(512);
     let mut text = String::with_capacity(64 * 1024);
@@ -2657,15 +2898,29 @@ fn hang(ticks: u32, path: &str) {
         out
     };
     let show = |name: &[u8; 32]| String::from_utf8_lossy(&name[..name.iter().position(|&b| b == 0).unwrap_or(32)]).into_owned();
+    // For a kick: the looks in a row while the process stays stopped, the
+    // stops seen, the first look at this one, and its launch count then.
+    let (mut still, mut episode, mut first, mut last_launches) = (0u32, 0u32, String::new(), u32::MAX);
     for round in 1u32.. {
-        dos.Delay(ticks);
+        match (&wakeup, &frames) {
+            (Wakeup::Delay(ticks), _) => dos.Delay(*ticks),
+            (_, Some(signal)) => {
+                exec.Wait(signal.mask());
+            }
+            _ => unreachable!(),
+        }
         seen.clear();
+        held.clear();
         code.clear();
+        timers.clear();
+        if frames.is_some() {
+            timer_lists(&mut timers);
+        }
         let base = amiga_sys::exec_base() as *const t::ExecBase;
         // SAFETY: under Forbid no task starts, ends or changes lists while
         // they are read; each task's stack lies between its saved stack
         // pointer and the top exec keeps for it. Nothing here allocates.
-        let (forbid, disable, this, ready, waiting) = unsafe {
+        let (forbid, disable, this, ready, waiting, idle, dispatched, (intena, intreq)) = unsafe {
             amiga_sys::exec::Forbid(base as *mut _);
             let mut tasks = [core::ptr::null::<t::Task>(); 96];
             let mut lists = [0u8; 96];
@@ -2719,7 +2974,41 @@ fn hang(ticks: u32, path: &str) {
                     succ: (*task).tc_Node.ln_Succ as u32,
                     pred: (*task).tc_Node.ln_Pred as u32,
                     list,
+                    queued: 0,
+                    messages: [(0, 0); 3],
+                    packet: [[0; 8]; 2],
+                    packets: 0,
                 };
+                if one.kind == t::NT_PROCESS as u8 {
+                    // Interrupts may add to the list meanwhile: read under
+                    // Disable, and only so far.
+                    amiga_sys::exec::Disable(base as *mut _);
+                    let list = &raw const (*(task as *const t::Process)).pr_MsgPort.mp_MsgList;
+                    let mut node = (*list).lh_Head as u32;
+                    while one.queued < 32 && node & 1 == 0 && node > 0x400 && *(node as *const u32) != 0 {
+                        if (one.queued as usize) < one.messages.len() {
+                            let packet = *((node + 10) as *const u32);
+                            let kind = if packet > 0x400 && packet & 1 == 0 { *((packet + 8) as *const u32) } else { u32::MAX };
+                            one.messages[one.queued as usize] = (node, kind);
+                        }
+                        one.queued += 1;
+                        node = *(node as *const u32);
+                    }
+                    amiga_sys::exec::Enable(base as *mut _);
+                }
+                // A DOS packet on its stack (a StandardPacket: the message's
+                // ln_Name is the packet just after it, whose dp_Link is the
+                // message): its message, ln_Pred and ln_Type (which a filing
+                // system may use), type, port, Res1, Res2 and Arg1.
+                let (mut at, top) = ((*task).tc_SPReg as u32 & !1, (*task).tc_SPUpper as u32);
+                while one.kind == t::NT_PROCESS as u8 && at + 48 <= top && at < one.stack + 16384 && one.packets < one.packet.len() {
+                    if *((at + 10) as *const u32) == at + 20 && *((at + 20) as *const u32) == at {
+                        let long = |offset: u32| *((at + offset) as *const u32);
+                        one.packet[one.packets] = [at, long(4), u32::from(*((at + 8) as *const u8)), long(28), long(24), long(32), long(36), long(40)];
+                        one.packets += 1;
+                    }
+                    at += 2;
+                }
                 let (mut at, top) = ((*task).tc_SPReg as u32, (*task).tc_SPUpper as u32);
                 while at + 4 <= top && at < one.stack + 16384 && one.found < one.code.len() {
                     let value = core::ptr::read_unaligned(at as *const u32);
@@ -2731,15 +3020,58 @@ fn hang(ticks: u32, path: &str) {
                 }
                 seen.push(one);
             }
-            let nest = ((*base).TDNestCnt, (*base).IDNestCnt, this, (&raw const (*base).TaskReady) as u32, (&raw const (*base).TaskWait) as u32);
+            // DOS's list locks, and each public semaphore held or waited on.
+            let semaphore = |name: [u8; 32], at: u32| {
+                let s = at as *const t::SignalSemaphore;
+                let mut one = Held { name, at, nest: (*s).ss_NestCount, queue: (*s).ss_QueueCount, owner: (*s).ss_Owner as u32, waiters: [0; 4], waiting: 0 };
+                let mut node = (*s).ss_WaitQueue.mlh_Head as u32;
+                while node & 1 == 0 && node > 0x400 && *(node as *const u32) != 0 && one.waiting < 16 {
+                    if one.waiting < one.waiters.len() {
+                        one.waiters[one.waiting] = *((node + 8) as *const u32);
+                    }
+                    one.waiting += 1;
+                    node = *(node as *const u32);
+                }
+                one
+            };
+            let dos_base = amiga_sys::exec::FindName(base as *mut _, &raw const (*base).LibList as *mut _, c"dos.library".as_ptr().cast()) as *const t::DosLibrary;
+            if !dos_base.is_null() && !(*dos_base).dl_Root.is_null() {
+                let info = (((*(*dos_base).dl_Root).rn_Info.0 as u32) << 2) as *const t::DosInfo;
+                if !info.is_null() {
+                    for (name, at) in [(c"dos DevLock", &raw const (*info).di_DevLock), (c"dos EntryLock", &raw const (*info).di_EntryLock), (c"dos DeleteLock", &raw const (*info).di_DeleteLock)] {
+                        held.push(semaphore(name_of(name.as_ptr().cast()), at as u32));
+                    }
+                }
+            }
+            let mut node = (*base).SemaphoreList.lh_Head as *const t::Node;
+            while !(*node).ln_Succ.is_null() && held.len() < held.capacity() {
+                let s = node as *const t::SignalSemaphore;
+                if (*s).ss_QueueCount >= 0 || (*s).ss_NestCount != 0 {
+                    held.push(semaphore(name_of((*node).ln_Name as *const u8), node as u32));
+                }
+                node = (*node).ln_Succ;
+            }
+            // INTENAR and INTREQR: what the chips ask for and what is let through.
+            let chips = (core::ptr::read_volatile(0xdff01c as *const u16), core::ptr::read_volatile(0xdff01e as *const u16));
+            let nest = ((*base).TDNestCnt, (*base).IDNestCnt, this, (&raw const (*base).TaskReady) as u32, (&raw const (*base).TaskWait) as u32, (*base).IdleCount, (*base).DispCount, chips);
             amiga_sys::exec::Permit(base as *mut _);
             nest
         };
         text.clear();
-        let _ = writeln!(text, "memdiff hang: round {round}, exec Forbid {forbid} Disable {disable}, running {this:08x}, ready list {ready:08x}, waiting list {waiting:08x}");
+        let _ = writeln!(text, "memdiff hang: round {round}, exec Forbid {forbid} Disable {disable}, running {this:08x}, ready list {ready:08x}, waiting list {waiting:08x}, idle {idle} dispatched {dispatched}, intena {intena:04x} intreq {intreq:04x}");
         for one in &seen {
-            let _ = write!(text, "{} {:08x} succ {:08x} pred {:08x} {:?} type {} state {} waits {:#010x} has {:#010x} forbid {} disable {} sp {:08x}:",
-                one.list as char, one.node, one.succ, one.pred, show(&one.name), one.kind, one.state, one.waits, one.has, one.forbid, one.disable, one.stack);
+            let _ = write!(text, "{} {:08x} succ {:08x} pred {:08x} {:?} type {} state {} waits {:#010x} has {:#010x} forbid {} disable {}",
+                one.list as char, one.node, one.succ, one.pred, show(&one.name), one.kind, one.state, one.waits, one.has, one.forbid, one.disable);
+            if one.queued != 0 {
+                let _ = write!(text, " queued {}", one.queued);
+                for (message, kind) in &one.messages[..(one.queued as usize).min(one.messages.len())] {
+                    let _ = write!(text, " {message:08x}:{}", *kind as i32);
+                }
+            }
+            for [message, pred, node, kind, port, res1, res2, arg1] in &one.packet[..one.packets] {
+                let _ = write!(text, " packet {message:08x} pred {pred:08x} ln_Type {node} type {} port {port:08x} res {} {} arg1 {arg1:08x}", *kind as i32, *res1 as i32, *res2 as i32);
+            }
+            let _ = write!(text, " sp {:08x}:", one.stack);
             for &address in &one.code[..one.found] {
                 match code.iter().find(|&&(start, end, _, _)| (start..end).contains(&address)) {
                     Some((start, _, command, hunk)) => { let _ = write!(text, " {}:{hunk}+{:#x}", show(command), address - start); }
@@ -2748,10 +3080,46 @@ fn hang(ticks: u32, path: &str) {
             }
             text.push('\n');
         }
+        let task_name = |task: u32| seen.iter().find(|one| one.node == task).map_or_else(|| if task == this { "(running)".into() } else { "?".into() }, |one| show(&one.name));
+        for one in &held {
+            let _ = write!(text, "semaphore {:?} {:08x}: nest {} queue {} owner {:08x} {:?}", show(&one.name), one.at, one.nest, one.queue, one.owner, task_name(one.owner));
+            if one.waiting != 0 {
+                let _ = write!(text, " {} waiting:", one.waiting);
+                for &waiter in &one.waiters[..one.waiting.min(one.waiters.len())] {
+                    let _ = write!(text, " {waiter:08x} {:?}", task_name(waiter & !1));
+                }
+            }
+            text.push('\n');
+        }
+        text.push_str(&timers);
         // Two files in turn: one is whole if the system stops in a write.
-        if let Err(error) = std::fs::write(format!("{path}.{}", round % 2), &text) {
+        // Woken by frames, every look is kept, so that one taken during a
+        // wait that a later look ended is still there.
+        let file = if frames.is_some() { format!("{path}.{round}") } else { format!("{path}.{}", round % 2) };
+        if let Err(error) = std::fs::write(file, &text) {
             eprintln!("memdiff: hang: {path}: {error}");
+            if frames.is_some() {
+                // The server and the hook are this program's code: it stays.
+                exec.Wait(0);
+            }
             return;
+        }
+        if let Wakeup::Frames(_, _, kick @ 1..) = wakeup {
+            // SAFETY: one long word, which the launch hook writes.
+            let launches = unsafe { core::ptr::read_volatile((&raw const FRAMES).cast::<u32>().add(6)) };
+            if launches != last_launches || still == 0 {
+                (still, episode) = (0, episode + 1);
+                first.clear();
+                first.push_str(&text);
+            }
+            last_launches = launches;
+            still += 1;
+            if still == kick {
+                let kicked = format!("memdiff hang: stop {episode}: {still} looks in a row without the process getting the CPU; the first and the last\n{first}\n{text}");
+                if let Err(error) = std::fs::write(format!("SYS:w.kick{episode}"), kicked) {
+                    eprintln!("memdiff: hang: SYS:w.kick{episode}: {error}");
+                }
+            }
         }
     }
 }
@@ -3062,6 +3430,82 @@ fn shell_line(words: &[&str]) -> String {
     line
 }
 
+/// Waits about a tick `rounds` times in each of the ways `kinds` names: `d`
+/// a DOS Delay(1), `v` a UNIT_VBLANK request of 20000 µs, `m` a UNIT_MICROHZ
+/// request of 1000 µs, each started with SendIO and taken back with WaitIO.
+/// The round goes out every `every` rounds, so a wait that never ends shows
+/// as output that stops: the last line names the round and the kind.
+/// `memdiff loads ROUNDS EVERY KINDS FILE`: loads FILE ROUNDS times in each
+/// of the ways KINDS names (`l` LoadSeg and UnLoadSeg, `f` the same inside
+/// Forbid, `r` Open, Read to the end and Close), printing the round every
+/// EVERY rounds: a load that never ends stops the output.
+fn loads(rounds: u32, every: u32, kinds: &str, file: &str) {
+    let exec = Exec::open(37).expect("exec");
+    let dos = Dos::open(37).expect("dos");
+    let name = std::ffi::CString::new(file).expect("file name");
+    let mut buffer = vec![0u8; 65536];
+    println!("memdiff loads: {rounds} rounds of {kinds} on {file}");
+    for round in 1..=rounds {
+        for kind in kinds.chars() {
+            if round % every == 0 {
+                println!("round {round} {kind}");
+            }
+            let done = match kind {
+                'r' => dos.Open(&name, amiga_sys::dos::OpenMode::Old).is_ok_and(|handle| {
+                    while dos.Read(&handle, &mut buffer).is_ok_and(|read| read != 0) {}
+                    true
+                }),
+                _ => {
+                    let forbidden = (kind == 'f').then(|| exec.Forbid());
+                    // SAFETY: the file is a load module the system itself loads.
+                    let loaded = unsafe { dos.LoadSeg(&name) }.is_ok();
+                    if let Some(forbidden) = forbidden {
+                        exec.Permit(forbidden);
+                    }
+                    loaded
+                }
+            };
+            if !done {
+                println!("round {round} {kind}: {file} failed");
+                std::process::exit(20);
+            }
+        }
+    }
+    println!("memdiff loads: done");
+}
+
+fn timers(rounds: u32, every: u32, kinds: &str) {
+    use amiga_sys::timer::{Command, Unit};
+    let exec = Exec::open(37).expect("exec");
+    let dos = Dos::open(37).expect("dos");
+    let open = |unit| exec.CreateMsgPort().and_then(|port| exec.CreateIORequest(port)).and_then(|request| exec.OpenDevice(unit, request).ok());
+    let (Some(mut vblank), Some(mut micro)) = (open(Unit::VBlank), open(Unit::MicroHz)) else {
+        eprintln!("memdiff: timer.device does not open");
+        std::process::exit(20);
+    };
+    println!("memdiff timers: {rounds} rounds of {kinds}");
+    for round in 1..=rounds {
+        for kind in kinds.chars() {
+            if round % every == 0 {
+                println!("round {round} {kind}");
+            }
+            let (timer, micros) = match kind {
+                'd' => {
+                    dos.Delay(1);
+                    continue;
+                }
+                'v' => (&mut vblank, 20_000),
+                _ => (&mut micro, 1000),
+            };
+            if !exec.SendIO(timer, Command::AddRequest(t::timeval { tv_secs: 0, tv_micro: micros })) || exec.WaitIO(timer) != Some(0) {
+                println!("round {round} {kind}: the request failed");
+                std::process::exit(20);
+            }
+        }
+    }
+    println!("memdiff timers: done");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -3070,6 +3514,20 @@ fn main() {
         ["run", ref command @ ..] if !command.is_empty() => run(&shell_line(command)),
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
         ["leak"] => leak(),
+        ["loads", rounds, every, kinds, file] => match (rounds.parse::<u32>(), every.parse::<u32>()) {
+            (Ok(rounds), Ok(every)) if every > 0 && !kinds.is_empty() && kinds.chars().all(|kind| "lfr".contains(kind)) => loads(rounds, every, kinds, file),
+            _ => {
+                eprintln!("memdiff: loads takes rounds, rounds between lines, kinds from l, f and r, and a file");
+                std::process::exit(20);
+            }
+        },
+        ["timers", rounds, every, kinds] => match (rounds.parse::<u32>(), every.parse::<u32>()) {
+            (Ok(rounds), Ok(every)) if every > 0 && !kinds.is_empty() && kinds.chars().all(|kind| "dvm".contains(kind)) => timers(rounds, every, kinds),
+            _ => {
+                eprintln!("memdiff: timers takes rounds, rounds between lines, and kinds of wait from d, v and m");
+                std::process::exit(20);
+            }
+        },
         ["sleep", ticks] => match ticks.parse::<i32>() {
             Ok(ticks) if ticks >= 0 => Dos::open(37).expect("dos").Delay(ticks as _),
             _ => {
@@ -3098,9 +3556,16 @@ fn main() {
         }
         ["munge", ref rest @ ..] if !rest.is_empty() => munge(rest[0], &rest[1..]),
         ["hang", ticks, path] => match ticks.parse::<u32>() {
-            Ok(ticks) if ticks > 0 => hang(ticks, path),
+            Ok(ticks) if ticks > 0 => hang(Wakeup::Delay(ticks), path),
             _ => {
                 eprintln!("memdiff: hang takes a number of ticks from 1, then a file");
+                std::process::exit(20);
+            }
+        },
+        ["vhang", frames, path, ref rest @ ..] if rest.len() <= 2 => match (frames.parse::<u32>(), rest.first().map_or(Ok(0), |cli| cli.parse::<u32>()), rest.get(1).map_or(Ok(0), |kick| kick.parse::<u32>())) {
+            (Ok(frames), Ok(cli), Ok(kick)) if frames > 0 && (cli != 0 || kick == 0) => hang(Wakeup::Frames(frames, cli, kick), path),
+            _ => {
+                eprintln!("memdiff: vhang takes a number of vertical blanks from 1, a file, then maybe a Shell number and a number of looks");
                 std::process::exit(20);
             }
         },
