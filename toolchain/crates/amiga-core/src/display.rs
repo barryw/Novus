@@ -7,6 +7,7 @@
 use crate::{Library, hardware};
 use alloc::{boxed::Box, vec::Vec};
 use amiga_sys::{self as sys, exec, graphics, intuition, types as t};
+use amiga_sys::exit::{Reserved, Tracked};
 use core::ffi::CStr;
 use core::fmt;
 use core::marker::PhantomData;
@@ -14,10 +15,8 @@ use core::ptr::null;
 
 const MIN_OS_VERSION: u32 = 37;
 
-/// What must be closed if the program ends without running destructors.
-/// An open window left behind would send messages to a task that no longer exists.
+/// Display resources; each owner lists one with the exit registry.
 pub(crate) enum Resource {
-    Library(*mut t::Library),
     Screen { base: intuition::Base, raw: *mut t::Screen },
     Window { base: intuition::Base, raw: *mut t::Window },
     Sprite { base: graphics::Base, raw: *mut t::SimpleSprite },
@@ -25,69 +24,24 @@ pub(crate) enum Resource {
     Audio(*mut crate::audio::Inner),
 }
 
-// Protected by Forbid. A lock could be left held by a thread that crashed.
-static mut OPEN_RESOURCES: Vec<Resource> = Vec::new();
-static mut CLEANUP_REGISTERED: bool = false;
-
-fn with_resources(update: impl FnOnce(&mut Vec<Resource>)) {
-    let base = sys::exec_base();
-    // SAFETY: Forbid excludes other threads, and no reference outlives this call.
-    unsafe {
-        exec::Forbid(base);
-        if !CLEANUP_REGISTERED {
-            #[cfg(feature = "std")]
-            {
-                CLEANUP_REGISTERED = std::os::amigaos::process::at_exit(close_leaked_resources);
-            }
-            #[cfg(not(feature = "std"))]
-            {
-                crate::runtime::register_cleanup(close_leaked_resources);
-                CLEANUP_REGISTERED = true;
-            }
-        }
-        update(&mut *(&raw mut OPEN_RESOURCES));
-        exec::Permit(base);
-    }
-}
-
-pub(crate) fn track(resource: Resource) {
-    with_resources(|resources| resources.push(resource));
-}
-
-pub(crate) fn untrack(is_match: impl Fn(&Resource) -> bool) {
-    with_resources(|resources| {
-        if let Some(index) = resources.iter().rposition(|resource| is_match(resource)) {
-            resources.remove(index);
-        }
-    });
-}
-
-fn close_leaked_resources() {
-    // SAFETY: runs once at exit, after other threads have ended. Reverse order closes
-    // windows before their library.
-    unsafe {
-        let resources = &mut *(&raw mut OPEN_RESOURCES);
-        while let Some(resource) = resources.pop() {
-            match resource {
-                Resource::Window { base, raw } => {
+impl Drop for Resource {
+    fn drop(&mut self) {
+        // SAFETY: each listed state owns its resource; parent links keep the
+        // library and screen open until this drop finishes.
+        unsafe {
+            match *self {
+                Self::Window { base, raw } => {
                     sys::dos::forget_window(raw.cast());
                     intuition::CloseWindow(base, raw);
                 }
-                Resource::Screen { base, raw } => {
-                    intuition::CloseScreen(base, raw);
-                }
-                Resource::Sprite { base, raw } => {
+                Self::Screen { base, raw } => { intuition::CloseScreen(base, raw); }
+                Self::Sprite { base, raw } => {
                     crate::game::release_sprite(base, raw);
+                    drop(Box::from_raw(raw));
                 }
-                Resource::Audio(inner) => {
-                    crate::audio::release_leaked(inner);
-                }
-                Resource::Library(library) => {
-                    exec::CloseLibrary(sys::exec_base(), library);
-                }
+                Self::Audio(inner) => { crate::audio::release_leaked(inner); }
             }
         }
-        *resources = Vec::new();
     }
 }
 
@@ -183,7 +137,6 @@ impl Exec {
             let name = name.to_str().unwrap_or("library");
             AmigaError::LibraryUnavailable { name, version: MIN_OS_VERSION }
         })?;
-        track(Resource::Library(library.raw()));
         Ok(library)
     }
 }
@@ -254,12 +207,6 @@ impl<'e> Graphics<'e> {
     }
 }
 
-impl Drop for Graphics<'_> {
-    fn drop(&mut self) {
-        untrack(|resource| matches!(resource, Resource::Library(open) if *open == self.base.cast()));
-    }
-}
-
 /// An open intuition.library.
 pub struct Intuition<'e> {
     exec: &'e Exec,
@@ -285,12 +232,6 @@ impl<'e> Intuition<'e> {
     /// [`AmigaError::InvalidText`] when the builder opens.
     pub fn window<'i>(&'i self, title: &str) -> WindowBuilder<'i, 'e> {
         WindowBuilder { intuition: self, title: latin1_cstring(title), width: 320, height: 200, close_gadget: false, keyboard: false, mouse: false, screen_fallback: false }
-    }
-}
-
-impl Drop for Intuition<'_> {
-    fn drop(&mut self) {
-        untrack(|resource| matches!(resource, Resource::Library(open) if *open == self.base.cast()));
     }
 }
 
@@ -360,6 +301,7 @@ impl<'i, 'e> WindowBuilder<'i, 'e> {
     /// The returned [`Window`] closes any private screen when dropped.
     pub fn open(self) -> Result<Window<'i, 'e>, AmigaError> {
         let title = self.title?;
+        let window_node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
         let mut flags = t::WFLG_DRAGBAR
             | t::WFLG_DEPTHGADGET
             | t::WFLG_ACTIVATE
@@ -386,8 +328,9 @@ impl<'i, 'e> WindowBuilder<'i, 'e> {
 
         // SAFETY: tags are terminated, and the title is stored in the Window.
         let mut raw = unsafe { sys::OpenWindowTagList(self.intuition.base, null(), tags.as_ptr()) };
-        let mut owned_screen = core::ptr::null_mut();
+        let mut held_screen = None;
         if raw.is_null() && self.screen_fallback {
+            let screen_node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
             let screen_tags = [
                 tag(t::SA_DisplayID, t::HIRES_KEY),
                 tag(t::SA_Width, self.width.max(640) as u32),
@@ -398,24 +341,22 @@ impl<'i, 'e> WindowBuilder<'i, 'e> {
                 tag(t::TAG_DONE, 0),
             ];
             // SAFETY: tag array is terminated; title lives through the window.
-            owned_screen = unsafe { sys::OpenScreenTagList(self.intuition.base, null(), screen_tags.as_ptr()) };
+            let owned_screen = unsafe { sys::OpenScreenTagList(self.intuition.base, null(), screen_tags.as_ptr()) };
             if !owned_screen.is_null() {
-                track(Resource::Screen { base: self.intuition.base, raw: owned_screen });
+                // SAFETY: the screen cannot outlive intuition.library.
+                held_screen = Some(unsafe { screen_node.list(Resource::Screen { base: self.intuition.base, raw: owned_screen }, self.intuition._library.parent()) });
                 tags[6] = tag(t::WA_CustomScreen, owned_screen as u32);
                 // SAFETY: private screen stays open through the window's lifetime.
                 raw = unsafe { sys::OpenWindowTagList(self.intuition.base, null(), tags.as_ptr()) };
             }
         }
         if raw.is_null() {
-            if !owned_screen.is_null() {
-                untrack(|resource| matches!(resource, Resource::Screen { raw, .. } if *raw == owned_screen));
-                // SAFETY: this screen has no open window.
-                unsafe { sys::CloseScreen(self.intuition.base, owned_screen) };
-            }
             return Err(AmigaError::WindowOpenFailed);
         }
-        track(Resource::Window { base: self.intuition.base, raw });
-        Ok(Window { intuition: self.intuition, raw, owned_screen, _title: title })
+        let parent = held_screen.as_ref().map_or(self.intuition._library.parent(), Tracked::parent);
+        // SAFETY: the window closes before its screen or intuition.library.
+        let held_window = unsafe { window_node.list(Resource::Window { base: self.intuition.base, raw }, parent) };
+        Ok(Window { intuition: self.intuition, raw, _held_window: held_window, _held_screen: held_screen, _title: title })
     }
 }
 
@@ -440,9 +381,16 @@ pub enum Event {
 pub struct Window<'i, 'e> {
     intuition: &'i Intuition<'e>,
     raw: *mut t::Window,
-    owned_screen: *mut t::Screen,
+    // Field order closes the window before its private screen.
+    _held_window: Tracked<Resource>,
+    _held_screen: Option<Tracked<Resource>>,
     // Intuition keeps this pointer for as long as the window is open.
     _title: Box<[u8]>,
+}
+
+// Keep the borrowed Intuition handle alive until the tracked window closes.
+impl Drop for Window<'_, '_> {
+    fn drop(&mut self) {}
 }
 
 impl Window<'_, '_> {
@@ -490,22 +438,6 @@ impl Window<'_, '_> {
                     return Ok(None);
                 }
             }
-        }
-    }
-}
-
-impl Drop for Window<'_, '_> {
-    fn drop(&mut self) {
-        let window = self.raw;
-        untrack(|resource| matches!(resource, Resource::Window { raw, .. } if *raw == window));
-        sys::dos::forget_window(window.cast());
-        // SAFETY: raw was opened by OpenWindowTagList and is closed exactly once.
-        unsafe { intuition::CloseWindow(self.intuition.base, self.raw) };
-        if !self.owned_screen.is_null() {
-            let screen = self.owned_screen;
-            untrack(|resource| matches!(resource, Resource::Screen { raw, .. } if *raw == screen));
-            // SAFETY: its only window is now closed.
-            unsafe { intuition::CloseScreen(self.intuition.base, screen) };
         }
     }
 }

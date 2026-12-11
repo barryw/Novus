@@ -18,7 +18,6 @@ struct Header {
 }
 
 static mut HEAD: *mut Header = null_mut();
-static mut CLEANUP: Option<fn()> = None;
 
 /// Installs process exit cleanup. Optional: the allocator installs it on
 /// its first allocation, so heap blocks are given back however the program
@@ -29,19 +28,8 @@ pub fn init() {
     }
 }
 
-/// Registers resource cleanup; heap blocks are freed after it runs.
-pub fn register_cleanup(cleanup: fn()) {
-    init();
-    unsafe {
-        CLEANUP = Some(cleanup);
-    }
-}
-
 fn finish() {
     unsafe {
-        if let Some(cleanup) = CLEANUP {
-            cleanup();
-        }
         let mut header = HEAD;
         HEAD = null_mut();
         while !header.is_null() {

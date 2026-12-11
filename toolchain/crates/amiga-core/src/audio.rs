@@ -27,13 +27,14 @@
 //! `CMD_START`.
 
 use crate::Chip;
-use crate::display::{Resource, track, untrack};
+use crate::display::Resource;
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
 use alloc::rc::Rc;
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
 use amiga_sys::{self as sys, exec, types as t};
+use amiga_sys::exit::{Parent, Reserved, Tracked};
 use core::fmt;
 use core::mem::size_of;
 use core::ptr::null_mut;
@@ -403,6 +404,8 @@ pub(crate) unsafe fn release_leaked(inner: *mut Inner) {
 /// Channels allocated from `audio.device`, each playing one sample at a
 /// time. Freed when dropped.
 pub struct Paula {
+    // Field order releases device state before the Box is freed.
+    _held: Tracked<Resource>,
     inner: Box<Inner>,
 }
 
@@ -412,6 +415,7 @@ impl Paula {
     /// of lower precedence. Fails with [`AudioError::Busy`] at once rather
     /// than wait.
     pub fn open(channels: Channels, precedence: i8) -> Result<Paula, AudioError> {
+        let node = Reserved::<Resource>::new().ok_or(AudioError::NoMemory)?;
         let exec = sys::exec_base();
         // SAFETY: ExecBase is always valid; ex_EClockFrequency exists from V36.
         let eclock = unsafe { (*exec).ex_EClockFrequency };
@@ -427,6 +431,9 @@ impl Paula {
             slots: [slot(), slot(), slot(), slot()],
             clock: if eclock == 0 { PAL_CLOCK } else { eclock * 5 },
         });
+        // SAFETY: inner stays at this heap address until the listed state
+        // releases its partial or complete device setup.
+        let held = unsafe { node.list(Resource::Audio(&raw mut *inner), Parent::NONE) };
         let combinations = channels.combinations();
         // SAFETY: each resource is stored in `inner` as soon as it exists, so
         // dropping `inner` on an early return frees it.
@@ -466,8 +473,7 @@ impl Paula {
                 (*request).ioa_AllocKey = (*inner.control).ioa_AllocKey;
             }
         }
-        track(Resource::Audio(&raw mut *inner));
-        Ok(Paula { inner })
+        Ok(Paula { _held: held, inner })
     }
 
     /// The voices allocated.
@@ -699,13 +705,5 @@ impl Paula {
             let _ = self.command(t::CMD_CLEAR, 1 << index, 0, 0);
             self.inner.ended |= 1 << index;
         }
-    }
-}
-
-impl Drop for Paula {
-    fn drop(&mut self) {
-        let inner = &raw mut *self.inner;
-        untrack(|resource| matches!(resource, Resource::Audio(raw) if *raw == inner));
-        // Dropping `inner` releases everything.
     }
 }

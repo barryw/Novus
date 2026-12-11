@@ -75,6 +75,16 @@ pub fn check() -> Check {
     let after_close = unsafe { core::mem::replace(&mut (*process).pr_WindowPtr, previous) };
     ensure!(after_close.is_null());
 
+    let observer = Intuition::open(37).map_err(crate::text)?;
+    let forgotten = core_intuition.window("novus-forgotten-window").size(100, 40).open().map_err(crate::text)?;
+    let raw = NonNull::new(forgotten.raw()).ok_or("core window missing")?;
+    // SAFETY: this open window names its screen; the public screen stays open.
+    let screen = NonNull::new(unsafe { (*raw.as_ptr()).WScreen }).ok_or("core window has no screen")?;
+    std::mem::forget(forgotten);
+    drop(core_intuition);
+    ensure!(window_listed(&observer, screen, raw) == Some(false));
+    drop(observer);
+
     let exec = Exec::open(37).map_err(crate::text)?;
     let gfx = Graphics::open(37).map_err(crate::text)?;
     let intuition = Intuition::open(37).map_err(crate::text)?;

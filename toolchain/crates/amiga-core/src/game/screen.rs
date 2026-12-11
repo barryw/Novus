@@ -2,9 +2,10 @@
 
 use super::{CopperList, CopperOp, Picture, Sprite};
 use crate::Library;
-use crate::display::{AmigaError, Event, Resource, track, untrack};
+use crate::display::{AmigaError, Event, Resource};
 use alloc::{boxed::Box, vec::Vec};
 use amiga_sys::{self as sys, exec, graphics, intuition, types as t};
+use amiga_sys::exit::{Reserved, Tracked as ExitTracked};
 use core::ffi::CStr;
 use core::ptr::{null, null_mut};
 
@@ -19,15 +20,7 @@ impl Tracked {
             name: name.to_str().unwrap_or("library"),
             version: VERSION,
         })?;
-        track(Resource::Library(library.raw()));
         Ok(Self(library))
-    }
-}
-
-impl Drop for Tracked {
-    fn drop(&mut self) {
-        let raw = self.0.raw();
-        untrack(|resource| matches!(resource, Resource::Library(open) if *open == raw));
     }
 }
 
@@ -46,6 +39,9 @@ pub struct Screen {
     intuition: intuition::Base,
     screen: *mut t::Screen,
     window: *mut t::Window,
+    // Field order closes the window before the screen and libraries.
+    _held_window: ExitTracked<Resource>,
+    held_screen: ExitTracked<Resource>,
     _libraries: [Tracked; 2],
 }
 
@@ -100,12 +96,14 @@ impl Screen {
             colour_tag,
             tag(t::TAG_DONE, 0),
         ];
+        let screen_node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
         // SAFETY: the tags are terminated, and the colour table outlives the call.
         let screen = unsafe { sys::OpenScreenTagList(intuition, null(), screen_tags.as_ptr()) };
         if screen.is_null() {
             return Err(AmigaError::ScreenOpenFailed);
         }
-        track(Resource::Screen { base: intuition, raw: screen });
+        // SAFETY: the screen closes before intuition.library.
+        let held_screen = unsafe { screen_node.list(Resource::Screen { base: intuition, raw: screen }, intuition_library.0.parent()) };
 
         // SAFETY: the screen is open.
         let (width, height) = unsafe { ((*screen).Width as u32, (*screen).Height as u32) };
@@ -122,17 +120,16 @@ impl Screen {
             tag(t::WA_IDCMP, t::IDCMP_VANILLAKEY | t::IDCMP_MOUSEBUTTONS),
             tag(t::TAG_DONE, 0),
         ];
+        let window_node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
         // SAFETY: the tags are terminated, and the screen stays open longer than the window.
         let window = unsafe { sys::OpenWindowTagList(intuition, null(), window_tags.as_ptr()) };
         if window.is_null() {
-            untrack(|resource| matches!(resource, Resource::Screen { raw, .. } if *raw == screen));
-            // SAFETY: the screen has no window.
-            unsafe { intuition::CloseScreen(intuition, screen) };
             return Err(AmigaError::WindowOpenFailed);
         }
-        track(Resource::Window { base: intuition, raw: window });
+        // SAFETY: the window closes before its screen.
+        let held_window = unsafe { window_node.list(Resource::Window { base: intuition, raw: window }, held_screen.parent()) };
 
-        let this = Self { graphics, intuition, screen, window, _libraries: [graphics_library, intuition_library] };
+        let this = Self { graphics, intuition, screen, window, _held_window: held_window, held_screen, _libraries: [graphics_library, intuition_library] };
         this.draw(picture, 0, 0);
         Ok(this)
     }
@@ -326,6 +323,7 @@ impl Screen {
     /// from [`HardwareSprite::first_color`]. Returns
     /// [`AmigaError::NoFreeSprite`] if other programs use every sprite.
     pub fn show_sprite(&self, sprite: &Sprite, x: i16, y: i16) -> Result<HardwareSprite<'_>, AmigaError> {
+        let node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
         // SAFETY: zero is a valid SimpleSprite. It stays at one heap address
         // until FreeSprite, as GetSprite requires.
         unsafe {
@@ -334,11 +332,12 @@ impl Screen {
                 drop(Box::from_raw(raw));
                 return Err(AmigaError::NoFreeSprite);
             }
-            track(Resource::Sprite { base: self.graphics, raw });
+            // SAFETY: the sprite is hidden before this screen closes.
+            let held = node.list(Resource::Sprite { base: self.graphics, raw }, self.held_screen.parent());
             (*raw).height = sprite.height();
             graphics::ChangeSprite(self.graphics, self.viewport(), raw, sprite.data().as_ptr().cast::<u16>());
             graphics::MoveSprite(self.graphics, self.viewport(), raw, x, y);
-            Ok(HardwareSprite { screen: self, raw })
+            Ok(HardwareSprite { screen: self, raw, _held: held })
         }
     }
 
@@ -392,24 +391,17 @@ impl Screen {
     }
 }
 
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let (window, screen) = (self.window, self.screen);
-        untrack(|resource| matches!(resource, Resource::Window { raw, .. } if *raw == window));
-        sys::dos::forget_window(window.cast());
-        // SAFETY: opened in `open`, closed once; the screen's last window
-        // closes first, and CloseScreen frees the user Copper list.
-        unsafe { intuition::CloseWindow(self.intuition, window) };
-        untrack(|resource| matches!(resource, Resource::Screen { raw, .. } if *raw == screen));
-        unsafe { intuition::CloseScreen(self.intuition, screen) };
-    }
-}
-
 /// A sprite shown on a hardware sprite by [`Screen::show_sprite`]. Dropping
 /// it hides the sprite and gives the hardware sprite back.
 pub struct HardwareSprite<'s> {
     screen: &'s Screen,
     raw: *mut t::SimpleSprite,
+    _held: ExitTracked<Resource>,
+}
+
+// Keep the borrowed screen alive until the tracked sprite is released.
+impl Drop for HardwareSprite<'_> {
+    fn drop(&mut self) {}
 }
 
 impl HardwareSprite<'_> {
@@ -430,19 +422,6 @@ impl HardwareSprite<'_> {
     /// so on.
     pub fn first_color(&self) -> u8 {
         17 + (self.number() & 6) * 2
-    }
-}
-
-impl Drop for HardwareSprite<'_> {
-    fn drop(&mut self) {
-        let raw = self.raw;
-        untrack(|resource| matches!(resource, Resource::Sprite { raw: open, .. } if *open == raw));
-        // SAFETY: the sprite is ours and the screen is open; nothing uses the
-        // SimpleSprite after FreeSprite.
-        unsafe {
-            release_sprite(self.screen.graphics, raw);
-            drop(Box::from_raw(raw));
-        }
     }
 }
 
