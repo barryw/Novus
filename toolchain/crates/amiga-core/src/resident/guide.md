@@ -59,7 +59,10 @@ request ends with `IOERR_ABORTED`, a function or class method returns 0
 (`GMR_NOREUSE` for `GM_GOACTIVE` and `GM_HANDLEINPUT`), and a `Forbid` or
 `Disable` taken during the call is given back. Nothing is unwound: what the
 call held when it panicked stays held. The resident is then broken: it opens
-no more, starts no new work, and still closes, disposes, and expunges. Keep
+no more, starts no new work, and still closes, disposes, and expunges. A
+panic is caught only on the task's own stack (`tc_SPLower` to `tc_SPUpper`,
+which `StackSwap` keeps current) or the supervisor stack; on any other stack
+the task waits for ever. Keep
 hooks bounded, infallible, and synchronized across callers. The standard
 `amiga` executable runtime and its `std` APIs are for DOS processes, not
 resident vectors.

@@ -134,14 +134,30 @@ module_value:
     adda.l #4,%sp
     rts
 
+; Hook entry: A0 the class, A2 the object, A1 the message. One guarded call
+; per method (amiga_core::resident::guard) runs rust_class_dispatch with three
+; cleared words the method notes what it holds in. After a panic,
+; rust_class_failed reads them, gives back what it can, and returns the
+; method's failure value.
 class_dispatch_entry:
-    move.l %a6,-(%sp)
+    moveq #0,%d0
+    move.l %d0,-(%sp)
+    move.l %d0,-(%sp)
+    move.l %d0,-(%sp)
+    move.l %sp,-(%sp)               ; the address of those words, before the push
     move.l %a1,-(%sp)
     move.l %a2,-(%sp)
     move.l %a0,-(%sp)
-    jsr rust_class_dispatch
-    lea 12(%sp),%sp
-    move.l (%sp)+,%a6
+    move.l #rust_class_dispatch,-(%sp)
+    jsr __novus_guarded_call
+    addq.l #4,%sp
+    tst.l %d1
+    bne .method_failed
+    lea 28(%sp),%sp
+    rts
+.method_failed:
+    jsr rust_class_failed
+    lea 28(%sp),%sp
     rts
 
 ; `abort`, which compiler-builtins calls when it cannot go on, is in

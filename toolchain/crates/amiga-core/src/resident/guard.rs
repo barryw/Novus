@@ -3,9 +3,10 @@
 //! Resident code runs on its caller's task, often inside the caller's
 //! `Forbid` or `Disable`, so a panic can neither unwind into Exec nor stop
 //! the task. Each place where resident code runs Rust code that may panic
-//! runs it through [`catch`], which keeps a record on the stack: where to
-//! return to, and the caller's `Disable` and `Forbid` nesting. A panic goes
-//! back to the newest record of the task it happened on, gives back any
+//! runs it through [`guarded_call`], by [`catch`] or, for a class method,
+//! from the hook entry in `class-llvm.s`. It keeps a record on the stack:
+//! where to return to, and the caller's `Disable` and `Forbid` nesting. A panic goes
+//! back to the newest record of the stack it happened on, gives back any
 //! `Forbid` or `Disable` taken since, and that call fails with its
 //! interface's failure value: `OpenLibrary` gets NULL, a request gets
 //! `IOERR_ABORTED`, a class method gets zero.
@@ -17,54 +18,44 @@
 //! panicked (memory it allocated, a semaphore it obtained, values in its
 //! frames) stays held.
 //!
-//! Records are anchored per task, so that a task only ever reads its own
-//! newest record, which is live while the task is inside it. An interrupt
-//! that calls in (`BeginIO` may run in one) stacks its record above those of
-//! the task it interrupted and leaves before that task runs on. A task that
-//! dies inside a resident call (a CPU exception, or `RemTask` from outside)
-//! leaves its anchor taken; a later task at the same address stacks its own
-//! records above the dead ones, which only a panic outside every caught call
-//! would reach.
+//! A record is listed nowhere but on its own stack: a panic looks for it up
+//! the stack from where it happened, so entering and leaving a call takes no
+//! `Forbid` or `Disable`, shares nothing with other tasks, and costs one
+//! register save and four stores. A record matches only its own resident's
+//! [`resumed`], its own address and its task. An interrupt
+//! that calls in (`BeginIO` may run in one) keeps its records on the
+//! supervisor stack, apart from those of the task it interrupted. A panic
+//! knows only the stack Exec gives the task (`tc_SPLower` to `tc_SPUpper`)
+//! and the supervisor stack: on any other, as outside every caught call, the
+//! task waits for ever instead (see [`recover`]).
 
 use amiga_sys::{exec, exec_base, types as t};
 use core::ffi::c_void;
-use core::mem::size_of;
+use core::mem::{offset_of, size_of};
 use core::panic::PanicInfo;
-use core::ptr::{null_mut, read_volatile};
+use core::ptr::{null, read_volatile};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Where a panic returns to: kept on the stack by [`guarded_call`].
-#[repr(C, align(4))]
+/// Where a panic returns to: kept on the stack by [`guarded_call`], live
+/// from its call of the body until that call ends either way. Word aligned,
+/// as the stack is; 16 bytes keep a long-aligned stack long aligned.
+#[repr(C)]
 struct Record {
-    /// Where `guarded_call` goes on after a panic, with the stack pointer at
-    /// this record. Read by [`resume`] at offset zero.
+    /// [`resumed`] while the record is live, zero once its call has ended.
+    /// Read by [`resume`] at offset zero.
     resume: u32,
-    /// The task's record before this one, or null.
-    older: *mut Record,
-    /// This task's anchor in [`ANCHOR_TABLE`].
-    anchor: usize,
+    /// The record's own address: with `resume` and `task`, what tells a live
+    /// record from other words on the stack.
+    this: *const Record,
+    /// `ThisTask` when the call began: in an interrupt, the task it interrupted.
+    task: *mut t::Task,
     /// The caller's `IDNestCnt` and `TDNestCnt`.
     disable: i8,
     forbid: i8,
+    _pad: u16,
 }
 
-/// The newest record of one task; free when `newest` is null.
-#[derive(Clone, Copy)]
-struct Anchor {
-    task: *mut t::Task,
-    newest: *mut Record,
-}
-
-/// Tasks that can be inside caught resident code at once. A call that finds
-/// every anchor taken still runs, without a record: should it panic, its
-/// task waits for ever instead (see [`recover`]).
-// ponytail: fixed table; anchors of tasks that died inside a call stay taken,
-// so reclaim those (task in no Exec list) if a resident ever runs out.
-const ANCHORS: usize = 32;
-
-/// Anchors of the tasks inside this resident. Changed only under `Disable`,
-/// since interrupts call `BeginIO` and `AbortIO`.
-static mut ANCHOR_TABLE: [Anchor; ANCHORS] = [Anchor { task: null_mut(), newest: null_mut() }; ANCHORS];
+const _: () = assert!(size_of::<Record>() == 16);
 
 /// Set by the first panic. Resident assembly reads it by name to refuse opens.
 #[unsafe(export_name = "__novus_resident_broken")]
@@ -91,141 +82,167 @@ pub fn catch<R, F: FnOnce() -> R>(call: F) -> Option<R> {
         call: Option<F>,
         result: Option<R>,
     }
-    unsafe extern "C" fn run<F: FnOnce() -> R, R>(call: *mut c_void) {
+    unsafe extern "C" fn run<F: FnOnce() -> R, R>(call: *mut c_void, _: *mut c_void, _: *mut c_void, _: *mut c_void) -> u32 {
         // SAFETY: `catch` passes its own Call, which outlives this function.
         let call = unsafe { &mut *call.cast::<Call<F, R>>() };
         if let Some(body) = call.call.take() {
             call.result = Some(body());
         }
+        0
     }
     let mut call = Call { call: Some(call), result: None };
+    let unused = core::ptr::null_mut();
     // SAFETY: `run` gets the Call above. A panic in `body` leaves `result`
     // empty and the closure taken, so nothing is dropped twice.
-    unsafe { guarded_call(run::<F, R>, (&raw mut call).cast()) };
+    unsafe { guarded_call(run::<F, R>, (&raw mut call).cast(), unused, unused, unused) };
     call.result
 }
 
-/// The anchor table as a pointer, which `static mut` allows without a reference.
-fn anchors() -> *mut Anchor {
-    (&raw mut ANCHOR_TABLE).cast()
-}
+/// A function [`guarded_call`] runs: four arguments, a result in D0.
+type Body = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
 
-/// The anchor of `task` that holds a record, if any. Call inside `Disable`.
-unsafe fn anchor_of(task: *mut t::Task) -> Option<usize> {
-    // SAFETY: the caller holds Disable, so the table holds still.
-    (0..ANCHORS).find(|&index| unsafe {
-        let anchor = anchors().add(index);
-        !(*anchor).newest.is_null() && (*anchor).task == task
-    })
-}
-
-/// Lists `record` as its task's newest; zero when no anchor is free.
-unsafe extern "C" fn enter(record: *mut Record) -> u32 {
-    let exec = exec_base();
-    // SAFETY: the record is the caller's, on its stack; the table changes
-    // only inside Disable. The nesting is read before this Disable.
-    unsafe {
-        (*record).disable = read_volatile(&raw const (*exec).IDNestCnt);
-        (*record).forbid = read_volatile(&raw const (*exec).TDNestCnt);
-        exec::Disable(exec);
-        let task = (*exec).ThisTask;
-        let found = anchor_of(task).or_else(|| (0..ANCHORS).find(|&index| (*anchors().add(index)).newest.is_null()));
-        if let Some(index) = found {
-            let anchor = anchors().add(index);
-            (*record).older = (*anchor).newest;
-            (*record).anchor = index;
-            (*anchor).task = task;
-            (*anchor).newest = record;
-        }
-        exec::Enable(exec);
-        u32::from(found.is_some())
-    }
-}
-
-/// Unlists `record`, its task's newest, after its call returned.
-unsafe extern "C" fn leave(record: *mut Record) {
-    let exec = exec_base();
-    // SAFETY: `enter` listed the record; calls on one task nest, so it is
-    // still the newest of its anchor.
-    unsafe {
-        exec::Disable(exec);
-        (*anchors().add((*record).anchor)).newest = (*record).older;
-        exec::Enable(exec);
-    }
-}
-
-/// Calls `body(context)` with a [`Record`] that a panic in it returns to.
+/// Calls `body(a, b, c, d)` with a [`Record`] that a panic in it returns to.
+/// Returns its result in D0 with D1 zero, or after a panic 0 with D1 one:
+/// resident assembly calls it by name and reads D1.
 ///
-/// The record sits below the caller's saved D2-D7/A2-A6, so returning to it
-/// restores them as a normal return would. When no anchor is free the body
-/// still runs, unlisted; D2, which the body preserves, says so.
+/// The caller's D2-D7/A2-A6 are saved above the record. A panic returns
+/// through [`resumed`], which restores them; a normal return leaves them as
+/// `body` preserved them.
 #[unsafe(naked)]
-unsafe extern "C" fn guarded_call(body: unsafe extern "C" fn(*mut c_void), context: *mut c_void) {
+#[unsafe(export_name = "__novus_guarded_call")]
+unsafe extern "C" fn guarded_call(body: Body, a: *mut c_void, b: *mut c_void, c: *mut c_void, d: *mut c_void) -> u32 {
     core::arch::naked_asm!(
         "movem.l %d2-%d7/%a2-%a6,-(%sp)",
         "lea (-{record},%sp),%sp",
-        // An absolute address: LLVM encodes a 68020 `(label,%pc)` two bytes short.
-        "move.l #2f,(%sp)",
-        "move.l %sp,-(%sp)",
-        "jsr {enter}",
-        "addq.l #4,%sp",
-        "move.l %d0,%d2",
-        // Above the record: 44 bytes of registers, the return address, body, context.
-        "move.l ({context},%sp),-(%sp)",
-        "move.l ({body},%sp),%a0",
+        "move.l 4,%a0",
+        "move.l ({this_task},%a0),({task},%sp)",
+        "move.b ({id_nest},%a0),({disable},%sp)",
+        "move.b ({td_nest},%a0),({forbid},%sp)",
+        "move.l %sp,({this},%sp)",
+        "move.l #{resumed},(%sp)",
+        // Above the record: 44 bytes of registers, the return address, then
+        // body and its four arguments. Each push brings the one before it
+        // to the same offset.
+        "move.l ({last},%sp),-(%sp)",
+        "move.l ({last},%sp),-(%sp)",
+        "move.l ({last},%sp),-(%sp)",
+        "move.l ({last},%sp),-(%sp)",
+        "move.l ({last},%sp),%a0",
         "jsr (%a0)",
-        "addq.l #4,%sp",
-        "tst.l %d2",
-        "beq 2f",
-        "move.l %sp,-(%sp)",
-        "jsr {leave}",
-        "addq.l #4,%sp",
-        // A panic resumes here with the stack pointer at the record.
-        "2:",
+        "lea (16,%sp),%sp",
+        "clr.l (%sp)",
+        "moveq #0,%d1",
+        "lea ({frame},%sp),%sp",
+        "rts",
+        record = const size_of::<Record>(),
+        last = const size_of::<Record>() + 64,
+        frame = const size_of::<Record>() + 44,
+        this = const offset_of!(Record, this),
+        task = const offset_of!(Record, task),
+        disable = const offset_of!(Record, disable),
+        forbid = const offset_of!(Record, forbid),
+        this_task = const offset_of!(t::ExecBase, ThisTask),
+        id_nest = const offset_of!(t::ExecBase, IDNestCnt),
+        td_nest = const offset_of!(t::ExecBase, TDNestCnt),
+        resumed = sym resumed,
+    );
+}
+
+/// The end of [`guarded_call`] after a panic, with the stack pointer at the
+/// record: ends the record and returns 0 from `guarded_call`, with D1 one.
+#[unsafe(naked)]
+unsafe extern "C" fn resumed() {
+    core::arch::naked_asm!(
+        "clr.l (%sp)",
+        "moveq #0,%d0",
+        "moveq #1,%d1",
         "lea ({record},%sp),%sp",
         "movem.l (%sp)+,%d2-%d7/%a2-%a6",
         "rts",
         record = const size_of::<Record>(),
-        context = const size_of::<Record>() + 52,
-        body = const size_of::<Record>() + 52,
-        enter = sym enter,
-        leave = sym leave,
     );
 }
 
 /// Continues `guarded_call` after a panic, with the stack at `record`.
+///
+/// First clears the frames it gives up, from the stack pointer to the
+/// record: a record of another resident there, whose call ends unfinished,
+/// would otherwise stay on the stack for a later panic to find.
 #[unsafe(naked)]
-unsafe extern "C" fn resume(record: *mut Record) -> ! {
+unsafe extern "C" fn resume(record: *const Record) -> ! {
     core::arch::naked_asm!(
         "move.l (4,%sp),%a0",
+        "move.l %a0,%d0",
+        "move.l %sp,%a1",
+        "1:",
+        "move.l %a1,%d1",
+        "cmp.l %d0,%d1",
+        "bcc 2f",
+        "clr.w (%a1)+",
+        "bra 1b",
+        "2:",
         "move.l %a0,%sp",
         "move.l (%a0),%a0",
         "jmp (%a0)",
     );
 }
 
-/// Ends the current call of this task with a failure: see the module notes.
+/// The newest live record on the running stack, or null.
+///
+/// # Safety
+/// `exec` must be Exec's base.
+unsafe fn newest(exec: *mut t::ExecBase) -> *const Record {
+    let sp: usize;
+    // SAFETY: reads the stack pointer only.
+    unsafe { core::arch::asm!("move.l %sp,{}", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+    // SAFETY: Exec's base and the running task are live; the bounds are
+    // read only to choose which stack to look at.
+    let (task, top) = unsafe {
+        let task = (*exec).ThisTask;
+        let within = |low: t::APTR, high: t::APTR| (low as usize..high as usize).contains(&sp);
+        if !task.is_null() && within((*task).tc_SPLower, (*task).tc_SPUpper) {
+            (task, (*task).tc_SPUpper as usize)
+        } else if within((*exec).SysStkLower, (*exec).SysStkUpper) {
+            (task, (*exec).SysStkUpper as usize)
+        } else {
+            return null();
+        }
+    };
+    // Records below the stack pointer are gone; the first live one above it
+    // is the newest. A record is word aligned, as the stack pointer is.
+    let mut at = (sp + 1) & !1;
+    while at + size_of::<Record>() <= top {
+        let record = at as *const Record;
+        // SAFETY: `at` lies in the stack between the stack pointer and its top.
+        let live = unsafe {
+            read_volatile(&raw const (*record).resume) == resumed as unsafe extern "C" fn() as usize as u32
+                && read_volatile(&raw const (*record).this) == record
+                && read_volatile(&raw const (*record).task) == task
+        };
+        if live {
+            return record;
+        }
+        at += 2;
+    }
+    null()
+}
+
+/// Ends the current call with a failure: see the module notes.
 fn recover() -> ! {
     set_broken();
     let exec = exec_base();
-    // SAFETY: the table changes only inside Disable. The newest record of
-    // this task is the call the panic happened in, whose frame is live; the
-    // frames below it are given up. Permit and Forbid run inside Disable,
-    // so no task switch comes between them.
+    // SAFETY: the newest record of this stack is the call the panic happened
+    // in, whose frame is live; the frames below it are given up.
     unsafe {
-        exec::Disable(exec);
-        let Some(index) = anchor_of((*exec).ThisTask) else {
+        let record = newest(exec);
+        if record.is_null() {
             // Nothing to return to: code ran outside every caught call.
             // Waiting for ever lets every other task run, whatever this
             // one's Forbid or Disable.
-            exec::Enable(exec);
             loop {
                 exec::Wait(exec, 0);
             }
-        };
-        let anchor = anchors().add(index);
-        let record = (*anchor).newest;
-        (*anchor).newest = (*record).older;
+        }
         while read_volatile(&raw const (*exec).TDNestCnt) > (*record).forbid {
             exec::Permit(exec);
         }

@@ -7,6 +7,7 @@
 .globl rust_library_expunge
 .globl rust_library_value
 .globl rust_class_dispatch
+.globl rust_class_failed
 rust_library_init:
     move.l @ENTRY_SYMBOL@,%a0
     jmp (%a0)
@@ -24,4 +25,7 @@ rust_library_value:
     jmp (%a0)
 rust_class_dispatch:
     move.l @ENTRY_SYMBOL@+20,%a0
+    jmp (%a0)
+rust_class_failed:
+    move.l @ENTRY_SYMBOL@+24,%a0
     jmp (%a0)

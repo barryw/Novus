@@ -22,6 +22,7 @@
 use super::guard::set_broken;
 use super::{ClassContext, ClassHooks, broken, catch, super_method};
 use amiga_sys::{alib, exec, exec_base, graphics, intuition, types as t};
+use core::cell::Cell;
 use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::mem::{MaybeUninit, align_of, size_of};
@@ -29,7 +30,8 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 unsafe extern "C" {
-    // Hook entry in crates/resident/class-llvm.s; calls rust_class_dispatch.
+    // Hook entry in crates/resident/class-llvm.s; calls rust_class_dispatch,
+    // and rust_class_failed after a panic.
     fn class_dispatch_entry() -> u32;
 }
 
@@ -43,7 +45,8 @@ pub struct ClassEntry {
     close: unsafe extern "C" fn(*mut ClassContext),
     expunge: unsafe extern "C" fn(*mut ClassContext) -> i32,
     value: unsafe extern "C" fn(*mut ClassContext) -> u32,
-    dispatch: unsafe extern "C" fn(*mut t::IClass, t::APTR, t::Msg) -> u32,
+    dispatch: unsafe extern "C" fn(*mut t::IClass, t::APTR, t::Msg, *const Undo) -> u32,
+    failed: unsafe extern "C" fn(*mut t::IClass, t::APTR, t::Msg, *const Undo) -> u32,
 }
 
 impl ClassEntry {
@@ -56,6 +59,7 @@ impl ClassEntry {
             expunge: expunge::<H>,
             value: value::<H>,
             dispatch: dispatch_hook::<H>,
+            failed: failed_hook::<H>,
         }
     }
 }
@@ -193,36 +197,54 @@ pub unsafe extern "C" fn value<H: ClassHooks>(base: *mut ClassContext) -> u32 {
     unsafe { (*base).class as u32 }
 }
 
-/// Dispatcher bridge: [`ClassHooks::dispatch`] with C linkage.
+/// Dispatcher bridge: [`ClassHooks::dispatch`] with C linkage, which the
+/// class hook entry runs as one caught call; [`failed_hook`] ends it after a
+/// panic.
 ///
-/// A method that panics returns 0, or `GMR_NOREUSE` for the input methods,
-/// which would otherwise keep a gadget active with 0. Once the class is
-/// broken, `OM_NEW` returns 0, `OM_DISPOSE` still runs so that objects are
-/// freed, and every other method goes to the superclass.
+/// Once the class is broken, `OM_NEW` returns 0, `OM_DISPOSE` still runs so
+/// that objects are freed, and every other method goes to the superclass.
 ///
 /// # Safety
-/// Arguments must be the live ones Intuition passes the class dispatcher.
+/// Arguments must be the live ones Intuition passes the class dispatcher,
+/// and `undo` the cleared words of the hook entry.
 #[doc(hidden)]
 pub unsafe extern "C" fn dispatch_hook<H: ClassHooks>(
     class: *mut t::IClass,
     object: t::APTR,
     message: t::Msg,
+    undo: *const Undo,
 ) -> u32 {
-    // SAFETY: Intuition passes a live message, or null.
-    let method = if message.is_null() { None } else { Some(unsafe { (*message).MethodID }) };
-    // SAFETY: the arguments go on unchanged, to the class or its superclass.
-    let run = || unsafe { H::dispatch(class, object, message) };
-    let forward = || unsafe { super_method(class, object, message) };
-    match method {
-        Some(t::OM_NEW) | None if broken() => 0,
-        Some(t::OM_DISPOSE) => catch(run).unwrap_or(0),
-        Some(_) if broken() => forward(),
-        _ => catch(run).unwrap_or_else(|| failed(method.unwrap_or(0))),
+    if broken() {
+        // SAFETY: Intuition passes a live message, or null.
+        match (!message.is_null()).then(|| unsafe { (*message).MethodID }) {
+            Some(t::OM_DISPOSE) => {}
+            Some(t::OM_NEW) | None => return 0,
+            // SAFETY: the arguments go on unchanged to the superclass.
+            Some(_) => return unsafe { super_method(class, object, message) },
+        }
     }
+    // SAFETY: the arguments go on unchanged; `undo` lives until the method
+    // has returned or been failed.
+    unsafe { H::dispatch_noting(class, object, message, &*undo) }
+}
+
+/// Ends a method that panicked; see [`ClassHooks::dispatch_failed`].
+///
+/// # Safety
+/// As for [`dispatch_hook`], with the `undo` the panicking method noted in.
+#[doc(hidden)]
+pub unsafe extern "C" fn failed_hook<H: ClassHooks>(
+    class: *mut t::IClass,
+    object: t::APTR,
+    message: t::Msg,
+    undo: *const Undo,
+) -> u32 {
+    // SAFETY: forwarded unchanged.
+    unsafe { H::dispatch_failed(class, object, message, &*undo) }
 }
 
 /// What a method returns when its handler panics.
-fn failed(method: u32) -> u32 {
+pub(super) fn failed(method: u32) -> u32 {
     if matches!(method, t::GM_GOACTIVE | t::GM_HANDLEINPUT) { t::GMR_NOREUSE } else { 0 }
 }
 
@@ -874,47 +896,135 @@ impl<T: Definition> ClassHooks for Boopsi<T> {
     }
 
     unsafe fn dispatch(class: *mut t::IClass, object: t::APTR, message: t::Msg) -> u32 {
+        // SAFETY: forwarded unchanged.
+        unsafe { methods::<T>(class, object, message, &Undo::new()) }
+    }
+
+    unsafe fn dispatch_noting(class: *mut t::IClass, object: t::APTR, message: t::Msg, undo: &Undo) -> u32 {
+        // SAFETY: forwarded unchanged.
+        unsafe { methods::<T>(class, object, message, undo) }
+    }
+
+    unsafe fn dispatch_failed(class: *mut t::IClass, object: t::APTR, message: t::Msg, undo: &Undo) -> u32 {
         if message.is_null() || object.is_null() {
             return 0;
         }
-        let raw = Raw { class, object: object.cast(), message };
-        match raw.id() {
-            t::OM_NEW => unsafe { new::<T>(raw) },
-            t::OM_DISPOSE => unsafe { dispose::<T>(raw) },
-            t::OM_SET => unsafe { set::<T>(raw, SET) },
-            t::OM_UPDATE => unsafe { set::<T>(raw, UPDATE) },
-            id => {
-                let Some(mut held) = (unsafe { Slot::<T>::acquire(raw) }) else {
-                    return raw.forward();
-                };
-                let mut call = Call { raw, redraw: null_mut(), _call: PhantomData };
-                let value = held.value();
-                let handled = catch(|| {
-                    if id == t::OM_GET {
-                        // SAFETY: the method ID says the message is an opGet.
-                        let message = unsafe { &*(raw.message as *const t::opGet) };
-                        value.get(message.opg_AttrID).map(|data| {
-                            if !message.opg_Storage.is_null() {
-                                // SAFETY: the caller supplies storage for the value.
-                                unsafe { *message.opg_Storage = data };
-                            }
-                            1
-                        })
-                    } else {
-                        let mut fields = Fields { message, next: 0, _message: PhantomData };
-                        value.standard(&mut call).or_else(|| value.method(id, &mut fields))
+        // SAFETY: the live arguments of the method that panicked.
+        unsafe { undo.recover::<T>(Raw { class, object: object.cast(), message }) }
+    }
+}
+
+/// The methods of a `#[amiga_class]` class; `undo` follows what they hold.
+///
+/// # Safety
+/// Arguments must be the live ones Intuition passes the class dispatcher.
+unsafe fn methods<T: Definition>(class: *mut t::IClass, object: t::APTR, message: t::Msg, undo: &Undo) -> u32 {
+    if message.is_null() || object.is_null() {
+        return 0;
+    }
+    let raw = Raw { class, object: object.cast(), message };
+    match raw.id() {
+        t::OM_NEW => unsafe { new::<T>(raw, undo) },
+        t::OM_DISPOSE => unsafe { dispose::<T>(raw, undo) },
+        t::OM_SET => unsafe { set::<T>(raw, SET, undo) },
+        t::OM_UPDATE => unsafe { set::<T>(raw, UPDATE, undo) },
+        id => {
+            let Some(mut held) = (unsafe { Slot::<T>::acquire(raw, undo) }) else {
+                return raw.forward();
+            };
+            let mut call = Call { raw, redraw: null_mut(), _call: PhantomData };
+            let value = held.value();
+            let result = if id == t::OM_GET {
+                // SAFETY: the method ID says the message is an opGet.
+                let message = unsafe { &*(raw.message as *const t::opGet) };
+                value.get(message.opg_AttrID).map(|data| {
+                    if !message.opg_Storage.is_null() {
+                        // SAFETY: the caller supplies storage for the value.
+                        unsafe { *message.opg_Storage = data };
                     }
-                });
-                let Some(result) = handled else {
-                    held.abandon();
-                    return failed(id);
-                };
-                held.release();
-                let result = result.unwrap_or_else(|| raw.forward());
-                if !call.redraw.is_null() {
-                    unsafe { redraw(raw.object, call.redraw) };
+                    1
+                })
+            } else {
+                let mut fields = Fields { message, next: 0, _message: PhantomData };
+                value.standard(&mut call).or_else(|| value.method(id, &mut fields))
+            };
+            held.release(undo);
+            let result = result.unwrap_or_else(|| raw.forward());
+            if !call.redraw.is_null() {
+                unsafe { redraw(raw.object, call.redraw) };
+            }
+            result
+        }
+    }
+}
+
+/// What a method holds while it runs, for [`Undo::recover`] to end it after
+/// a panic: the three words the class hook entry in `class-llvm.s` clears on
+/// its stack for each method. Only `#[amiga_class]` classes note in it.
+#[doc(hidden)]
+#[repr(C)]
+pub struct Undo {
+    /// Instance data (a `Slot`) the method holds.
+    held: Cell<*mut u8>,
+    /// OM_NEW: the object the superclass made, until the method accepts it.
+    made: Cell<*mut t::Object>,
+    /// OM_SET and OM_UPDATE: what the superclass returned.
+    result: Cell<u32>,
+}
+
+const _: () = assert!(size_of::<Undo>() == 12);
+
+impl Undo {
+    fn new() -> Self {
+        Self { held: Cell::new(null_mut()), made: Cell::new(null_mut()), result: Cell::new(0) }
+    }
+
+    fn hold<T>(&self, slot: *mut Slot<T>) {
+        self.held.set(slot.cast());
+    }
+
+    fn held<T>(&self) -> *mut Slot<T> {
+        self.held.get().cast()
+    }
+
+    /// Ends the method of `raw`, which panicked, and returns its failure
+    /// value. OM_NEW drops the instance data it built and disposes of the
+    /// object, so unbuilt instance data is never dropped. OM_DISPOSE, whose
+    /// drop panicked, leaves the rest undropped and frees the object all the
+    /// same. Instance data other methods held is abandoned: only OM_DISPOSE
+    /// takes it again, since the panic may have left it half changed.
+    ///
+    /// # Safety
+    /// `raw` must hold the live arguments of the method that panicked, and
+    /// `self` what it noted.
+    unsafe fn recover<T>(&self, raw: Raw) -> u32 {
+        let held = self.held::<T>();
+        match raw.id() {
+            t::OM_NEW => {
+                let made = self.made.get();
+                if made.is_null() {
+                    return 0;
                 }
-                result
+                if !held.is_null() {
+                    // SAFETY: built, and no method has seen the object yet.
+                    catch(|| unsafe { (*held).value.assume_init_drop() });
+                }
+                let mut dispose = [t::OM_DISPOSE];
+                // SAFETY: the superclass made the object and frees it.
+                unsafe { alib::DoSuperMethodA(raw.class, made, dispose.as_mut_ptr().cast()) };
+                0
+            }
+            t::OM_DISPOSE if !held.is_null() => {
+                // SAFETY: claimed by this method, so live.
+                unsafe { (*held).state = 0 };
+                raw.forward()
+            }
+            id => {
+                if !held.is_null() {
+                    // SAFETY: held by this method, so live.
+                    unsafe { (*held).state = ABANDONED };
+                }
+                if id == t::OM_SET || id == t::OM_UPDATE { self.result.get() } else { failed(id) }
             }
         }
     }
@@ -1036,46 +1146,38 @@ unsafe fn redraw(object: *mut t::Object, info: *mut t::GadgetInfo) {
 }
 
 /// OM_NEW: the superclass makes the object, then the instance data is built
-/// and the initial attributes apply. A refusal or a panic disposes of the
-/// object through the superclass, dropping the instance data first if it
-/// was built, so unbuilt instance data is never dropped.
-unsafe fn new<T: Definition>(raw: Raw) -> u32 {
+/// and the initial attributes apply. A refusal disposes of the object
+/// through the superclass, as [`Undo::recover`] does after a panic.
+unsafe fn new<T: Definition>(raw: Raw, undo: &Undo) -> u32 {
     let created = raw.forward() as *mut t::Object;
     if created.is_null() {
         return 0;
     }
+    undo.made.set(created);
     let made = Raw { object: created, ..raw };
     let slot = unsafe { Slot::<T>::at(made) };
-    let mut built = false;
-    let accepted = catch(|| {
-        let Some(value) = T::new() else { return false };
-        // SAFETY: the instance area belongs to this class and is not built
-        // yet; the message of OM_NEW is an opSet.
-        unsafe {
-            slot.write(Slot { state: BUSY, value: MaybeUninit::new(value) });
-            built = true;
-            let message = &*(raw.message as *const t::opSet);
-            let value = (*slot).value.assume_init_mut();
-            each_tag(message.ops_AttrList, |tag, data| {
-                value.apply(INIT, tag, data);
-            });
-        }
-        true
-    });
-    if accepted == Some(true) {
-        // SAFETY: built above; READY lets methods use it.
-        unsafe { (*slot).state = READY };
-        return created as u32;
+    let Some(value) = T::new() else {
+        undo.made.set(null_mut());
+        let mut dispose = [t::OM_DISPOSE];
+        // SAFETY: the superclass made the object and frees it.
+        unsafe { alib::DoSuperMethodA(raw.class, created, dispose.as_mut_ptr().cast()) };
+        return 0;
+    };
+    // SAFETY: the instance area belongs to this class and is not built yet;
+    // the message of OM_NEW is an opSet.
+    unsafe {
+        slot.write(Slot { state: BUSY, value: MaybeUninit::new(value) });
+        undo.hold(slot);
+        let message = &*(raw.message as *const t::opSet);
+        let value = (*slot).value.assume_init_mut();
+        each_tag(message.ops_AttrList, |tag, data| {
+            value.apply(INIT, tag, data);
+        });
+        // READY lets methods use it.
+        (*slot).state = READY;
     }
-    if built {
-        // SAFETY: built, and no method has seen the object yet. A drop that
-        // panics leaves the rest undropped; the object goes all the same.
-        catch(|| unsafe { (*slot).value.assume_init_drop() });
-    }
-    let mut dispose = [t::OM_DISPOSE];
-    // SAFETY: the superclass made the object and frees it.
-    unsafe { alib::DoSuperMethodA(raw.class, created, dispose.as_mut_ptr().cast()) };
-    0
+    undo.made.set(null_mut());
+    created as u32
 }
 
 /// OM_DISPOSE: drops the instance data, then the superclass frees the object.
@@ -1084,37 +1186,33 @@ unsafe fn new<T: Definition>(raw: Raw) -> u32 {
 /// handler still holds, on another task or further up this one, cannot be
 /// dropped under it and is left: disposing of an object in use is the
 /// caller's error, and the superclass frees the object regardless.
-unsafe fn dispose<T: Definition>(raw: Raw) -> u32 {
-    if let Some(held) = unsafe { Slot::<T>::claim(raw) } {
+unsafe fn dispose<T: Definition>(raw: Raw, undo: &Undo) -> u32 {
+    if let Some(held) = unsafe { Slot::<T>::claim(raw, undo) } {
         // SAFETY: claimed instance data is built and nothing else holds it.
-        // A drop that panics leaves the rest undropped; the object goes all
-        // the same.
-        catch(|| unsafe { (*held.0).value.assume_init_drop() });
-        unsafe { (*held.0).state = 0 };
+        unsafe {
+            (*held.0).value.assume_init_drop();
+            (*held.0).state = 0;
+        }
+        undo.hold::<T>(null_mut());
     }
     raw.forward()
 }
 
 /// OM_SET and OM_UPDATE: the superclass applies its attributes, then the
 /// class applies its own; a gadget with a GadgetInfo redraws on a change.
-unsafe fn set<T: Definition>(raw: Raw, when: u8) -> u32 {
+unsafe fn set<T: Definition>(raw: Raw, when: u8, undo: &Undo) -> u32 {
     let result = raw.forward();
+    undo.result.set(result);
     // SAFETY: opSet and opUpdate start with the same fields.
     let message = unsafe { &*(raw.message as *const t::opSet) };
-    let Some(mut held) = (unsafe { Slot::<T>::acquire(raw) }) else {
+    let Some(mut held) = (unsafe { Slot::<T>::acquire(raw, undo) }) else {
         return result;
     };
     let value = held.value();
     let mut changed = false;
     // SAFETY: Intuition passes a valid tag list or null.
-    let applied = catch(|| unsafe {
-        each_tag(message.ops_AttrList, |tag, data| changed |= value.apply(when, tag, data));
-    });
-    if applied.is_none() {
-        held.abandon();
-        return result;
-    }
-    held.release();
+    unsafe { each_tag(message.ops_AttrList, |tag, data| changed |= value.apply(when, tag, data)) };
+    held.release(undo);
     if changed && T::GADGET && !message.ops_GInfo.is_null() {
         unsafe { redraw(raw.object, message.ops_GInfo) };
     }
@@ -1171,18 +1269,18 @@ impl<T> Slot<T> {
         area.wrapping_add((align - area.addr() % align) % align).cast()
     }
 
-    /// Takes the built, idle instance data of the object.
-    unsafe fn acquire(raw: Raw) -> Option<Held<T>> {
-        unsafe { Self::take(raw, false) }
+    /// Takes the built, idle instance data of the object, noted in `undo`.
+    unsafe fn acquire(raw: Raw, undo: &Undo) -> Option<Held<T>> {
+        unsafe { Self::take(raw, false, undo) }
     }
 
     /// Takes the built instance data of the object to drop it: idle, or left
     /// by a handler that panicked.
-    unsafe fn claim(raw: Raw) -> Option<Held<T>> {
-        unsafe { Self::take(raw, true) }
+    unsafe fn claim(raw: Raw, undo: &Undo) -> Option<Held<T>> {
+        unsafe { Self::take(raw, true, undo) }
     }
 
-    unsafe fn take(raw: Raw, abandoned: bool) -> Option<Held<T>> {
+    unsafe fn take(raw: Raw, abandoned: bool, undo: &Undo) -> Option<Held<T>> {
         let slot = unsafe { Self::at(raw) };
         let exec = exec_base();
         // SAFETY: Forbid makes the test and the mark one step for every task.
@@ -1196,7 +1294,11 @@ impl<T> Slot<T> {
             exec::Permit(exec);
             free
         };
-        taken.then_some(Held(slot))
+        if !taken {
+            return None;
+        }
+        undo.hold(slot);
+        Some(Held(slot))
     }
 }
 
@@ -1209,15 +1311,9 @@ impl<T> Held<T> {
         unsafe { (*self.0).value.assume_init_mut() }
     }
 
-    fn release(self) {
+    fn release(self, undo: &Undo) {
         // SAFETY: the slot is held, so it is live.
         unsafe { (*self.0).state = READY };
-    }
-
-    /// Gives up instance data a handler panicked on: only OM_DISPOSE takes it
-    /// again, since the panic may have left it half changed.
-    fn abandon(self) {
-        // SAFETY: the slot is held, so it is live.
-        unsafe { (*self.0).state = ABANDONED };
+        undo.hold::<T>(null_mut());
     }
 }

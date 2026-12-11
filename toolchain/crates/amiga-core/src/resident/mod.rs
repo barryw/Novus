@@ -229,6 +229,40 @@ pub trait ClassHooks {
     ) -> u32 {
         unsafe { super_method(class, object, message) }
     }
+
+    /// Runs [`Self::dispatch`] in the hook entry's caught call, noting in
+    /// `undo` what [`Self::dispatch_failed`] gives back after a panic.
+    /// Shared code overrides it; do not implement it.
+    ///
+    /// # Safety
+    /// As for [`Self::dispatch`].
+    #[doc(hidden)]
+    unsafe fn dispatch_noting(
+        class: *mut amiga_sys::types::IClass,
+        object: amiga_sys::types::APTR,
+        message: amiga_sys::types::Msg,
+        _undo: &class::Undo,
+    ) -> u32 {
+        // SAFETY: forwarded unchanged.
+        unsafe { Self::dispatch(class, object, message) }
+    }
+
+    /// Ends a method that panicked and returns its failure value: 0, or
+    /// `GMR_NOREUSE` for the input methods, which would otherwise keep a
+    /// gadget active with 0. Shared code overrides it; do not implement it.
+    ///
+    /// # Safety
+    /// As for [`Self::dispatch`], with the `undo` the method noted in.
+    #[doc(hidden)]
+    unsafe fn dispatch_failed(
+        _class: *mut amiga_sys::types::IClass,
+        _object: amiga_sys::types::APTR,
+        message: amiga_sys::types::Msg,
+        _undo: &class::Undo,
+    ) -> u32 {
+        // SAFETY: Intuition passes a live message, or null.
+        class::failed(if message.is_null() { 0 } else { unsafe { (*message).MethodID } })
+    }
 }
 
 /// Sends a method to the class superclass.
@@ -284,8 +318,19 @@ macro_rules! export_class {
             class: *mut amiga_sys::types::IClass,
             object: amiga_sys::types::APTR,
             message: amiga_sys::types::Msg,
+            undo: *const $crate::resident::class::Undo,
         ) -> u32 {
-            unsafe { $crate::resident::class::dispatch_hook::<$type>(class, object, message) }
+            unsafe { $crate::resident::class::dispatch_hook::<$type>(class, object, message, undo) }
+        }
+
+        #[unsafe(no_mangle)]
+        extern "C" fn rust_class_failed(
+            class: *mut amiga_sys::types::IClass,
+            object: amiga_sys::types::APTR,
+            message: amiga_sys::types::Msg,
+            undo: *const $crate::resident::class::Undo,
+        ) -> u32 {
+            unsafe { $crate::resident::class::failed_hook::<$type>(class, object, message, undo) }
         }
     };
 }
