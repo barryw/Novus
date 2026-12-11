@@ -107,7 +107,12 @@ fn checked() -> Check {
             *after = free();
         }
         println!("ndk: icon: free after each round of tool types: {free_after:?}");
-        ensure!(free_after[6..].iter().all(|after| after.abs_diff(free_after[5]) < 2048));
+        // A leak lowers what is free from round to round. A round with more
+        // free than the others, as when a filing system has just let go of a
+        // buffer, is no leak, so the later rounds are held against the least
+        // of the settled ones before them.
+        let settled = free_after[3..6].iter().copied().min().unwrap_or(0);
+        ensure!(free_after[6..].iter().all(|&after| after + 2048 >= settled));
         // An icon file in use: Workbench opens it a moment after each write.
         {
             use amiga_sys::dos::Access;
