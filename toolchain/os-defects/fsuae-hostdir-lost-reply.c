@@ -46,8 +46,9 @@
  *           rounds. In 16 such stops (ACTION_FINDINPUT, ACTION_FINDOUTPUT,
  *           ACTION_READ, ACTION_END) a write to another file of the volume,
  *           some 600 emulated seconds later, ended the stop at once. This
- *           program, three runs on two hosts: packets 300644, 750102 and
+ *           program, four runs on two hosts: packets 300644, 750102 and
  *           1339164 (ACTION_READ) unanswered after 600, 120 and 600 s,
+ *           and without warp packet 1185264 after 120 s, each with
  *           ln_Pred $FFFFFFFF; the second packet and the late one
  *           answered within 1 s.
  *
