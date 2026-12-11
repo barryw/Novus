@@ -109,13 +109,16 @@ fn start_from_workbench(exec_base: exec::Base, dos_base: dos::Base, launch: &Wor
     let program = c_string(launch.program)?;
     let note = c_string(launch.project_name)?;
     let tool_window = launch.tool_window.map(c_string).transpose()?;
-    let previous = tool.raw;
+    // The current directory is changed only through the SDK, which puts it
+    // back however the probe ends: it runs in the Shell's process.
+    let library = amiga::sys::Dos::open(37).map_err(|error| error.to_string())?;
     // SAFETY: every pointer stays live until the reply arrives. The program replies
-    // under Forbid, so its segment is not running when it is unloaded.
+    // under Forbid, so its segment is not running when it is unloaded. The tool's
+    // lock is borrowed while it is current; `tool` owns it.
     unsafe {
-        let directory = dos::CurrentDir(dos_base, previous);
-        let segment = dos::LoadSeg(dos_base, program.as_ptr().cast());
-        dos::CurrentDir(dos_base, directory);
+        let segment = library
+            .CurrentDir(&dos::Lock::borrowed(&library, tool.raw), || dos::LoadSeg(dos_base, program.as_ptr().cast()))
+            .unwrap_or(t::BPTR::NULL);
         if segment.is_null() {
             return Err(String::from("cannot load launchapp"));
         }
@@ -549,37 +552,29 @@ fn main() {
     let dos_base = library as dos::Base;
 
     // A missing volume must fail the test instead of waiting on a requester.
-    // SAFETY: FindTask(NULL) returns this process, and -1 suppresses DOS requesters.
-    let (process, window) = unsafe {
-        let process = exec::FindTask(exec_base, null()) as *mut t::Process;
-        let window = (*process).pr_WindowPtr;
-        (*process).pr_WindowPtr = -1isize as _;
-        (process, window)
-    };
-
-    let mut checks = if exe_only {
-        vec![check_workbench(exec_base, dos_base, root)]
-    } else {
-        vec![
-            check_shell(dos_base, root),
-            check_workbench(exec_base, dos_base, root),
-            check_tool_window_is_not_a_file(exec_base, dos_base, root),
-            check_dot_drawer_fails_closed(exec_base, dos_base, root),
-            check_workbench_console(exec_base, dos_base, root),
-            check_crash_reports(exec_base, dos_base, root, &format!("{result_file}.crash"), !real_workbench)
-                .and_then(|()| check_failure_cleanup(exec_base, dos_base, root)),
-        ]
-    };
-    if real_workbench {
-        checks.push(check_icons(exec_base, root));
-        checks.push(check_real_workbench(exec_base, dos_base, root));
-    }
-    // SAFETY: a Shell command shares its process, so the requester setting is restored.
-    // The library was opened above and is no longer used.
-    unsafe {
-        (*process).pr_WindowPtr = window;
-        exec::CloseLibrary(exec_base, library);
-    }
+    // The SDK puts the Shell's setting back however the probe ends.
+    let checks = amiga::sys::dos::without_requesters(|| {
+        let mut checks = if exe_only {
+            vec![check_workbench(exec_base, dos_base, root)]
+        } else {
+            vec![
+                check_shell(dos_base, root),
+                check_workbench(exec_base, dos_base, root),
+                check_tool_window_is_not_a_file(exec_base, dos_base, root),
+                check_dot_drawer_fails_closed(exec_base, dos_base, root),
+                check_workbench_console(exec_base, dos_base, root),
+                check_crash_reports(exec_base, dos_base, root, &format!("{result_file}.crash"), !real_workbench)
+                    .and_then(|()| check_failure_cleanup(exec_base, dos_base, root)),
+            ]
+        };
+        if real_workbench {
+            checks.push(check_icons(exec_base, root));
+            checks.push(check_real_workbench(exec_base, dos_base, root));
+        }
+        checks
+    });
+    // SAFETY: the library was opened above and is no longer used.
+    unsafe { exec::CloseLibrary(exec_base, library) };
 
     let failures: Vec<String> = checks.into_iter().filter_map(Result::err).collect();
     let line = if !failures.is_empty() {
