@@ -96,15 +96,40 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([llvm_bin / "ld.lld", "-m", "m68kelf", "--emit-relocs",
                     "--gc-sections", "-T", root / "amiga-link/amiga.ld",
                     "-o", aligned_elf, aligned_obj], check=True)
+    # Left in the image, the data would lose its alignment at load.
+    rejected = subprocess.run([llvm_bin / "llvm-amiga-hunk", aligned_elf, aligned_hunk],
+                              capture_output=True, text=True)
+    assert rejected.returncode != 0 and "needs 64-byte alignment" in rejected.stderr
+    # amiga-link moves it to the over-aligned output section.
+    script = (root / "amiga-link/amiga.ld").read_text()
+    empty = ".aligned 0x40000000 : { }"
+    assert script.count(empty) == 1
+    aligned_script = directory / "overalign.ld"
+    aligned_script.write_text(script.replace(empty, '.aligned 0x40000000 : { *(".rodata") }'))
+    subprocess.run([llvm_bin / "ld.lld", "-m", "m68kelf", "--emit-relocs",
+                    "--gc-sections", "-T", aligned_script,
+                    "-o", aligned_elf, aligned_obj], check=True)
     subprocess.run([llvm_bin / "llvm-amiga-hunk", aligned_elf, aligned_hunk], check=True)
-    aligned_data = aligned_hunk.read_bytes()
-    aligned_words = struct.unpack(f">{len(aligned_data) // 4}I", aligned_data)
-    assert aligned_words[:5] == (0x3F3, 0, 1, 0, 0)
-    aligned_image = aligned_data[32:32 + aligned_words[7] * 4]
-    alignment, copy_size, table_offset, count = struct.unpack_from(">4I", aligned_image, 0x44)
-    assert alignment == 64 and copy_size == table_offset == 0x60 and count == 2
-    assert struct.unpack_from(">2I", aligned_image, table_offset) == (2, 8)
-    print("PASS over-aligned image relocation metadata")
+    aligned_words = struct.unpack(f">{aligned_hunk.stat().st_size // 4}I", aligned_hunk.read_bytes())
+    # Code, then the data with 56 bytes of room to move to 64.
+    code_words, data_words = aligned_words[5:7]
+    assert aligned_words[:5] == (0x3F3, 0, 2, 0, 1) and data_words == 3 + 14
+    assert aligned_words[7:9] == (0x3E9, code_words)
+    code = aligned_words[9:9 + code_words]
+    position = 9 + code_words
+    # _start (14 bytes, padded to 16), then the metadata, then the table.
+    metadata = code[4:11]
+    table = (4 + 7) * 4
+    assert metadata == (64, 0, 12, table, 1, 1, 0)
+    assert code[11:13] == (2, 4) and code_words == 13
+    assert aligned_words[position:position + 9] == (0x3EC, 1, 0, 8, 2, 1, 2, 20, 0)
+    position += 9
+    assert aligned_words[position:position + 3] == (0x3F2, 0x3EA, data_words)
+    position += 3
+    assert aligned_words[position:position + 3] == (0x12345678, 8, 0)
+    position += data_words
+    assert aligned_words[position:] == (0x3EC, 1, 0, 8, 1, 1, 4, 0, 0x3F2)
+    print("PASS over-aligned data hunk and startup metadata")
 
     large_obj = directory / "large-reloc.o"
     large_elf = directory / "large-reloc.elf"

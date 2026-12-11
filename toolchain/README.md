@@ -25,10 +25,12 @@ python3 toolchain/build-toolchain.py rust
 LLVM build includes native host backend, M68k backend, Clang, and LLD. Rust build uses installed forked LLVM through `llvm-config`. Outputs are per-host; no host binary is reused on another OS. Windows requires Python, CMake, Ninja, and MSVC build environment. Rust bootstrap still downloads pinned stage-0 components.
 
 macOS arm64 and Linux x86_64 host builds and M68k link smokes pass. Windows remains untested. `llvm-amiga-hunk` emits a separate BSS hunk when relocations permit; PC-relative references into BSS keep one contiguous CODE hunk so linked addresses stay valid.
-For ELF images with static alignment above AmigaDOS Hunk allocation alignment,
-the linker retains one contiguous Hunk and startup copies and relocates the
-image into aligned Exec memory before running Rust. This preserves Rust's
-alignment contract for over-aligned constants and statics.
+AmigaDOS aligns each Hunk to eight bytes. `amiga-link` moves the data sections
+that need more into a data Hunk of their own, with room after them, and
+startup moves that data up to its alignment and corrects the addresses of it
+before running Rust. This preserves Rust's alignment contract for
+over-aligned constants and statics; nothing else is copied. Code aligned
+beyond eight bytes is a link error.
 Running the Rust build again replaces the previous host output after a complete staged copy. The packaged Rust tree includes its own `library/` source for `-Z build-std`; it does not depend on an absolute link back to this checkout. Rebuild the Rust component after editing forked stdlib sources. Project builders reject a packaged source copy that differs from the fork.
 The forked Cargo trims paths in release builds by default (RFC 3127 `trim-paths = "object"`): programs name std's sources `/rustc/...`, dependencies outside the workspace `/cargo/deps/...` and workspace sources by relative path, never the build machine's directories. Compiler diagnostics keep real paths. Set `trim-paths = "none"` in a profile to keep them.
 

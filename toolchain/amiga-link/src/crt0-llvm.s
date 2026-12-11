@@ -77,75 +77,68 @@
     .set LVO_TYPE_OF_MEM, -534
     .set LVO_OPEN_LIBRARY, -552
     .set LVO_STACK_SWAP, -732
+.set LVO_CACHE_CLEAR_U, -636
 
     .text
 
 _start:
-    ; AmigaDOS aligns Hunk allocations to eight bytes. A linked image with
-    ; stronger static alignment must run from an aligned copy of the image.
+    ; AmigaDOS aligns each hunk to eight bytes. Data that needs more is in a
+    ; hunk of its own with room after it (llvm-amiga-hunk): move the data up
+    ; to its alignment and correct the addresses that point into it.
     movem.l %d0-%d7/%a0-%a6,-(%sp)
     lea     __amiga_rebase_metadata,%a5
     move.l  (%a5),%d1
     beq     .start_in_place
-    move.l  4(%a5),%d0
-    add.l   %d1,%d0
-    bcs     .rebase_failed
-    sub.l   #1,%d0
-    move.l  %d0,20(%a5)
-    move.l  4,%a6
-    moveq   #0,%d1
-    jsr     (LVO_ALLOC_MEM,%a6)
-    cmpi.l  #0,%d0
-    beq     .rebase_failed
-    move.l  %d0,16(%a5)
-    move.l  (%a5),%d1
+    move.l  4(%a5),%a1
+    ; Only a hunk on eight bytes is sure to have the room.
+    move.l  %a1,%d2
+    and.l   #7,%d2
+    bne     .rebase_failed
+    move.l  %a1,%d2
+    neg.l   %d2
     sub.l   #1,%d1
-    add.l   %d1,%d0
-    not.l   %d1
-    and.l   %d1,%d0
-    move.l  %d0,%a3
-    lea     _start(%pc),%a4
-    move.l  4(%a5),%d1
-    lsr.l   #2,%d1
-    move.l  %a4,%a0
-    move.l  %a3,%a1
-.copy_image:
-    move.l  (%a0)+,(%a1)+
-    sub.l   #1,%d1
-    bne     .copy_image
-    move.l  8(%a5),%d0
-    move.l  %a4,%a2
-    adda.l  %d0,%a2
-    move.l  12(%a5),%d1
-    move.l  %a3,%d2
-    sub.l   %a4,%d2
-    cmpi.l  #0,%d1
+    and.l   %d1,%d2
     beq     .rebase_done
-.rebase_relocations:
-    move.l  (%a2)+,%d0
-    move.l  %a3,%a0
-    adda.l  %d0,%a0
-    add.l   %d2,(%a0)
+    ; Backwards, as the data moves up over itself.
+    move.l  8(%a5),%d0
+    lea     (0,%a1,%d0.l),%a0
+    lea     (0,%a0,%d2.l),%a2
+    lsr.l   #2,%d0
+.move_data:
+    move.l  -(%a0),-(%a2)
+    sub.l   #1,%d0
+    bne     .move_data
+    ; The table lists addresses in the image, then addresses in the data.
+    lea     _start(%pc),%a3
+    move.l  12(%a5),%d0
+    lea     (0,%a3,%d0.l),%a0
+    move.l  16(%a5),%d1
+    beq     .image_corrected
+.correct_image:
+    move.l  (%a0)+,%d0
+    add.l   %d2,(0,%a3,%d0.l)
     sub.l   #1,%d1
-    bne     .rebase_relocations
-.rebase_done:
-    lea     .real_start(%pc),%a0
-    suba.l  %a4,%a0
-    adda.l  %a3,%a0
-    move.l  %a0,24(%a5)
-    movem.l (%sp)+,%d0-%d7/%a0-%a6
-    move.l  __amiga_rebase_metadata+24,%a1
-    jsr     (%a1)
-    move.l  %d0,-(%sp)
-    movem.l %d2-%d7/%a2-%a6,-(%sp)
-    lea     __amiga_rebase_metadata,%a5
-    move.l  16(%a5),%a1
-    move.l  20(%a5),%d0
+    bne     .correct_image
+.image_corrected:
+    adda.l  %d2,%a1
+    move.l  20(%a5),%d1
+    beq     .data_corrected
+.correct_data:
+    move.l  (%a0)+,%d0
+    add.l   %d2,(0,%a1,%d0.l)
+    sub.l   #1,%d1
+    bne     .correct_data
+.data_corrected:
+    ; Some of the addresses are in instructions. Before 2.04 the program
+    ; stops at the version check below, without running them.
     move.l  4,%a6
-    jsr     (LVO_FREE_MEM,%a6)
-    movem.l (%sp)+,%d2-%d7/%a2-%a6
-    move.l  (%sp)+,%d0
-    rts
+    cmpi.w  #MIN_KICKSTART,(LIB_VERSION,%a6)
+    bcs     .rebase_done
+    jsr     (LVO_CACHE_CLEAR_U,%a6)
+.rebase_done:
+    ; A program run again from this segment list finds its data in place.
+    move.l  #0,(%a5)
+    bra     .start_in_place
 .rebase_failed:
     move.l  4,%a6
     lea     dos_name,%a1
@@ -159,7 +152,7 @@ _start:
     beq     .close_failed_dos
     lea     rebase_error,%a0
     move.l  %a0,%d2
-    moveq   #45,%d3
+    move.l  #rebase_error_end-rebase_error,%d3
     jsr     (LVO_WRITE,%a6)
 .close_failed_dos:
     move.l  4,%a6
@@ -667,8 +660,16 @@ dos_name:
     .p2align 1
     .data
 rebase_error:
-    .ascii   "Novus: cannot allocate aligned program image"
+    .ascii   "Novus: program hunk is not on eight bytes"
     .byte    10
+rebase_error_end:
+    ; Written by llvm-amiga-hunk: the alignment of the over-aligned hunk, or
+    ; zero when there is nothing to align; that hunk (LoadSeg relocates it);
+    ; the bytes to move; the table's offset from _start; the counts of its
+    ; image and data addresses.
+    .p2align 2
+__amiga_rebase_metadata:
+    .space 4*    7
 
     .bss
 
@@ -720,7 +721,5 @@ __amiga_crash_hook:
     .space 4*    1
 __amiga_abort_hook:
     .space 4*    1
-__amiga_rebase_metadata:
-    .space 4*    7
 __amiga_crash:
     .space     CRASH_SIZE

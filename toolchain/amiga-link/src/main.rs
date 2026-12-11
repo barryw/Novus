@@ -19,6 +19,8 @@ const FPU_FLOAT: &str = include_str!("float-fpu.s");
 /// Hardware 64-bit divides; assembled with `FPU_FLOAT` as one object.
 const INT_DIVIDE: &str = include_str!("int-divide.s");
 const LINKER_SCRIPT: &str = include_str!("../amiga.ld");
+/// The output section in `LINKER_SCRIPT` that receives over-aligned data.
+const ALIGNED_SECTION: &str = ".aligned 0x40000000 : { }";
 /// Main thread stack in bytes unless the link passes `--stack=BYTES`.
 const DEFAULT_STACK_SIZE: u32 = 256 * 1024;
 const MIN_STACK_SIZE: u32 = 8 * 1024;
@@ -87,6 +89,51 @@ fn expand_response_files(arguments: impl Iterator<Item = OsString>) -> Result<Ve
     Ok(expanded)
 }
 
+/// Linker script patterns for the input sections in `map`, an LLD map, that
+/// need more than the eight-byte alignment of a Hunk allocation. Code stays
+/// where it is: llvm-amiga-hunk rejects it. So does chip data.
+fn over_aligned_inputs(map: &str) -> Result<Vec<String>, String> {
+    let quoted = |text: &str| {
+        if text.contains('"') {
+            Err(format!("cannot name {text} in a linker script"))
+        } else {
+            Ok(format!("\"{text}\""))
+        }
+    };
+    let mut output = "";
+    let mut patterns = Vec::new();
+    for line in map.lines() {
+        // VMA, LMA, size and alignment in 33 columns, then an output section,
+        // an input section eight columns in, or a symbol sixteen in.
+        let Some((numbers, name)) = line.split_at_checked(33) else { continue };
+        let Some(alignment) = numbers.split_ascii_whitespace().nth(3).and_then(|text| text.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(input) = name.strip_prefix("        ") else {
+            output = name;
+            continue;
+        };
+        if input.starts_with(' ') || alignment <= 8 || matches!(output, ".text" | ".chip" | ".aligned") {
+            continue;
+        }
+        let (file, section) = input
+            .strip_suffix(')')
+            .and_then(|text| text.rsplit_once(":("))
+            .ok_or_else(|| format!("unexpected linker map line: {line}"))?;
+        let file = match file {
+            // Sections that LLD merged: every input of that name.
+            "<internal>" => "*".to_owned(),
+            // The map names an archive member `archive(member)`, a script `archive:member`.
+            _ => quoted(&match file.strip_suffix(')').and_then(|text| text.rsplit_once('(')) {
+                Some((archive, member)) => format!("{archive}:{member}"),
+                None => file.to_owned(),
+            })?,
+        };
+        patterns.push(format!("{file}({})", quoted(section)?));
+    }
+    Ok(patterns)
+}
+
 fn run(program: &Path, arguments: &[&OsStr]) -> Result<(), String> {
     let status = Command::new(program).args(arguments).status().map_err(|error| {
         format!("cannot run {}: {error}", program.display())
@@ -109,12 +156,12 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     let fpu_source = with_suffix(&output, ".float-fpu.s");
     let fpu_object = with_suffix(&output, ".float-fpu.o");
     let script = with_suffix(&output, ".amiga.ld");
+    let map = with_suffix(&output, ".map");
     let elf = with_suffix(&output, ".elf");
     fs::write(&source, CRT0).map_err(|error| format!("{}: {error}", source.display()))?;
     fs::write(&alib_source, ALIB).map_err(|error| format!("{}: {error}", alib_source.display()))?;
     fs::write(&tls_source, TLS).map_err(|error| format!("{}: {error}", tls_source.display()))?;
     fs::write(&fpu_source, format!("{FPU_FLOAT}\n{INT_DIVIDE}")).map_err(|error| format!("{}: {error}", fpu_source.display()))?;
-    fs::write(&script, LINKER_SCRIPT).map_err(|error| format!("{}: {error}", script.display()))?;
 
     let stack_size = format!("-defsym=STACK_SIZE={}", request.stack_size.unwrap_or(DEFAULT_STACK_SIZE));
     let mut assembler_args: Vec<&OsStr> =
@@ -141,6 +188,7 @@ fn link(request: &LinkRequest) -> Result<(), String> {
         let mut inputs: Vec<OsString> = vec![
             "-m".into(), "m68kelf".into(), "--emit-relocs".into(),
             "--gc-sections".into(), "--eh-frame-hdr".into(), "-T".into(), script.clone().into(),
+            [OsStr::new("-Map="), map.as_os_str()].concat_os(),
             "-o".into(), elf.clone().into(), object.clone().into(), alib_object.clone().into(), tls_object.clone().into(), fpu_object.clone().into(),
         ];
         inputs.extend(request.search_paths.iter().map(|path| [OsStr::new("-L"), path].concat_os()));
@@ -156,7 +204,23 @@ fn link(request: &LinkRequest) -> Result<(), String> {
             }
         }
         inputs.push("--end-group".into());
-        run(&llvm.join("ld.lld"), &inputs.iter().map(OsString::as_os_str).collect::<Vec<_>>())?;
+        // Data that needs more than the eight-byte alignment of a Hunk
+        // allocation goes to a hunk of its own, so that startup moves only
+        // that. Each link's map names what still needs moving: sections LLD
+        // merged under one name show their other names once that one moves.
+        let mut moved: Vec<String> = Vec::new();
+        loop {
+            let aligned = format!(".aligned 0x40000000 : {{ {} }}", moved.join(" "));
+            fs::write(&script, LINKER_SCRIPT.replacen(ALIGNED_SECTION, &aligned, 1))
+                .map_err(|error| format!("{}: {error}", script.display()))?;
+            run(&llvm.join("ld.lld"), &inputs.iter().map(OsString::as_os_str).collect::<Vec<_>>())?;
+            let text = fs::read_to_string(&map).map_err(|error| format!("{}: {error}", map.display()))?;
+            let found: Vec<String> = over_aligned_inputs(&text)?.into_iter().filter(|pattern| !moved.contains(pattern)).collect();
+            if found.is_empty() {
+                break;
+            }
+            moved.extend(found);
+        }
         run(&llvm.join("llvm-amiga-hunk"), &[elf.as_os_str(), output.as_os_str()])?;
         if let Some(destination) = env::var_os("NOVUS_SYMBOL_OUTPUT") {
             let symbols = with_suffix(&output, ".sym");
@@ -180,6 +244,7 @@ fn link(request: &LinkRequest) -> Result<(), String> {
     let _ = fs::remove_file(fpu_source);
     let _ = fs::remove_file(fpu_object);
     let _ = fs::remove_file(script);
+    let _ = fs::remove_file(map);
     linked?;
     #[cfg(unix)]
     {
@@ -265,6 +330,44 @@ mod tests {
     fn handler_link_arg_selects_handler_startup() {
         let request = parse_arguments(arguments(&["--handler", "-o", "handler"])).unwrap();
         assert!(request.handler);
+    }
+
+    #[test]
+    fn script_has_one_aligned_section() {
+        assert_eq!(LINKER_SCRIPT.matches(ALIGNED_SECTION).count(), 1);
+    }
+
+    #[test]
+    fn map_names_over_aligned_inputs_as_script_patterns() {
+        // LLD's map columns for a 32-bit target.
+        let line = |align: u32, text: &str| format!("{:8x} {:8x} {:8x} {align:5} {text}\n", 0, 0, 16);
+        let map = [
+            "     VMA      LMA     Size Align Out     In      Symbol\n".to_owned(),
+            line(4, ".text"),
+            line(16, "        /o/main.o:(.text.f)"),
+            line(16, ".rodata"),
+            line(16, "        <internal>:(.rodata.cst32)"),
+            line(8, "        /o/main.o:(.rodata.a)"),
+            line(16, "        /o/main.o:(.rodata.b)"),
+            line(16, "        /o/lib.rlib(lib-1.o):(.rodata..Lanon.f.1)"),
+            line(1, "                table"),
+            line(1, ". = ALIGN(4)"),
+            line(64, ".bss"),
+            line(64, "        /o/main.o:(.bss.page)"),
+            line(16, ".chip"),
+            line(16, "        /o/main.o:(.chip.sprite)"),
+        ]
+        .concat();
+        assert_eq!(
+            over_aligned_inputs(&map).unwrap(),
+            [
+                "*(\".rodata.cst32\")",
+                "\"/o/main.o\"(\".rodata.b\")",
+                "\"/o/lib.rlib:lib-1.o\"(\".rodata..Lanon.f.1\")",
+                "\"/o/main.o\"(\".bss.page\")",
+            ]
+        );
+        assert!(over_aligned_inputs(&line(16, "        /o/\"quoted\".o:(.rodata.c)")).is_err());
     }
 
     #[test]

@@ -700,7 +700,8 @@ works.
 The stock 2 MB A1200 profile cannot load `stdcheck` on 3.0 or 3.1: the
 loader needs an aligned copy of the image and reports "Novus: cannot
 allocate aligned program image" with return code 20. That is a clean
-failure, not a defect.
+failure, not a defect. (That copy is gone: only the over-aligned data, 10 KB
+in `stdcheck`, now moves, in place. `stdcheck` still takes about 2.2 MB.)
 
 Requalification on Kickstart 3.2 with the final source. `stdcheck` Hunks:
 abort 1,105,708 bytes, SHA-256

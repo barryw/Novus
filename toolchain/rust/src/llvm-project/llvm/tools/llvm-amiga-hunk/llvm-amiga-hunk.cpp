@@ -17,6 +17,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <system_error>
@@ -76,16 +77,26 @@ int main(int argc, char **argv) {
   // Chip memory data: the `.chip` output section, which amiga.ld puts in a
   // load segment of its own. It becomes a data hunk that LoadSeg allocates
   // in chip RAM.
+  // Over-aligned data: the `.aligned` output section, where amiga-link moves
+  // every input section that needs more than the eight-byte alignment of a
+  // Hunk allocation. It becomes a data hunk with room to move that the
+  // startup code moves to its alignment.
   const ELF32BE::Shdr *chip = nullptr;
+  const ELF32BE::Shdr *aligned = nullptr;
   for (const auto &section : *sections) {
     auto name = file.getSectionName(section);
     if (!name)
       return fail(toString(name.takeError()));
-    if (*name == ".chip" && (section.sh_flags & SHF_ALLOC) && section.sh_size)
+    if (!(section.sh_flags & SHF_ALLOC) || !section.sh_size)
+      continue;
+    if (*name == ".chip")
       chip = &section;
+    else if (*name == ".aligned")
+      aligned = &section;
   }
   std::vector<const ELF32BE::Phdr *> loads;
   const ELF32BE::Phdr *chipLoad = nullptr;
+  const ELF32BE::Phdr *alignedLoad = nullptr;
   for (const auto &ph : *headers) {
     if (ph.p_type != PT_LOAD || !ph.p_memsz)
       continue;
@@ -93,6 +104,8 @@ int main(int argc, char **argv) {
       return fail("load segment file size exceeds memory size");
     if (chip && ph.p_vaddr == chip->sh_addr)
       chipLoad = &ph;
+    else if (aligned && ph.p_vaddr == aligned->sh_addr)
+      alignedLoad = &ph;
     else
       loads.push_back(&ph);
   }
@@ -102,6 +115,10 @@ int main(int argc, char **argv) {
     return fail("chip data must be the only section of a load segment");
   if (chip && chip->sh_addralign > 8)
     return fail("chip data cannot be aligned beyond eight bytes");
+  if (aligned && (!alignedLoad || alignedLoad->p_memsz != aligned->sh_size))
+    return fail("over-aligned data must be the only section of a load segment");
+  if (aligned && (aligned->sh_flags & SHF_EXECINSTR))
+    return fail("code cannot be aligned beyond eight bytes");
   if (loads.size() != 1)
     return fail("expected one load segment of at most 64 MiB");
   const auto &load = *loads.front();
@@ -123,36 +140,66 @@ int main(int argc, char **argv) {
   std::copy_n(reinterpret_cast<const uint8_t *>(input.data()) + load.p_offset,
               load.p_filesz, image.data());
 
-  uint64_t chipBase = 0;
-  uint64_t chipEnd = 0;
-  std::vector<uint8_t> chipImage;
-  if (chipLoad) {
-    chipBase = chipLoad->p_vaddr;
-    chipEnd = chipBase + uint64_t(chipLoad->p_memsz);
-    if (chipEnd - chipBase > 64 * 1024 * 1024)
-      return fail("chip data exceeds 64 MiB");
-    // An address one past the end of either must not name the other.
-    if (chipBase <= end && base <= chipEnd)
-      return fail("chip data must not adjoin the load image");
-    if (uint64_t(chipLoad->p_offset) + uint64_t(chipLoad->p_filesz) > input.size())
-      return fail("chip data extends past input file");
-    chipImage.assign((uint64_t(chipLoad->p_memsz) + 3) & ~uint64_t(3), 0);
-    std::copy_n(reinterpret_cast<const uint8_t *>(input.data()) + chipLoad->p_offset,
-                chipLoad->p_filesz, chipImage.data());
-  }
-  auto inChip = [&](int64_t address) {
-    return chipLoad && address >= int64_t(chipBase) && address <= int64_t(chipEnd);
+  // A load segment that becomes a hunk of its own.
+  struct Segment {
+    uint64_t base = 0;
+    uint64_t end = 0;
+    std::vector<uint8_t> image;
+    // An address one past the end still names the segment.
+    bool contains(int64_t address) const {
+      return !image.empty() && address >= int64_t(base) && address <= int64_t(end);
+    }
+    bool holds(uint64_t address, unsigned width) const {
+      return !image.empty() && address >= base && address + width <= end;
+    }
   };
+  auto readSegment = [&](const ELF32BE::Phdr *ph, const Twine &what,
+                         Segment &segment) -> std::string {
+    if (!ph)
+      return "";
+    segment.base = ph->p_vaddr;
+    segment.end = segment.base + uint64_t(ph->p_memsz);
+    if (segment.end - segment.base > 64 * 1024 * 1024)
+      return (what + " exceeds 64 MiB").str();
+    // An address one past the end of either must not name the other.
+    if (segment.base <= end && base <= segment.end)
+      return (what + " must not adjoin the load image").str();
+    if (uint64_t(ph->p_offset) + uint64_t(ph->p_filesz) > input.size())
+      return (what + " extends past input file").str();
+    segment.image.assign((uint64_t(ph->p_memsz) + 3) & ~uint64_t(3), 0);
+    std::copy_n(reinterpret_cast<const uint8_t *>(input.data()) + ph->p_offset,
+                ph->p_filesz, segment.image.data());
+    return "";
+  };
+  Segment chipData;
+  Segment alignedData;
+  if (auto error = readSegment(chipLoad, "chip data", chipData); !error.empty())
+    return fail(error);
+  if (auto error = readSegment(alignedLoad, "over-aligned data", alignedData); !error.empty())
+    return fail(error);
+  if (chipLoad && alignedLoad && chipData.base <= alignedData.end &&
+      alignedData.base <= chipData.end)
+    return fail("chip data must not adjoin over-aligned data");
 
-  uint64_t requiredAlignment = 8;
-  for (const auto &section : *sections)
-    if ((section.sh_flags & SHF_ALLOC) && &section != chip)
-      requiredAlignment = std::max(requiredAlignment, uint64_t(section.sh_addralign));
-  if (requiredAlignment > UINT32_MAX ||
-      (requiredAlignment & (requiredAlignment - 1)) != 0)
+  // LoadSeg aligns each hunk to eight bytes. Only the over-aligned hunk may
+  // need more: it gets room to move, and the startup code moves it.
+  for (const auto &section : *sections) {
+    if (!(section.sh_flags & SHF_ALLOC) || &section == chip ||
+        &section == aligned || section.sh_addralign <= 8)
+      continue;
+    auto name = file.getSectionName(section);
+    if (!name)
+      return fail(toString(name.takeError()));
+    return fail(Twine(*name) + " needs " + Twine(uint64_t(section.sh_addralign)) +
+                "-byte alignment; amiga-link moves such data to .aligned, "
+                "and code cannot be aligned beyond eight bytes");
+  }
+  const uint64_t alignment = aligned ? std::max<uint64_t>(aligned->sh_addralign, 8) : 8;
+  if (alignment & (alignment - 1))
     return fail("unsupported static alignment");
+  const bool moveAligned = alignment > 8;
   uint64_t metadataAddress = 0;
-  if (requiredAlignment > 8) {
+  if (moveAligned) {
     for (const SymbolRef &symbol : elf->symbols()) {
       auto name = symbol.getName();
       if (!name)
@@ -165,10 +212,11 @@ int main(int argc, char **argv) {
       metadataAddress = *address;
       break;
     }
-    if (metadataAddress < base || metadataAddress + 28 > end)
+    if (metadataAddress < base || metadataAddress + 28 > base + fileCodeSize ||
+        (metadataAddress - base) % 4 != 0)
       return fail("startup alignment metadata missing from load image");
   }
-  bool splitBss = requiredAlignment <= 8 && fileCodeSize < totalSize;
+  bool splitBss = fileCodeSize < totalSize;
   for (const auto &section : *sections) {
     if (section.sh_type != SHT_RELA ||
         section.sh_info >= sections->size() ||
@@ -192,8 +240,10 @@ int main(int argc, char **argv) {
                                    width == 2 ? int16_t(read16be(site)) :
                                                 int32_t(read32be(site));
       const int64_t target = int64_t(address) + displacement;
-      if (inChip(target))
+      if (chipData.contains(target))
         return fail("chip data is in a hunk of its own and cannot be addressed PC-relative");
+      if (alignedData.contains(target))
+        return fail("over-aligned data is in a hunk of its own and cannot be addressed PC-relative");
       // Separate Hunk allocations cannot preserve a linked PC displacement into BSS.
       if (target >= int64_t(base + fileCodeSize) && target <= int64_t(end))
         splitBss = false;
@@ -244,11 +294,20 @@ int main(int argc, char **argv) {
   const uint64_t codeSize = splitBss ? fileCodeSize : totalSize;
   const uint32_t bssWords = (totalSize - codeSize) / 4;
   image.resize(codeSize);
-  const uint32_t chipWords = chipImage.size() / 4;
-  const unsigned chipHunk = bssWords ? 2 : 1;
+  // The startup code moves this many bytes up to the alignment, into room
+  // of alignment - 8 bytes after them: LoadSeg aligns hunks to eight.
+  const uint64_t alignedSize = alignedData.image.size();
+  alignedData.image.resize(alignedSize + (alignment - 8), 0);
+  const uint32_t alignedWords = alignedData.image.size() / 4;
+  const uint32_t chipWords = chipData.image.size() / 4;
+  const unsigned alignedHunk = bssWords ? 2 : 1;
+  const unsigned chipHunk = alignedHunk + (alignedWords ? 1 : 0);
   const unsigned hunkCount = chipHunk + (chipWords ? 1 : 0);
-  std::vector<uint32_t> relocations[3];
-  std::vector<uint32_t> rebaseSites;
+  // Absolute addresses by the hunk that holds them (the load image or the
+  // over-aligned data) and the hunk they point into.
+  std::vector<uint32_t> relocations[2][4];
+  // Those that point into the over-aligned data, which the startup code moves.
+  std::vector<uint32_t> rebaseSites[2];
   for (const auto &section : *sections) {
     if (section.sh_type != SHT_RELA && section.sh_type != SHT_REL)
       continue;
@@ -286,34 +345,40 @@ int main(int argc, char **argv) {
       if (type != R_68K_32)
         return fail(Twine("unsupported runtime relocation ") + Twine(type));
       const uint64_t address = rel.r_offset;
-      if (inChip(address))
+      if (chipData.holds(address, 1))
         return fail("chip data cannot hold addresses");
-      if (address < base || address + 4 > base + codeSize ||
-          (address - base) % 2 != 0)
+      const bool inAligned = alignedData.holds(address, 1);
+      std::vector<uint8_t> &holder = inAligned ? alignedData.image : image;
+      const uint64_t holderBase = inAligned ? alignedData.base : base;
+      const uint64_t holderSize = inAligned ? alignedSize : codeSize;
+      if (address < holderBase || address + 4 > holderBase + holderSize ||
+          (address - holderBase) % 2 != 0)
         return fail("absolute relocation outside aligned load image");
-      const uint32_t offset = address - base;
-      const uint64_t target = read32be(image.data() + offset);
+      const uint32_t offset = address - holderBase;
+      const uint64_t target = read32be(holder.data() + offset);
       // AmigaDOS places the first segment's BPTR immediately before _start.
       const bool segmentHeader = target == uint32_t(base - 4) &&
                                  symbol.st_value == base &&
                                  rel.r_addend == -4;
-      const bool chipTarget = inChip(target);
-      if (!segmentHeader && !chipTarget && (target < base || target > end))
+      const bool chipTarget = chipData.contains(target);
+      const bool alignedTarget = alignedData.contains(target);
+      if (!segmentHeader && !chipTarget && !alignedTarget && (target < base || target > end))
         return fail(Twine("absolute relocation target outside load image: site=") +
                     Twine(address) + " target=" + Twine(target) +
                     " base=" + Twine(base) + " end=" + Twine(end));
       // move.l #need,-(sp); jsr __amiga_stack_probe
-      if (probeAddress && target == probeAddress && offset >= 8 &&
+      if (!inAligned && probeAddress && target == probeAddress && offset >= 8 &&
           read16be(image.data() + offset - 8) == 0x2f3c &&
           read16be(image.data() + offset - 2) == 0x4eb9)
         frames.emplace_back(read32be(image.data() + offset - 6), address);
-      const unsigned targetHunk = chipTarget ? chipHunk : bssWords && target >= base + codeSize;
-      write32be(image.data() + offset,
-                chipTarget ? target - chipBase : target - base - (targetHunk ? codeSize : 0));
-      relocations[targetHunk].push_back(offset);
-      // The chip hunk is a separate allocation that a rebased image does not move.
-      if (!segmentHeader && !chipTarget && requiredAlignment > 8)
-        rebaseSites.push_back(offset);
+      const unsigned targetHunk = chipTarget ? chipHunk : alignedTarget ? alignedHunk :
+                                  bssWords && target >= base + codeSize;
+      const uint64_t targetBase = chipTarget ? chipData.base : alignedTarget ? alignedData.base :
+                                  base + (targetHunk ? codeSize : 0);
+      write32be(holder.data() + offset, target - targetBase);
+      relocations[inAligned][targetHunk].push_back(offset);
+      if (alignedTarget && moveAligned)
+        rebaseSites[inAligned].push_back(offset);
     }
   }
   std::sort(frames.rbegin(), frames.rend());
@@ -326,29 +391,43 @@ int main(int argc, char **argv) {
                 " bytes; raise it with the link argument --stack=BYTES or "
                 "move the data to the heap");
   }
-  std::vector<uint32_t> allSites;
-  for (auto &group : relocations) {
-    std::sort(group.begin(), group.end());
-    allSites.insert(allSites.end(), group.begin(), group.end());
-  }
-  std::sort(allSites.begin(), allSites.end());
-  if (std::adjacent_find(allSites.begin(), allSites.end()) != allSites.end())
-    return fail("duplicate absolute relocation");
-
-  if (requiredAlignment > 8) {
+  if (moveAligned) {
+    // Startup metadata, read by crt0: the alignment, the over-aligned hunk
+    // (LoadSeg relocates the offset), the bytes to move, and the table of
+    // addresses to correct: first those in the load image, then those in
+    // the over-aligned data, as offsets from the start of each.
     const uint64_t tableOffset = image.size();
-    const uint64_t outputSize = tableOffset + rebaseSites.size() * 4;
-    if (outputSize > 64 * 1024 * 1024 ||
-        outputSize + requiredAlignment - 1 > UINT32_MAX)
-      return fail("aligned load image exceeds supported size");
+    const uint64_t outputSize = tableOffset + (rebaseSites[0].size() + rebaseSites[1].size()) * 4;
+    if (outputSize > 64 * 1024 * 1024)
+      return fail("load image and its alignment table exceed 64 MiB");
     image.resize(outputSize);
-    for (size_t index = 0; index < rebaseSites.size(); ++index)
-      write32be(image.data() + tableOffset + index * 4, rebaseSites[index]);
-    uint8_t *metadata = image.data() + metadataAddress - base;
-    write32be(metadata, requiredAlignment);
-    write32be(metadata + 4, tableOffset);
-    write32be(metadata + 8, tableOffset);
-    write32be(metadata + 12, rebaseSites.size());
+    uint64_t entry = tableOffset;
+    for (auto &sites : rebaseSites) {
+      std::sort(sites.begin(), sites.end());
+      for (uint32_t site : sites) {
+        write32be(image.data() + entry, site);
+        entry += 4;
+      }
+    }
+    const uint32_t metadataOffset = metadataAddress - base;
+    uint8_t *metadata = image.data() + metadataOffset;
+    write32be(metadata, alignment);
+    write32be(metadata + 4, 0);
+    relocations[0][alignedHunk].push_back(metadataOffset + 4);
+    write32be(metadata + 8, alignedSize);
+    write32be(metadata + 12, tableOffset);
+    write32be(metadata + 16, rebaseSites[0].size());
+    write32be(metadata + 20, rebaseSites[1].size());
+  }
+  for (auto &holder : relocations) {
+    std::vector<uint32_t> allSites;
+    for (auto &group : holder) {
+      std::sort(group.begin(), group.end());
+      allSites.insert(allSites.end(), group.begin(), group.end());
+    }
+    std::sort(allSites.begin(), allSites.end());
+    if (std::adjacent_find(allSites.begin(), allSites.end()) != allSites.end())
+      return fail("duplicate absolute relocation");
   }
   const uint32_t codeWords = image.size() / 4;
 
@@ -365,17 +444,18 @@ int main(int argc, char **argv) {
     word(stream, codeWords);
     if (bssWords)
       word(stream, bssWords);
+    if (alignedWords)
+      word(stream, alignedWords);
     if (chipWords)
       word(stream, chipWords | HUNKF_CHIP);
   };
-  hunkTable(out);
-  word(out, HUNK_CODE);
-  word(out, codeWords);
-  out.write(reinterpret_cast<const char *>(image.data()), image.size());
-  if (!allSites.empty()) {
+  auto writeRelocations = [&](const std::vector<uint32_t> (&groups)[4]) {
+    if (std::all_of(std::begin(groups), std::end(groups),
+                    [](const auto &sites) { return sites.empty(); }))
+      return;
     word(out, HUNK_RELOC32);
-    for (unsigned targetHunk = 0; targetHunk != 3; ++targetHunk) {
-      const auto &sites = relocations[targetHunk];
+    for (unsigned targetHunk = 0; targetHunk != 4; ++targetHunk) {
+      const auto &sites = groups[targetHunk];
       // Multiple groups for one target are valid; keep counts small for DOS loaders.
       for (size_t start = 0; start < sites.size(); start += 0x7fff) {
         const size_t count = std::min<size_t>(0x7fff, sites.size() - start);
@@ -386,24 +466,36 @@ int main(int argc, char **argv) {
       }
     }
     word(out, 0);
-  }
+  };
+  hunkTable(out);
+  word(out, HUNK_CODE);
+  word(out, codeWords);
+  out.write(reinterpret_cast<const char *>(image.data()), image.size());
+  writeRelocations(relocations[0]);
   word(out, HUNK_END);
   if (bssWords) {
     word(out, HUNK_BSS);
     word(out, bssWords);
     word(out, HUNK_END);
   }
+  if (alignedWords) {
+    word(out, HUNK_DATA);
+    word(out, alignedWords);
+    out.write(reinterpret_cast<const char *>(alignedData.image.data()), alignedData.image.size());
+    writeRelocations(relocations[1]);
+    word(out, HUNK_END);
+  }
   if (chipWords) {
     word(out, HUNK_DATA);
     word(out, chipWords);
-    out.write(reinterpret_cast<const char *>(chipImage.data()), chipImage.size());
+    out.write(reinterpret_cast<const char *>(chipData.image.data()), chipData.image.size());
     word(out, HUNK_END);
   }
   out.close();
   if (out.has_error())
     return fail("failed to write Hunk output");
 
-  std::vector<std::pair<uint32_t, std::string>> functionSymbols[3];
+  std::vector<std::pair<uint32_t, std::string>> functionSymbols[4];
   for (const SymbolRef &symbol : elf->symbols()) {
     auto type = symbol.getType();
     if (!type)
@@ -447,13 +539,14 @@ int main(int argc, char **argv) {
     return fail(error.message());
   hunkTable(symbolsOut);
   for (unsigned hunk = 0; hunk != hunkCount; ++hunk) {
-    const bool isChip = chipWords && hunk == chipHunk;
-    word(symbolsOut, isChip ? HUNK_DATA : hunk ? HUNK_BSS : HUNK_CODE);
-    word(symbolsOut, isChip ? chipWords : hunk ? bssWords : codeWords);
-    if (!hunk)
-      symbolsOut.write(reinterpret_cast<const char *>(image.data()), image.size());
-    if (isChip)
-      symbolsOut.write(reinterpret_cast<const char *>(chipImage.data()), chipImage.size());
+    const std::vector<uint8_t> *data = !hunk ? &image :
+                                       chipWords && hunk == chipHunk ? &chipData.image :
+                                       alignedWords && hunk == alignedHunk ? &alignedData.image :
+                                       nullptr;
+    word(symbolsOut, !hunk ? HUNK_CODE : data ? HUNK_DATA : HUNK_BSS);
+    word(symbolsOut, data ? data->size() / 4 : bssWords);
+    if (data)
+      symbolsOut.write(reinterpret_cast<const char *>(data->data()), data->size());
     word(symbolsOut, HUNK_SYMBOL);
     for (const auto &[offset, name] : functionSymbols[hunk]) {
       const uint32_t words = (name.size() + 3) / 4;

@@ -170,9 +170,11 @@ Upstream `alloctests` release Hunk lists 1,503 tests and benchmarks. Amiga
 sort cases retain their test patterns with target-sized lengths. With 64 MiB
 Fast RAM, FS-UAE 68040 passed 1,239 tests, ignored 144, and filtered 120
 under the panic-abort harness. A failing 64-byte `ThinBox` alignment case
-exposed Hunk loader alignment loss. The linker now copies and relocates only
-images that require stronger static alignment into aligned Exec memory.
-The alignment case passes FS-UAE 68020/30/40/60; upstream `std` tests and
+exposed Hunk loader alignment loss. The linker now moves only the data that
+needs more than eight-byte alignment into a Hunk of its own, which startup
+moves to its alignment in place. The alignment case passed FS-UAE
+68020/30/40/60 under the earlier whole-image copy; `stdcheck` `core` checks
+the in-place move. Rerunning the case under it, upstream `std` tests, and
 Miggy1200 reruns remain open.
 The separate upstream `alloc` unit Hunk (SHA-256
 `f0b2c310e7205347bedcaa937913107d3356b3300a7567f00ae7648ecb4cc07d`)
