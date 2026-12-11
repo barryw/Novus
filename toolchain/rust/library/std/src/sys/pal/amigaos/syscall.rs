@@ -275,6 +275,7 @@ library_functions! { dos_base:
     set_var = "-900" (name: "d1", buffer: "d2", size: "d3", flags: "d4");
     get_var = "-906" (name: "d1", buffer: "d2", size: "d3", flags: "d4");
     delete_var = "-912" (name: "d1", flags: "d2");
+    find_var = "-918" (name: "d1", kind: "d2");
 }
 
 #[repr(C, align(4))]

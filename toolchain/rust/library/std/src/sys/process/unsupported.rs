@@ -125,16 +125,14 @@ impl Command {
         if !crate::sys::thread::is_dos_process() {
             return Err(io::const_error!(io::ErrorKind::Unsupported, "AmigaDOS process launch requires a DOS process"));
         }
-        // A child starts with the program's local variables: on the main
-        // thread the OS copies the main process's, and other threads' changes
-        // are given on top; elsewhere all are given, as a copy of this
-        // thread's process (which has none) could fail and lose the child
-        // (toolchain/OS_DEFECTS.md). Removal deletes the child's copy;
-        // clearing starts it with none. Global `ENV:` variables are files
-        // shared by every process and stay visible.
+        // A child starts with the program's local variables and aliases, which
+        // it sets itself before the command runs: the OS's copy that fails
+        // loses the child (toolchain/OS_DEFECTS.md). Removal deletes the
+        // child's variable; clearing starts it with none. Global `ENV:`
+        // variables are files shared by every process and stay visible.
         let clear = self.env.does_clear();
-        let copied = !clear && crate::sys::thread::is_main();
-        let mut variables = if clear { Vec::new() } else { crate::sys::env::for_child(copied)? };
+        let inherit = if clear { None } else { crate::sys::env::inherited() };
+        let mut variables = if clear { Vec::new() } else { crate::sys::env::for_child()? };
         for (key, value) in self.env.iter() {
             let name = crate::sys::env::native_var_name(key)?;
             match value {
@@ -208,26 +206,24 @@ impl Command {
                 launch.home.list(home_dir, held::unlock);
             }
         }
-        self.spawn_segment(segment, &arguments, &command_name, home_dir, resident, &default, copied, variables, &mut launch)
+        self.spawn_segment(segment, &arguments, &command_name, home_dir, resident, &default, inherit, variables, &mut launch)
     }
 
     #[cfg(target_os = "amigaos")]
-    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, copied: bool, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, launch: &mut Launch) -> io::Result<(Process, StdioPipes)> {
+    fn spawn_segment(&self, segment: u32, arguments: &[u8], command_name: &[u8], home_dir: u32, resident: u32, default: &Stdio, inherit: Option<usize>, variables: Vec<(Vec<u8>, Option<Vec<u8>>)>, launch: &mut Launch) -> io::Result<(Process, StdioPipes)> {
         let mut files = Vec::new();
         let mut pipes = StdioPipes { stdin: None, stdout: None, stderr: None };
         // Before V47 `NP_Error` does not work, so the child entry stub sets `pr_CES` itself.
         let set_error = sys::dos_version() < 47;
         let mut error = 0;
-        let with_environment = set_error || !variables.is_empty();
+        let with_environment = set_error || inherit.is_some() || !variables.is_empty();
         let mut tags = vec![
             0x8000_03fa, 1,       // NP_Cli
             0x8000_03f3, 65_536,  // NP_StackSize
             0x8000_03fc, addr(command_name.as_ptr()), // NP_CommandName
             0x8000_03f8, home_dir, // NP_HomeDir
+            0x8000_03f9, 0,       // NP_CopyVars
         ];
-        if !copied {
-            tags.extend_from_slice(&[0x8000_03f9, 0]); // NP_CopyVars
-        }
         if with_environment {
             tags.extend_from_slice(&[0x8000_03eb, (__rust_amiga_child_entry as *const ()).addr() as u32]); // NP_Entry
         } else {
@@ -306,6 +302,7 @@ impl Command {
                 segment,
                 arguments: arguments.to_vec(),
                 command_name: command_name.to_vec(),
+                inherit,
                 variables,
             }),
             files,
@@ -784,7 +781,9 @@ struct EnvLaunch {
     segment: u32,
     arguments: Vec<u8>,
     command_name: Vec<u8>,
-    // `None` deletes the child's copy of a local variable.
+    // For `env::give_variables`, before `variables`.
+    inherit: Option<usize>,
+    // `None` deletes the child's local variable.
     variables: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
@@ -857,6 +856,10 @@ extern "C" fn __rust_amiga_child_entry() -> i32 {
     };
     if state.error != 0 {
         unsafe { crate::ptr::with_exposed_provenance_mut::<u32>(task + sys::PROCESS_CES).write(state.error) };
+    }
+    // SAFETY: the parent waits for `launch_ready`.
+    if launch.inherit.is_some_and(|main| !unsafe { crate::sys::env::give_variables(main) }) {
+        return fail_child_launch(state, "set child environment variable");
     }
     for (name, value) in &launch.variables {
         let Some(value) = value else {
