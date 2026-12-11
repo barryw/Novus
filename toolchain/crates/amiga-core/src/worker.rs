@@ -248,7 +248,8 @@ impl<T: Work + Send + 'static> Worker<T> {
     /// Starts a worker with its own 64 KiB stack and a static process name.
     ///
     /// `Dos` is used only to create the child process. The callback should
-    /// open its own `Dos` handle before using AmigaDOS APIs.
+    /// open its own `Dos` handle before using AmigaDOS APIs. Its process has
+    /// no local Shell variables of its own; `std::env` gives it the program's.
     pub fn start(dos: &Dos, name: &'static CStr, data: T) -> Result<Self, WorkerError> {
         let base = exec_base();
         if !register_abort() { return Err(WorkerError::Handlers); }
@@ -306,10 +307,14 @@ impl<T: Work + Send + 'static> Worker<T> {
                 exec::Permit(base);
             }
         };
+        // No copy of the local Shell variables: dos.library 47 loses the new
+        // process and its stack when it cannot make one (toolchain/OS_DEFECTS.md).
+        // `std::env` gives a worker the program's environment without it.
         let tags = [
             t::TagItem { ti_Tag: t::NP_Entry, ti_Data: worker_entry as *const () as u32 },
             t::TagItem { ti_Tag: t::NP_Name, ti_Data: name.as_ptr() as u32 },
             t::TagItem { ti_Tag: t::NP_StackSize, ti_Data: 65_536 },
+            t::TagItem { ti_Tag: t::NP_CopyVars, ti_Data: 0 },
             t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
         ];
         // SAFETY: entry and name remain valid until STOP is acknowledged.
