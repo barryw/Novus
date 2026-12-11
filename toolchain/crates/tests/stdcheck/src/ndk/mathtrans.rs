@@ -27,7 +27,10 @@ pub fn check() -> crate::Check {
         ensure!(near(trans.SPCos(ffp(0.5)), 0.877_582_56) && near(trans.SPCos(0), 1.0));
         ensure!(near(trans.SPTan(ffp(0.5)), 0.546_302_5));
         let mut cosine = 0u32;
-        ensure!(near(trans.SPSincos(&mut cosine, ffp(2.0)), 0.909_297_4) && near(cosine, -0.416_146_84));
+        let sine = trans.SPSincos(&mut cosine, ffp(2.0));
+        if !near(sine, 0.909_297_4) || !near(cosine, -0.416_146_84) {
+            return Err(format!("line {}: SPSincos(2) gave {:#010x} ({}) and {:#010x} ({})", line!(), sine, trans.SPTieee(sine), cosine, trans.SPTieee(cosine)));
+        }
         ensure!(near(trans.SPAtan(ONE), 0.785_398_16));
         ensure!(near(trans.SPAsin(ffp(0.5)), 0.523_598_8) && near(trans.SPAcos(ffp(0.5)), 1.047_197_6));
         ensure!(near(trans.SPSinh(ONE), 1.175_201_2) && near(trans.SPCosh(ONE), 1.543_080_6));

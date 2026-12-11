@@ -1739,12 +1739,17 @@ impl V39<'_> {
     /// looking at pens 0 to `maxcolor`, or with -1 at those a drawing could
     /// use. Nothing is allocated: the pen may change colour at any time
     /// unless the caller owns it. A `maxcolor` beyond the map means its last
-    /// entry.
+    /// entry. Without palette sharing, -1 means every entry: graphics.library
+    /// 47 then reads one entry past the map and can answer with it, so the
+    /// last entry is passed instead.
     pub fn FindColor(&self, cm: &ColorMap<'_>, r: t::ULONG, g: t::ULONG, b: t::ULONG, maxcolor: t::LONG) -> t::LONG {
         if cm.is_empty() {
             return -1;
         }
-        let maxcolor = if maxcolor < 0 { -1 } else { maxcolor.min(cm.len() as t::LONG - 1) };
+        let last = cm.len() as t::LONG - 1;
+        // SAFETY: the guard keeps the colour map valid; the field is read.
+        let shared = !unsafe { (*cm.cm.as_ptr()).PalExtra }.is_null();
+        let maxcolor = if maxcolor < 0 { if shared { -1 } else { last } } else { maxcolor.min(last) };
         // SAFETY: the guard keeps the colour map valid and the search stays inside it.
         unsafe { FindColor(self.as_raw(), cm.cm.as_ptr(), r, g, b, maxcolor) }
     }

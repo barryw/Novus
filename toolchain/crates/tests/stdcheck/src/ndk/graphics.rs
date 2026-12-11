@@ -795,7 +795,10 @@ fn rasters_and_colours(gfx: &Graphics) -> Check {
         ensure!(v39.GetRGB32(&cm, 30, &mut table) && !v39.GetRGB32(&cm, 31, &mut table) && !v39.GetRGB32(&cm, u32::MAX, &mut table));
         ensure!(v39.GetRGB32(&cm, 32, &mut []) && !v39.GetRGB32(&cm, 33, &mut []));
         ensure!(v39.FindColor(&cm, 0xFFFF_FFFF, 0x8888_8888, 0x1111_1111, 31) == 5 && v39.FindColor(&cm, 0xFFFF_FFFF, 0x8888_8888, 0x1111_1111, 4) < 5);
-        ensure!((0..32).contains(&v39.FindColor(&cm, 0x1111_1111, 0x2222_2222, 0x3333_3333, i32::MAX)) && (0..32).contains(&v39.FindColor(&cm, 0, 0, 0, -1)));
+        let (near, black) = (v39.FindColor(&cm, 0x1111_1111, 0x2222_2222, 0x3333_3333, i32::MAX), v39.FindColor(&cm, 0, 0, 0, -1));
+        if !(0..32).contains(&near) || !(0..32).contains(&black) {
+            return Err(format!("line {}: FindColor gave pens {near} and {black} in a map of 32", line!()));
+        }
         // No palette sharing on a colour map of one's own: no pens, and no harm.
         ensure!(v39.ObtainPen(&cm, None, 0, 0, 0, 0).is_none() && v39.ObtainPen(&cm, Some(3), 0, 0, 0, t::PEN_EXCLUSIVE).is_none());
         ensure!(v39.ObtainBestPenA(&cm, 0, 0, 0, Precision::Exact, true).is_none() && v39.ObtainBestPenA(&cm, 0, 0, 0, Precision::Gui, false).is_none());
