@@ -129,5 +129,35 @@ fn client(amigaguide: &Amigaguide) -> crate::Check {
         let report = wait(amigaguide, &guide, &started).ok_or("the screenless client never reported")?;
         println!("ndk: amigaguide: missing screen reported {report:?}");
     }
+
+    // Failed clients, each closed as soon as its failure is replied to. The
+    // client's process deletes its port once that reply comes, and only
+    // then clears the client's pointer to the port: CloseAmigaGuide in
+    // between sends its shutdown into the freed port and waits for ever for
+    // a reply. A race, which `memdiff munge` catches now and then as a
+    // message sent to a freed port.
+    for round in 0..24 {
+        let nag = if round % 2 == 0 {
+            NewAmigaGuide { name: c"RAM:novus-no-such.guide", pub_screen: None, context: &[] }
+        } else {
+            NewAmigaGuide { name: NAME, pub_screen: Some(c"novus-no-such-screen"), context: &[] }
+        };
+        if let Some(guide) = amigaguide.OpenAmigaGuideAsyncA(&nag) {
+            wait_quietly(amigaguide, &guide, &started).ok_or("a failing client never reported")?;
+        }
+    }
     Ok(())
+}
+
+/// [`wait`] without printing what arrives.
+fn wait_quietly(amigaguide: &Amigaguide, guide: &AmigaGuide<'_>, kinds: &[u32]) -> Option<u32> {
+    for _ in 0..200 {
+        while let Some(message) = amigaguide.GetAmigaGuideMsg(guide) {
+            if kinds.contains(&message.kind()) {
+                return Some(message.kind());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
 }
