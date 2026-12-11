@@ -22,6 +22,8 @@ fn keeps_no_memory(body: impl FnOnce() -> Check) -> Check {
     let free = || {
         let none = safe.AllocMem(0x7FFF_FFF0, t::MEMF_ANY);
         debug_assert!(none.is_none());
+        // Spare nodes are kept for owners to come, not given back.
+        amiga_sys::exit::release_spares();
         // SAFETY: AvailMem takes any requirements.
         unsafe { amiga_sys::exec::AvailMem(exec, t::MEMF_ANY) }
     };

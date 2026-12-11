@@ -91,6 +91,7 @@ impl<'a> Memory<'a> {
     /// # Safety
     /// `memory` must be a block that `AllocMem` returned for `size` bytes and
     /// that nothing else frees.
+    #[inline]
     pub unsafe fn from_raw(exec: &'a Library, memory: core::ptr::NonNull<u8>, size: t::ULONG) -> Option<Self> {
         // SAFETY: the value borrows `exec`; an unlisted state frees the block when dropped.
         let held = unsafe { crate::exit::Tracked::with_parent(HeldMemory { memory: memory.as_ptr(), size }, exec.parent()) }.ok()?;
@@ -341,6 +342,7 @@ struct HeldPort {
 }
 
 impl Drop for HeldPort {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: CreateMsgPort made the port, which is this value's own.
         unsafe { delete_port(self.port) };
@@ -354,21 +356,33 @@ impl Drop for HeldPort {
 ///
 /// # Safety
 /// `CreateMsgPort` must have made the port, and nothing may use it after.
+#[inline]
 pub unsafe fn delete_port(port: *mut t::MsgPort) {
     let exec = crate::exec_base();
-    // SAFETY: as the caller promises; the calling task's fields are its own.
+    // SAFETY: as the caller promises. ThisTask is what FindTask(NULL)
+    // returns, and readable (exec/execbase.h); here it saves a call.
     unsafe {
-        let me = FindTask(exec, core::ptr::null());
-        if (*port).mp_SigTask == me.cast() {
+        if (*port).mp_SigTask == (*exec).ThisTask.cast() {
             DeleteMsgPort(exec, port);
         } else {
-            Forbid(exec);
-            let bit = 1u32.checked_shl((*port).mp_SigBit.into()).unwrap_or(0);
-            let had = (*me).tc_SigAlloc & bit;
-            DeleteMsgPort(exec, port);
-            (*me).tc_SigAlloc |= had;
-            Permit(exec);
+            delete_foreign_port(exec, port);
         }
+    }
+}
+
+/// [`delete_port`] for a port that signals another task.
+#[cold]
+#[inline(never)]
+unsafe fn delete_foreign_port(exec: Base, port: *mut t::MsgPort) {
+    // SAFETY: as for `delete_port`; the calling task's fields are its own.
+    unsafe {
+        let me = (*exec).ThisTask;
+        Forbid(exec);
+        let bit = 1u32.checked_shl((*port).mp_SigBit.into()).unwrap_or(0);
+        let had = (*me).tc_SigAlloc & bit;
+        DeleteMsgPort(exec, port);
+        (*me).tc_SigAlloc |= had;
+        Permit(exec);
     }
 }
 
@@ -400,6 +414,7 @@ pub unsafe fn adopt_port(port: *mut t::MsgPort) -> bool {
 
 impl<'a> MsgPort<'a> {
     /// Takes over a port made in the calling task.
+    #[inline]
     fn own(exec: &'a Library, port: core::ptr::NonNull<t::MsgPort>) -> Option<Self> {
         // SAFETY: the value borrows `exec`, so it cannot outlive the handle's open.
         match unsafe { crate::exit::Tracked::with_parent(HeldPort { port: port.as_ptr() }, exec.parent()) } {
@@ -823,6 +838,7 @@ impl Library {
     /// assert_eq!(block.len(), 1024);
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
+    #[inline]
     pub fn AllocMem(&self, size: t::ULONG, requirements: t::ULONG) -> Option<Memory<'_>> {
         let requirements = self.request(size, requirements)?;
         // SAFETY: AllocMem accepts any size it can round and these requirements.
@@ -1024,6 +1040,7 @@ impl Library {
     /// }
     /// # Ok::<(), Box<dyn core::error::Error>>(())
     /// ```
+    #[inline]
     pub fn CreateMsgPort(&self) -> Option<MsgPort<'_>> {
         // SAFETY: CreateMsgPort takes no arguments.
         let port = core::ptr::NonNull::new(unsafe { CreateMsgPort(self.as_raw()) })?;

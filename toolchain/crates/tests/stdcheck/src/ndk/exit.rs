@@ -504,6 +504,8 @@ pub fn forgotten<H>(what: &str, handle: H, count: u32, mut forget: impl FnMut(&H
     let least = i64::from(count) * 32;
     // SAFETY: AvailMem takes any requirements.
     let free = || i64::from(unsafe { amiga_sys::exec::AvailMem(amiga_sys::exec_base(), t::MEMF_ANY) });
+    // With no spare nodes to take, each state forgotten takes new memory.
+    amiga_sys::exit::release_spares();
     let before = free();
     for made in 0..count {
         if !forget(&handle) {

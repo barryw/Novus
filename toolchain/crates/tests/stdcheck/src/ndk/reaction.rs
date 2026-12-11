@@ -38,7 +38,8 @@ pub(super) fn load(path: &CStr) -> Option<Loaded> {
     loaded
 }
 
-/// Free memory of any kind, in bytes, counting as free the rectangles the
+/// Free memory of any kind, in bytes, with the spare nodes kept for owners
+/// to come given back first, and counting as free the rectangles the
 /// system keeps spare to use again. Each store grows to the most that one
 /// change needed, which other tasks' windows also decide; a rectangle a
 /// check lost is in neither.
@@ -55,6 +56,7 @@ pub(super) fn free_memory() -> u32 {
     const fn block(size: usize) -> u32 {
         (size as u32 + t::MEM_BLOCKMASK) & !t::MEM_BLOCKMASK
     }
+    amiga_sys::exit::release_spares();
     let base = amiga_sys::exec_base();
     let intuition = amiga_sys::Intuition::open(37).ok();
     let graphics = amiga_sys::Graphics::open(37).ok();

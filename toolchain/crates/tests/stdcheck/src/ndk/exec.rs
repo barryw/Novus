@@ -5,6 +5,13 @@ use amiga_sys::Exec;
 use amiga_sys::types as t;
 use std::ptr::NonNull;
 
+/// Free memory with the exit registry's spare nodes freed first, for counts
+/// that must come out exact.
+fn free_exactly(exec: &Exec) -> u32 {
+    amiga_sys::exit::release_spares();
+    exec.AvailMem(t::MEMF_ANY)
+}
+
 pub fn check() -> crate::Check {
     let Ok(exec) = Exec::open(37) else {
         println!("skipped");
@@ -79,7 +86,7 @@ pub fn check() -> crate::Check {
     {
         // No other task can allocate or free in between.
         let _forbidden = exec.Forbid();
-        let free = exec.AvailMem(t::MEMF_ANY);
+        let free = free_exactly(&exec);
         let block = exec.AllocMem(1000, t::MEMF_CLEAR | t::MEMF_REVERSE).ok_or("AllocMem failed")?;
         ensure!(block.len() == 1000 && !block.is_empty() && block.as_ptr() as usize % 4 == 0);
         // The block, and the few bytes that list it for the program's end.
@@ -91,16 +98,23 @@ pub fn check() -> crate::Check {
         ensure!(exec.TypeOfMem(chip.as_ptr()) & t::MEMF_CHIP != 0);
         exec.FreeMem(chip);
         drop(block);
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free);
+        ensure!(free_exactly(&exec) == free);
         // SAFETY: the guard made from it below frees the block once.
         let kept = unsafe { exec.AllocMem(24, t::MEMF_ANY).ok_or("AllocMem failed")?.into_raw() };
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free - 24);
+        ensure!(free_exactly(&exec) == free - 24);
         // SAFETY: into_raw gave up the 24 bytes, which this guard frees once.
         drop(unsafe { amiga_sys::exec::Memory::from_raw(&exec, kept, 24) });
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free);
+        ensure!(free_exactly(&exec) == free);
         let reversed = exec.AllocVec(40, t::MEMF_REVERSE).ok_or("AllocVec failed")?;
         drop(reversed);
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free);
+        ensure!(free_exactly(&exec) == free);
+        // A dropped owner's node is kept for the next owner, which then
+        // takes no more than its block.
+        drop(exec.AllocMem(64, t::MEMF_ANY).ok_or("AllocMem failed")?);
+        let free = exec.AvailMem(t::MEMF_ANY);
+        let again = exec.AllocMem(64, t::MEMF_ANY).ok_or("AllocMem failed")?;
+        ensure!(free - exec.AvailMem(t::MEMF_ANY) == 64);
+        drop(again);
     }
     ensure!(exec.AvailMem(t::MEMF_CHIP) > 0);
     ensure!(exec.AvailMem(t::MEMF_LARGEST) <= exec.AvailMem(t::MEMF_ANY) + 0x10000);
@@ -134,7 +148,7 @@ pub fn check() -> crate::Check {
         ensure!(exec.CreatePool(t::MEMF_ANY, 1024, 4096).is_none());
         ensure!(exec.CreatePool(t::MEMF_ANY, 0x8000_0000, 16).is_none());
         let _forbidden = exec.Forbid();
-        let free = exec.AvailMem(t::MEMF_ANY);
+        let free = free_exactly(&exec);
         let pool = exec.CreatePool(t::MEMF_CLEAR, 4096, 1024).ok_or("CreatePool failed")?;
         ensure!(exec.AllocPooled(&pool, 0).is_none() && exec.AllocPooled(&pool, 0xffff_fff9).is_none());
         let small = exec.AllocPooled(&pool, 100).ok_or("AllocPooled failed")?;
@@ -153,9 +167,9 @@ pub fn check() -> crate::Check {
         }
         ensure!(exec.AvailMem(t::MEMF_ANY) < free - 72_000);
         exec.DeletePool(pool);
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free);
+        ensure!(free_exactly(&exec) == free);
         drop(exec.CreatePool(t::MEMF_ANY, 0, 0).ok_or("CreatePool failed")?);
-        ensure!(exec.AvailMem(t::MEMF_ANY) == free);
+        ensure!(free_exactly(&exec) == free);
     }
 
     // Signals: allocated in the task, freed by the guard.
@@ -237,7 +251,7 @@ pub fn check() -> crate::Check {
     // Requests on a device are in the timer check.
     {
         let _forbidden = exec.Forbid();
-        let free = exec.AvailMem(t::MEMF_ANY);
+        let free = free_exactly(&exec);
         let port = exec.CreateMsgPort().ok_or("CreateMsgPort failed")?;
         let (raw, mask) = (port.as_raw(), port.signal_mask());
         let request = exec.CreateIORequest::<t::IOStdReq>(port).ok_or("CreateIORequest failed")?;
@@ -254,7 +268,7 @@ pub fn check() -> crate::Check {
         ensure!(exec.AvailMem(t::MEMF_ANY) < free);
         // SAFETY: into_raw gave up the request and its port, which this guard deletes once.
         drop(unsafe { amiga_sys::exec::IORequest::from_raw(&exec, kept) }.ok_or("no memory")?);
-        ensure!(allocated_signals() == before && exec.AvailMem(t::MEMF_ANY) == free);
+        ensure!(allocated_signals() == before && free_exactly(&exec) == free);
     }
 
     // Public semaphores and resources are found by name.
