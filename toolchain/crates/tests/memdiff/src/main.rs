@@ -12,11 +12,28 @@
 //! `memdiff run COMMAND` records just before and just after one command and
 //! prints what it left allocated, with what points into the ranges it cannot
 //! name: no watcher, and nothing typed between the records.
+//! `memdiff fail [+N] PROGRAM ARGS` runs PROGRAM on this process once to
+//! count its allocations, then again and again, failing its Nth allocation,
+//! then its N+1th, and so on, and prints what each run left allocated: every
+//! failure path, checked for leaks. `memdiff starve [+N] PROGRAM ARGS` fails
+//! every allocation from the Nth on. N is 1 unless given. `memdiff leak`
+//! leaks when its second allocation fails: `memdiff fail memdiff leak` must
+//! report it. `memdiff time [-n N] PROGRAM ARGS` runs PROGRAM on this
+//! process N times (1 unless given) and prints each run's wall time and the
+//! time this process had the CPU, from the E-Clock, then the minimum, median
+//! and maximum. Loading the program is not timed. CPU time is this process's
+//! own: processes the program starts count only in the wall time.
+//! `memdiff sleep TICKS` waits that many 50ths of a second without using the
+//! CPU: `memdiff time memdiff sleep 50` must show about 1 s of wall time and
+//! almost no CPU time.
 //!
 //! Everything the watcher uses is allocated before the first record, so its
 //! own memory never moves. Run `Avail FLUSH` before each record, so that
 //! fonts, libraries and devices no one has open are gone. FILE's own blocks
 //! show as allocated when it is on the RAM disk, starting `memdiff:`.
+
+// The fault patches are 68k assembly, which Rust has not stabilized.
+#![feature(asm_experimental_arch)]
 
 use amiga_sys::types as t;
 use amiga_sys::{Dos, Exec, Graphics, Intuition};
@@ -445,7 +462,604 @@ fn run(command: &str) {
     print!("{out}");
 }
 
+/// What the patched functions read: whose calls to count and which one to
+/// fail. Written by `fault` only while nothing is counted, and otherwise only
+/// by the patches, which run one at a time on 68k.
+#[repr(C)]
+struct Fault {
+    /// The task the program runs on.
+    target: u32,
+    /// Counted calls left until the one that fails; 0 counts none.
+    countdown: u32,
+    /// Calls made to fail.
+    failed: u32,
+    /// Nonzero: every counted call after the first failure fails too.
+    sticky: u32,
+    /// Calls counted.
+    counted: u32,
+    /// How many of `tasks` are in use.
+    known: u32,
+    /// The first failed call: which of `PATCHED`, its D0 (the size, for the
+    /// allocations), and the address it would have returned to.
+    kind: u32,
+    size: u32,
+    caller: u32,
+    /// The long words above the first failed call's return address on its
+    /// stack, where the program's own return addresses are when the caller
+    /// is the ROM.
+    stack: [u32; 48],
+    /// The patched functions as they were.
+    old: [u32; 6],
+    /// The program's code, where `log` looks for its return addresses.
+    text_start: u32,
+    text_end: u32,
+    /// Entries of `log` in use.
+    logged: u32,
+    /// Each counted call that was not failed: what it returned, its D0 (the
+    /// size), the address it returned to, and the first address in the
+    /// program's code above that on the stack, or 0.
+    log: [[u32; 4]; LOGGED],
+    /// The tasks there before the program ran, other than `target`: what
+    /// they call is not counted. A task the program starts is counted.
+    tasks: [u32; 128],
+}
+
+static mut FAULT: Fault = Fault {
+    target: 0, countdown: 0, failed: 0, sticky: 0, counted: 0, known: 0,
+    kind: 0, size: 0, caller: 0, stack: [0; 48], old: [0; 6],
+    text_start: 0, text_end: 0, logged: 0, log: [[0; 4]; LOGGED], tasks: [0; 128],
+};
+
+/// Calls `log` has room for.
+const LOGGED: usize = 2048;
+
+/// The patched exec functions, by library vector offset, in the order of
+/// `old`: each way a program can be refused what it asks for.
+const PATCHED: [(i32, &str); 6] =
+    [(-198, "AllocMem"), (-684, "AllocVec"), (-708, "AllocPooled"), (-552, "OpenLibrary"), (-444, "OpenDevice"), (-330, "AllocSignal")];
+
+macro_rules! patch {
+    ($name:ident, $index:literal, $($failure:literal),+) => {
+        /// Counts a call made by the program, fails the chosen one the way
+        /// the function fails, and otherwise goes on to the function it
+        /// replaced with every register as it came.
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(
+                // Room for the address to go on to, then the registers used.
+                "subq.l #4,%sp",
+                "movem.l %d0-%d1/%a0-%a1,-(%sp)",
+                "lea {fault},%a1",
+                "move.l ({countdown},%a1),%d0",
+                "beq 6f",
+                "move.l ({this_task},%a6),%d1",
+                "cmp.l ({target},%a1),%d1",
+                "beq 4f",
+                // Not the program's task: count it only if it is not one of
+                // the tasks that were there before.
+                "move.l ({known},%a1),%d0",
+                "lea ({tasks},%a1),%a0",
+                "2:",
+                "tst.l %d0",
+                "beq 4f",
+                "subq.l #1,%d0",
+                "cmp.l (%a0),%d1",
+                "lea (4,%a0),%a0",
+                "bne 2b",
+                "bra 6f",
+                "4:",
+                "move.l ({counted},%a1),%d0",
+                "addq.l #1,%d0",
+                "move.l %d0,({counted},%a1)",
+                "move.l ({countdown},%a1),%d0",
+                "subq.l #1,%d0",
+                "move.l %d0,({countdown},%a1)",
+                "bne 12f",
+                "move.l ({failed},%a1),%d0",
+                "addq.l #1,%d0",
+                "move.l %d0,({failed},%a1)",
+                // The first failure is the one reported.
+                "subq.l #1,%d0",
+                "bne 3f",
+                "moveq #{index},%d0",
+                "move.l %d0,({kind},%a1)",
+                "move.l (%sp),%d0",
+                "move.l %d0,({size},%a1)",
+                "move.l (20,%sp),%d0",
+                "move.l %d0,({caller},%a1)",
+                "lea (24,%sp),%a0",
+                "move.l %a1,-(%sp)",
+                "lea ({stack},%a1),%a1",
+                "moveq #48,%d1",
+                "7:",
+                "move.l (%a0),%d0",
+                "move.l %d0,(%a1)",
+                "lea (4,%a0),%a0",
+                "lea (4,%a1),%a1",
+                "subq.l #1,%d1",
+                "bne 7b",
+                "move.l (%sp)+,%a1",
+                "3:",
+                "move.l ({sticky},%a1),%d0",
+                "beq 5f",
+                // Sticky: the next counted call fails too.
+                "moveq #1,%d0",
+                "move.l %d0,({countdown},%a1)",
+                "5:",
+                "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+                "addq.l #4,%sp",
+                $($failure,)+
+                // Counted, not failed: call the function, then log the call.
+                "12:",
+                "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+                "move.l %a2,(%sp)",
+                "move.l %d0,-(%sp)",
+                "lea {fault},%a2",
+                "move.l ({old},%a2),%a2",
+                "jsr (%a2)",
+                // Stack: saved D0-D1/A0-A1, the size, A2, the return address.
+                "movem.l %d0-%d1/%a0-%a1,-(%sp)",
+                "lea {fault},%a1",
+                "move.l ({logged},%a1),%d1",
+                "cmpi.l #{entries},%d1",
+                "bcc 9f",
+                "addq.l #1,%d1",
+                "move.l %d1,({logged},%a1)",
+                "subq.l #1,%d1",
+                "lsl.l #4,%d1",
+                "lea ({log},%a1),%a0",
+                "adda.l %d1,%a0",
+                "move.l %d0,(%a0)",
+                "move.l (16,%sp),(4,%a0)",
+                "move.l (24,%sp),(8,%a0)",
+                "moveq #0,%d0",
+                "move.l %d0,(12,%a0)",
+                "move.l %a0,-(%sp)",
+                "lea (32,%sp),%a0",
+                "moveq #64,%d1",
+                "8:",
+                "move.l (%a0),%d0",
+                "cmp.l ({text_start},%a1),%d0",
+                "bcs 10f",
+                "cmp.l ({text_end},%a1),%d0",
+                "bcc 10f",
+                "move.l (%sp),%a0",
+                "move.l %d0,(12,%a0)",
+                "bra 11f",
+                "10:",
+                "lea (4,%a0),%a0",
+                "subq.l #1,%d1",
+                "bne 8b",
+                "11:",
+                "addq.l #4,%sp",
+                "9:",
+                "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+                "addq.l #4,%sp",
+                "move.l (%sp)+,%a2",
+                "rts",
+                "6:",
+                "lea {fault},%a1",
+                "move.l ({old},%a1),%d0",
+                "move.l %d0,(16,%sp)",
+                "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+                "rts",
+                fault = sym FAULT,
+                index = const $index,
+                this_task = const core::mem::offset_of!(t::ExecBase, ThisTask),
+                target = const core::mem::offset_of!(Fault, target),
+                countdown = const core::mem::offset_of!(Fault, countdown),
+                failed = const core::mem::offset_of!(Fault, failed),
+                sticky = const core::mem::offset_of!(Fault, sticky),
+                counted = const core::mem::offset_of!(Fault, counted),
+                known = const core::mem::offset_of!(Fault, known),
+                kind = const core::mem::offset_of!(Fault, kind),
+                size = const core::mem::offset_of!(Fault, size),
+                caller = const core::mem::offset_of!(Fault, caller),
+                stack = const core::mem::offset_of!(Fault, stack),
+                tasks = const core::mem::offset_of!(Fault, tasks),
+                text_start = const core::mem::offset_of!(Fault, text_start),
+                text_end = const core::mem::offset_of!(Fault, text_end),
+                logged = const core::mem::offset_of!(Fault, logged),
+                log = const core::mem::offset_of!(Fault, log),
+                entries = const LOGGED,
+                old = const core::mem::offset_of!(Fault, old) + 4 * $index,
+            )
+        }
+    };
+}
+// Allocations and OpenLibrary fail with NULL; AllocSignal with -1;
+// OpenDevice with a nonzero result that is also the request's io_Error.
+patch!(alloc_mem, 0, "moveq #0,%d0", "rts");
+patch!(alloc_vec, 1, "moveq #0,%d0", "rts");
+patch!(alloc_pooled, 2, "moveq #0,%d0", "rts");
+patch!(open_library, 3, "moveq #0,%d0", "rts");
+patch!(open_device, 4, "moveq #-1,%d0", "move.b %d0,(31,%a1)", "rts");
+patch!(alloc_signal, 5, "moveq #-1,%d0", "rts");
+
+/// Where `address` is in the loaded program: its hunk and offset there.
+fn place(segments: t::BPTR, address: u32) -> Option<(usize, u32)> {
+    let mut segment = (segments.0 as u32) << 2;
+    let mut hunk = 0;
+    while segment != 0 {
+        // SAFETY: a loaded segment list: each segment is its length (the
+        // long word before it), the next segment's BPTR, then the hunk.
+        let (length, next) = unsafe { (*((segment - 4) as *const u32), *(segment as *const u32)) };
+        let start = segment + 4;
+        if (start..segment - 4 + length).contains(&address) {
+            return Some((hunk, address - start));
+        }
+        segment = next << 2;
+        hunk += 1;
+    }
+    None
+}
+
+/// Runs `program` with `words` on this process again and again: the first
+/// run counts its allocations, then run `from` fails its `from`th
+/// allocation, the next run the one after, until a run makes no more. With
+/// `sticky`, every allocation after the failed one fails as well. Each run
+/// loads the program afresh, since its statics are not set up again. Prints
+/// a line per run, and what a run left allocated, if anything.
+fn fault(sticky: bool, from: u32, program: &str, words: &[&str]) {
+    let bases = Bases {
+        exec: Exec::open(37).expect("exec"),
+        graphics: Graphics::open(37).expect("graphics"),
+        intuition: Intuition::open(37).expect("intuition"),
+    };
+    let dos = Dos::open(37).expect("dos");
+    // Only through this pointer: a reference to a static the patches write
+    // would be unsound.
+    let fault = &raw mut FAULT;
+    let program = std::ffi::CString::new(program).expect("program");
+    let line = format!("{}\n", shell_line(words));
+    let (mut then, mut now) = (Record::new(), Record::new());
+    let (mut taken, mut given) = (Vec::with_capacity(8192), Vec::with_capacity(8192));
+    let mut out = String::with_capacity(64 * 1024);
+    // Reused each round: the harness must not grow its heap between the
+    // snapshots, or the growth reads as a leak of the program's.
+    let mut place_line = String::with_capacity(1024);
+    // What `Avail FLUSH` does, without needing the command: a request no
+    // memory can meet makes exec call its low-memory handlers, which expunge
+    // libraries, devices and fonts no one has open. Then a moment for tasks
+    // the program started to finish ending.
+    let flush = || {
+        for _ in 0..4 {
+            // SAFETY: freed at once with the size it was asked for, in the
+            // unlikely case it is given.
+            unsafe {
+                let block = amiga_sys::exec::AllocMem(amiga_sys::exec_base(), 0x7fff_fff0, t::MEMF_PUBLIC);
+                if !block.is_null() {
+                    amiga_sys::exec::FreeMem(amiga_sys::exec_base(), block, 0x7fff_fff0);
+                }
+            }
+        }
+        dos.Delay(25);
+    };
+    let base = bases.exec.as_raw() as *mut t::ExecBase;
+    let patches = [alloc_mem as *const core::ffi::c_void, alloc_vec as _, alloc_pooled as _, open_library as _, open_device as _, alloc_signal as _];
+    let forbidden = bases.exec.Forbid();
+    // SAFETY: under Forbid no other task runs between a patch going in and
+    // its original being stored, and countdown is 0, so the patches only
+    // pass calls on until a run is armed.
+    unsafe {
+        for (index, (&(offset, _), &patch)) in PATCHED.iter().zip(&patches).enumerate() {
+            (*fault).old[index] = amiga_sys::exec::SetFunction(bases.exec.as_raw(), base.cast(), offset, patch) as u32;
+        }
+    }
+    bases.exec.Permit(forbidden);
+    let mut round = 0;
+    let mut total_counted = 0;
+    loop {
+        // SAFETY: the file is a program, run once from this load.
+        let segments = match unsafe { dos.LoadSeg(&program) } {
+            Ok(segments) => segments,
+            Err(_) => {
+                println!("memdiff: cannot load {}", program.to_string_lossy());
+                break;
+            }
+        };
+        flush();
+        snapshot(&bases, &mut then);
+        let failing = if round == 0 { u32::MAX } else { from + round - 1 };
+        let forbidden = bases.exec.Forbid();
+        // SAFETY: nothing is counted while the fields are set: countdown is
+        // written last. The task lists do not change under Forbid.
+        unsafe {
+            (*fault).target = (*base).ThisTask as u32;
+            (*fault).known = 0;
+            for list in [&raw const (*base).TaskReady, &raw const (*base).TaskWait] {
+                let mut node = (*list).lh_Head;
+                while !(*node).ln_Succ.is_null() {
+                    if ((*fault).known as usize) < (*fault).tasks.len() {
+                        (*fault).tasks[(*fault).known as usize] = node as u32;
+                        (*fault).known += 1;
+                    }
+                    node = (*node).ln_Succ;
+                }
+            }
+            (*fault).failed = 0;
+            (*fault).counted = 0;
+            (*fault).logged = 0;
+            let code = (segments.as_raw().0 as u32) << 2;
+            (*fault).text_start = code + 4;
+            (*fault).text_end = code - 4 + *((code - 4) as *const u32);
+            (*fault).sticky = sticky as u32;
+            core::ptr::write_volatile(&raw mut (*fault).countdown, failing);
+        }
+        bases.exec.Permit(forbidden);
+        // SAFETY: the segments are a program that returns to RunCommand; the
+        // line ends with a newline, as RunCommand wants.
+        let code = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), line.len() as i32) };
+        // SAFETY: a single long word write; the patches read it each call.
+        let (counted, failed) = unsafe {
+            core::ptr::write_volatile(&raw mut (*fault).countdown, 0);
+            ((*fault).counted, (*fault).failed)
+        };
+        // Where the failed call was made: the caller, or when that is not in
+        // the program (a library calling on its behalf), the return
+        // addresses on its stack that are.
+        place_line.clear();
+        if failed > 0 && round > 0 {
+            // SAFETY: nothing writes the fields while nothing is counted.
+            let (kind, size, caller, stack) = unsafe { ((*fault).kind, (*fault).size, (*fault).caller, (*fault).stack) };
+            let _ = write!(place_line, "memdiff: failed {}({size}) from ", PATCHED[kind as usize % PATCHED.len()].1);
+            let mut shown = 0;
+            for address in core::iter::once(caller).chain(stack) {
+                if let Some((hunk, offset)) = place(segments.as_raw(), address) {
+                    let _ = write!(place_line, "{}hunk {hunk} +{offset:#x}", if shown == 0 { "" } else { ", " });
+                    shown += 1;
+                    if shown == 6 {
+                        break;
+                    }
+                } else if shown == 0 && address == caller {
+                    let _ = write!(place_line, "{caller:08x} for ");
+                }
+            }
+            place_line.push('\n');
+        }
+        flush();
+        snapshot(&bases, &mut now);
+        report(&then, &now, &mut taken, &mut given, &mut out);
+        let missing = total(&taken) as i64 - total(&given) as i64;
+        if round == 0 {
+            total_counted = counted;
+            println!("memdiff: run 0 counts {counted} calls: code {code}, missing {missing}");
+        } else {
+            println!("memdiff: run {failing} of {total_counted}: code {code}, failed {failed}, missing {missing}");
+        }
+        print!("{place_line}");
+        if missing > 0 {
+            print!("{out}");
+            // Who made each of the largest ranges taken: the last logged
+            // call whose block is in it. Frees are not logged, so a block
+            // the program freed whose memory another task took since reads
+            // as the program's: check the bytes before trusting it.
+            // SAFETY: nothing writes the log while nothing is counted.
+            let log = unsafe { &(&(*fault).log)[..((*fault).logged as usize).min(LOGGED)] };
+            for &(start, length) in taken.iter().take(LISTED) {
+                let end = start as u64 + length as u64;
+                if let Some(entry) = log.iter().rev().find(|entry| (start as u64..end).contains(&(entry[0] as u64))) {
+                    let mut line = format!("memdiff:   {start:08x} made by a call of {} bytes at {:08x}", entry[1], entry[0]);
+                    for (label, address) in [("from", entry[2]), ("in", entry[3])] {
+                        match place(segments.as_raw(), address) {
+                            Some((hunk, offset)) => { let _ = write!(line, " {label} hunk {hunk} +{offset:#x}"); }
+                            None if address != 0 => { let _ = write!(line, " {label} {address:08x}"); }
+                            None => {}
+                        }
+                    }
+                    println!("{line}");
+                } else {
+                    println!("memdiff:   {start:08x} made by no counted call: another task's, such as a handler's");
+                }
+            }
+        }
+        drop(segments);
+        if round > 0 && failed == 0 {
+            println!("memdiff: run {failing} failed nothing: done");
+            break;
+        }
+        round += 1;
+    }
+    let forbidden = bases.exec.Forbid();
+    // SAFETY: under Forbid; each vector is put back only if it is still the
+    // patch, since something patched over it would otherwise be cut off.
+    let kept = unsafe {
+        let mut kept = false;
+        for (index, (&(offset, _), &patch)) in PATCHED.iter().zip(&patches).enumerate() {
+            let current = amiga_sys::exec::SetFunction(bases.exec.as_raw(), base.cast(), offset, (*fault).old[index] as *const _);
+            if current as *const core::ffi::c_void != patch {
+                amiga_sys::exec::SetFunction(bases.exec.as_raw(), base.cast(), offset, current);
+                kept = true;
+            }
+        }
+        kept
+    };
+    bases.exec.Permit(forbidden);
+    if kept {
+        // The patches stay in use, so their code must stay loaded.
+        println!("memdiff: another program patched the same functions; waiting for ever");
+        bases.exec.Wait(0);
+    }
+}
+
+/// The check that `fail` finds what a failure path leaves behind: the first
+/// block is freed only when the second allocation succeeds, as in a program
+/// whose failure path is broken.
+fn leak() {
+    let base = amiga_sys::exec_base();
+    // SAFETY: plain allocations, freed with the size they were made with.
+    unsafe {
+        let first = amiga_sys::exec::AllocMem(base, 4096, t::MEMF_ANY);
+        let second = amiga_sys::exec::AllocMem(base, 4096, t::MEMF_ANY);
+        if first.is_null() || second.is_null() {
+            println!("memdiff: leak: an allocation failed");
+            return;
+        }
+        amiga_sys::exec::FreeMem(base, second, 4096);
+        amiga_sys::exec::FreeMem(base, first, 4096);
+    }
+}
+
 /// Writes what was free in `then` and is allocated in `now`.
+/// What the switch hooks keep while `time` runs a program.
+struct Clock {
+    /// timer.device's base, for `ReadEClock`.
+    timer: usize,
+    /// The E-Clock when this process last got the CPU.
+    launched: t::EClockVal,
+    /// E-Clock ticks this process had the CPU in slices that have ended.
+    spent: u64,
+}
+
+static mut CLOCK: Clock = Clock { timer: 0, launched: t::EClockVal { ev_hi: 0, ev_lo: 0 }, spent: 0 };
+
+fn ticks(value: t::EClockVal) -> u64 {
+    (value.ev_hi as u64) << 32 | value.ev_lo as u64
+}
+
+/// Exec calls this when this process gets the CPU.
+extern "C" fn launched() {
+    // SAFETY: exec calls the hooks of this process only, one at a time, and
+    // `time` changes the clock only with interrupts disabled. ReadEClock may
+    // be called from interrupts.
+    unsafe {
+        let clock = &raw mut CLOCK;
+        amiga_sys::timer::ReadEClock((*clock).timer as _, &raw mut (*clock).launched);
+    }
+}
+
+/// Exec calls this when this process loses the CPU.
+extern "C" fn switched() {
+    // SAFETY: as for `launched`.
+    unsafe {
+        let clock = &raw mut CLOCK;
+        let mut now = t::EClockVal { ev_hi: 0, ev_lo: 0 };
+        amiga_sys::timer::ReadEClock((*clock).timer as _, &mut now);
+        (*clock).spent = (*clock).spent.wrapping_add(ticks(now).wrapping_sub(ticks((*clock).launched)));
+    }
+}
+
+// Exec's hooks: every register is kept, since exec's dispatcher calls them.
+#[unsafe(naked)]
+unsafe extern "C" fn launch_hook() {
+    core::arch::naked_asm!(
+        "movem.l %d0-%d7/%a0-%a6,-(%sp)",
+        "jsr {hook}",
+        "movem.l (%sp)+,%d0-%d7/%a0-%a6",
+        "rts",
+        hook = sym launched,
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn switch_hook() {
+    core::arch::naked_asm!(
+        "movem.l %d0-%d7/%a0-%a6,-(%sp)",
+        "jsr {hook}",
+        "movem.l (%sp)+,%d0-%d7/%a0-%a6",
+        "rts",
+        hook = sym switched,
+    );
+}
+
+/// Seconds, to the microsecond, of `ticks` E-Clock ticks at `rate` a second.
+fn seconds(ticks: u64, rate: u32) -> String {
+    let micros = ticks * 1_000_000 / rate.max(1) as u64;
+    format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000)
+}
+
+fn time(runs: u32, program: &str, words: &[&str]) {
+    let exec = Exec::open(37).expect("exec");
+    let dos = Dos::open(37).expect("dos");
+    let Some(port) = exec.CreateMsgPort() else {
+        println!("memdiff: no memory for a port");
+        return;
+    };
+    let Some(request) = exec.CreateIORequest(port) else {
+        println!("memdiff: no memory for a timer request");
+        return;
+    };
+    let timer = match exec.OpenDevice(amiga_sys::timer::Unit::EClock, request) {
+        Ok(timer) => timer,
+        Err(error) => {
+            println!("memdiff: timer.device open error {error}");
+            return;
+        }
+    };
+    let mut scratch = t::EClockVal { ev_hi: 0, ev_lo: 0 };
+    let rate = timer.device().ReadEClock(&mut scratch);
+    let program = std::ffi::CString::new(program).expect("program");
+    let line = format!("{}\n", shell_line(words));
+    let clock = &raw mut CLOCK;
+    // SAFETY: nothing runs the hooks yet.
+    unsafe { (*clock).timer = timer.device().as_raw() as usize };
+    // SAFETY: FindTask(NULL) is this process, which lives through `time`.
+    let task = unsafe { amiga_sys::exec::FindTask(exec.as_raw(), core::ptr::null()) };
+    let (mut walls, mut cpus) = (Vec::with_capacity(runs as usize), Vec::with_capacity(runs as usize));
+    for run in 1..=runs {
+        // SAFETY: the file is a program, run once from this load.
+        let segments = match unsafe { dos.LoadSeg(&program) } {
+            Ok(segments) => segments,
+            Err(_) => {
+                println!("memdiff: cannot load {}", program.to_string_lossy());
+                return;
+            }
+        };
+        // SAFETY: exec reads the hooks and flags of this task only in its
+        // dispatcher, which interrupts being disabled keeps out. The hooks
+        // are set from just before the program runs until just after, with
+        // nothing that can end this program between: they are this code's.
+        let (old, start) = unsafe {
+            let disabled = exec.Disable();
+            let old = ((*task).tc_Flags, (*task).tc_Switch, (*task).tc_Launch);
+            (*clock).spent = 0;
+            amiga_sys::timer::ReadEClock((*clock).timer as _, &raw mut (*clock).launched);
+            let start = ticks((*clock).launched);
+            (*task).tc_Switch = Some(switch_hook);
+            (*task).tc_Launch = Some(launch_hook);
+            (*task).tc_Flags |= (t::TF_SWITCH | t::TF_LAUNCH) as u8;
+            exec.Enable(disabled);
+            (old, start)
+        };
+        // SAFETY: the segments are a program that returns to RunCommand; the
+        // line ends with a newline, as RunCommand wants.
+        let code = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), line.len() as i32) };
+        // SAFETY: as above.
+        let (wall, cpu) = unsafe {
+            let disabled = exec.Disable();
+            let mut now = t::EClockVal { ev_hi: 0, ev_lo: 0 };
+            amiga_sys::timer::ReadEClock((*clock).timer as _, &mut now);
+            (*task).tc_Flags = old.0;
+            (*task).tc_Switch = old.1;
+            (*task).tc_Launch = old.2;
+            let cpu = (*clock).spent.wrapping_add(ticks(now).wrapping_sub(ticks((*clock).launched)));
+            exec.Enable(disabled);
+            (ticks(now).wrapping_sub(start), cpu)
+        };
+        drop(segments);
+        println!(
+            "memdiff: time run {run}: wall {} s, cpu {} s ({}%), code {code}",
+            seconds(wall, rate),
+            seconds(cpu, rate),
+            cpu * 100 / wall.max(1)
+        );
+        walls.push(wall);
+        cpus.push(cpu);
+    }
+    walls.sort_unstable();
+    cpus.sort_unstable();
+    let middle = walls.len() / 2;
+    println!(
+        "memdiff: time {runs} runs, E-Clock {rate} Hz: wall min {} median {} max {} s, cpu min {} median {} max {} s",
+        seconds(walls[0], rate),
+        seconds(walls[middle], rate),
+        seconds(walls[walls.len() - 1], rate),
+        seconds(cpus[0], rate),
+        seconds(cpus[middle], rate),
+        seconds(cpus[cpus.len() - 1], rate)
+    );
+}
+
 fn report(then: &Record, now: &Record, taken: &mut Vec<(u32, u32)>, given: &mut Vec<(u32, u32)>, out: &mut String) {
     subtract(&then.free, &now.free, taken);
     subtract(&now.free, &then.free, given);
@@ -581,6 +1195,33 @@ fn main() {
         ["take"] => signal(t::SIGBREAKF_CTRL_F),
         ["run", ref command @ ..] if !command.is_empty() => run(&shell_line(command)),
         ["stop"] => signal(t::SIGBREAKF_CTRL_C),
+        ["leak"] => leak(),
+        ["sleep", ticks] => match ticks.parse::<i32>() {
+            Ok(ticks) if ticks >= 0 => Dos::open(37).expect("dos").Delay(ticks as _),
+            _ => {
+                eprintln!("memdiff: sleep takes a number of ticks");
+                std::process::exit(20);
+            }
+        },
+        ["time", "-n", count, ref rest @ ..] if !rest.is_empty() => match count.parse::<u32>() {
+            Ok(runs) if runs > 0 => time(runs, rest[0], &rest[1..]),
+            _ => {
+                eprintln!("memdiff: -n takes a number from 1");
+                std::process::exit(20);
+            }
+        },
+        ["time", ref rest @ ..] if !rest.is_empty() => time(1, rest[0], &rest[1..]),
+        [mode @ ("fail" | "starve"), ref rest @ ..] if !rest.is_empty() => {
+            let (from, rest) = match rest[0].strip_prefix('+').map(str::parse::<u32>) {
+                Some(Ok(from)) if from > 0 && rest.len() > 1 => (from, &rest[1..]),
+                Some(_) => {
+                    eprintln!("memdiff: +N takes a number from 1, then a program");
+                    std::process::exit(20);
+                }
+                None => (1, rest),
+            };
+            fault(mode == "starve", from, rest[0], &rest[1..]);
+        }
         ["who", start, length] => match (u32::from_str_radix(start, 16), length.parse()) {
             (Ok(start), Ok(length)) => who(start, length),
             _ => {
@@ -589,7 +1230,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND");
+            eprintln!("usage: memdiff watch FILE | take | stop | who ADDRESS LENGTH | run COMMAND | fail [+N] PROGRAM ARGS | starve [+N] PROGRAM ARGS | time [-n N] PROGRAM ARGS | sleep TICKS");
             std::process::exit(20);
         }
     }
