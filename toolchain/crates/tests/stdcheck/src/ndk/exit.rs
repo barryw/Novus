@@ -83,8 +83,58 @@ pub fn check() -> Check {
             return Err(format!("{mode}: lock {}, opens {} of {baseline}, list {}", !exclusive(), opens(), !list_free()));
         }
     }
+
+    // A command run in this process, as the Shell runs one, that ends inside
+    // Forbid or Disable gives them back: the Shell goes on in the same task.
+    let name = std::ffi::CString::new(program.to_str().ok_or("program name")?).map_err(crate::text)?;
+    // SAFETY: the file is this program, as the linker wrote it.
+    let segments = unsafe { dos.LoadSeg(&name) }.map_err(crate::text)?;
+    // SAFETY: ExecBase is valid; the counts read are this task's.
+    let nesting = || unsafe { ((*exec.as_raw()).IDNestCnt, (*exec.as_raw()).TDNestCnt) };
+    let before = nesting();
+    for (mode, code) in [("forbid", 0), ("forbid-panic", 20), ("disable-exit", 3)] {
+        let line = format!("--novus-child-nest {mode}\n");
+        // SAFETY: the segments are this program, which returns to RunCommand
+        // when it ends; the line ends with a newline, as RunCommand wants.
+        let result = unsafe { amiga_sys::dos::RunCommand(dos.as_raw(), segments.as_raw(), 65_536, line.as_ptr(), line.len() as t::LONG) };
+        let after = nesting();
+        // What the command left is undone at once, so the check can report it.
+        // SAFETY: each call undoes one Disable or Forbid of this task's.
+        unsafe {
+            while nesting().0 > before.0 {
+                amiga_sys::exec::Enable(exec.as_raw());
+            }
+            while nesting().1 > before.1 {
+                amiga_sys::exec::Permit(exec.as_raw());
+            }
+        }
+        if after != before || result != code {
+            return Err(format!("{mode}: nesting {after:?} after the command, {before:?} before, code {result}"));
+        }
+    }
+    drop(segments);
     let _ = fs::remove_file("T:novus-exit");
     Ok(())
+}
+
+/// `--novus-child-nest MODE`: run by `RunCommand` in the checking program's
+/// own process, ends inside Forbid or Disable as MODE says.
+pub fn nest(mode: &str) {
+    let Ok(exec) = Exec::open(37) else { std::process::exit(30) };
+    match mode {
+        "forbid" => std::mem::forget(exec.Forbid()),
+        "forbid-panic" => {
+            let _forbidden = exec.Forbid();
+            panic!("deliberate panic inside Forbid");
+        }
+        "disable-exit" => {
+            // SAFETY: a check of the way out: the program ends at once, and
+            // nothing here waits for an interrupt.
+            let _disabled = unsafe { exec.Disable() };
+            std::process::exit(3);
+        }
+        _ => std::process::exit(31),
+    }
 }
 
 /// `--novus-child-hold MODE`: takes hold, waits for Ctrl-D (or Ctrl-C with

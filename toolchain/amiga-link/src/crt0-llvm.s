@@ -64,6 +64,8 @@
     .set LVO_OUTPUT, -60
     .set LVO_WRITE, -48
     .set LVO_FORBID, -132
+    .set LVO_ENABLE, -126
+    .set LVO_PERMIT, -138
     .set LVO_ALLOC_MEM, -198
     .set LVO_FREE_MEM, -210
     .set LVO_FIND_TASK, -294
@@ -277,6 +279,10 @@ _start:
     move.l  #1,directory_changed
 
 .run_main:
+    ; finish gives back any Forbid or Disable the program ends inside.
+    move.l  4,%a0
+    move.b  (EXEC_ID_NEST,%a0),start_nest
+    move.b  (EXEC_TD_NEST,%a0),start_nest+1
     ; std reads the command line from the globals above, so argc and argv are empty.
     move.l #0,-(%sp)
     move.l #0,-(%sp)
@@ -285,6 +291,26 @@ _start:
 finish:
     move.l  %d0,%d7
     move.l  stack_top,%sp
+    ; A Shell command runs in the Shell's process: one that ends inside
+    ; Forbid or Disable (a panic, exit or Ctrl-C within a guard's scope, or
+    ; a forgotten guard) would leave the Shell there. Each is given back
+    ; through exec, before anything below waits.
+    move.l  4,%a6
+.give_back_disable:
+    lea     start_nest,%a0
+    move.b  (EXEC_ID_NEST,%a6),%d0
+    cmp.b   (%a0),%d0
+    ble     .give_back_forbid
+    jsr     (LVO_ENABLE,%a6)
+    bra     .give_back_disable
+.give_back_forbid:
+    lea     start_nest,%a0
+    move.b  (EXEC_TD_NEST,%a6),%d0
+    cmp.b   (1,%a0),%d0
+    ble     .nesting_given_back
+    jsr     (LVO_PERMIT,%a6)
+    bra     .give_back_forbid
+.nesting_given_back:
     ; Shell commands share the Shell's process, so the handler must not outlive them.
     move.l  original_trap_code,%d0
     beq   .trap_restored
@@ -654,6 +680,9 @@ __amiga_tls_destructor_hook:
 __amiga_tls_cleanup_hook:
     .space 4*    1
 original_trap_code:
+    .space 4*    1
+; IDNestCnt and TDNestCnt when main is called.
+start_nest:
     .space 4*    1
 crash_task:
     .space 4*    1
