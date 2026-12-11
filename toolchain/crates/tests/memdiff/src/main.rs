@@ -36,7 +36,17 @@
 //! the code that freed the block. A message sent to a port in a freed block is
 //! reported with its sender, and a block freed with a public port or semaphore
 //! still listed in it with who freed it; that block is kept as it was. Any
-//! report makes the exit code 20. With `--yield` each munged free also ends
+//! report makes the exit code 20. Opens and closes of libraries and devices
+//! are counted per task, except those a library or device makes from its
+//! own code (an expunge closing what it opened): a close by a task that has
+//! no open of that base left, or one that leaves the program with more
+//! closes than opens of it, is noted with its caller, the name and
+//! lib_OpenCnt. A close of a base no longer listed (expunged) is not
+//! passed on, and is reported with every open and close of that base:
+//! that report makes the exit code 20, as does a Signal, or a message to a
+//! signalling port, for a task that is neither running nor on exec's ready
+//! or waiting list (one that has ended), and a Permit with task switching
+//! not forbidden, which is not passed on. With `--yield` each munged free also ends
 //! the freeing task's turn, as a quantum running out there would, which
 //! opens the windows between two tasks that a race needs.
 //!
@@ -1478,21 +1488,25 @@ unsafe extern "C" fn munge_sent() {
 unsafe extern "C" fn munge_put_msg() {
     core::arch::naked_asm!(
         "subq.l #4,%sp",
-        "movem.l %d0-%d1/%a0-%a3,-(%sp)",
+        "movem.l %d0-%d2/%a0-%a3,-(%sp)",
         "lea {munge},%a2",
-        "move.l ({old_put},%a2),(24,%sp)",
+        "move.l ({old_put},%a2),(28,%sp)",
         "tst.l ({armed},%a2)",
         "beq 1f",
         "move.l %a0,%d0",
         "beq 1f",
         "move.l %d0,%a3",
-        "lea (28,%sp),%a0",
+        "lea (32,%sp),%a0",
         "jsr {sent}",
+        "move.l (12,%sp),%a3",
+        "lea (32,%sp),%a0",
+        "jsr {port_task}",
         "1:",
-        "movem.l (%sp)+,%d0-%d1/%a0-%a3",
+        "movem.l (%sp)+,%d0-%d2/%a0-%a3",
         "rts",
         munge = sym MUNGE,
         sent = sym munge_sent,
+        port_task = sym libs_port_task,
         old_put = const core::mem::offset_of!(Munge, old_put),
         armed = const core::mem::offset_of!(Munge, armed),
     )
@@ -1503,9 +1517,9 @@ unsafe extern "C" fn munge_put_msg() {
 unsafe extern "C" fn munge_reply_msg() {
     core::arch::naked_asm!(
         "subq.l #4,%sp",
-        "movem.l %d0-%d1/%a0-%a3,-(%sp)",
+        "movem.l %d0-%d2/%a0-%a3,-(%sp)",
         "lea {munge},%a2",
-        "move.l ({old_reply},%a2),(24,%sp)",
+        "move.l ({old_reply},%a2),(28,%sp)",
         "tst.l ({armed},%a2)",
         "beq 1f",
         "move.l %a1,%d0",
@@ -1513,16 +1527,723 @@ unsafe extern "C" fn munge_reply_msg() {
         "move.l ({reply_port},%a1),%d0",
         "beq 1f",
         "move.l %d0,%a3",
-        "lea (28,%sp),%a0",
+        "lea (32,%sp),%a0",
         "jsr {sent}",
+        "move.l ({reply_port},%a1),%a3",
+        "lea (32,%sp),%a0",
+        "jsr {port_task}",
         "1:",
-        "movem.l (%sp)+,%d0-%d1/%a0-%a3",
+        "movem.l (%sp)+,%d0-%d2/%a0-%a3",
         "rts",
         munge = sym MUNGE,
         sent = sym munge_sent,
+        port_task = sym libs_port_task,
         old_reply = const core::mem::offset_of!(Munge, old_reply),
         armed = const core::mem::offset_of!(Munge, armed),
         reply_port = const core::mem::offset_of!(t::Message, mn_ReplyPort),
+    )
+}
+
+/// What the library balance patches keep: opens and closes of libraries and
+/// devices per task, counted from the program's start. Changed under Forbid.
+#[repr(C)]
+struct Libs {
+    /// Nonzero while opens and closes are counted.
+    armed: u32,
+    /// OpenLibrary, OldOpenLibrary, CloseLibrary, OpenDevice, CloseDevice,
+    /// Signal, Permit.
+    old: [u32; 7],
+    /// Signals to a task that is neither running nor on exec's ready or
+    /// waiting list (one that has ended), directly or through a message to
+    /// its port; the first `REPORTS` are in `signal`.
+    signals: u32,
+    /// Each: the task, the signal mask or port, the running task, the
+    /// return address of Signal, PutMsg or ReplyMsg, the first program
+    /// address above it on the stack, 1 for Signal or 2 for a message, the
+    /// running task's name pointer, the ended task's name pointer, then 12
+    /// bytes of the running task's name.
+    signal: [[u32; 16]; REPORTS],
+    /// The tasks there before the program started, but this one: what they
+    /// close may have been opened before counting began.
+    before: [u32; 64],
+    befores: u32,
+    /// Task, base, opens less closes.
+    held: [[u32; 3]; LIB_HELD],
+    helds: u32,
+    /// Base, opens less closes by every task not there before.
+    totals: [[u32; 2]; LIB_HELD],
+    ntotals: u32,
+    opens: u32,
+    closes: u32,
+    reports: u32,
+    /// Kind (1 a close by a task with no open of the base left, 2 more
+    /// closes than opens of it in all, 3 a close of a base no longer
+    /// listed), task, base, caller, the first
+    /// program address above it on the stack, lib_OpenCnt before the
+    /// close, the opens less closes in all, then 12 bytes of the name.
+    /// Kinds 1 and 2 take at most half: an expunged close always has room.
+    report: [[u32; 10]; REPORTS],
+    /// Base, then 12 bytes of its name, as it was when last opened: an
+    /// expunged base's own name is gone.
+    names: [[u32; 4]; LIB_HELD],
+    nnames: u32,
+    /// Every open and close, the last EVENTS of them: 1 open or 2 close,
+    /// plus 4 when from library code; task, base, caller, program caller,
+    /// lib_OpenCnt after the open or before the close. Entries below
+    /// `nevents` (modulo EVENTS) are whole.
+    events: [[u32; 6]; EVENTS],
+    nevents: u32,
+}
+
+const LIB_HELD: usize = 512;
+const EVENTS: usize = 4096;
+
+static mut LIBS: Libs = Libs {
+    armed: 0, old: [0; 7], signals: 0, signal: [[0; 16]; REPORTS], before: [0; 64], befores: 0, held: [[0; 3]; LIB_HELD], helds: 0, totals: [[0; 2]; LIB_HELD], ntotals: 0,
+    opens: 0, closes: 0, reports: 0, report: [[0; 10]; REPORTS], names: [[0; 4]; LIB_HELD], nnames: 0,
+    events: [[0; 6]; EVENTS], nevents: 0,
+};
+
+/// Adds an open or close to the history. Under Forbid.
+///
+/// # Safety
+/// The caller holds Forbid.
+unsafe fn libs_event(event: [u32; 6]) {
+    // SAFETY: under Forbid no other task writes the history.
+    unsafe {
+        let state = &raw mut LIBS;
+        let at = (*state).nevents as usize % EVENTS;
+        (*state).events[at] = event;
+        core::ptr::write_volatile(&raw mut (*state).nevents, (*state).nevents.wrapping_add(1));
+    }
+}
+
+/// The first 12 bytes of a library's name as three long words.
+///
+/// # Safety
+/// `base` is a library whose node is readable.
+unsafe fn libs_name(base: u32) -> [u32; 3] {
+    let mut name = [0u8; 12];
+    // SAFETY: as the caller vouches; the name is NUL-terminated or cut.
+    unsafe {
+        let text = (*(base as *const t::Library)).lib_Node.ln_Name as *const u8;
+        if !text.is_null() {
+            for (index, byte) in name.iter_mut().enumerate() {
+                *byte = *text.add(index);
+                if *byte == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let long = |index: usize| u32::from_be_bytes([name[index], name[index + 1], name[index + 2], name[index + 3]]);
+    [long(0), long(4), long(8)]
+}
+
+/// The history of one base, oldest first, with `at` placing addresses.
+fn libs_history(base: u32, at: &dyn Fn(u32) -> String) -> String {
+    // SAFETY: entries below the count are whole; one being written over
+    // meanwhile is a line out of date, not a fault.
+    let (count, events) = unsafe { (core::ptr::read_volatile(&raw const LIBS.nevents) as usize, &*(&raw const LIBS.events)) };
+    let first = count.saturating_sub(EVENTS);
+    let mut text = String::new();
+    for index in first..count {
+        let [what, task, event_base, caller, inside, count] = events[index % EVENTS];
+        if event_base != base {
+            continue;
+        }
+        let _ = writeln!(
+            text,
+            "memdiff: munge:   {} by task {task:08x} from {}{}{}, lib_OpenCnt {count} {}",
+            if what & 3 == 1 { "open " } else { "close" },
+            at(caller),
+            if inside != 0 { format!(" in {}", at(inside)) } else { String::new() },
+            if what & 4 != 0 { " (library code)" } else { "" },
+            if what & 3 == 1 { "after" } else { "before" },
+        );
+    }
+    text
+}
+
+/// The first program address in the 1 KB of stack above `at`, or 0.
+///
+/// # Safety
+/// `at` is on a task's stack, with 1 KB readable above it.
+unsafe fn program_caller(at: *const u8) -> u32 {
+    // SAFETY: MUNGE's code bounds are set before counting is armed.
+    let (start, end) = unsafe { ((*(&raw const MUNGE)).text_start, (*(&raw const MUNGE)).text_end) };
+    for step in 0..512 {
+        // SAFETY: within the 1 KB the caller vouches for.
+        let value = unsafe { at.add(4 + step * 2).cast::<u32>().read_unaligned() };
+        if (start..end).contains(&value) {
+            return value;
+        }
+    }
+    0
+}
+
+/// Whether `caller` is in a library's or device's own code: ROM, or within
+/// 64K above one of their vectors' targets in RAM. What a library opens or
+/// closes for itself, such as its expunge closing the libraries it opened
+/// when ramlib loaded it, is not the program's. The program's own code is
+/// never counted as a library's, even when it lies just above one.
+///
+/// # Safety
+/// Called under Forbid, so the lists do not change.
+unsafe fn library_code(caller: u32) -> bool {
+    // SAFETY: MUNGE's code bounds are set before counting is armed.
+    let (start, end) = unsafe { ((*(&raw const MUNGE)).text_start, (*(&raw const MUNGE)).text_end) };
+    if (start..end).contains(&caller) {
+        return false;
+    }
+    if (0x00e0_0000..0x0100_0000).contains(&caller) {
+        return true;
+    }
+    let base = amiga_sys::exec_base() as *mut t::ExecBase;
+    // SAFETY: under Forbid the lists do not change; each library's vectors
+    // lie below its base, lib_NegSize bytes of six-byte entries.
+    unsafe {
+        for list in [&raw mut (*base).LibList, &raw mut (*base).DeviceList] {
+            let mut node = (*list).lh_Head;
+            while !(*node).ln_Succ.is_null() {
+                let library = node as *const t::Library;
+                for index in 1..=u32::from((*library).lib_NegSize) / 6 {
+                    let entry = (library as u32) - index * 6;
+                    if *(entry as *const u16) == 0x4ef9 {
+                        let target = core::ptr::read_unaligned((entry + 2) as *const u32);
+                        if target <= caller && caller - target < 0x1_0000 {
+                            return true;
+                        }
+                    }
+                }
+                node = (*node).ln_Succ;
+            }
+        }
+    }
+    false
+}
+
+/// Counts an open of `base` by the running task. `place` is where the
+/// caller's return address is on its stack.
+unsafe extern "C" fn libs_opened(base: u32, place: *const u32) {
+    let state = &raw mut LIBS;
+    // SAFETY: under Forbid no other task changes the counts; the base was
+    // just opened, so its node is readable.
+    unsafe {
+        if core::ptr::read_volatile(&raw const (*state).armed) == 0 || base == 0 {
+            return;
+        }
+        let exec = amiga_sys::exec_base();
+        amiga_sys::exec::Forbid(exec);
+        let task = (*(exec as *mut t::ExecBase)).ThisTask as u32;
+        let ours = !library_code(*place);
+        let name = libs_name(base);
+        let nnames = (*state).nnames as usize;
+        match (&mut (*state).names)[..nnames].iter_mut().find(|entry| entry[0] == base) {
+            Some(entry) => entry[1..].copy_from_slice(&name),
+            None if nnames < LIB_HELD => {
+                (*state).names[nnames] = [base, name[0], name[1], name[2]];
+                (*state).nnames += 1;
+            }
+            None => {}
+        }
+        let count = u32::from((*(base as *const t::Library)).lib_OpenCnt);
+        libs_event([if ours { 1 } else { 5 }, task, base, *place, program_caller(place.cast()), count]);
+        if !ours {
+            amiga_sys::exec::Permit(exec);
+            return;
+        }
+        (*state).opens += 1;
+        let helds = (*state).helds as usize;
+        match (&mut (*state).held)[..helds].iter_mut().find(|entry| entry[0] == task && entry[1] == base) {
+            Some(entry) => entry[2] = entry[2].wrapping_add(1),
+            None if helds < LIB_HELD => {
+                (*state).held[helds] = [task, base, 1];
+                (*state).helds += 1;
+            }
+            None => {}
+        }
+        if !(&mut (*state).before)[..(*state).befores as usize].contains(&task) {
+            let ntotals = (*state).ntotals as usize;
+            match (&mut (*state).totals)[..ntotals].iter_mut().find(|entry| entry[0] == base) {
+                Some(entry) => entry[1] = entry[1].wrapping_add(1),
+                None if ntotals < LIB_HELD => {
+                    (*state).totals[ntotals] = [base, 1];
+                    (*state).ntotals += 1;
+                }
+                None => {}
+            }
+        }
+        amiga_sys::exec::Permit(exec);
+    }
+}
+
+/// Counts a close of `base` by the running task, before it is closed, and
+/// reports one the task, or the program in all, has no open left for, and
+/// any close of a base that is no longer listed. Nonzero for that last:
+/// its close vector is gone, so the patch returns without calling it.
+unsafe extern "C" fn libs_closing(base: u32, place: *const u32) -> u32 {
+    let state = &raw mut LIBS;
+    // SAFETY: under Forbid no other task changes the counts; a listed base
+    // is open, so its node is readable; `place` is on the stack.
+    unsafe {
+        if core::ptr::read_volatile(&raw const (*state).armed) == 0 || base == 0 {
+            return 0;
+        }
+        let exec = amiga_sys::exec_base();
+        amiga_sys::exec::Forbid(exec);
+        // A base no longer listed was expunged: its close vector is gone.
+        let mut listed = false;
+        for list in [&raw mut (*(exec as *mut t::ExecBase)).LibList, &raw mut (*(exec as *mut t::ExecBase)).DeviceList] {
+            let mut node = (*list).lh_Head;
+            while !(*node).ln_Succ.is_null() {
+                listed |= node as u32 == base;
+                node = (*node).ln_Succ;
+            }
+        }
+        let task = (*(exec as *mut t::ExecBase)).ThisTask as u32;
+        let ours = !library_code(*place);
+        let inside = program_caller(place.cast());
+        let count = if listed { u32::from((*(base as *const t::Library)).lib_OpenCnt) } else { u32::MAX };
+        libs_event([if ours { 2 } else { 6 }, task, base, *place, inside, count]);
+        if listed && !ours {
+            amiga_sys::exec::Permit(exec);
+            return 0;
+        }
+        let before = (&mut (*state).before)[..(*state).befores as usize].contains(&task);
+        let mut kind = if listed { 0 } else { 3 };
+        let mut total = 0;
+        if ours {
+            (*state).closes += 1;
+            let helds = (*state).helds as usize;
+            match (&mut (*state).held)[..helds].iter_mut().find(|entry| entry[0] == task && entry[1] == base) {
+                Some(entry) if entry[2] != 0 => entry[2] -= 1,
+                _ if !before && kind == 0 => kind = 1,
+                _ => {}
+            }
+        }
+        if ours && !before {
+            let ntotals = (*state).ntotals as usize;
+            match (&mut (*state).totals)[..ntotals].iter_mut().find(|entry| entry[0] == base) {
+                Some(entry) => {
+                    entry[1] = entry[1].wrapping_sub(1);
+                    total = entry[1];
+                }
+                None if ntotals < LIB_HELD => {
+                    (*state).totals[ntotals] = [base, u32::MAX];
+                    (*state).ntotals += 1;
+                    total = u32::MAX;
+                }
+                None => {}
+            }
+            if (total as i32) < 0 && kind != 3 {
+                kind = 2;
+            }
+        }
+        let reports = (*state).reports as usize;
+        if (kind == 3 && reports < REPORTS) || (kind != 0 && reports < REPORTS / 2) {
+            let name = if listed {
+                libs_name(base)
+            } else {
+                let nnames = (*state).nnames as usize;
+                (&(*state).names)[..nnames].iter().find(|entry| entry[0] == base).map_or([0; 3], |entry| [entry[1], entry[2], entry[3]])
+            };
+            (*state).report[reports] = [kind, task, base, *place, inside, if listed { count } else { 0 }, total, name[0], name[1], name[2]];
+            core::ptr::write_volatile(&raw mut (*state).reports, reports as u32 + 1);
+        }
+        amiga_sys::exec::Permit(exec);
+        u32::from(!listed)
+    }
+}
+
+/// OpenLibrary's and OldOpenLibrary's patch: counts what the original opens.
+macro_rules! libs_open_patch {
+    ($name:ident, $index:expr) => {
+        #[unsafe(naked)]
+        unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "movem.l %d1/%a0-%a1,-(%sp)",
+                "lea {libs},%a0",
+                "move.l ({old},%a0),%a0",
+                "jsr (%a0)",
+                "movem.l (%sp)+,%d1/%a0-%a1",
+                "movem.l %d0-%d1/%a0-%a1,-(%sp)",
+                "lea (16,%sp),%a0",                 "move.l %a0,-(%sp)",
+                "move.l %d0,-(%sp)",
+                "jsr {opened}",
+                "addq.l #8,%sp",
+                "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+                "rts",
+                libs = sym LIBS,
+                old = const core::mem::offset_of!(Libs, old) + $index * 4,
+                opened = sym libs_opened,
+            )
+        }
+    };
+}
+libs_open_patch!(libs_open_library, 0);
+libs_open_patch!(libs_old_open_library, 1);
+
+/// OpenDevice's patch: counts the device the original opens into the
+/// request (A1), when it returns 0.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_open_device() {
+    core::arch::naked_asm!(
+        "movem.l %d1/%a0-%a1,-(%sp)",
+        "move.l %a2,-(%sp)",
+        "lea {libs},%a2",
+        "move.l ({old},%a2),%a2",
+        "jsr (%a2)",
+        "move.l (%sp)+,%a2",
+        "movem.l (%sp)+,%d1/%a0-%a1",
+        "tst.b %d0",
+        "bne 1f",
+        "movem.l %d0-%d1/%a0-%a1,-(%sp)",
+        "lea (16,%sp),%a0",         "move.l %a0,-(%sp)",
+        "move.l ({io_device},%a1),-(%sp)",
+        "jsr {opened}",
+        "addq.l #8,%sp",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+        "1:",
+        "rts",
+        libs = sym LIBS,
+        old = const core::mem::offset_of!(Libs, old) + 3 * 4,
+        io_device = const core::mem::offset_of!(t::IORequest, io_Device),
+        opened = sym libs_opened,
+    )
+}
+
+/// CloseLibrary's patch: counts the close, then goes on to the original.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_close_library() {
+    core::arch::naked_asm!(
+        "subq.l #4,%sp",
+        "movem.l %d0-%d1/%a0-%a1,-(%sp)",
+        "lea (20,%sp),%a0",         "move.l %a0,-(%sp)",
+        "move.l %a1,-(%sp)",
+        "jsr {closing}",
+        "addq.l #8,%sp",
+        "tst.l %d0",
+        "bne 1f",
+        "lea {libs},%a0",
+        "move.l ({old},%a0),(16,%sp)",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+        "rts",
+        // An expunged base: its close is not called.
+        "1:",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+        "addq.l #4,%sp",
+        "rts",
+        libs = sym LIBS,
+        old = const core::mem::offset_of!(Libs, old) + 2 * 4,
+        closing = sym libs_closing,
+    )
+}
+
+/// CloseDevice's patch: counts the close of the request's device (A1),
+/// then goes on to the original.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_close_device() {
+    core::arch::naked_asm!(
+        "subq.l #4,%sp",
+        "movem.l %d0-%d1/%a0-%a1,-(%sp)",
+        "lea (20,%sp),%a0",         "move.l %a0,-(%sp)",
+        "move.l ({io_device},%a1),-(%sp)",
+        "jsr {closing}",
+        "addq.l #8,%sp",
+        "tst.l %d0",
+        "bne 1f",
+        "lea {libs},%a0",
+        "move.l ({old},%a0),(16,%sp)",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+        "rts",
+        // An expunged base: its close is not called.
+        "1:",
+        "movem.l (%sp)+,%d0-%d1/%a0-%a1",
+        "addq.l #4,%sp",
+        "rts",
+        libs = sym LIBS,
+        old = const core::mem::offset_of!(Libs, old) + 4 * 4,
+        io_device = const core::mem::offset_of!(t::IORequest, io_Device),
+        closing = sym libs_closing,
+    )
+}
+
+/// Reports a signal to a task that is not running and not on exec's ready
+/// or waiting list: one that has ended, whose structure exec would unlink
+/// with stale links. In: A3 the task, D1 the mask or port, D2 the kind, A0
+/// where the caller's return address is on the stack, A6 ExecBase. Changes
+/// D0-D2, A0, A2, A3. Interrupt code signals too: the lists are walked and
+/// the report written with interrupts off.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_task_gone() {
+    core::arch::naked_asm!(
+        "move.l %a3,%d0",
+        "cmp.l ({this_task},%a6),%d0",
+        "beq 9f",
+        "move.l %a4,-(%sp)",
+        "lea {custom},%a4",
+        "move.w #{off},({intena},%a4)",
+        "add.b #1,({id_nest},%a6)",
+        "move.l ({ready},%a6),%a2",
+        "1:",
+        "tst.l (%a2)",
+        "beq 2f",
+        "cmp.l %a2,%d0",
+        "beq 7f",
+        "move.l (%a2),%a2",
+        "bra 1b",
+        "2:",
+        "move.l ({wait},%a6),%a2",
+        "3:",
+        "tst.l (%a2)",
+        "beq 4f",
+        "cmp.l %a2,%d0",
+        "beq 7f",
+        "move.l (%a2),%a2",
+        "bra 3b",
+        "4:",
+        "jsr {report}",
+        "7:",
+        "sub.b #1,({id_nest},%a6)",
+        "bge 8f",
+        "move.w #{on},({intena},%a4)",
+        "8:",
+        "move.l (%sp)+,%a4",
+        "9:",
+        "rts",
+        this_task = const core::mem::offset_of!(t::ExecBase, ThisTask),
+        custom = const 0x00df_f000u32,
+        off = const t::INTF_INTEN,
+        on = const t::INTF_SETCLR | t::INTF_INTEN,
+        intena = const core::mem::offset_of!(t::Custom, intena),
+        id_nest = const core::mem::offset_of!(t::ExecBase, IDNestCnt),
+        ready = const core::mem::offset_of!(t::ExecBase, TaskReady),
+        wait = const core::mem::offset_of!(t::ExecBase, TaskWait),
+        report = sym libs_signal_report,
+    )
+}
+
+/// Writes a report to `Libs::signal`. In: A3 the task, D1 the mask, port
+/// or Forbid count, D2 the kind, A0 where the caller's return address is
+/// on the stack, A6 ExecBase, interrupts off. Changes D0, D1, A0, A2, A3.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_signal_report() {
+    core::arch::naked_asm!(
+        "lea {libs},%a2",
+        "move.l ({signals},%a2),%d0",
+        "addq.l #1,%d0",
+        "move.l %d0,({signals},%a2)",
+        "subq.l #1,%d0",
+        "cmpi.l #{report_max},%d0",
+        "bcc 9f",
+        "lsl.l #6,%d0",
+        "lea ({signal},%a2),%a2",
+        "adda.l %d0,%a2",
+        "move.l %a3,(%a2)",
+        "move.l %d1,(4,%a2)",
+        "move.l ({this_task},%a6),(8,%a2)",
+        "move.l (%a0),(12,%a2)",
+        "move.l %d2,(20,%a2)",
+        "move.l ({ln_name},%a3),(28,%a2)",
+        "move.l ({this_task},%a6),%a3",
+        "move.l ({ln_name},%a3),(24,%a2)",
+        // The running task's name, its first 12 bytes.
+        "moveq #0,%d1",
+        "move.l %d1,(32,%a2)",
+        "move.l %d1,(36,%a2)",
+        "move.l %d1,(40,%a2)",
+        "move.l (24,%a2),%d1",
+        "beq 5f",
+        "move.l %a0,-(%sp)",
+        "move.l %d1,%a0",
+        "lea (32,%a2),%a3",
+        "moveq #12,%d0",
+        "1:",
+        "move.b (%a0)+,%d1",
+        "beq 2f",
+        "move.b %d1,(%a3)+",
+        "subq.l #1,%d0",
+        "bne 1b",
+        "2:",
+        "move.l (%sp)+,%a0",
+        "5:",
+        // The first program address on the stack from the caller's on.
+        "moveq #0,%d1",
+        "move.l %d1,(16,%a2)",
+        "lea {munge},%a3",
+        "move.l #512,%d0",
+        "6:",
+        "move.l (%a0),%d1",
+        "lea (2,%a0),%a0",
+        "cmp.l ({text_start},%a3),%d1",
+        "bcs 3f",
+        "cmp.l ({text_end},%a3),%d1",
+        "bcc 3f",
+        "move.l %d1,(16,%a2)",
+        "bra 9f",
+        "3:",
+        "subq.l #1,%d0",
+        "bne 6b",
+        "9:",
+        "rts",
+        this_task = const core::mem::offset_of!(t::ExecBase, ThisTask),
+        libs = sym LIBS,
+        munge = sym MUNGE,
+        signals = const core::mem::offset_of!(Libs, signals),
+        signal = const core::mem::offset_of!(Libs, signal),
+        report_max = const REPORTS,
+        ln_name = const core::mem::offset_of!(t::Node, ln_Name),
+        text_start = const core::mem::offset_of!(Munge, text_start),
+        text_end = const core::mem::offset_of!(Munge, text_end),
+    )
+}
+
+/// Permit's patch: a Permit with task switching not forbidden would leave
+/// TDNestCnt below -1, after which the task's next Forbid forbids nothing.
+/// It is reported and not passed on.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_permit() {
+    core::arch::naked_asm!(
+        "tst.b ({td_nest},%a6)",
+        "bmi 1f",
+        "subq.l #4,%sp",
+        "move.l %a0,-(%sp)",
+        "lea {libs},%a0",
+        "move.l ({old},%a0),(4,%sp)",
+        "move.l (%sp)+,%a0",
+        "rts",
+        "1:",
+        "movem.l %d0-%d2/%a0-%a4,-(%sp)",
+        "lea {libs},%a2",
+        "tst.l ({armed},%a2)",
+        "beq 2f",
+        "lea {custom},%a4",
+        "move.w #{off},({intena},%a4)",
+        "add.b #1,({id_nest},%a6)",
+        "move.l ({this_task},%a6),%a3",
+        "move.b ({td_nest},%a6),%d1",
+        "ext.w %d1",
+        "ext.l %d1",
+        "moveq #3,%d2",
+        "lea (32,%sp),%a0",
+        "jsr {report}",
+        "sub.b #1,({id_nest},%a6)",
+        "bge 2f",
+        "move.w #{on},({intena},%a4)",
+        "2:",
+        "movem.l (%sp)+,%d0-%d2/%a0-%a4",
+        "rts",
+        td_nest = const core::mem::offset_of!(t::ExecBase, TDNestCnt),
+        id_nest = const core::mem::offset_of!(t::ExecBase, IDNestCnt),
+        this_task = const core::mem::offset_of!(t::ExecBase, ThisTask),
+        custom = const 0x00df_f000u32,
+        off = const t::INTF_INTEN,
+        on = const t::INTF_SETCLR | t::INTF_INTEN,
+        intena = const core::mem::offset_of!(t::Custom, intena),
+        libs = sym LIBS,
+        armed = const core::mem::offset_of!(Libs, armed),
+        old = const core::mem::offset_of!(Libs, old) + 6 * 4,
+        report = sym libs_signal_report,
+    )
+}
+
+/// Signal's patch: A1 the task, D0 the signals.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_signal() {
+    core::arch::naked_asm!(
+        "subq.l #4,%sp",
+        "movem.l %d0-%d2/%a0-%a3,-(%sp)",
+        "lea {libs},%a2",
+        "move.l ({old},%a2),(28,%sp)",
+        "tst.l ({armed},%a2)",
+        "beq 1f",
+        "move.l %a1,%d1",
+        "beq 1f",
+        "move.l %d1,%a3",
+        "move.l %d0,%d1",
+        "moveq #1,%d2",
+        "lea (32,%sp),%a0",
+        "jsr {gone}",
+        "1:",
+        "movem.l (%sp)+,%d0-%d2/%a0-%a3",
+        "rts",
+        libs = sym LIBS,
+        gone = sym libs_task_gone,
+        old = const core::mem::offset_of!(Libs, old) + 5 * 4,
+        armed = const core::mem::offset_of!(Libs, armed),
+    )
+}
+
+/// What PutMsg or ReplyMsg sends to the port in A3 signals its task, when
+/// the port is not in a freed block (`munge_sent` reports those) and signals.
+/// In: A0 where the return address is on the stack, A6 ExecBase. Changes
+/// D0-D2, A0, A2, A3.
+#[unsafe(naked)]
+unsafe extern "C" fn libs_port_task() {
+    core::arch::naked_asm!(
+        "cmpi.l #{freed},(%a3)",
+        "beq 9f",
+        // PA_SIGNAL: the two action bits clear.
+        "move.b ({flags},%a3),%d0",
+        "lsl.b #6,%d0",
+        "bne 9f",
+        "move.l %a3,%d1",
+        "move.l ({sig_task},%a3),%d0",
+        "beq 9f",
+        "move.l %d0,%a3",
+        "moveq #2,%d2",
+        "jsr {gone}",
+        "9:",
+        "rts",
+        freed = const FREED,
+        flags = const core::mem::offset_of!(t::MsgPort, mp_Flags),
+        sig_task = const core::mem::offset_of!(t::MsgPort, mp_SigTask),
+        gone = sym libs_task_gone,
+    )
+}
+
+/// One report of a signal to an ended task.
+fn signal_line(entry: &[u32; 16], at: &dyn Fn(u32) -> String) -> String {
+    let [task, detail, running, caller, inside, kind, _, task_name, ..] = *entry;
+    let bytes: Vec<u8> = entry[8..11].iter().flat_map(|long| long.to_be_bytes()).take_while(|&byte| byte != 0).collect();
+    format!(
+        "{} task {task:08x} (name at {task_name:08x}) that is not running, ready or waiting, by task {running:08x} {:?} from {}{}",
+        match kind {
+            1 => format!("signal {detail:#010x} to"),
+            2 => format!("message to port {detail:08x} of"),
+            _ => return format!(
+                "Permit with task switching not forbidden (TDNestCnt {}), not passed on, by task {running:08x} {:?} from {}{}",
+                detail as i32,
+                String::from_utf8_lossy(&bytes),
+                at(caller),
+                if inside != 0 { format!(" in {}", at(inside)) } else { String::new() }
+            ),
+        },
+        String::from_utf8_lossy(&bytes),
+        at(caller),
+        if inside != 0 { format!(" in {}", at(inside)) } else { String::new() }
+    )
+}
+
+/// The library balance patches and their LVOs, in `Libs::old`'s order.
+const LIB_OFFSETS: [i32; 7] = [-552, -408, -414, -444, -450, -324, -138];
+
+/// One library balance report, with `at` placing addresses.
+fn libs_line(entry: &[u32; 10], at: &dyn Fn(u32) -> String) -> String {
+    let [kind, task, base, caller, inside, count, total, ..] = *entry;
+    let bytes: Vec<u8> = entry[7..].iter().flat_map(|long| long.to_be_bytes()).take_while(|&byte| byte != 0).collect();
+    format!(
+        "{} {base:08x} {:?} (lib_OpenCnt {count}, program opens less closes {}) by task {task:08x} from {}{}",
+        match kind {
+            1 => "closed with no open of its own by the task:",
+            2 => "closed more often than the program opened it:",
+            _ => "closed after it was expunged:",
+        },
+        String::from_utf8_lossy(&bytes),
+        total as i32,
+        at(caller),
+        if inside != 0 { format!(" in {}", at(inside)) } else { String::new() }
     )
 }
 
@@ -1659,6 +2380,7 @@ fn munge(program: &str, words: &[&str]) {
     let base = exec.as_raw() as *mut t::ExecBase;
     let patches = [munge_alloc_mem as *const core::ffi::c_void, munge_free_mem as _, munge_avail_mem as _, munge_put_msg as _, munge_reply_msg as _];
     const OFFSETS: [i32; 5] = [-198, -210, -216, -366, -378];
+    let lib_patches = [libs_open_library as *const core::ffi::c_void, libs_old_open_library as _, libs_close_library as _, libs_open_device as _, libs_close_device as _, libs_signal as _, libs_permit as _];
     let forbidden = exec.Forbid();
     // SAFETY: under Forbid no other task runs between a patch going in and
     // its original being stored; nothing is munged until `armed` is set.
@@ -1678,6 +2400,19 @@ fn munge(program: &str, words: &[&str]) {
         }
         (*state).yields = yields;
         core::ptr::write_volatile(&raw mut (*state).armed, 1);
+        let libs = &raw mut LIBS;
+        for list in [&raw const (*base).TaskReady, &raw const (*base).TaskWait] {
+            let mut node = (*list).lh_Head;
+            while !(*node).ln_Succ.is_null() && ((*libs).befores as usize) < (*libs).before.len() {
+                (*libs).before[(*libs).befores as usize] = node as u32;
+                (*libs).befores += 1;
+                node = (*node).ln_Succ;
+            }
+        }
+        for (index, (&offset, &patch)) in LIB_OFFSETS.iter().zip(&lib_patches).enumerate() {
+            (*libs).old[index] = amiga_sys::exec::SetFunction(exec.as_raw(), base.cast(), offset, patch) as u32;
+        }
+        core::ptr::write_volatile(&raw mut (*libs).armed, 1);
     }
     exec.Permit(forbidden);
     // Whether AllocVec and FreeVec go through the patched functions.
@@ -1723,7 +2458,7 @@ fn munge(program: &str, words: &[&str]) {
                 dos.Delay(25);
                 // SAFETY: a long word read; the reports below it are written
                 // before it counts them, under Forbid.
-                let (reports, report, sends, sent, lists, listed) = unsafe {
+                let (reports, report, sends, sent, lists, listed, closes, closed, signals, signal) = unsafe {
                     amiga_sys::exec::Disable(amiga_sys::exec_base());
                     let copy = (
                         core::ptr::read_volatile(&raw const (*state).reports),
@@ -1732,12 +2467,25 @@ fn munge(program: &str, words: &[&str]) {
                         (*state).sent,
                         core::ptr::read_volatile(&raw const (*state).lists),
                         (*state).listed,
+                        core::ptr::read_volatile(&raw const LIBS.reports),
+                        (*(&raw const LIBS)).report,
+                        core::ptr::read_volatile(&raw const LIBS.signals),
+                        (*(&raw const LIBS)).signal,
                     );
                     amiga_sys::exec::Enable(amiga_sys::exec_base());
                     copy
                 };
-                if reports + sends + lists != written {
+                if reports + sends + lists + closes + signals != written {
                     text.clear();
+                    for entry in signal.iter().take((signals as usize).min(REPORTS)) {
+                        let _ = writeln!(text, "munge: {} (code at {at_text:08x})", signal_line(entry, &|address| format!("{address:08x}")));
+                    }
+                    for entry in closed.iter().take((closes as usize).min(REPORTS)) {
+                        let _ = writeln!(text, "munge: {} (code at {at_text:08x})", libs_line(entry, &|address| format!("{address:08x}")));
+                        if entry[0] == 3 {
+                            text.push_str(&libs_history(entry[2], &|address| format!("{address:08x}")));
+                        }
+                    }
                     for entry in listed.iter().take((lists as usize).min(REPORTS)) {
                         let _ = writeln!(text, "{}", listed_line(entry, &|address| format!("{address:08x}")));
                     }
@@ -1750,7 +2498,7 @@ fn munge(program: &str, words: &[&str]) {
                         let _ = writeln!(text, "munge: block {block:08x} of {size} bytes freed by task {task:08x} {:?} from {caller:08x} program {inside:08x} (code at {at_text:08x}): {changed} long words written after, the first at +{offset} ({value:08x})", munge_name(entry));
                     }
                     let _ = std::fs::write(&path, &text);
-                    written = reports + sends + lists;
+                    written = reports + sends + lists + closes + signals;
                 }
             }
         })
@@ -1785,10 +2533,26 @@ fn munge(program: &str, words: &[&str]) {
     let (allocs, frees, held, reports, report, sends, sent, lists, listed) = unsafe {
         amiga_sys::exec::AvailMem(exec.as_raw(), t::MEMF_ANY);
         core::ptr::write_volatile(&raw mut (*state).armed, 0);
+        core::ptr::write_volatile(&raw mut LIBS.armed, 0);
         ((*state).allocs, (*state).frees, (*state).held_total, (*state).reports, (*state).report, (*state).sends, (*state).sent, (*state).lists, (*state).listed)
     };
+    // SAFETY: counting is disarmed; nothing changes these any more.
+    let (opens, closes, closed, signals, signal) = unsafe { (LIBS.opens, LIBS.closes, (*(&raw const LIBS)).report, LIBS.signals, (*(&raw const LIBS)).signal) };
+    let close_reports = closed.iter().take((unsafe { LIBS.reports } as usize).min(REPORTS)).count();
+    let expunged = closed.iter().take(close_reports).filter(|entry| entry[0] == 3).count();
     exec.Permit(forbidden);
     println!("memdiff: munge: code {code}: {allocs} allocations, {frees} frees, {held} munged, {reports} written after free, {sends} sent to a freed port, {lists} freed while listed");
+    println!("memdiff: munge: {opens} library and device opens, {closes} closes outside library code, {} unbalanced, {expunged} after expunge", close_reports - expunged);
+    for entry in closed.iter().take(close_reports) {
+        println!("memdiff: munge: {}", libs_line(entry, &at));
+        if entry[0] == 3 {
+            print!("{}", libs_history(entry[2], &at));
+        }
+    }
+    println!("memdiff: munge: {signals} signals to a task that had ended or Permits without Forbid");
+    for entry in signal.iter().take((signals as usize).min(REPORTS)) {
+        println!("memdiff: munge: {}", signal_line(entry, &at));
+    }
     for entry in listed.iter().take((lists as usize).min(REPORTS)) {
         println!("memdiff: munge: {}", listed_line(entry, &at));
     }
@@ -1823,6 +2587,14 @@ fn munge(program: &str, words: &[&str]) {
                 kept = true;
             }
         }
+        for (index, (&offset, &patch)) in LIB_OFFSETS.iter().zip(&lib_patches).enumerate() {
+            let old = LIBS.old[index];
+            let current = amiga_sys::exec::SetFunction(exec.as_raw(), base.cast(), offset, old as *const _);
+            if current as *const core::ffi::c_void != patch {
+                amiga_sys::exec::SetFunction(exec.as_raw(), base.cast(), offset, current);
+                kept = true;
+            }
+        }
         kept
     };
     exec.Permit(forbidden);
@@ -1832,7 +2604,9 @@ fn munge(program: &str, words: &[&str]) {
         println!("memdiff: another program patched the same functions; waiting for ever");
         exec.Wait(0);
     }
-    if reports + sends + lists != 0 {
+    // An unbalanced close is a lead, not proof: a library's code the
+    // filter misses counts as the program's. An expunged close is proof.
+    if reports + sends + lists + signals != 0 || expunged != 0 {
         std::process::exit(20);
     }
 }
@@ -1850,6 +2624,11 @@ struct Seen {
     /// Code addresses on its stack, newest first: a Shell command's or the ROM's.
     code: [u32; 24],
     found: usize,
+    /// The node, its links, and the list it was found on: R ready, W waiting.
+    node: u32,
+    succ: u32,
+    pred: u32,
+    list: u8,
 }
 
 /// `memdiff hang TICKS FILE`: every TICKS ticks, writes FILE.0 or FILE.1
@@ -1886,18 +2665,21 @@ fn hang(ticks: u32, path: &str) {
         // SAFETY: under Forbid no task starts, ends or changes lists while
         // they are read; each task's stack lies between its saved stack
         // pointer and the top exec keeps for it. Nothing here allocates.
-        let (forbid, disable) = unsafe {
+        let (forbid, disable, this, ready, waiting) = unsafe {
             amiga_sys::exec::Forbid(base as *mut _);
             let mut tasks = [core::ptr::null::<t::Task>(); 96];
+            let mut lists = [0u8; 96];
             let mut count = 0;
-            for list in [&raw const (*base).TaskReady, &raw const (*base).TaskWait] {
+            for (list, letter) in [(&raw const (*base).TaskReady, b'R'), (&raw const (*base).TaskWait, b'W')] {
                 let mut node = (*list).lh_Head as *const t::Node;
                 while !(*node).ln_Succ.is_null() && count < tasks.len() {
                     tasks[count] = node as *const t::Task;
+                    lists[count] = letter;
                     count += 1;
                     node = (*node).ln_Succ;
                 }
             }
+            let this = (*base).ThisTask as u32;
             for &task in &tasks[..count] {
                 if (*task).tc_Node.ln_Type != t::NT_PROCESS as u8 {
                     continue;
@@ -1921,7 +2703,7 @@ fn hang(ticks: u32, path: &str) {
                     hunk += 1;
                 }
             }
-            for &task in &tasks[..count] {
+            for (&task, &list) in tasks[..count].iter().zip(&lists) {
                 let mut one = Seen {
                     name: name_of((*task).tc_Node.ln_Name as *const u8),
                     kind: (*task).tc_Node.ln_Type,
@@ -1933,6 +2715,10 @@ fn hang(ticks: u32, path: &str) {
                     stack: (*task).tc_SPReg as u32,
                     code: [0; 24],
                     found: 0,
+                    node: task as u32,
+                    succ: (*task).tc_Node.ln_Succ as u32,
+                    pred: (*task).tc_Node.ln_Pred as u32,
+                    list,
                 };
                 let (mut at, top) = ((*task).tc_SPReg as u32, (*task).tc_SPUpper as u32);
                 while at + 4 <= top && at < one.stack + 16384 && one.found < one.code.len() {
@@ -1945,15 +2731,15 @@ fn hang(ticks: u32, path: &str) {
                 }
                 seen.push(one);
             }
-            let nest = ((*base).TDNestCnt, (*base).IDNestCnt);
+            let nest = ((*base).TDNestCnt, (*base).IDNestCnt, this, (&raw const (*base).TaskReady) as u32, (&raw const (*base).TaskWait) as u32);
             amiga_sys::exec::Permit(base as *mut _);
             nest
         };
         text.clear();
-        let _ = writeln!(text, "memdiff hang: round {round}, exec Forbid {forbid} Disable {disable}");
+        let _ = writeln!(text, "memdiff hang: round {round}, exec Forbid {forbid} Disable {disable}, running {this:08x}, ready list {ready:08x}, waiting list {waiting:08x}");
         for one in &seen {
-            let _ = write!(text, "{:?} type {} state {} waits {:#010x} has {:#010x} forbid {} disable {} sp {:08x}:",
-                show(&one.name), one.kind, one.state, one.waits, one.has, one.forbid, one.disable, one.stack);
+            let _ = write!(text, "{} {:08x} succ {:08x} pred {:08x} {:?} type {} state {} waits {:#010x} has {:#010x} forbid {} disable {} sp {:08x}:",
+                one.list as char, one.node, one.succ, one.pred, show(&one.name), one.kind, one.state, one.waits, one.has, one.forbid, one.disable, one.stack);
             for &address in &one.code[..one.found] {
                 match code.iter().find(|&&(start, end, _, _)| (start..end).contains(&address)) {
                     Some((start, _, command, hunk)) => { let _ = write!(text, " {}:{hunk}+{:#x}", show(command), address - start); }
