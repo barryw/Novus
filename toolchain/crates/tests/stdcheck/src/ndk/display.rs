@@ -64,6 +64,17 @@ fn screen_titled(intuition: &Intuition, title: &CStr) -> Result<Option<NonNull<t
 }
 
 pub fn check() -> Check {
+    let core_exec = amiga_core::display::Exec::attach().map_err(crate::text)?;
+    let core_intuition = amiga_core::display::Intuition::open(&core_exec).map_err(crate::text)?;
+    let core_window = core_intuition.window("novus-window-ptr").size(100, 40).open().map_err(crate::text)?;
+    let process = unsafe { (*amiga_sys::exec_base()).ThisTask.cast::<t::Process>() };
+    // SAFETY: this process owns pr_WindowPtr; save it before testing close.
+    let previous = unsafe { core::mem::replace(&mut (*process).pr_WindowPtr, core_window.raw().cast()) };
+    drop(core_window);
+    // Restore even if the check fails, so no requester sees a stale pointer.
+    let after_close = unsafe { core::mem::replace(&mut (*process).pr_WindowPtr, previous) };
+    ensure!(after_close.is_null());
+
     let exec = Exec::open(37).map_err(crate::text)?;
     let gfx = Graphics::open(37).map_err(crate::text)?;
     let intuition = Intuition::open(37).map_err(crate::text)?;

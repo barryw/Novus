@@ -396,6 +396,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         let (window, screen) = (self.window, self.screen);
         untrack(|resource| matches!(resource, Resource::Window { raw, .. } if *raw == window));
+        sys::dos::forget_window(window.cast());
         // SAFETY: opened in `open`, closed once; the screen's last window
         // closes first, and CloseScreen frees the user Copper list.
         unsafe { intuition::CloseWindow(self.intuition, window) };

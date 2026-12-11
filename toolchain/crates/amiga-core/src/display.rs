@@ -70,6 +70,7 @@ fn close_leaked_resources() {
         while let Some(resource) = resources.pop() {
             match resource {
                 Resource::Window { base, raw } => {
+                    sys::dos::forget_window(raw.cast());
                     intuition::CloseWindow(base, raw);
                 }
                 Resource::Screen { base, raw } => {
@@ -497,6 +498,7 @@ impl Drop for Window<'_, '_> {
     fn drop(&mut self) {
         let window = self.raw;
         untrack(|resource| matches!(resource, Resource::Window { raw, .. } if *raw == window));
+        sys::dos::forget_window(window.cast());
         // SAFETY: raw was opened by OpenWindowTagList and is closed exactly once.
         unsafe { intuition::CloseWindow(self.intuition.base, self.raw) };
         if !self.owned_screen.is_null() {

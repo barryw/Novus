@@ -298,7 +298,7 @@ pub fn requesters_on<'w, R>(
 /// when they are on `window`, which is closing: now, and when a
 /// [`requesters_on`] or [`without_requesters`] that is still running puts
 /// back the value it found.
-pub(crate) fn forget_window(window: t::APTR) {
+pub fn forget_window(window: t::APTR) {
     if crate::in_process() {
         let exec = crate::exec_base();
         // SAFETY: the calling task is a process, so its Task starts a Process,
