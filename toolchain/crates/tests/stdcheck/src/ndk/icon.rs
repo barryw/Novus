@@ -4,7 +4,7 @@
 use crate::Check;
 use amiga_sys::icon::IconType;
 use amiga_sys::types as t;
-use amiga_sys::{Exec, Icon};
+use amiga_sys::{Dos, Exec, Icon};
 
 pub fn check() -> Check {
     amiga_sys::dos::without_requesters(checked)
@@ -17,9 +17,13 @@ fn checked() -> Check {
     };
     let exec = Exec::open(37).map_err(|error| error.to_string())?;
     let free = || exec.AvailMem(t::MEMF_ANY);
+    let new_empty = |line| icon.GetDiskObject(None).ok_or_else(|| {
+        let io_error = Dos::open(37).ok().map(|dos| dos.IoErr());
+        format!("line {line}: no empty DiskObject, IoErr {io_error:?}, free {}", free())
+    });
     let name = c"RAM:novus-ndk-icon";
     // An empty icon, and an icon that is not there.
-    let empty = icon.GetDiskObject(None).ok_or("no empty DiskObject")?;
+    let empty = new_empty(line!())?;
     ensure!(icon.FindToolType(&empty, c"ANY").is_none());
     icon.FreeDiskObject(empty);
     ensure!(icon.GetDiskObject(c"RAM:novus-ndk/no-such-icon").is_none());
@@ -31,7 +35,7 @@ fn checked() -> Check {
     ensure!(icon.GetDiskObjectNew(&*longer).is_none());
     let _ = icon.DeleteDiskObject(&longest);
     ensure!(icon.DeleteDiskObject(&longer).is_err_and(|refused| refused.code == t::ERROR_INVALID_COMPONENT_NAME as i32));
-    ensure!(icon.PutDiskObject(&longer, &icon.GetDiskObject(None).ok_or("no empty DiskObject")?).is_err_and(|refused| refused.code == t::ERROR_INVALID_COMPONENT_NAME as i32));
+    ensure!(icon.PutDiskObject(&longer, &new_empty(line!())?).is_err_and(|refused| refused.code == t::ERROR_INVALID_COMPONENT_NAME as i32));
     // icon.library V47 reports success for an icon that is not there; older ones the DOS error.
     match icon.DeleteDiskObject(name) {
         Ok(()) => println!("ndk: icon V{} deletes a missing icon without error", icon.version()),
@@ -153,7 +157,7 @@ fn checked() -> Check {
         println!("ndk: icon has no default tool icon");
     }
     // An empty icon has no tool types and no default tool until it is given some.
-    let mut empty = icon.GetDiskObject(None).ok_or("no empty DiskObject")?;
+    let mut empty = new_empty(line!())?;
     ensure!(empty.do_ToolTypes().next().is_none() && empty.do_DefaultTool().is_none() && empty.do_Type() == 0);
     ensure!(empty.set_do_ToolTypes(&[c"A=1", c"B"]) && empty.do_ToolTypes().eq([c"A=1", c"B"]) && icon.FindToolType(&empty, c"a") == Some(c"1"));
     ensure!(empty.set_do_DefaultTool(c"x") && empty.do_DefaultTool() == Some(c"x"));
