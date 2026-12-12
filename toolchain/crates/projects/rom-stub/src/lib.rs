@@ -1,5 +1,6 @@
 //! Cold-start ROM resident that installs an Exec resource.
 #![no_std]
+#![forbid(unsafe_code)]
 
 use amiga_core::resident::{RomHooks, RomResource};
 

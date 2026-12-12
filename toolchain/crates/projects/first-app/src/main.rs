@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use amiga::prelude::*;
 
 /// The window's settings: from a Shell as `first-app TITLE "Hello" WIDTH 320`,

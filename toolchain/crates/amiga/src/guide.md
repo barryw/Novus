@@ -28,7 +28,7 @@ libraries, devices, and DOS handlers need linker support that is still pending.
 | DOS handles, arguments, output, device I/O | [`amiga-core`](../amiga_core/index.html) |
 | Portable settings I/O and AmigaDOS adapter | [`amiga_core::fileops`] |
 | ReAction gadgets and ownership | [`amiga_core::reaction`] |
-| Commodities broker lifecycle | [`amiga_core::commodities`] |
+| Commodities broker lifecycle | [`commodities`] |
 | Disk discovery, liveness, and block I/O | [`amiga_core::blockdev`] |
 | RDB parsing and edits | [`amiga_core::rdb`] |
 | Hunk image inspection | [`amiga_core::hunk`] |

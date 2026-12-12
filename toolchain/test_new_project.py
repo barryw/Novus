@@ -21,7 +21,10 @@ class ProjectScaffoldTests(unittest.TestCase):
                 project = root / "crates/projects" / name
                 self.assertIn(f'name = "{name}"', (project / "Cargo.toml").read_text())
                 self.assertIn(name, (project / "README.md").read_text())
-                self.assertTrue((project / "src/main.rs").exists() or (project / "src/lib.rs").exists())
+                source = project / "src/main.rs"
+                if not source.exists():
+                    source = project / "src/lib.rs"
+                self.assertIn("#![forbid(unsafe_code)]", source.read_text())
             datatype_source = (root / "crates/projects/example-datatype/src/lib.rs").read_text()
             self.assertIn('name = "example-datatype.datatype"', datatype_source)
             boopsi_source = (root / "crates/projects/example-boopsi/src/lib.rs").read_text()

@@ -3,7 +3,7 @@
 This project builds an AmigaOS Commodities broker. `src/main.rs` registers a
 unique name based on its Cargo package at the priority its `CX_PRIORITY` tool
 type gives (`#[derive(ToolTypes)]`; from a Shell, `CX_PRIORITY=5`), activates
-the broker, then waits for Exchange Kill or Ctrl-C. `amiga_core::commodities::Broker` owns the message port,
+the broker, then waits for Exchange Kill or Ctrl-C. `amiga::commodities::Broker` owns the message port,
 registration, replies, and cleanup. Exchange enable/disable commands are
 applied by the wrapper. The stub has no hotkey or filter and does not consume
 input events.

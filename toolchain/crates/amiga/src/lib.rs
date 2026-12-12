@@ -90,6 +90,12 @@ pub mod args {
     pub use amiga_macros::{ReadArgs, ToolTypes};
 }
 
+/// Owned Commodities broker with automatic registration and port cleanup.
+#[cfg(target_arch = "m68k")]
+pub mod commodities {
+    pub use amiga_core::commodities::{Broker, BrokerError, Event};
+}
+
 /// Declarative Exec shared libraries: see [`amiga_library`](prelude::amiga_library).
 ///
 /// Build with `default-features = false, features = ["resident"]`. The build

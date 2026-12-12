@@ -1,5 +1,7 @@
+#![forbid(unsafe_code)]
+
 use amiga::args::{ReadArgs, ToolTypes};
-use amiga_core::commodities::{Broker, Event};
+use amiga::commodities::{Broker, BrokerError, Event};
 use std::ffi::CString;
 use std::process;
 
@@ -12,7 +14,7 @@ struct Settings {
     priority: i32,
 }
 
-fn main() -> Result<(), amiga_core::commodities::BrokerError> {
+fn main() -> Result<(), BrokerError> {
     let settings: Settings = amiga::args::from_shell_or_icon().unwrap_or_else(|error| {
         eprintln!("{error}");
         process::exit(amiga::RETURN_FAIL);

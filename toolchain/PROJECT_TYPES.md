@@ -6,6 +6,9 @@ LLVM MC, LLD, and `llvm-amiga-hunk`. `build-resident-llvm.py` builds libraries,
 devices, BOOPSI classes, datatypes, and ROM resources with the same LLVM tools.
 Both build paths work on macOS arm64 and Linux x86_64. `crates/build.sh` and
 `crates/build-resident.sh` now dispatch to these LLVM builders.
+Every starter forbids unsafe code in its application crate. Using raw NDK
+operations requires deliberately removing that guard and writing an explicit
+unsafe block; ordinary applications can stay in the owned SDK APIs.
 
 | Type | Starter | LLVM artifact | Native execution evidence |
 | --- | --- | --- | --- |
