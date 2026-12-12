@@ -139,7 +139,8 @@ It found one defect, now fixed: a click on the page did nothing, because
 The space is now read-only and the window's `IDCMP_MOUSEBUTTONS` press is
 placed on the page. The self-test calls `click` directly, below that path.
 
-Miggy1200: pending for this build.
+Miggy1200 (68020, AmigaOS 3.2.3), 2026-12-11 build: `--selftest` PASS,
+return code 0.
 
 ## How it uses amiga-sys
 

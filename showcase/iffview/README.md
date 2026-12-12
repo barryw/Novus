@@ -138,7 +138,8 @@ Top Left, Title Bar? on and off; the keys T, cursor down and right, Esc and
 Q; a left click on the picture, and Quit from the menu, both quit with
 return code 0. Shift with the cursor keys was not tried by hand.
 
-Miggy1200: pending for this build.
+Miggy1200 (68020, AmigaOS 3.2.3), 2026-12-11 build: `--selftest` PASS,
+65 steps, 0 skipped, return code 0.
 
 ## How it uses amiga-sys
 

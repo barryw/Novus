@@ -1,0 +1,15 @@
+Constant Story "Novus Z-machine benchmark";
+Constant Headline "^Deterministic arithmetic and branch loop.^";
+
+[ Main outer inner sum;
+    sum = 0;
+    for (outer = 0 : outer < 10 : outer++) {
+        for (inner = 0 : inner < 10000 : inner++) {
+            sum = (sum + inner) & $7fff;
+            if (sum & 1) sum = sum + 3;
+            else sum = sum - 1;
+        }
+    }
+    print "checksum=", sum, "^";
+    quit;
+];

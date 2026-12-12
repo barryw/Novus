@@ -132,7 +132,8 @@ next Save As listed in `RAM:`; Cancel changed nothing), Project > About...
 tried: keyboard shortcuts, typing a file name, sizing or closing the window
 with the mouse.
 
-Miggy1200: pending for this build.
+Miggy1200 (68020, AmigaOS 3.2.3), 2026-12-11 build: `--selftest` PASS,
+return code 0.
 
 ## How it uses amiga-sys
 

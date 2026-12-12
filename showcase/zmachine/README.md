@@ -6,9 +6,10 @@ Border Zone and the rest), the many games written since in the same format,
 and Infocom's four graphical games, Zork Zero, Arthur, Shogun and Journey.
 
 It is the first Novus showcase: an ordinary `std` Rust program, about 7,100
-lines (8,700 with its tests), that builds to a 241 KB AmigaOS executable for
-a 68020 or better and runs from the shell, in its console window or on a
-screen of its own. It uses nothing newer than AmigaOS 2.04; so far it has
+lines (8,700 with its tests), that builds to a 273,484-byte (267.1 KiB)
+AmigaOS executable for a 68020 or better and runs from the shell, in its
+console window or on a screen of its own. It uses nothing newer than
+AmigaOS 2.04; so far it has
 been run on AmigaOS 3.2, 3.1, 3.0 and 2.04 under emulation and on a real
 68020 (Miggy1200).
 
@@ -257,6 +258,9 @@ long, has played through.
 
 Results so far:
 
+- On Miggy1200 (68020, AmigaOS 3.2.3), the 2026-12-11 build passed czech.z5
+  (406 passed, 0 failed) and praxix.z5 (all tests passed). Zork Zero opened
+  its graphical screen and exited with Ctrl-C.
 - czech: 406 passed, 0 failed. praxix: all tests passed.
 - The AmigaOS executable, on an emulated 68020, produces the same output as
   the development build, byte for byte, for czech, praxix and a 400-command
@@ -281,9 +285,9 @@ Results so far:
   137 of Arthur decode as PIL decodes them. Two games in a row leave the same
   free memory after each.
 - On a Miggy1200 (68020, no FPU, AmigaOS 3.2.3), the builds of
-  2026-12-10, this one last (`hardware-evidence/2026-12-10`): czech of versions 3, 4, 5, 7 and 8 and
-  praxix of versions 5 and 7 pass, and Zork I release 2 (version 1) and
-  Zork II release 7 (version 2) play.
+  2026-12-10 (`hardware-evidence/2026-12-10`): czech of versions 3, 4, 5, 7
+  and 8 and praxix of versions 5 and 7 pass, and Zork I release 2
+  (version 1) and Zork II release 7 (version 2) play.
   Transcripts and command files (streams 2 and 4, input stream 1), Zork I's
   `script`, `save` and `restore` work, and keys typed while a story loads
   are kept. Bold, slanted italic, reverse and font 3 show on the program's
@@ -301,13 +305,39 @@ Results so far:
   program's own screen a click reaches the story with the character cell it
   was in (`upper.inf`); Beyond Zork's F4 types `EXAMINE ` and the line goes
   on after it, in the console and on the screen; italic shows whole;
-Shogun plays in helvetica 9 and Zork Zero in times 11 with `--font`. No
+  Shogun plays in helvetica 9 and Zork Zero in times 11 with `--font`. No
   program loses free memory run after run, or keeps a library, device,
   font, port or task, and run one command at a time under `memdiff run`
   each gives back all the memory it took. Earlier builds: Zork I, Trinity
   and Border Zone played (`hardware-evidence/2026-12-06`), and `lurksound`
   played The Lurking Horror's sounds through Paula, which sounded right by
   ear.
+
+## Size and performance (2026-12-11)
+
+The release Hunk built with `opt-level = "s"` is **273,484 bytes (267.1 KiB)**,
+without story or Blorb files. For a repeatable interpreter workload,
+`bench/loop.inf` compiles with `inform -v5 bench/loop.inf loop.z5`. Its two
+nested loops execute the body 100,000 times, do arithmetic and a branch, then
+print `checksum=10320`. There is no input or output inside the loops.
+
+Timing used a separate copy of the same source with `Instant::now()` immediately
+before `Machine::run()` and `elapsed()` immediately after it. Input came from
+`NIL:` and output went to a file. Timing includes the story's final checksum
+output, but excludes loading the story and constructing the machine. This
+instrumentation is absent from the release Hunk above.
+
+| Build and system | Hunk size | Loop time |
+| --- | ---: | ---: |
+| `opt-level = "s"`, Miggy1200 68020, AmigaOS 3.2.3, three runs | 276,280 bytes (instrumented) | 71.215, 71.205, 71.701 s; median 71.215 s |
+| `opt-level = "s"`, FS-UAE 68020, AmigaOS 3.2, five runs | 276,280 bytes (instrumented) | 60.856, 60.856, 60.856, 60.856, 60.857 s of emulated time |
+| `opt-level = 2`, same emulator, three runs | 394,900 bytes (instrumented) | 59.617, 59.616, 59.618 s of emulated time |
+
+The size build is 30.0% smaller than the speed build for this instrumented
+comparison. The speed build cuts this workload's emulated time by 2.0%.
+Miggy1200 completes 1,404 loop bodies per second at the median 71.215 s.
+FS-UAE used warp mode, so its host wall time is not a 68020 performance number.
+This workload does not qualify other CPU profiles or interactive graphics speed.
 
 ## Layout
 

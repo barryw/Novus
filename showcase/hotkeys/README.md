@@ -88,8 +88,8 @@ cargo build --release
 
 with the Novus toolchain and `AMIGA_NDK` set to the NDK 3.2 directory (the
 target is set in `.cargo/config.toml`). The executable is
-`target/m68020-unknown-amigaos/release/hotkeys`, 421,160 bytes; copy
-`hotkeys.guide` next to it.
+`target/m68020-unknown-amigaos/release/hotkeys`, 446,480 bytes in the
+2026-12-11 build; copy `hotkeys.guide` next to it.
 
 ## Testing
 
@@ -146,7 +146,8 @@ say 'ADD gives rc' rc
 say result
 ```
 
-Miggy1200: pending for this build.
+Miggy1200 (68020, AmigaOS 3.2.3), 2026-12-11 build: `--selftest` PASS,
+31 steps, return code 0.
 
 ## How it uses amiga-sys
 

@@ -103,8 +103,8 @@ With the Novus toolchain and `AMIGA_NDK` set to an NDK 3.2 directory:
 cargo build --release
 ```
 
-The executable is `target/m68020-unknown-amigaos/release/filer` (432,632
-bytes in this build). On the development machine
+The executable is `target/m68020-unknown-amigaos/release/filer` (464,548
+bytes in the 2026-12-11 build). On the development machine
 `cargo test --target aarch64-apple-darwin` runs the 17 unit tests of the
 plain modules (`text`, `entry`, `layout`); all pass.
 
@@ -142,7 +142,8 @@ directory with `ALL QUIET` and of a file, `DELETE` of both with `ALL`, and
 the failures (an object that is not there, a bad `SORT`, a missing argument,
 an unknown command) with return codes 0, 10, 10, 20 and 5.
 
-Miggy1200: pending for this build.
+Miggy1200 (68020, AmigaOS 3.2.3), 2026-12-11 build: `--selftest` PASS,
+return code 0.
 
 ## How it uses amiga-sys
 
