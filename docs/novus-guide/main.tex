@@ -1,0 +1,183 @@
+\documentclass[11pt,letterpaper]{article}
+% chktex-file 36: parentheses in literal Rust syntax need no preceding space.
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=0.82in]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{listings}
+\usepackage{upquote}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!45!black,urlcolor=blue!45!black,pdftitle={Rust on the Amiga with Novus}}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,showstringspaces=false,frame=single,rulecolor=\color{black!25},xleftmargin=0.2em,xrightmargin=0.2em}
+\newcommand{\pathcode}[1]{\texttt{\detokenize{#1}}}
+
+\title{Rust on the Amiga with Novus\\\large A short developer guide}
+\author{Novus project}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+Novus builds native AmigaOS Hunk programs from Rust for 68020 and newer
+machines. This guide gets a program running, shows how the SDK keeps native
+resources owned, and explains when direct NDK access needs explicit unsafe
+code. It describes the current repository build flow; the planned
+single-distribution install flow is not complete.
+\end{abstract}
+\tableofcontents
+
+\section{First program}
+
+From the repository root, set \pathcode{AMIGA_NDK} to an installed NDK 3.2R4
+directory, create a Shell project, then build it:
+
+\begin{lstlisting}
+export AMIGA_NDK=/path/to/NDK_3.2R4
+sh toolchain/new-project.sh cli hello-amiga
+cd toolchain/crates
+./build.sh hello-amiga
+\end{lstlisting}
+
+Result is \pathcode{toolchain/crates/target/m68020-unknown-amigaos/release/hello-amiga}.
+Copy the Hunk to an Amiga volume and run it from a Shell. Starter source uses
+ordinary Rust \pathcode{println!}; \pathcode{std::env::args()} and normal
+\pathcode{Result} error propagation work in standard programs.
+
+For a windowed program, use \pathcode{workbench} instead of \pathcode{cli},
+then build with \lstinline!./build.sh --workbench NAME!. Build also writes an
+\pathcode{.info} icon. Put executable and icon in the same drawer. Workbench
+tool types become typed settings through \lstinline!#[derive(ToolTypes)]!; the
+same struct accepts Shell arguments through \lstinline!#[derive(ReadArgs)]!.
+
+The generator also supports \pathcode{commodity}, \pathcode{library},
+\pathcode{device}, \pathcode{handler}, \pathcode{boopsi},
+\pathcode{datatype}, and \pathcode{rom}. Each starter has a README and a
+crate-level \lstinline|#![forbid(unsafe_code)]| guard.
+
+\section{Choose an SDK layer}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Crate & Use it for \\
+\midrule
+\pathcode{amiga} & Application APIs: windows, arguments, drawing, owned OS resources, and safe resident definitions. Start here. \\
+\pathcode{amiga-core} & Native ownership and subsystem implementation. Most applications reach it through \pathcode{amiga}. \\
+\pathcode{amiga-sys} & Raw NDK vectors, structures, constants, and reviewed low-level methods. Use when higher layers have no operation. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Native implementations and isolated unsafe code live in the lower layers.
+\pathcode{amiga} itself forbids unsafe code. Raw access remains available
+through \pathcode{amiga::sys}, but generated project roots also forbid unsafe;
+using a raw vector requires removing that guard and writing an explicit
+unsafe block with the vector's lifetime and ownership contract.
+
+\section{Own native resources}
+
+Use handles that close on drop. Open operations return errors; a borrowed
+window cannot outlive its Intuition handle. Keep drawing within the window's
+borrow. A small Workbench program looks like this:
+
+\begin{lstlisting}
+#![forbid(unsafe_code)]
+use amiga::prelude::*;
+
+fn main() -> Result<(), AmigaError> {
+    let exec = Exec::attach()?;
+    let intuition = Intuition::open(&exec)?;
+    let mut window = intuition.window("Hello, Amiga")
+        .size(640, 256)
+        .close_gadget(true)
+        .open()?;
+
+    while let Some(event) = window.wait_event()? {
+        if matches!(event, Event::CloseRequested) {
+            break;
+        }
+    }
+    Ok(())
+}
+\end{lstlisting}
+
+When \pathcode{main} returns, the window and library handles close. The SDK
+also tracks many native resources for process exit paths, including aborting
+panics; panic on this target does not unwind Rust stack frames. That cleanup
+does not make an arbitrary raw NDK call safe or repair every OS defect.
+
+For fallible file operations, propagate \pathcode{Result} with \pathcode{?}.
+For checked lengths, pass slices instead of separate pointer and length pairs. Keep an
+owned object alive for every OS pointer that refers to it. Do not call a raw
+free or close operation on an object still held by a safe owner.
+
+\section{When the NDK is necessary}
+
+First look for an owned \pathcode{amiga} API\@. If none exists, inspect the
+reviewed \pathcode{amiga-sys} method. The raw vector is still available in
+its library module, but every raw vector is unsafe. Check the installed
+library version, nullability, buffer size, which side owns returned memory,
+and whether the OS retains each pointer after the call. Document these
+conditions beside the unsafe block. If several applications need the same
+operation, add one reviewed owner in \pathcode{amiga-core} and expose it from
+\pathcode{amiga}.
+
+The compiler checks Rust types and lifetimes described by the wrapper. It
+cannot make an undocumented OS pointer lifetime correct. Known AmigaOS
+defects, including leaks and cases where an NDK Autodoc contradicts observed
+behavior, are recorded in \pathcode{toolchain/OS_DEFECTS.md}. These are
+version-specific observations, not a promise that every ROM behaves alike.
+
+\section{Build and test loop}
+
+Build one package at a time with \pathcode{toolchain/crates/build.sh}; resident
+and compact feature combinations can conflict in a whole-workspace build.
+Run pure modules' host tests, then check target behavior in FS-UAE\@. Test
+changed hardware-facing binaries on a real Amiga such as Miggy1200. A
+successful emulator run does not prove timing or CPU-specific optimization.
+
+Treat a Guru, a leaked OS resource, or a changed exit condition in safe
+application code as an SDK defect to investigate. Capture program, ROM and
+library versions, input, and a minimal reproducer. A safe API should either
+own its resources and clean them up or reject the operation before passing an
+invalid state to AmigaOS\@.
+
+\section{Reference map}
+
+This short guide intentionally does not duplicate 1,295 generated NDK vector
+entries. Complete Rust signatures and matched local NDK Autodocs are generated
+into \pathcode{amiga-sys} Rustdoc from the installed NDK\@. Vectors are grouped
+by library module, such as \pathcode{amiga_sys::dos},
+\pathcode{amiga_sys::exec}, and \pathcode{amiga_sys::intuition}\@. A method's
+signature is the authoritative Rust input/output contract; its safety section
+states what remains the caller's responsibility.
+
+\subsection*{Example: reviewed DOS file operations}
+
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Item & Rust contract \\
+\midrule
+Input & \pathcode{Dos::Open(&CStr, OpenMode)} takes terminated name and checked mode. \\
+Output & \lstinline!Result<File<'_>, Error>!; \pathcode{File} is owned and closes on drop. \\
+Failure & Error carries DOS failure; caller handles or propagates it. \\
+Hazards & Do not use file after close. Raw \pathcode{dos::Open} returns a BPTR and requires manual ownership. \\
+\bottomrule
+\end{tabularx}
+
+\subsection*{A printable reference should be generated separately}
+
+For each NDK vector, a generated reference needs: library and minimum
+version; Rust raw and reviewed method signatures; named inputs and outputs;
+NDK description; ownership and safety contract; known OS defects with tested
+versions; and the higher-level \pathcode{amiga} operation, when one exists.
+An absent field must say ``not documented'' or ``not yet reviewed'' rather
+than imply safety. Source data already exists in NDK SFD files, local
+Autodocs, \pathcode{amiga-sys} review tables, and
+\pathcode{toolchain/OS_DEFECTS.md}. Generating from those sources keeps the
+reference aligned with the compiler; hand-maintaining a second list would
+allow signatures and bug notes to drift.
+
+\end{document}
