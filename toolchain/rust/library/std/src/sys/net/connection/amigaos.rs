@@ -23,6 +23,7 @@ const FIONBIO: u32 = 0x8004_667e;
 const EAGAIN: i32 = 35;
 const EINPROGRESS: i32 = 36;
 const EISCONN: i32 = 56;
+const SIGBREAKF_CTRL_C: u32 = 1 << 12;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -106,6 +107,9 @@ fn socket_error(code: i32) -> io::Error {
 }
 
 fn wait_retry(start: Instant, timeout: Option<Duration>) -> io::Result<()> {
+    if unsafe { sys::set_signal(0, SIGBREAKF_CTRL_C) } & SIGBREAKF_CTRL_C != 0 {
+        return Err(ErrorKind::Interrupted.into());
+    }
     if timeout.is_some_and(|limit| start.elapsed() >= limit) {
         return Err(io::Error::new(ErrorKind::TimedOut, "socket operation timed out"));
     }
@@ -503,9 +507,11 @@ impl TcpStream {
                             seconds: remaining.as_secs().min(30) as i32,
                             micros: (remaining.subsec_micros() + 999).min(999_999) as i32,
                         };
+                        let mut signals = SIGBREAKF_CTRL_C;
                         let ready = unsafe { base.call::<-126>(
-                            nfds, 0, 0, 0, 0, addr(bits.as_mut_ptr()), 0, addr(&raw mut wait),
+                            nfds, addr(&raw mut signals), 0, 0, 0, addr(bits.as_mut_ptr()), 0, addr(&raw mut wait),
                         ) } as i32;
+                        if signals & SIGBREAKF_CTRL_C != 0 { return Err(ErrorKind::Interrupted.into()); }
                         if ready > 0 { break; }
                         if ready == 0 { continue; }
                         let error = base.error();

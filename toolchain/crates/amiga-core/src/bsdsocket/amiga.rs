@@ -49,6 +49,16 @@ struct HostEnt {
 }
 
 #[repr(C)]
+struct DomainNameServerNode {
+    node: t::MinNode,
+    size: i32,
+    address: *const c_char,
+    use_count: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<DomainNameServerNode>() == 20);
+
+#[repr(C)]
 struct TimeVal { seconds: i32, microseconds: i32 }
 
 type FdSet = [u32; 8];
@@ -114,6 +124,42 @@ impl<'d> SocketLibrary<'d> {
     }
 
     fn base(&self) -> u32 { self.library.raw() as u32 }
+
+    /// First IPv4 DNS server in the live Roadshow resolver list, if supported.
+    /// Older AmiTCP stacks have no DNS-list vectors; pass an explicit server there.
+    pub fn default_dns_server(&self) -> Option<Ipv4Addr> {
+        let header = self.library.raw().cast::<t::Library>();
+        // SAFETY: this library remains open for self's lifetime. Check both
+        // version and negative vector span before calling Roadshow extensions.
+        if unsafe { (*header).lib_Version < 4 || (*header).lib_NegSize < 534 } {
+            return None;
+        }
+        // Roadshow documents this capability tag for optional DNS vectors.
+        let mut supported = 0u32;
+        let tags = [t::TagItem { ti_Tag: 0x8000_806c, ti_Data: &raw mut supported as u32 },
+            t::TagItem { ti_Tag: 0, ti_Data: 0 }];
+        if unsafe { raw_socket_base_tags(self.base(), tags.as_ptr()) } != 0 || supported == 0 {
+            return None;
+        }
+        let list = unsafe { raw_obtain_dns_list(self.base()) };
+        if list.is_null() { return None; }
+        let mut node = unsafe { (*list).lh_Head.cast::<t::MinNode>() };
+        let mut server = None;
+        while !node.is_null() && unsafe { !(*node).mln_Succ.is_null() } {
+            // SAFETY: Roadshow returns DomainNameServerNode entries in this
+            // copied list. Address stays live until the list is released.
+            let entry = unsafe { &*node.cast::<DomainNameServerNode>() };
+            if entry.size >= 20 && !entry.address.is_null() {
+                server = unsafe { CStr::from_ptr(entry.address) }.to_str().ok()
+                    .and_then(|text| text.parse().ok());
+                if server.is_some() { break; }
+            }
+            node = entry.node.mln_Succ;
+        }
+        // SAFETY: this list came from ObtainDomainNameServerList above.
+        unsafe { raw_release_dns_list(self.base(), list) };
+        server
+    }
 
     /// Check Amiga IPv4 interfaces without contacting a remote host.
     ///
@@ -400,4 +446,24 @@ unsafe fn raw_gethostbyname(base: u32, host: *const c_char) -> *const HostEnt {
         base = in(reg) base, lateout("d0") result, inlateout("a0") host as u32 => _,
         lateout("d1") _, lateout("a1") _); }
     result as *const HostEnt
+}
+
+unsafe fn raw_obtain_dns_list(base: u32) -> *mut t::List {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-534, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, lateout("d0") result, lateout("d1") _, lateout("a0") _, lateout("a1") _); }
+    result as *mut t::List
+}
+
+unsafe fn raw_release_dns_list(base: u32, list: *mut t::List) {
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-528, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("a0") list as u32 => _, lateout("d0") _, lateout("d1") _, lateout("a1") _); }
+}
+
+unsafe fn raw_socket_base_tags(base: u32, tags: *const t::TagItem) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-294, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("a0") tags as u32 => _, lateout("d0") result,
+        lateout("d1") _, lateout("a1") _); }
+    result as i32
 }

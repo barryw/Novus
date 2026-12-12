@@ -341,6 +341,14 @@ returned to Shell without Guru.
 The separate upstream `create_dir_all_bare` case passed on FS-UAE 68020 and
 Miggy1200 from the same fresh Cargo target build.
 
+12 December 2026: Amiga `std::net` retry waits and TCP `connect_timeout`
+now observe Ctrl-C and return `Interrupted`. A Rust `nslookup` built from
+the updated `std` resolved a name through Miggy1200's live Roadshow DNS
+server (exit 0), then stopped a separate waiting UDP query on Ctrl-C well
+before its 20-second timeout (exit 20). Its socket cleanup returned to Shell
+without Guru. Other socket stacks and cancellation during every TCP phase
+remain unqualified.
+
 | Public `std` surface | Current Amiga evidence | Remaining verification |
 | --- | --- | --- |
 | `any`, `array`, `async_iter`, `cell`, `char`, `clone`, `cmp`, `convert`, `default`, `field`, `future`, `hint`, integer modules, `intrinsics`, `iter`, `marker`, `mem`, `ops`, `option`, `pin`, `ptr`, `range`, `result`, `unsafe_binder` | Reexported from target-built `core`; upstream `coretests` passed 2,725 cases on FS-UAE 68020, 68030, 68040, and 68060 and Miggy1200, with 5 ignored and 247 panic-abort cases filtered in each full run. `Future::poll`, `poll_fn`, `Poll`, an `async` block, and cancellation drop pass FS-UAE 68020/30/40/60 and Miggy1200. | Ignored and panic-abort cases, broader async behavior, and architecture-specific intrinsics remain unqualified. |
