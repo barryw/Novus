@@ -78,6 +78,8 @@ fn create_report(dos: &Dos, bytes: &[u8]) -> Result<(), FileError> {
 separate `Uninhibit` error when resume fails. Both act on an existing DOS
 device name ending in `:`. Verify the selected device before calling them.
 
+`Dos::run()` runs a NUL-terminated Shell command with the process's console
+streams and returns its DOS result; a negative result means launch failed.
 `Dos::run_silent()` runs a NUL-terminated Shell command with input and output
 on `NIL:`. It returns `None` if either stream cannot open, or `Some(return_code)`
 when the command finishes. Use it from a worker for commands that can block:

@@ -3,6 +3,14 @@ use amiga_sys::{self as sys, types as t};
 use core::ffi::CStr;
 
 impl Dos {
+    /// Runs a Shell command with this process's standard input and output.
+    /// Returns the command's return code, or a negative DOS failure code.
+    pub fn run(&self, command: &CStr) -> i32 {
+        let tags = [t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 }];
+        // SAFETY: command is NUL-terminated; SystemTagList finishes before it drops.
+        unsafe { sys::SystemTagList(self.base(), command.as_ptr().cast(), tags.as_ptr()) }
+    }
+
     /// Runs a Shell command with both streams connected to `NIL:`.
     ///
     /// Returns `None` if either stream cannot be opened. A nonzero result is
