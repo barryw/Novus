@@ -18,6 +18,9 @@ pub use safe::{IntoMutPtr, IntoPtr, TagValue, Tags};
 
 pub mod exit;
 
+#[cfg(target_arch = "m68k")]
+pub mod mmio;
+
 mod ffp;
 mod support;
 

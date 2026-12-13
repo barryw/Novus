@@ -26,7 +26,7 @@ fingerprint_rustflags = run_path(str(ROOT / "stdlib_cache.py"))["fingerprint_rus
 verify_packaged_source = run_path(str(ROOT / "stdlib_cache.py"))["verify_packaged_source"]
 
 
-def build(kind: str, package: str) -> Path:
+def build(kind: str, package: str, project_dir: Path | None = None) -> Path:
     formats = {"library": ("library", "library"),
                "device": ("device", "device"),
                "boopsi": ("class", "class"),
@@ -37,7 +37,7 @@ def build(kind: str, package: str) -> Path:
     resident_kind, extension = formats[kind]
     if not re.fullmatch(r"[a-z][a-z0-9-]*", package):
         raise ValueError(f"invalid package name: {package}")
-    project = CRATES / "projects" / package
+    project = Path(project_dir).resolve() if project_dir is not None else CRATES / "projects" / package
     if not (project / "Cargo.toml").is_file():
         raise FileNotFoundError(f"project not found: {project}")
     source = project / "resident-llvm.s"
@@ -56,13 +56,21 @@ def build(kind: str, package: str) -> Path:
 
     environment = os.environ.copy()
     environment["RUSTC"] = str(RUST / "rustc")
+    if project_dir is not None:
+        environment.setdefault("CARGO_TARGET_DIR", str(CRATES / "target"))
+        environment.setdefault("CARGO_PROFILE_RELEASE_PANIC", "abort")
+        environment.setdefault("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s")
+        environment.setdefault("CARGO_PROFILE_RELEASE_LTO", "true")
+        environment.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
     packaged_library = RUST.parent / "lib/rustlib/src/rust/library"
     verify_packaged_source(ROOT / "rust/library", packaged_library)
     fingerprint_rustflags(environment, packaged_library,
                           (RUST / "rustc", LLVM / "llvm-mc", LLVM / "ld.lld",
                            LLVM / "llvm-amiga-hunk"))
-    subprocess.run([RUST / "cargo", "build", "--release", "-p", package, "--lib"],
-                   cwd=CRATES, env=environment, check=True)
+    cargo = [RUST / "cargo", "build", "--release", "--lib"]
+    cargo += (["--manifest-path", str(project / "Cargo.toml")]
+              if project_dir is not None else ["-p", package])
+    subprocess.run(cargo, cwd=CRATES, env=environment, check=True)
     output_dir = CRATES / environment.get("CARGO_TARGET_DIR", "target") / "m68020-unknown-amigaos/release"
     archive = output_dir / f"lib{package.replace('-', '_')}.a"
     if not archive.is_file():
@@ -241,8 +249,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("library", "device", "boopsi", "datatype", "rom"))
     parser.add_argument("package")
+    parser.add_argument("--project-dir", type=Path,
+                        help="build a resident crate outside the Novus workspace")
     args = parser.parse_args()
     try:
-        print(build(args.kind, args.package))
+        print(build(args.kind, args.package, args.project_dir))
     except (FileNotFoundError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"novus resident build: {error}\n")

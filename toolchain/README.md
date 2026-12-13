@@ -146,7 +146,10 @@ Workbench, commodity, and handler projects, or `build-resident-llvm.py` for
 library, device, BOOPSI, datatype, and ROM projects. Both commands need
 `AMIGA_NDK` and packaged host Rust/LLVM trees. `new-project.sh` scaffolds all
 nine kinds. `crates/build.sh` and `crates/build-resident.sh` also dispatch to
-the LLVM builders. Forked Cargo tracks `-Z build-std` source files in its
+the LLVM builders. For resident source outside Novus, pass
+`--project-dir /path/to/crate` to `build-resident-llvm.py`; it applies the
+Novus size and panic-abort profile and writes output to the Novus target
+directory. Forked Cargo tracks `-Z build-std` source files in its
 dep-info, so direct Cargo builds rebuild after packaged stdlib edits. Project
 builders also fingerprint packaged library sources and host tools into Cargo
 flags so cached binaries rebuild after toolchain edits. Builds retain host-only `.sym`
