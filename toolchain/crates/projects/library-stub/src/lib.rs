@@ -3,7 +3,7 @@
 
 use amiga::library::prelude::*;
 
-#[amiga_library(name = "library-stub.library", version = 1, revision = 0)]
+#[amiga_library]
 mod library {
     #[export]
     pub fn value() -> u32 { 42 }

@@ -43,7 +43,7 @@ mod library;
 /// Defines an Exec shared library from a module of safe Rust functions.
 ///
 /// ```rust,ignore
-/// #[amiga_library(name = "counter.library", version = 1, revision = 0, per_opener = State)]
+/// #[amiga_library(per_opener = State)]
 /// mod counter {
 ///     #[derive(Default)]
 ///     pub struct State { total: i32 }
@@ -60,18 +60,24 @@ mod library;
 /// ```
 ///
 /// Each `#[export]` function becomes an Exec vector in declaration order.
-/// Arguments are `i8`, `u8`, `i16`, `u16`, `i32`, or `u32`; the result is one
-/// of those or nothing. Name each argument's register in `#[export(...)]`
+/// Arguments are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, or `*mut u8` (C `APTR`);
+/// the result is an integer type or nothing. Pointer dereference still needs
+/// explicit unsafe code, normally isolated in a lower-level crate. Name each
+/// argument's register in `#[export(...)]`
 /// from `d0`-`d7` and `a0`-`a5`; without names, arguments take `d0`, `d1`, and
 /// so on. The result returns in `d0`. `private` keeps a function out of the C
 /// headers and marks it private in the `.fd`.
+/// Omitting `name`, `version`, or `revision` uses the Cargo package name plus
+/// `.library`, version 1, and revision 0. Set any field to override its default.
+/// A panicked export returns all one bits by default; set
+/// `#[export(panic_value = N)]` when the API requires a specific failure code.
 ///
 /// `per_opener = State` gives every `OpenLibrary` its own base with a fresh
 /// `State::default()`, dropped by `CloseLibrary`. An export whose first
 /// parameter is `&mut State` or `&State` gets the caller's state. Without it,
 /// all openers share one base. `State::default` and `Drop` run under `Forbid`
-/// in the opener's task: they must not wait. A function that panics returns 0
-/// and breaks the library, which then refuses every open.
+/// in the opener's task: they must not wait. A panic breaks the library,
+/// which then refuses every open and returns each export's failure value.
 ///
 /// C names are the function names in `CamelCase`. The build writes the
 /// library and a `NAME-dev` directory with `FD/NAME_lib.fd`,

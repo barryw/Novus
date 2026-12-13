@@ -25,3 +25,6 @@ changed binaries on Miggy1200 where hardware behavior matters. Functional CPU
 profile passes do not prove CPU-specific optimization. Track gaps in
 `toolchain/STDLIB_PORT_AUDIT.md`, `toolchain/CPU_PROFILES.md`, and
 `toolchain/PRD_COVERAGE.md`.
+
+Always run resident library generator, ABI, lifecycle, and panic changes on
+Miggy1200 before reporting them complete; FS-UAE alone is insufficient.

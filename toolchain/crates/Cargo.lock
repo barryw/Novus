@@ -32,6 +32,7 @@ dependencies = [
 name = "amiga-macros"
 version = "0.1.0"
 dependencies = [
+ "amiga",
  "proc-macro2",
  "quote",
  "syn",

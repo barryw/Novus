@@ -57,6 +57,7 @@ pub(crate) fn c_type(rust: &str) -> Option<&'static str> {
         "u16" => "UWORD",
         "i32" => "LONG",
         "u32" => "ULONG",
+        "*mut u8" => "APTR",
         "()" => "VOID",
         _ => return None,
     })

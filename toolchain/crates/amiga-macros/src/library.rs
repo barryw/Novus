@@ -82,22 +82,29 @@ pub(crate) fn check_plain(function: &syn::ItemFn, what: &str) -> syn::Result<()>
     Ok(())
 }
 
-/// Registers and privacy from `#[export]` or `#[export(d0, a0, private)]`.
-fn parse_export(attribute: &Attribute) -> syn::Result<(Vec<&'static str>, bool)> {
+/// Registers, privacy, and optional panic result from `#[export]`.
+fn parse_export(attribute: &Attribute) -> syn::Result<(Vec<&'static str>, bool, Option<Expr>)> {
     if matches!(attribute.meta, Meta::Path(_)) {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, None));
     }
-    let words = attribute.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?;
+    let words = attribute.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
     let mut registers = Vec::new();
     let mut private = false;
+    let mut panic_value = None;
     for word in words {
-        if word == "private" {
-            private = true;
-        } else {
-            registers.push(interface::parse_register(&word.to_string()).map_err(|message| syn::Error::new_spanned(&word, message))?);
+        match word {
+            Meta::Path(path) if path.is_ident("private") && !private => private = true,
+            Meta::NameValue(pair) if pair.path.is_ident("panic_value") && panic_value.is_none() => {
+                panic_value = Some(pair.value);
+            }
+            Meta::Path(path) => {
+                registers.push(interface::parse_register(&path.to_token_stream().to_string())
+                    .map_err(|message| syn::Error::new_spanned(&path, message))?);
+            }
+            _ => return Err(syn::Error::new_spanned(word, "unknown or repeated export option")),
         }
     }
-    Ok((registers, private))
+    Ok((registers, private, panic_value))
 }
 
 /// Rust integer type name of an export argument or result.
@@ -113,8 +120,39 @@ fn integer(value: &Type) -> syn::Result<String> {
     }
 }
 
+/// Register argument that may carry an opaque writable byte buffer pointer.
+/// Dereferencing remains explicit unsafe code in the library implementation.
+fn argument_type(value: &Type) -> syn::Result<String> {
+    if let Type::Ptr(pointer) = value {
+        if pointer.mutability.is_some()
+            && matches!(&*pointer.elem, Type::Path(path) if path.path.is_ident("u8"))
+        {
+            return Ok("*mut u8".into());
+        }
+    }
+    integer(value).map_err(|_| syn::Error::new_spanned(value,
+        "export ABI supports i8, u8, i16, u16, i32, u32, or *mut u8 arguments"))
+}
+
 pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
-    let definition = parse_definition(args, ".library")?;
+    let mut module: ItemMod = syn::parse2(input)?;
+    let mut arguments = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(args)?;
+    let has_field = |arguments: &Punctuated<Meta, Token![,]>, field: &str| arguments.iter().any(|option| match option {
+        Meta::NameValue(value) => value.path.is_ident(field),
+        _ => false,
+    });
+    if !has_field(&arguments, "name") {
+        let stem = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| module.ident.to_string());
+        let name = LitStr::new(&format!("{stem}.library"), module.ident.span());
+        arguments.push(syn::parse_quote!(name = #name));
+    }
+    if !has_field(&arguments, "version") {
+        arguments.push(syn::parse_quote!(version = 1));
+    }
+    if !has_field(&arguments, "revision") {
+        arguments.push(syn::parse_quote!(revision = 0));
+    }
+    let definition = parse_definition(arguments.into_token_stream(), ".library")?;
     let mut opener: Option<Type> = None;
     for option in &definition.options {
         match option {
@@ -126,7 +164,6 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
         }
     }
     let library_name = definition.name.value();
-    let mut module: ItemMod = syn::parse2(input)?;
     let module_ident = module.ident.clone();
     if !module_ident.to_string().is_ascii() {
         return Err(syn::Error::new_spanned(&module_ident, "library module name must be ASCII"));
@@ -156,7 +193,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
         if !ident.to_string().is_ascii() {
             return Err(syn::Error::new_spanned(&ident, "exported function names must be ASCII"));
         }
-        let (given, private) = parse_export(&exports[0])?;
+        let (given, private, panic_value) = parse_export(&exports[0])?;
         let mut takes_state = false;
         let mut arguments = Vec::new();
         for (index, input) in function.sig.inputs.iter().enumerate() {
@@ -171,7 +208,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
                 takes_state = true;
                 continue;
             }
-            let rust = integer(&argument.ty)?;
+            let rust = argument_type(&argument.ty)?;
             let name = match &*argument.pat {
                 Pat::Ident(pattern) => pattern.ident.to_string().trim_start_matches('_').to_owned(),
                 _ => String::new(),
@@ -186,6 +223,9 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
             ReturnType::Type(_, result) if matches!(&**result, Type::Tuple(tuple) if tuple.elems.is_empty()) => "()".into(),
             ReturnType::Type(_, result) => integer(result)?,
         };
+        if result == "()" && panic_value.is_some() {
+            return Err(syn::Error::new_spanned(&exports[0], "void export cannot set panic_value"));
+        }
         let c_name = interface::camel_case(&ident.to_string());
         if functions.iter().any(|existing: &Function| existing.name == c_name) {
             return Err(syn::Error::new_spanned(&ident, format!("two exports have the C name `{c_name}`")));
@@ -212,12 +252,19 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
             _ => quote!(#ident(#(#casts),*)),
         };
         let body = if result == "()" { quote!({ #call; 0 }) } else { quote!(#call as u32) };
-        // A panic in the function returns 0 to its caller and breaks the library.
+        let failure = if let Some(value) = panic_value {
+            let ReturnType::Type(_, ty) = &function.sig.output else { unreachable!() };
+            quote!({ const VALUE: #ty = #value; VALUE as u32 })
+        } else if result == "()" {
+            quote!(0)
+        } else {
+            quote!(u32::MAX)
+        };
         generated.push(quote! {
             #[doc(hidden)]
             #[allow(unused_variables)]
             extern "C" fn #bridge(__novus_base: #base_type, #(#parameters: u32),*) -> u32 {
-                ::amiga::library::call_export(|| #body)
+                ::amiga::library::call_export_or(#failure, || #body)
             }
             #[doc(hidden)]
             #[allow(non_upper_case_globals, dead_code)]
@@ -299,6 +346,49 @@ mod tests {
     fn rejects_non_abi_types() {
         assert!(error(quote!(mod m { #[export] pub fn add(a: String) -> i32 { 0 } })).contains("export ABI supports"));
         assert!(error(quote!(mod m { #[export] pub fn add(a: i32) -> u64 { 0 } })).contains("export ABI supports"));
+        assert!(error(quote!(mod m { #[export] pub fn add(a: *mut u16) -> u32 { 0 } })).contains("*mut u8"));
+        assert!(error(quote!(mod m { #[export] pub fn add() -> *mut u8 { core::ptr::null_mut() } })).contains("export ABI supports"));
+    }
+
+    #[test]
+    fn pointer_argument_preserves_c_buffer_abi() {
+        let tokens = expand(
+            quote!(name = "novusrng.library", version = 1, revision = 0),
+            quote!(mod rng {
+                #[export(a0, d0)] pub fn fill_random(output: *mut u8, length: u32) -> u32 { 3 }
+            }),
+        ).unwrap().to_string();
+        assert!(tokens.contains("FillRandom(output,length)(a0/d0)"), "{tokens}");
+        assert!(tokens.contains("ULONG FillRandom(APTR output, ULONG length)"), "{tokens}");
+    }
+
+    #[test]
+    fn omitted_library_fields_use_package_name_and_initial_version() {
+        let tokens = expand(quote!(), quote!(mod library {
+            #[export] pub fn value() -> u32 { 42 }
+        })).unwrap().to_string();
+        let name = format!("{}.library", env!("CARGO_PKG_NAME"));
+        assert!(tokens.contains(&name), "{tokens}");
+        assert!(tokens.contains("amiga-macros_lib.sfd 1.0"), "{tokens}");
+        assert!(tokens.contains("call_export_or (u32 :: MAX"), "{tokens}");
+    }
+
+    #[test]
+    fn explicit_version_overrides_default_independently() {
+        let tokens = expand(quote!(version = 5), quote!(mod library {
+            #[export] pub fn value() -> u32 { 42 }
+        })).unwrap().to_string();
+        assert!(tokens.contains("amiga-macros_lib.sfd 5.0"), "{tokens}");
+    }
+
+    #[test]
+    fn explicit_panic_value_is_typed_and_void_rejected() {
+        let tokens = expand(quote!(), quote!(mod m {
+            #[export(panic_value = 7)] pub fn status() -> u8 { 0 }
+        })).unwrap().to_string();
+        assert!(tokens.contains("const VALUE : u8 = 7"), "{tokens}");
+        assert!(error(quote!(mod m { #[export(panic_value = 7)] pub fn f() {} }))
+            .contains("void export cannot set panic_value"));
     }
 
     #[test]

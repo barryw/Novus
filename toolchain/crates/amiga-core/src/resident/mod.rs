@@ -116,14 +116,21 @@ pub trait LibraryHooks {
     }
 }
 
-/// Runs a library function for its caller: 0 when it panics, and without
-/// running it once the library is broken.
+/// Runs a legacy library function for its caller: 0 when it panics or the
+/// library is broken.
 #[doc(hidden)]
 pub fn call_export(call: impl FnOnce() -> u32) -> u32 {
+    call_export_or(0, call)
+}
+
+/// Runs a library function for its caller: `failure` when it panics or the
+/// library is broken.
+#[doc(hidden)]
+pub fn call_export_or(failure: u32, call: impl FnOnce() -> u32) -> u32 {
     if broken() {
-        return 0;
+        return failure;
     }
-    catch(call).unwrap_or(0)
+    catch(call).unwrap_or(failure)
 }
 
 /// Exports shared-library callbacks with default lifecycle behavior.

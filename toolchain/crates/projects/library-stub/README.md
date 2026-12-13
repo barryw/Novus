@@ -4,10 +4,18 @@
 public `#[export]` functions. Application source can use
 `#![forbid(unsafe_code)]`. Exports become Exec vectors in declaration order:
 first at LVO -30, next at -36, and so on. Arguments and results are
-`i8/u8/i16/u16/i32/u32`; a function may also return nothing. Arguments pass in
+`i8/u8/i16/u16/i32/u32`, plus `*mut u8` (C `APTR`) for a writable byte buffer;
+a function may also return nothing. Dereferencing a pointer needs explicit
+unsafe code in a lower layer. Arguments pass in
 `D0`, `D1`, ... unless `#[export(d0, a0)]` names their registers (`d0`-`d7`,
 `a0`-`a5`); results return in `D0`. `#[export(private)]` keeps a function out
 of the C headers.
+
+`#[amiga_library]` uses Cargo package name plus `.library`, version 1, and
+revision 0. Override any field with `name = "..."`, `version = N`, or
+`revision = N`. A panic or broken library returns all one bits from integer
+exports by default. Use `#[export(panic_value = N)]` for an API-specific failure
+code, especially when zero means success. Void exports return zero.
 
 By default all openers share one library base. With
 `per_opener = State`, each `OpenLibrary` gets its own base and a fresh

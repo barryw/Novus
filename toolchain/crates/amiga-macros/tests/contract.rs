@@ -1,3 +1,5 @@
+// Generated library bridges use the m68k-only resident runtime.
+#![cfg(target_arch = "m68k")]
 #![forbid(unsafe_code)]
 
 use amiga_macros::amiga_library;
