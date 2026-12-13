@@ -228,6 +228,21 @@ pub fn init() {
     amiga_core::runtime::init();
 }
 
+/// Defines a compact `no_std` CLI entry point without unsafe application code.
+/// Use with `#![no_std]` and `#![no_main]`; the expression returns DOS status.
+#[cfg(feature = "compact")]
+#[macro_export]
+macro_rules! compact_main {
+    ($body:expr) => {
+        #[cfg(target_arch = "m68k")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn main() -> i32 {
+            $crate::init();
+            $body
+        }
+    };
+}
+
 /// Keeps an AmigaOS `$VER:` cookie in a program's linked image.
 ///
 /// Call once from the program entry point. The version comes from that

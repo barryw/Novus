@@ -190,6 +190,26 @@ program startup; [`Dos::open`] opens a separate owned handle.
 
 ## Program version
 
+Small command-line tools can use the `compact` feature without pulling in
+`std`. Disable default features, enable `compact`, and use [`compact_main!`]
+for a safe entry point that initializes the compact runtime. For example:
+
+```rust,ignore
+#![no_std]
+#![no_main]
+#![forbid(unsafe_code)]
+
+fn run() -> i32 {
+    let Some(dos) = amiga::Dos::startup() else { return 20 };
+    dos.print(b"Hello, Amiga!\n");
+    0
+}
+
+amiga::compact_main!(run());
+```
+
+Use `std` when its APIs are needed; `compact` is an opt-in size profile.
+
 Call [`version_cookie!`] once from `main` to make AmigaOS `Version` recognize
 an optimized program. It embeds the package version from `Cargo.toml`, so
 update that file when releasing a new version:
