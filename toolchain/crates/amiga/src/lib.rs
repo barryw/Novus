@@ -100,7 +100,7 @@ pub mod commodities {
 ///
 /// Build with `default-features = false, features = ["resident"]`. The build
 /// drops `NAME.library` for `LIBS:` and a `NAME-dev` directory with the `.fd`,
-/// `.sfd`, C headers, and LVO lock for C programmers.
+/// `.sfd`, C headers, raw Rust client bindings, and LVO lock.
 ///
 /// # Changing a published library
 ///

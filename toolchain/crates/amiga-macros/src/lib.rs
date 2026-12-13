@@ -82,7 +82,8 @@ mod library;
 /// C names are the function names in `CamelCase`. The build writes the
 /// library and a `NAME-dev` directory with `FD/NAME_lib.fd`,
 /// `SFD/NAME_lib.sfd`, `Include_H/clib`, `Include_H/proto`, `Include_H/inline`
-/// (GCC and Clang, and vbcc `_protos.h`), and the `NAME.lvo` lock.
+/// (GCC and Clang, and vbcc `_protos.h`), `Rust/NAME.rs` raw client bindings,
+/// and the `NAME.lvo` lock. Wrap raw pointer calls in a safe client crate.
 ///
 /// # Changing a published library
 ///

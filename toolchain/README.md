@@ -154,6 +154,8 @@ builders also fingerprint packaged library sources and host tools into Cargo
 flags so cached binaries rebuild after toolchain edits. Builds retain host-only `.sym`
 files for crash report symbolization. Native lifecycle status
 and remaining gates are in [`PROJECT_TYPES.md`](PROJECT_TYPES.md).
+`#[amiga_library]` also emits `NAME-dev/Rust/NAME.rs` raw Rust client calls;
+wrap pointer contracts in a safe client crate before use by applications.
 
 Documentation. The packaged toolchain includes `rustdoc`. For the SDK crates,
 `cargo doc -p amiga-sys --no-deps` in `crates/` (with `RUSTDOC` set to the
