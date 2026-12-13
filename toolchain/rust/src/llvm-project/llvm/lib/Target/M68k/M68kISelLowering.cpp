@@ -1975,11 +1975,11 @@ SDValue M68kTargetLowering::LowerXALUO(SDValue Op, SelectionDAG &DAG) const {
 /// condition according to equal/not-equal condition code \p CC.
 static SDValue getBitTestCondition(SDValue Src, SDValue BitNo, ISD::CondCode CC,
                                    const SDLoc &DL, SelectionDAG &DAG) {
-  // If Src is i8, promote it to i32 with any_extend.  There is no i8 BTST
-  // instruction.  Since the shift amount is in-range-or-undefined, we know
-  // that doing a bittest on the i32 value is ok.
+  // BTST operates on a byte in memory or a long in a data register. Zero
+  // extension preserves the width of a volatile i8/i16 load; ANY_EXTEND lets
+  // DAG combine widen that load to i32 and read adjacent MMIO registers.
   if (Src.getValueType() == MVT::i8 || Src.getValueType() == MVT::i16)
-    Src = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i32, Src);
+    Src = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i32, Src);
 
   // If the operand types disagree, extend the shift amount to match.  Since
   // BTST ignores high bits (like shifts) we can use anyextend.
