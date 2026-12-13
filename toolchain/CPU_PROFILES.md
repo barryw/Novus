@@ -55,15 +55,16 @@ passes under `vamos` 68040, which executes this instruction subset. The linked
 M68060 `stdcheck` Hunk passes focused core and full suites on FS-UAE 68060.
 Native 68060 timing and hardware execution remain unqualified.
 
-LLVM M68k currently widens a volatile `u16` MMIO read to `move.l` when only a
-bit is used. On Miggy1200 this read the adjacent mailbox index as part of the
-status register and made Rust entropy calls falsely return busy. Object code
-showed `move.l $b80234` for the failing case; a read with a live full-word
-result used `move.w`. `amiga-sys::mmio::{read_u16,write_u16}` now enforces
-exact-width 16-bit accesses with inline assembly. The Rust entropy provider
-and Wi-Fi controller use it; the entropy probe then passed five consecutive
-Miggy1200 runs. Generic `read_volatile::<u16>` for hardware registers remains
-unqualified until the backend is fixed and a codegen regression test passes.
+LLVM M68k previously widened a volatile `u16` MMIO read to `move.l` when only
+a bit was used. On Miggy1200 this read the adjacent mailbox index as part of
+the status register and made Rust entropy calls falsely return busy. The
+backend now zero-extends narrow bit-test operands, preserving the 16-bit
+volatile load. A FileCheck regression verifies `move.w` for the affected case;
+a fresh packaged Rust compiler emits `move.w` for the Rust reproducer. The
+Rust entropy provider using ordinary `read_volatile::<u16>` passed five
+consecutive Miggy1200 runs (6,400 bytes, RC 0, no Guru). The Wi-Fi controller
+also builds with direct volatile accesses; its full hardware paths need their
+own certification.
 
 `amiga-link` replaces compiler-builtins' `__divdi3` and `__udivdi3` in executables
 with `amiga-link/src/int-divide.s`. When the divisor fits 32 bits and the quotient's
