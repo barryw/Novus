@@ -23,13 +23,15 @@ fingerprint_rustflags = run_path(str(ROOT / "stdlib_cache.py"))["fingerprint_rus
 verify_packaged_source = run_path(str(ROOT / "stdlib_cache.py"))["verify_packaged_source"]
 
 
-def build(kind: str, package: str) -> Path:
+def build(kind: str, package: str, project_dir: Path | None = None) -> Path:
     if kind not in ("cli", "workbench", "commodity", "handler"):
         raise ValueError(f"unsupported LLVM executable type: {kind}")
     if not re.fullmatch(r"[a-z][a-z0-9-]*", package):
         raise ValueError(f"invalid package name: {package}")
-    if not any((CRATES / directory / package / "Cargo.toml").is_file()
-               for directory in ("projects", "tests")):
+    project = Path(project_dir).resolve() if project_dir is not None else None
+    if not ((project / "Cargo.toml").is_file() if project is not None else
+            any((CRATES / directory / package / "Cargo.toml").is_file()
+                for directory in ("projects", "tests"))):
         raise FileNotFoundError(f"project not found: {package}")
     ndk = os.environ.get("AMIGA_NDK")
     if not ndk or not Path(ndk).is_dir():
@@ -41,6 +43,12 @@ def build(kind: str, package: str) -> Path:
 
     environment = os.environ.copy()
     environment["RUSTC"] = str(RUST / "rustc")
+    if project is not None:
+        environment.setdefault("CARGO_TARGET_DIR", str(CRATES / "target"))
+        environment.setdefault("CARGO_PROFILE_RELEASE_PANIC", "abort")
+        environment.setdefault("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s")
+        environment.setdefault("CARGO_PROFILE_RELEASE_LTO", "true")
+        environment.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
     packaged_library = RUST.parent / "lib/rustlib/src/rust/library"
     verify_packaged_source(ROOT / "rust/library", packaged_library)
     driver_environment = environment.copy()
@@ -57,15 +65,18 @@ def build(kind: str, package: str) -> Path:
     symbols = target_dir / "m68020-unknown-amigaos/release" / f"{package}.sym"
     environment["NOVUS_SYMBOL_OUTPUT"] = str(symbols)
     command = [RUST / "cargo"]
+    selection = ["-p", package]
+    if project is not None:
+        selection += ["--manifest-path", str(project / "Cargo.toml")]
     if kind == "handler":
-        command.extend(("rustc", "--release", "-p", package,
-                        "--", "-C", "link-arg=--handler"))
+        command.extend(["rustc", "--release", *selection,
+                        "--", "-C", "link-arg=--handler"])
     else:
-        command.extend(("build", "--release", "-p", package))
+        command.extend(["build", "--release", *selection])
     subprocess.run(command, cwd=CRATES, env=environment, check=True)
     if not symbols.is_file():
         # Cargo can reuse an executable built before the linker wrote sidecars.
-        subprocess.run([RUST / "cargo", "clean", "--release", "-p", package],
+        subprocess.run([RUST / "cargo", "clean", "--release", *selection],
                        cwd=CRATES, env=environment, check=True)
         subprocess.run(command, cwd=CRATES, env=environment, check=True)
     if not symbols.is_file():
@@ -114,8 +125,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("cli", "workbench", "commodity", "handler"))
     parser.add_argument("package")
+    parser.add_argument("--project-dir", type=Path,
+                        help="build an executable crate outside the Novus workspace")
     args = parser.parse_args()
     try:
-        print(build(args.kind, args.package))
+        print(build(args.kind, args.package, args.project_dir))
     except (FileNotFoundError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"novus executable build: {error}\n")
