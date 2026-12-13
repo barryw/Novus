@@ -70,6 +70,31 @@ pub fn baddr<T>(b: u32) -> *mut T {
 /// dos.library, open for this value's lifetime.
 pub struct Dos(Library);
 
+/// Failure while reading a secret from an Amiga console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretInputError {
+    /// Input is redirected or no console is attached.
+    NonInteractive,
+    /// Console could not enter raw input mode.
+    ConsoleMode,
+    /// Input ended or user pressed Ctrl-C or Escape.
+    Cancelled,
+    /// Input exceeded the supplied buffer length.
+    TooLong,
+}
+
+struct RawConsole<'a> {
+    dos: &'a Dos,
+    input: t::BPTR,
+}
+
+impl Drop for RawConsole<'_> {
+    fn drop(&mut self) {
+        // SAFETY: this process enabled raw mode on its own input handle.
+        unsafe { sys::SetMode(self.dos.base(), self.input, 0) };
+    }
+}
+
 unsafe extern "C" {
     static __amiga_dos_base: u32;
     static __amiga_wb_message: u32;
@@ -213,6 +238,57 @@ impl Dos {
     /// Writes to the process's standard output.
     pub fn print(&self, text: &[u8]) {
         let _ = self.stdout().write_bytes(text);
+    }
+
+    /// Reads printable ASCII without echoing it; prints one `*` per byte.
+    /// Restores cooked CON mode afterward. The caller must erase `buffer`
+    /// after using the secret.
+    pub fn read_secret_line(&self, buffer: &mut [u8]) -> Result<usize, SecretInputError> {
+        buffer.fill(0);
+        // SAFETY: Input returns this process's input handle.
+        let input = unsafe { sys::Input(self.base()) };
+        // SAFETY: IsInteractive inspects the process-owned input handle.
+        if input.0 == 0 || unsafe { sys::IsInteractive(self.base(), input) } == 0 {
+            return Err(SecretInputError::NonInteractive);
+        }
+        // SAFETY: the process owns input; raw mode is restored by RawConsole.
+        if unsafe { sys::SetMode(self.base(), input, 1) } == 0 {
+            return Err(SecretInputError::ConsoleMode);
+        }
+        let _raw = RawConsole { dos: self, input };
+        let mut used = 0;
+        let mut excess = 0usize;
+        let result = loop {
+            let mut ch = 0u8;
+            // SAFETY: ch is writable and the process owns input.
+            if unsafe { sys::Read(self.base(), input, (&mut ch as *mut u8).cast(), 1) } != 1
+                || ch == 3 || ch == 27 {
+                break Err(SecretInputError::Cancelled);
+            }
+            match ch {
+                b'\r' | b'\n' => {
+                    break if excess == 0 { Ok(used) } else { Err(SecretInputError::TooLong) };
+                }
+                8 | 127 if excess > 0 => excess -= 1,
+                8 | 127 if used > 0 => {
+                    used -= 1;
+                    buffer[used] = 0;
+                    self.print(b"\x08 \x08");
+                }
+                32..=126 if excess > 0 || used == buffer.len() => excess += 1,
+                32..=126 => {
+                    buffer[used] = ch;
+                    used += 1;
+                    self.print(b"*");
+                }
+                _ => {}
+            }
+        };
+        self.print(b"\n");
+        if result.is_err() {
+            for byte in buffer { unsafe { core::ptr::write_volatile(byte, 0) } }
+        }
+        result
     }
 
     /// Byte and `core::fmt::Write` output to the process's standard output.

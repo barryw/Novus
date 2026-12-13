@@ -108,6 +108,12 @@ impl Exec {
         self.base
     }
 
+    /// Takes this task's pending Ctrl-C signal, if any.
+    pub fn take_ctrl_c(&self) -> bool {
+        // SAFETY: SetSignal reads and clears this task's own Ctrl-C bit.
+        unsafe { sys::SetSignal(self.base, 0, t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 }
+    }
+
     /// Returns CPU class reported by Exec at runtime; it may be lower than the
     /// installed CPU.
     pub fn cpu_class(&self) -> hardware::CpuClass {

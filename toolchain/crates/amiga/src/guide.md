@@ -144,6 +144,12 @@ empty command line there. `build.sh --workbench` and `--commodity` write each
 `ToolTypes` struct's defaults into the program's `.info`. Copy the program
 and its `.info` into one drawer.
 
+For console secrets, `Dos::read_secret_line(&mut buffer)` requires an
+interactive console, masks printable ASCII input, rejects overflow, and
+restores cooked CON mode on exit. Erase the returned bytes after use. For
+polling commands, `Exec::take_ctrl_c()` reads and clears the task's Ctrl-C
+signal.
+
 ## Runtime hardware checks
 
 `std::thread::available_parallelism()` reports usable parallelism, not CPU
