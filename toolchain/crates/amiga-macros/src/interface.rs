@@ -298,14 +298,20 @@ impl Interface {
                 if args.is_empty() { "" } else { ", " }, args.join(", "));
             if result != "()" { out += "    let __d0: u32;\n"; }
             out += "    unsafe {\n        core::arch::asm!(\n            \"move.l %a6, -(%sp)\",\n";
-            for reg in ["a4", "a5"].into_iter().filter(|reg| function.args.iter().any(|arg| arg.register == *reg)) {
+            let saved: Vec<_> = ["a4", "a5"].into_iter()
+                .filter(|reg| function.args.iter().any(|arg| arg.register == *reg)).collect();
+            for reg in &saved {
                 let _ = writeln!(out, "            \"move.l %{reg}, -(%sp)\",");
             }
-            for reg in ["a4", "a5"].into_iter().filter(|reg| function.args.iter().any(|arg| arg.register == *reg)) {
-                let _ = writeln!(out, "            \"move.l {{arg_{reg}}}, %{reg}\",");
+            for reg in &saved {
+                let _ = writeln!(out, "            \"move.l {{arg_{reg}}}, -(%sp)\",");
             }
-            let _ = writeln!(out, "            \"move.l {{base}}, %a6\",\n            \"jsr ({}, %a6)\",", lvo(index));
-            for reg in ["a5", "a4"].into_iter().filter(|reg| function.args.iter().any(|arg| arg.register == *reg)) {
+            out += "            \"move.l {base}, %a6\",\n";
+            for reg in saved.iter().rev() {
+                let _ = writeln!(out, "            \"move.l (%sp)+, %{reg}\",");
+            }
+            let _ = writeln!(out, "            \"jsr ({}, %a6)\",", lvo(index));
+            for reg in saved.iter().rev() {
                 let _ = writeln!(out, "            \"move.l (%sp)+, %{reg}\",");
             }
             out += "            \"move.l (%sp)+, %a6\",\n            base = in(reg) __base as u32,\n";
@@ -496,6 +502,23 @@ mod tests {
         assert!(source.contains("inlateout(\"a0\") __p0 as u32 => _"));
         assert!(!source.contains("fn Reserved"));
         assert!(library.files().iter().any(|(path, _)| path == "Rust/math-utils.rs"));
+    }
+
+    #[test]
+    fn rust_client_captures_a4_a5_inputs_before_assigning_them() {
+        let mut library = math();
+        library.functions.push(Function {
+            name: "Pair".into(), result: "ULONG",
+            args: vec![arg("first", "ULONG", "a4"), arg("second", "ULONG", "a5")],
+            private: false,
+        });
+        let source = library.rust();
+        syn::parse_file(&source).expect("generated Rust client parses");
+        let pair = source.split("pub unsafe fn Pair").nth(1).unwrap();
+        let pushed = pair.find("move.l {arg_a5}, -(%sp)").unwrap();
+        let loaded = pair.find("move.l (%sp)+, %a5").unwrap();
+        assert!(pushed < loaded);
+        assert!(pair.find("move.l {base}, %a6").unwrap() < loaded);
     }
 
     #[test]
