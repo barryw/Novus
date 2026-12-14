@@ -80,7 +80,7 @@ pub use device::{DeviceRegistration, DeviceTask};
 #[cfg(all(target_arch = "m68k", feature = "alloc"))]
 pub use file::FileError;
 #[cfg(target_arch = "m68k")]
-pub use instance::{InstanceError, InstancePorts, forward_instance, public_port_exists};
+pub use instance::{InstanceError, InstancePorts, forward_instance, public_port_exists, stop_public_instance};
 #[cfg(target_arch = "m68k")]
 pub use semaphore::{NamedSemaphore, SemaphoreError};
 #[cfg(all(target_arch = "m68k", feature = "alloc"))]

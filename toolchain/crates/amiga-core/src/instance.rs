@@ -181,3 +181,17 @@ pub fn public_port_exists(name: &CStr) -> bool {
         found
     }
 }
+
+/// Signals Ctrl-C to the task owning a named public port, if present.
+/// Lookup and signal are atomic against port removal.
+pub fn stop_public_instance(name: &CStr) -> bool {
+    let base = exec_base();
+    // SAFETY: Forbid keeps the port and its signal task live through Signal.
+    unsafe {
+        exec::Forbid(base);
+        let port = exec::FindPort(base, name.as_ptr().cast());
+        if !port.is_null() { exec::Signal(base, (*port).mp_SigTask.cast(), t::SIGBREAKF_CTRL_C); }
+        exec::Permit(base);
+        !port.is_null()
+    }
+}

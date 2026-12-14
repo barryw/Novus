@@ -5,6 +5,23 @@
 
 use amiga_sys::types as t;
 
+/// Miggy1200 FPGA wheel counter mapped at custom register `$DFF1F0`.
+/// Construction requires the active Miggy1200 P96 card driver.
+pub struct Miggy1200WheelCounter;
+
+impl Miggy1200WheelCounter {
+    /// Attach only when Miggy1200.card is active in Exec's library list.
+    pub fn attach(exec: &crate::display::Exec) -> Option<Self> {
+        exec.resident_info(c"Miggy1200.card", false).map(|_| Self)
+    }
+
+    /// Read wrapping low-byte wheel position. Upper byte is hardware status.
+    pub fn read(&self) -> u16 {
+        // SAFETY: Miggy1200 maps SCRDAT at this aligned custom-chip register.
+        unsafe { (0x00df_f1f0 as *const u16).read_volatile() }
+    }
+}
+
 /// Highest 68k CPU class reported by Exec's attention flags.
 ///
 /// Exec may underreport a CPU. Apollo 68080 has

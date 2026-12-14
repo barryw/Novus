@@ -217,7 +217,14 @@ pub mod arexx {
     }
 }
 #[cfg(target_arch = "m68k")]
-pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SecretInputError, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench};
+pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SecretInputError, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench, stop_public_instance};
+
+/// Owned, safe `input.device` event requests.
+#[cfg(target_arch = "m68k")]
+pub mod input {
+    pub use amiga_sys::Exec;
+    pub use amiga_sys::input::{RawKey, Unit};
+}
 pub use amiga_core::{parse_command_line, parse_decimal_u32};
 pub use amiga_core::fileops::FileOps;
 #[cfg(target_arch = "m68k")]
@@ -227,6 +234,8 @@ pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, S
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
 pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, ResidentInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchPreferences};
+#[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
+pub use amiga_core::hardware::Miggy1200WheelCounter;
 
 /// Initializes compact runtime; standard Amiga programs initialize at startup.
 pub fn init() {
