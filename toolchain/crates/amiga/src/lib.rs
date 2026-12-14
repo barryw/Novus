@@ -226,7 +226,7 @@ pub use amiga_core::fileops::DosFiles;
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
-pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, Window, WindowBuilder, WorkbenchPreferences};
+pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, Window, WindowBuilder, WorkbenchPreferences};
 
 /// Initializes compact runtime; standard Amiga programs initialize at startup.
 pub fn init() {

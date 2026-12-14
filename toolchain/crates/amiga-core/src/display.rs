@@ -6,7 +6,7 @@
 
 use crate::{Library, hardware};
 use alloc::{boxed::Box, vec::Vec};
-use amiga_sys::{self as sys, exec, graphics, intuition, types as t};
+use amiga_sys::{self as sys, exec, graphics, intuition, p96, types as t};
 use amiga_sys::exit::{Reserved, Tracked};
 use core::ffi::CStr;
 use core::fmt;
@@ -239,6 +239,104 @@ impl<'e> Graphics<'e> {
                     return true;
                 }
             }
+        }
+    }
+}
+
+/// One Picasso96 mode found in graphics.library's display database.
+#[derive(Clone, Copy, Debug)]
+pub struct P96Mode<'a> {
+    /// Display ID accepted by graphics.library.
+    pub id: u32,
+    /// Board name owned by Picasso96; valid only during the visitor call.
+    pub board_name: &'a CStr,
+    /// Picasso96 RGB format number.
+    pub rgb_format: u32,
+    /// Bytes returned by GetDisplayInfoData.
+    pub dimensions_bytes: u32,
+    /// Maximum bitplane depth.
+    pub max_depth: u16,
+    /// Nominal width in pixels; meaningful only when `dimensions_complete`.
+    pub width: i32,
+    /// Nominal height in pixels; meaningful only when `dimensions_complete`.
+    pub height: i32,
+    /// Whether the complete nominal rectangle was returned.
+    pub dimensions_complete: bool,
+}
+
+/// Picasso96 mode inventory failed because the display database did not end
+/// within its fixed walk limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P96ModeError {
+    /// More than 4096 display IDs were returned.
+    WalkLimit,
+}
+
+/// Picasso96API.library plus graphics.library, both closed on drop.
+pub struct Picasso96 {
+    // Drop P96 before graphics; its expunge path may use graphics.library.
+    p96: Library,
+    graphics: Library,
+}
+
+impl Picasso96 {
+    /// Open graphics.library V39+ and Picasso96API.library V2+.
+    pub fn open() -> Result<Self, AmigaError> {
+        let graphics = Library::open(graphics::NAME, 39).ok_or(AmigaError::LibraryUnavailable {
+            name: "graphics.library", version: 39,
+        })?;
+        let p96 = Library::open(p96::NAME, 2).ok_or(AmigaError::LibraryUnavailable {
+            name: "Picasso96API.library", version: 2,
+        })?;
+        Ok(Self { p96, graphics })
+    }
+
+    /// Graphics and Picasso96 library version and revision pairs.
+    pub fn versions(&self) -> ((u16, u16), (u16, u16)) {
+        // SAFETY: both library bases stay open for this handle's lifetime.
+        unsafe {
+            let gfx = self.graphics.raw();
+            let p96 = self.p96.raw();
+            (((*gfx).lib_Version, (*gfx).lib_Revision),
+             ((*p96).lib_Version, (*p96).lib_Revision))
+        }
+    }
+
+    /// Visit Picasso96 modes without allocating or changing a screen.
+    /// Returning `false` from `visit` stops the walk.
+    pub fn visit_modes(&self, mut visit: impl for<'a> FnMut(P96Mode<'a>) -> bool) -> Result<(), P96ModeError> {
+        let mut id = t::INVALID_ID as u32;
+        let mut visited = 0u32;
+        loop {
+            // SAFETY: graphics library remains open and id came from its display database.
+            id = unsafe { graphics::NextDisplayInfo(self.graphics.raw().cast(), id) };
+            if id == t::INVALID_ID as u32 { return Ok(()); }
+            visited += 1;
+            if visited > 4096 { return Err(P96ModeError::WalkLimit); }
+            // SAFETY: P96 library stays open, and id is a live display ID.
+            if unsafe { p96::get_mode_id_attr(self.p96.raw(), id, p96::P96IDA_ISP96) } == 0 { continue; }
+            // SAFETY: P96 returns a stable NUL-terminated name for this mode.
+            let board = unsafe { p96::get_mode_id_attr(self.p96.raw(), id, p96::P96IDA_BOARDNAME) };
+            if board == 0 { continue; }
+            let board_name = unsafe { CStr::from_ptr(board as usize as *const i8) };
+            let mut dims = core::mem::MaybeUninit::<t::DimensionInfo>::zeroed();
+            // SAFETY: graphics.library writes no more than the supplied buffer size.
+            let copied = unsafe { graphics::GetDisplayInfoData(self.graphics.raw().cast(),
+                core::ptr::null_mut(), dims.as_mut_ptr().cast(),
+                core::mem::size_of::<t::DimensionInfo>() as u32, t::DTAG_DIMS, id) };
+            // SAFETY: zero initialization makes the whole record valid even on short writes.
+            let dims = unsafe { dims.assume_init() };
+            // SAFETY: P96 library stays open, and id is a live display ID.
+            let rgb_format = unsafe { p96::get_mode_id_attr(self.p96.raw(), id, p96::P96IDA_RGBFORMAT) };
+            let mode = P96Mode {
+                id, board_name, rgb_format, dimensions_bytes: copied,
+                max_depth: dims.MaxDepth,
+                width: i32::from(dims.Nominal.MaxX) - i32::from(dims.Nominal.MinX) + 1,
+                height: i32::from(dims.Nominal.MaxY) - i32::from(dims.Nominal.MinY) + 1,
+                dimensions_complete: copied as usize >= core::mem::offset_of!(t::DimensionInfo, Nominal)
+                    + core::mem::size_of::<t::Rectangle>(),
+            };
+            if !visit(mode) { return Ok(()); }
         }
     }
 }

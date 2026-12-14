@@ -2,13 +2,24 @@
 
 Source requirements: [`docs/novus-prd.md`](../docs/novus-prd.md). This is a working audit, not release certification. Started: 2026-11-26.
 
-Latest compact SDK hardware check: the opt-in A1200 `MiggyStats` port uses
+Compact SDK hardware check: the opt-in A1200 `MiggyStats` port uses
 `amiga::net::UdpSocket::renew_deadline`, `Exec::memory_snapshot`, and
 `Dos::delay`. It sent seven valid 32-byte packets on Miggy1200, then Ctrl-C
 returned to Shell without Guru. Its 12,612-byte Hunk is 1,428 bytes larger
 than optimized native C. The A1200 repository's
 `docs/miggy-stats-size-performance.md` records evidence; long-run resource
 stability and safe RTG status access remain unqualified.
+
+The SDK now also has a reviewed L1 Picasso96 mode-attribute vector and an
+owned L2 `Picasso96` mode visitor, re-exported by L3 `amiga`. The opt-in
+`ModeInventory` Rust port forbids unsafe code and listed the same four
+Miggy1200 modes as C, returning RC 0 without Guru. Rust Hunk size was 8,676
+bytes versus 10,000 for optimized native C. One alternating 15-launch
+EClock session from CD measured 127.9 ms Rust versus 173.0 ms C per launch;
+this includes CD and process startup, not isolated CPU work. FS-UAE without
+P96 returned RC 20. The A1200 repository's
+`docs/mode-inventory-size-performance.md` records evidence; build integration and
+alternate Picasso96/board gates remain.
 
 ## Source and build baseline
 

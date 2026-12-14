@@ -18,6 +18,10 @@ pub use safe::{IntoMutPtr, IntoPtr, TagValue, Tags};
 
 pub mod exit;
 
+/// Picasso96API.library vectors used by the safe display inventory.
+#[cfg(target_arch = "m68k")]
+pub mod p96;
+
 mod ffp;
 mod support;
 
