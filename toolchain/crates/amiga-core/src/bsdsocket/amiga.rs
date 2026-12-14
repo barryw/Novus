@@ -406,6 +406,16 @@ impl UdpSocket<'_> {
         self.socket.wait(self.fd, self.deadline, writing)
     }
 
+    /// Start a fresh deadline for the next datagram operation. Useful for a
+    /// socket that sends or receives periodically over a long lifetime.
+    pub fn renew_deadline(&mut self, timeout_ticks: u32) -> Result<(), SocketError> {
+        if timeout_ticks == 0 || timeout_ticks >= 0x8000_0000 {
+            return Err(SocketError::Configure);
+        }
+        self.deadline = self.socket.ticks().wrapping_add(timeout_ticks);
+        Ok(())
+    }
+
     /// Send one complete datagram to the connected peer before the deadline.
     pub fn send(&self, bytes: &[u8]) -> Result<(), SocketError> {
         loop {

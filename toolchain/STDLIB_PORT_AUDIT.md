@@ -1,5 +1,12 @@
 # Amiga Rust standard library port audit
 
+Compact SDK telemetry check: the opt-in A1200 `MiggyStats` port uses safe
+deadline renewal, Chip/Fast RAM snapshot, and DOS delay. Seven packets passed
+on Miggy1200; Ctrl-C returned to Shell without Guru. Its 12,612-byte Hunk is
+12.8% larger than optimized native C. Packet intervals measure scheduled
+cadence, not CPU throughput. See the A1200 repository's
+`docs/miggy-stats-size-performance.md` for evidence and remaining gates.
+
 Out of scope by decision, 2026-12-04: Apollo 68080 (no way to test; compiler
 support removed) and IPv6 sockets (IPv4 only; IPv6 calls return
 `Unsupported`). Mentions of 68080 or Apollo below are historical evidence.

@@ -2,6 +2,14 @@
 
 Source requirements: [`docs/novus-prd.md`](../docs/novus-prd.md). This is a working audit, not release certification. Started: 2026-11-26.
 
+Latest compact SDK hardware check: the opt-in A1200 `MiggyStats` port uses
+`amiga::net::UdpSocket::renew_deadline`, `Exec::memory_snapshot`, and
+`Dos::delay`. It sent seven valid 32-byte packets on Miggy1200, then Ctrl-C
+returned to Shell without Guru. Its 12,612-byte Hunk is 1,428 bytes larger
+than optimized native C. The A1200 repository's
+`docs/miggy-stats-size-performance.md` records evidence; long-run resource
+stability and safe RTG status access remain unqualified.
+
 ## Source and build baseline
 
 - Novus source lives under `toolchain/`. Rust and LLVM sources are local forks; provenance and patch status are in [`UPSTREAM.md`](UPSTREAM.md).

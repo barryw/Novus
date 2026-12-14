@@ -196,6 +196,15 @@ impl Dos {
     /// Returns the borrowed DOS library base for raw NDK calls.
     pub fn raw(&self) -> dos::Base { self.base() }
 
+    /// Wait for positive `ticks` AmigaDOS timer ticks (50 per second on PAL
+    /// systems). Zero or negative values return immediately. Check Ctrl-C
+    /// before and after when implementing a cancellable loop.
+    pub fn delay(&self, ticks: i32) {
+        if ticks <= 0 { return; }
+        // SAFETY: this DOS base remains open for the call.
+        unsafe { sys::Delay(self.base(), ticks) };
+    }
+
     /// Inhibits a handler until the returned guard drops. `device` must end
     /// in `:`.
     pub fn inhibit(&self, device: &CStr) -> Result<InhibitGuard<'_>, FormatError> {

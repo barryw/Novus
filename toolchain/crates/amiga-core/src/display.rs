@@ -91,6 +91,20 @@ pub struct Exec {
     _single_task: PhantomData<*mut ()>,
 }
 
+/// Chip and Fast RAM totals and free bytes captured in one Exec scheduler
+/// critical section. Other tasks may allocate memory after capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemorySnapshot {
+    /// Total Chip RAM in bytes.
+    pub chip_total: u32,
+    /// Free Chip RAM in bytes.
+    pub chip_free: u32,
+    /// Total Fast RAM in bytes.
+    pub fast_total: u32,
+    /// Free Fast RAM in bytes.
+    pub fast_free: u32,
+}
+
 impl Exec {
     /// Attaches to ExecBase and requires AmigaOS version 37 or newer.
     pub fn attach() -> Result<Self, AmigaError> {
@@ -112,6 +126,22 @@ impl Exec {
     pub fn take_ctrl_c(&self) -> bool {
         // SAFETY: SetSignal reads and clears this task's own Ctrl-C bit.
         unsafe { sys::SetSignal(self.base, 0, t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 }
+    }
+
+    /// Capture Chip and Fast RAM totals and free bytes together.
+    pub fn memory_snapshot(&self) -> MemorySnapshot {
+        // SAFETY: Forbid/Permit bracket a short series of read-only Exec calls.
+        unsafe {
+            exec::Forbid(self.base);
+            let snapshot = MemorySnapshot {
+                chip_total: exec::AvailMem(self.base, t::MEMF_CHIP | t::MEMF_TOTAL),
+                chip_free: exec::AvailMem(self.base, t::MEMF_CHIP),
+                fast_total: exec::AvailMem(self.base, t::MEMF_FAST | t::MEMF_TOTAL),
+                fast_free: exec::AvailMem(self.base, t::MEMF_FAST),
+            };
+            exec::Permit(self.base);
+            snapshot
+        }
     }
 
     /// Returns CPU class reported by Exec at runtime; it may be lower than the
