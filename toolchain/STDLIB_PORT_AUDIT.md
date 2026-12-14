@@ -1150,16 +1150,24 @@ Copying only that Miggy library into bare FS-UAE leaves stack initialization
 waiting for its hardware driver. The test runner can stage a real library via
 `NOVUS_BSDSOCKET`, but it cannot supply a missing device or stack setup.
 
-The A1200 `nslookup` preview exposes a size and startup performance gap, not
-a functional socket failure. A current `std::net` Hunk is 148,968 bytes and
-takes 367.1 ms per local UDP query launch on Miggy1200; the same source built
-with native GCC C is 16,908 bytes and takes 150.4 ms. `--help` launch takes
-250.6 ms Rust versus 110.7 ms C, so much of the measured query gap predates
-network I/O. Five alternating five-call EClock batches and exact DNS output
-parity are recorded in the A1200 repository's
-`docs/nslookup-size-performance.md`. Profile startup and networking before
-changing `std` or adding a compact socket API. An abort-only `-Zbuild-std`
-variant had the same Hunk byte count; it was not hardware-tested.
+The A1200 `nslookup` preview exposed a size and startup performance gap, not
+a functional socket failure. Its `std::net` Hunk is 148,968 bytes, versus
+16,908 bytes for optimized native C. ELF inspection found 112,006 bytes of
+text and 18,408 bytes of read-only data, including reachable `std` socket,
+panic, backtrace, demangler, and filesystem-path code. An abort-only
+`-Zbuild-std` variant did not reduce the Hunk. Removing useful panic function
+names saved size but weakened diagnostics, so that experiment was reverted.
+
+The SDK now exposes tracked UDP sockets through safe `amiga::net`, alongside
+its existing tracked TCP sockets. A `#![forbid(unsafe_code)]` `no_std`/`alloc`
+port with the same DNS parser uses the compact runtime and produces a
+25,908-byte Hunk. Its `WaitSelect` path passes a signal mask, so Ctrl-C can
+interrupt a pending socket wait. On Miggy1200, UDP, truncated UDP to TCP,
+NXDOMAIN, invalid input, DHCP DNS discovery, and cancellation passed without
+a Guru. The board's bundled lwip-amiga `bsdsocket.library` provides socket
+and DNS-list vectors; Roadshow is not required. The original `std::net` APIs
+and semantics remain available. Size, EClock timing, limitations, and native
+evidence are in the A1200 repository's `docs/nslookup-size-performance.md`.
 
 Next qualification work: run upstream `std` and panic-specific `core`/`alloc`
 tests on FS-UAE, add focused probes where OS behavior differs, then repeat changed

@@ -8,7 +8,7 @@ const SOCK_STREAM: u32 = 1;
 const SOCK_DGRAM: u32 = 2;
 const FD_SETSIZE: i32 = 256;
 const FIONBIO: u32 = 0x8004_667e;
-// Roadshow NDK 3.2R4: _IOWR('i', 36, ifconf) and _IOWR('i', 17, ifreq).
+// NDK 3.2R4 bsdsocket: _IOWR('i', 36, ifconf) and _IOWR('i', 17, ifreq).
 const SIOCGIFCONF: u32 = 0xc008_6924;
 const SIOCGIFFLAGS: u32 = 0xc020_6911;
 const IFF_UP: u16 = 1;
@@ -77,7 +77,7 @@ pub enum SocketError {
     Resolve,
     /// Socket allocation failed.
     Open,
-    /// Socket descriptor exceeds Roadshow's selectable range.
+    /// Socket descriptor exceeds the selectable range.
     TooManySockets,
     /// No reserved source port could be bound.
     Bind,
@@ -87,6 +87,8 @@ pub enum SocketError {
     Connect,
     /// Deadline expired before operation finished.
     Timeout,
+    /// Ctrl-C cancelled the operation.
+    Interrupted,
     /// Send, receive, or socket readiness failed.
     Transfer,
 }
@@ -125,16 +127,16 @@ impl<'d> SocketLibrary<'d> {
 
     fn base(&self) -> u32 { self.library.raw() as u32 }
 
-    /// First IPv4 DNS server in the live Roadshow resolver list, if supported.
+    /// First IPv4 DNS server in the live `bsdsocket.library` resolver list.
     /// Older AmiTCP stacks have no DNS-list vectors; pass an explicit server there.
     pub fn default_dns_server(&self) -> Option<Ipv4Addr> {
         let header = self.library.raw().cast::<t::Library>();
         // SAFETY: this library remains open for self's lifetime. Check both
-        // version and negative vector span before calling Roadshow extensions.
+        // version and negative vector span before calling optional DNS vectors.
         if unsafe { (*header).lib_Version < 4 || (*header).lib_NegSize < 534 } {
             return None;
         }
-        // Roadshow documents this capability tag for optional DNS vectors.
+        // The NDK defines this capability tag for optional DNS vectors.
         let mut supported = 0u32;
         let tags = [t::TagItem { ti_Tag: 0x8000_806c, ti_Data: &raw mut supported as u32 },
             t::TagItem { ti_Tag: 0, ti_Data: 0 }];
@@ -146,7 +148,7 @@ impl<'d> SocketLibrary<'d> {
         let mut node = unsafe { (*list).lh_Head.cast::<t::MinNode>() };
         let mut server = None;
         while !node.is_null() && unsafe { !(*node).mln_Succ.is_null() } {
-            // SAFETY: Roadshow returns DomainNameServerNode entries in this
+            // SAFETY: bsdsocket.library returns DomainNameServerNode entries in this
             // copied list. Address stays live until the list is released.
             let entry = unsafe { &*node.cast::<DomainNameServerNode>() };
             if entry.size >= 20 && !entry.address.is_null() {
@@ -208,12 +210,31 @@ impl<'d> SocketLibrary<'d> {
             .wrapping_add(stamp.ds_Tick as u32)
     }
 
+    fn wait(&self, fd: i32, deadline: u32, writing: bool) -> Result<(), SocketError> {
+        loop {
+            if cancelled() { return Err(SocketError::Interrupted); }
+            let remaining = deadline.wrapping_sub(self.ticks()) as i32;
+            if remaining <= 0 { return Err(SocketError::Timeout); }
+            let mut fds = fd_set(fd);
+            let mut timeout = TimeVal { seconds: remaining / 50, microseconds: (remaining % 50) * 20_000 };
+            let mut signals = t::SIGBREAKF_CTRL_C;
+            let (read, write) = if writing { (null_mut(), &mut fds as *mut _) }
+                else { (&mut fds as *mut _, null_mut()) };
+            let ready = unsafe { raw_waitselect(self.base(), fd + 1, read, write, &mut timeout, &mut signals) };
+            if signals & t::SIGBREAKF_CTRL_C != 0 { return Err(SocketError::Interrupted); }
+            if cancelled() { return Err(SocketError::Interrupted); }
+            if ready > 0 { return Ok(()); }
+            if ready == 0 { return Err(SocketError::Timeout); }
+            if unsafe { raw_errno(self.base()) } != EINTR { return Err(SocketError::Transfer); }
+        }
+    }
+
     fn resolve(&self, host: &CStr) -> Result<[u8; 4], SocketError> {
         let text = host.to_str().map_err(|_| SocketError::Resolve)?;
         if let Ok(ip) = text.parse::<Ipv4Addr>() { return Ok(ip.octets()); }
         let ptr = unsafe { raw_gethostbyname(self.base(), host.as_ptr()) };
         if ptr.is_null() { return Err(SocketError::Resolve); }
-        // SAFETY: Roadshow owns the hostent until its next resolver call. Copy address now.
+        // SAFETY: bsdsocket.library owns the hostent until its next resolver call. Copy address now.
         let entry = unsafe { &*ptr };
         if entry.address_type != AF_INET as i32 || entry.address_length != 4 || entry.addresses.is_null() {
             return Err(SocketError::Resolve);
@@ -270,6 +291,43 @@ impl<'d> SocketLibrary<'d> {
         }
         Ok(stream)
     }
+
+    /// Connect a datagram socket to one IPv4 peer, with one deadline for I/O.
+    /// A connected socket receives packets only from that peer. The socket is
+    /// closed when dropped, on program exit, or on any setup failure.
+    pub fn udp_connect(&self, address: Ipv4Addr, port: u16,
+        timeout_ticks: u32) -> Result<UdpSocket<'_>, SocketError> {
+        if port == 0 || timeout_ticks == 0 || timeout_ticks >= 0x8000_0000 {
+            return Err(SocketError::Connect);
+        }
+        let deadline = self.ticks().wrapping_add(timeout_ticks);
+        let node = Reserved::<HeldSocket>::new().ok_or(SocketError::Open)?;
+        let fd = unsafe { raw_socket(self.base(), SOCK_DGRAM) };
+        if fd < 0 { return Err(SocketError::Open); }
+        // SAFETY: FindTask(NULL) only reads. The socket borrows this library,
+        // and the held node closes its descriptor before its parent library.
+        let held = unsafe {
+            let task = exec::FindTask(exec_base(), null());
+            node.list(HeldSocket { base: self.base(), fd, task }, self.library.parent())
+        };
+        let datagram = UdpSocket { socket: self, fd, deadline, _held: held };
+        if fd >= FD_SETSIZE { return Err(SocketError::TooManySockets); }
+        let mut nonblocking = 1u32;
+        if unsafe { raw_ioctl(self.base(), fd, FIONBIO, &mut nonblocking) } < 0 {
+            return Err(SocketError::Configure);
+        }
+        let peer = SockAddrIn::new(port, address.octets());
+        if unsafe { raw_connect(self.base(), fd, &peer) } < 0 {
+            let error = unsafe { raw_errno(self.base()) };
+            if error != EINPROGRESS && error != EAGAIN { return Err(SocketError::Connect); }
+            datagram.wait(true)?;
+            let mut result = 0i32;
+            let mut length = 4u32;
+            if unsafe { raw_getsockopt(self.base(), fd, SOL_SOCKET, SO_ERROR, &mut result, &mut length) } < 0
+                || length != 4 || result != 0 { return Err(SocketError::Connect); }
+        }
+        Ok(datagram)
+    }
 }
 
 /// Connected TCP socket, closed when dropped, including after failed
@@ -308,18 +366,7 @@ impl Drop for HeldSocket {
 
 impl TcpStream<'_> {
     fn wait(&self, writing: bool) -> Result<(), SocketError> {
-        loop {
-            let remaining = self.deadline.wrapping_sub(self.socket.ticks()) as i32;
-            if remaining <= 0 { return Err(SocketError::Timeout); }
-            let mut fds = fd_set(self.fd);
-            let mut timeout = TimeVal { seconds: remaining / 50, microseconds: (remaining % 50) * 20_000 };
-            let (read, write) = if writing { (null_mut(), &mut fds as *mut _) }
-                else { (&mut fds as *mut _, null_mut()) };
-            let ready = unsafe { raw_waitselect(self.socket.base(), self.fd + 1, read, write, &mut timeout) };
-            if ready > 0 { return Ok(()); }
-            if ready == 0 { return Err(SocketError::Timeout); }
-            if unsafe { raw_errno(self.socket.base()) } != EINTR { return Err(SocketError::Transfer); }
-        }
+        self.socket.wait(self.fd, self.deadline, writing)
     }
 
     /// Send all bytes before connection deadline.
@@ -347,7 +394,49 @@ impl TcpStream<'_> {
     }
 }
 
-// Roadshow NDK 3.2R4 SFD `bsdsocket_lib.sfd` defines offsets and registers.
+/// Connected IPv4 datagram socket with a deadline and tracked cleanup.
+pub struct UdpSocket<'a> { socket: &'a SocketLibrary<'a>, fd: i32, deadline: u32, _held: Tracked<HeldSocket> }
+
+impl Drop for UdpSocket<'_> {
+    fn drop(&mut self) {}
+}
+
+impl UdpSocket<'_> {
+    fn wait(&self, writing: bool) -> Result<(), SocketError> {
+        self.socket.wait(self.fd, self.deadline, writing)
+    }
+
+    /// Send one complete datagram to the connected peer before the deadline.
+    pub fn send(&self, bytes: &[u8]) -> Result<(), SocketError> {
+        loop {
+            self.wait(true)?;
+            let amount = unsafe { raw_send(self.socket.base(), self.fd, bytes) };
+            if amount < 0 && matches!(unsafe { raw_errno(self.socket.base()) }, EINTR | EAGAIN) { continue; }
+            return if amount as usize == bytes.len() { Ok(()) } else { Err(SocketError::Transfer) };
+        }
+    }
+
+    /// Receive one datagram from the connected peer before the deadline.
+    pub fn receive(&self, bytes: &mut [u8]) -> Result<usize, SocketError> {
+        loop {
+            self.wait(false)?;
+            let amount = unsafe { raw_recv(self.socket.base(), self.fd, bytes) };
+            if amount < 0 && matches!(unsafe { raw_errno(self.socket.base()) }, EINTR | EAGAIN) { continue; }
+            return if amount < 0 || amount as usize > bytes.len() {
+                Err(SocketError::Transfer)
+            } else {
+                Ok(amount as usize)
+            };
+        }
+    }
+}
+
+fn cancelled() -> bool {
+    // SAFETY: SetSignal reads and clears this task's own Ctrl-C bit.
+    unsafe { exec::SetSignal(exec_base(), 0, t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 }
+}
+
+// NDK 3.2R4 SFD `bsdsocket_lib.sfd` defines offsets and registers.
 // Each call preserves A6, as generated NDK wrappers do.
 unsafe fn raw_socket(base: u32, kind: u32) -> i32 {
     let result: u32;
@@ -423,13 +512,13 @@ unsafe fn raw_close(base: u32, fd: i32) {
 }
 
 unsafe fn raw_waitselect(base: u32, nfds: i32, read: *mut FdSet, write: *mut FdSet,
-    timeout: &mut TimeVal) -> i32 {
+    timeout: &mut TimeVal, signals: &mut u32) -> i32 {
     let result: u32;
     unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-126, %a6)", "move.l (%sp)+, %a6",
         base = in(reg) base, inlateout("d0") nfds as u32 => result,
         inlateout("a0") read as u32 => _, inlateout("a1") write as u32 => _,
         inlateout("a2") null::<u8>() as u32 => _, inlateout("a3") timeout as *mut _ as u32 => _,
-        inlateout("d1") null::<u8>() as u32 => _); }
+        inlateout("d1") signals as *mut _ as u32 => _); }
     result as i32
 }
 

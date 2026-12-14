@@ -90,6 +90,12 @@ pub mod args {
     pub use amiga_macros::{ReadArgs, ToolTypes};
 }
 
+/// Tracked TCP and UDP sockets over `bsdsocket.library`.
+#[cfg(target_arch = "m68k")]
+pub mod net {
+    pub use amiga_core::bsdsocket::{Ipv4Status, SocketError, SocketLibrary, TcpStream, UdpSocket};
+}
+
 /// Owned Commodities broker with automatic registration and port cleanup.
 #[cfg(target_arch = "m68k")]
 pub mod commodities {
