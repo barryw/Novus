@@ -220,7 +220,7 @@ pub use amiga_core::fileops::DosFiles;
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
-pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder};
+pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder, WorkbenchPreferences};
 
 /// Initializes compact runtime; standard Amiga programs initialize at startup.
 pub fn init() {
@@ -279,7 +279,7 @@ pub mod prelude {
     // Rustdoc shows these as links, as before they moved to amiga-core.
     #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
-    pub use crate::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder};
+    pub use crate::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder, WorkbenchPreferences};
     #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
     pub use crate::hardware::{Chipset, CpuClass, FpuClass};

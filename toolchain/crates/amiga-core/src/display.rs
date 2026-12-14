@@ -232,12 +232,127 @@ impl<'e> Intuition<'e> {
         self.base
     }
 
+    /// Captures Workbench screen mode and UI palette without changing preferences.
+    /// Requires graphics.library and intuition.library version 39 or newer.
+    pub fn workbench_preferences(&self, graphics: &Graphics<'_>) -> Result<WorkbenchPreferences, AmigaError> {
+        for (name, base) in [("intuition.library", self.base.cast::<t::Library>()),
+            ("graphics.library", graphics.base.cast::<t::Library>())] {
+            // SAFETY: both library handles stay open for this call.
+            if unsafe { (*base).lib_Version } < 39 {
+                return Err(AmigaError::LibraryUnavailable { name, version: 39 });
+            }
+        }
+        // SAFETY: Workbench name is static; the screen remains locked until guard drop.
+        let screen = unsafe { intuition::LockPubScreen(self.base, c"Workbench".as_ptr().cast()) };
+        if screen.is_null() { return Err(AmigaError::ScreenOpenFailed); }
+        let mut held = WorkbenchScreen { base: self.base, screen, draw: core::ptr::null_mut() };
+        // SAFETY: screen is locked and valid; the draw info is released by the guard.
+        held.draw = unsafe { intuition::GetScreenDrawInfo(self.base, screen) };
+        if held.draw.is_null() { return Err(AmigaError::NoMemory); }
+        // SAFETY: both pointers belong to Intuition while the screen is locked.
+        let (screen, draw) = unsafe { (&*screen, &*held.draw) };
+        let count = draw.dri_NumPens as usize;
+        if count > 32 || (count > 0 && draw.dri_Pens.is_null()) || screen.ViewPort.ColorMap.is_null()
+            || screen.RastPort.BitMap.is_null() {
+            return Err(AmigaError::ScreenOpenFailed);
+        }
+        let mut mode: t::ScreenModePrefs = unsafe { core::mem::zeroed() };
+        // SAFETY: ViewPort and bitmap belong to the locked screen.
+        mode.smp_DisplayID = unsafe { graphics::GetVPModeID(graphics.base, &screen.ViewPort) } as u32;
+        mode.smp_Width = screen.Width as u16;
+        mode.smp_Height = screen.Height as u16;
+        mode.smp_Depth = unsafe { graphics::GetBitMapAttr(graphics.base, screen.RastPort.BitMap, t::BMA_DEPTH) } as u16;
+        let color_count = 1u32 << mode.smp_Depth.min(8);
+        let mut palette: t::PalettePrefs = unsafe { core::mem::zeroed() };
+        for i in 0..32 {
+            palette.pap_4ColorPens[i] = 0xffff;
+            palette.pap_8ColorPens[i] = 0xffff;
+            palette.pap_Colors[i].ColorIndex = -1;
+        }
+        let mut indices = [0u16; 32];
+        let mut used = 0usize;
+        for i in 0..count {
+            // SAFETY: dri_NumPens bounds the array supplied by GetScreenDrawInfo.
+            let pen = unsafe { *draw.dri_Pens.add(i) };
+            palette.pap_4ColorPens[i] = pen;
+            palette.pap_8ColorPens[i] = pen;
+            if u32::from(pen) < color_count && !indices[..used].contains(&pen) {
+                indices[used] = pen;
+                used += 1;
+            }
+        }
+        for pen in 0..8u16.min(color_count as u16) {
+            if used < 31 && !indices[..used].contains(&pen) {
+                indices[used] = pen;
+                used += 1;
+            }
+        }
+        for (i, &pen) in indices[..used].iter().enumerate() {
+            let mut colors = [0u32; 3];
+            // SAFETY: ColorMap belongs to the locked screen; colors has three ULONGs.
+            unsafe { graphics::GetRGB32(graphics.base, screen.ViewPort.ColorMap, u32::from(pen), 1, colors.as_mut_ptr()) };
+            palette.pap_Colors[i].ColorIndex = pen as i16;
+            palette.pap_Colors[i].Red = (colors[0] >> 16) as u16;
+            palette.pap_Colors[i].Green = (colors[1] >> 16) as u16;
+            palette.pap_Colors[i].Blue = (colors[2] >> 16) as u16;
+        }
+        let mut result = WorkbenchPreferences {
+            display_id: mode.smp_DisplayID,
+            width: mode.smp_Width,
+            height: mode.smp_Height,
+            depth: mode.smp_Depth,
+            pen_count: used as u8,
+            screen_mode: [0; core::mem::size_of::<t::ScreenModePrefs>()],
+            palette: [0; core::mem::size_of::<t::PalettePrefs>()],
+        };
+        // SAFETY: both zero-initialized NDK structs have no uninitialized bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping((&raw const mode).cast::<u8>(), result.screen_mode.as_mut_ptr(), result.screen_mode.len());
+            core::ptr::copy_nonoverlapping((&raw const palette).cast::<u8>(), result.palette.as_mut_ptr(), result.palette.len());
+        }
+        Ok(result)
+    }
+
     /// Starts a window builder with Latin-1 title conversion.
     ///
     /// Characters outside Latin-1 become `?`; embedded NUL returns
     /// [`AmigaError::InvalidText`] when the builder opens.
     pub fn window<'i>(&'i self, title: &str) -> WindowBuilder<'i, 'e> {
         WindowBuilder { intuition: self, title: latin1_cstring(title), width: 320, height: 200, close_gadget: false, keyboard: false, mouse: false, screen_fallback: false }
+    }
+}
+
+/// Workbench display preferences captured while its public screen was locked.
+pub struct WorkbenchPreferences {
+    /// Active display mode ID.
+    pub display_id: u32,
+    /// Active screen width.
+    pub width: u16,
+    /// Active screen height.
+    pub height: u16,
+    /// Active bitmap depth.
+    pub depth: u16,
+    /// Number of captured palette colors.
+    pub pen_count: u8,
+    /// Native ScreenModePrefs record, ready for an IFF SCRM chunk.
+    pub screen_mode: [u8; core::mem::size_of::<t::ScreenModePrefs>()],
+    /// Native PalettePrefs record, ready for an IFF PALT chunk.
+    pub palette: [u8; core::mem::size_of::<t::PalettePrefs>()],
+}
+
+struct WorkbenchScreen {
+    base: intuition::Base,
+    screen: *mut t::Screen,
+    draw: *mut t::DrawInfo,
+}
+
+impl Drop for WorkbenchScreen {
+    fn drop(&mut self) {
+        // SAFETY: guard owns both resources and drops draw info before the screen lock.
+        unsafe {
+            if !self.draw.is_null() { intuition::FreeScreenDrawInfo(self.base, self.screen, self.draw); }
+            intuition::UnlockPubScreen(self.base, core::ptr::null(), self.screen);
+        }
     }
 }
 
