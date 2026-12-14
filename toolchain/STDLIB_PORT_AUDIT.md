@@ -1150,6 +1150,17 @@ Copying only that Miggy library into bare FS-UAE leaves stack initialization
 waiting for its hardware driver. The test runner can stage a real library via
 `NOVUS_BSDSOCKET`, but it cannot supply a missing device or stack setup.
 
+The A1200 `nslookup` preview exposes a size and startup performance gap, not
+a functional socket failure. A current `std::net` Hunk is 148,968 bytes and
+takes 367.1 ms per local UDP query launch on Miggy1200; the same source built
+with native GCC C is 16,908 bytes and takes 150.4 ms. `--help` launch takes
+250.6 ms Rust versus 110.7 ms C, so much of the measured query gap predates
+network I/O. Five alternating five-call EClock batches and exact DNS output
+parity are recorded in the A1200 repository's
+`docs/nslookup-size-performance.md`. Profile startup and networking before
+changing `std` or adding a compact socket API. An abort-only `-Zbuild-std`
+variant had the same Hunk byte count; it was not hardware-tested.
+
 Next qualification work: run upstream `std` and panic-specific `core`/`alloc`
 tests on FS-UAE, add focused probes where OS behavior differs, then repeat changed
 executables on Miggy1200. Keep CPU tuning and native 68030/40/60/80 gates
