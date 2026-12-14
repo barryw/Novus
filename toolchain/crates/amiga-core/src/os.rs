@@ -196,6 +196,12 @@ impl Dos {
     /// Returns the borrowed DOS library base for raw NDK calls.
     pub fn raw(&self) -> dos::Base { self.base() }
 
+    /// Current task's AmigaDOS error code; calls that do not set it leave the previous value.
+    pub fn io_error(&self) -> i32 {
+        // SAFETY: DOS base remains open and IoErr reads this task's error state.
+        unsafe { sys::IoErr(self.base()) }
+    }
+
     /// Wait for positive `ticks` AmigaDOS timer ticks (50 per second on PAL
     /// systems). Zero or negative values return immediately. Check Ctrl-C
     /// before and after when implementing a cancellable loop.

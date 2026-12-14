@@ -13,6 +13,10 @@ pub const P96IDA_RGBFORMAT: u32 = 5;
 pub const P96IDA_ISP96: u32 = 6;
 /// `p96GetModeIDAttr`: pointer to NUL-terminated board name.
 pub const P96IDA_BOARDNAME: u32 = 9;
+/// `RGBFB_CLUT`: palette-indexed pixel format.
+pub const RGBFB_CLUT: u32 = 1;
+/// `RGBFB_R5G6B5`: 16-bit RGB565 pixel format.
+pub const RGBFB_R5G6B5: u32 = 10;
 
 /// Read one Picasso96 display-mode attribute (library vector -84).
 ///

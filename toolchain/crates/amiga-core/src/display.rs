@@ -63,6 +63,8 @@ pub enum AmigaError {
     /// Intuition could not open the screen: the display mode is missing, or
     /// there is not enough chip RAM.
     ScreenOpenFailed,
+    /// Intuition rejected a temporary screen with this `SA_ErrorCode` value.
+    ScreenOpenCode(u32),
     /// Not enough memory.
     NoMemory,
     /// Every hardware sprite is in use.
@@ -76,6 +78,7 @@ impl fmt::Display for AmigaError {
             Self::WindowOpenFailed => f.write_str("cannot open window"),
             Self::InvalidText => f.write_str("text contains a NUL character"),
             Self::ScreenOpenFailed => f.write_str("cannot open screen"),
+            Self::ScreenOpenCode(code) => write!(f, "cannot open screen (Intuition error {code})"),
             Self::NoMemory => f.write_str("not enough memory"),
             Self::NoFreeSprite => f.write_str("no hardware sprite is free"),
         }
@@ -103,6 +106,19 @@ pub struct MemorySnapshot {
     pub fast_total: u32,
     /// Free Fast RAM in bytes.
     pub fast_free: u32,
+}
+
+/// Copy of an Exec library or device list entry captured while task switching was inhibited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentInfo {
+    /// Address at capture time; the entry may disappear immediately afterward.
+    pub address: u32,
+    /// Library or device version.
+    pub version: u16,
+    /// Library or device revision.
+    pub revision: u16,
+    /// Open count at capture time.
+    pub open_count: u16,
 }
 
 impl Exec {
@@ -141,6 +157,31 @@ impl Exec {
             };
             exec::Permit(self.base);
             snapshot
+        }
+    }
+
+    /// Largest currently free block of Chip or Fast RAM.
+    pub fn largest_memory_block(&self, chip: bool) -> u32 {
+        let kind = if chip { t::MEMF_CHIP } else { t::MEMF_FAST };
+        // SAFETY: ExecBase is live, and the flags are valid AvailMem requirements.
+        unsafe { exec::AvailMem(self.base, kind | t::MEMF_LARGEST) }
+    }
+
+    /// Snapshot a named library or device without returning a dangling pointer.
+    pub fn resident_info(&self, name: &CStr, device: bool) -> Option<ResidentInfo> {
+        // SAFETY: Forbid stabilizes Exec's list through the lookup and field copies.
+        unsafe {
+            exec::Forbid(self.base);
+            let list = if device { &raw mut (*self.base).DeviceList } else { &raw mut (*self.base).LibList };
+            let entry = exec::FindName(self.base, list, name.as_ptr().cast()).cast::<t::Library>();
+            let result = entry.as_ref().map(|entry| ResidentInfo {
+                address: entry as *const t::Library as u32,
+                version: entry.lib_Version,
+                revision: entry.lib_Revision,
+                open_count: entry.lib_OpenCnt,
+            });
+            exec::Permit(self.base);
+            result
         }
     }
 
@@ -194,6 +235,12 @@ impl<'e> Graphics<'e> {
     /// Returns the borrowed graphics library base for raw NDK calls.
     pub fn raw(&self) -> graphics::Base {
         self.base
+    }
+
+    /// Wait for graphics.library to finish pending blits before releasing a screen.
+    pub fn wait_blit(&self) {
+        // SAFETY: graphics.library stays open for this call.
+        unsafe { graphics::WaitBlit(self.base) };
     }
 
     /// Returns native custom-chip generation reported by graphics.library.
@@ -280,6 +327,11 @@ pub struct Picasso96 {
 }
 
 impl Picasso96 {
+    /// Picasso96 palette-indexed pixel format.
+    pub const RGB_FORMAT_CLUT: u32 = p96::RGBFB_CLUT;
+    /// Picasso96 16-bit RGB565 pixel format.
+    pub const RGB_FORMAT_R5G6B5: u32 = p96::RGBFB_R5G6B5;
+
     /// Open graphics.library V39+ and Picasso96API.library V2+.
     pub fn open() -> Result<Self, AmigaError> {
         let graphics = Library::open(graphics::NAME, 39).ok_or(AmigaError::LibraryUnavailable {
@@ -300,6 +352,11 @@ impl Picasso96 {
             (((*gfx).lib_Version, (*gfx).lib_Revision),
              ((*p96).lib_Version, (*p96).lib_Revision))
         }
+    }
+
+    /// Borrowed Picasso96 library base address for diagnostics.
+    pub fn base_address(&self) -> u32 {
+        self.p96.raw() as u32
     }
 
     /// Visit Picasso96 modes without allocating or changing a screen.
@@ -358,6 +415,34 @@ impl<'e> Intuition<'e> {
     /// Returns the borrowed Intuition library base for raw NDK calls.
     pub fn raw(&self) -> intuition::Base {
         self.base
+    }
+
+    /// Open a quiet private screen for a known display ID. The screen closes on drop.
+    pub fn temporary_screen(&self, display_id: u32, width: u16, height: u16, depth: u8)
+        -> Result<TemporaryScreen<'_, 'e>, AmigaError>
+    {
+        if width == 0 || height == 0 || depth == 0 || display_id == t::INVALID_ID as u32 {
+            return Err(AmigaError::ScreenOpenFailed);
+        }
+        // SAFETY: this library base stays open for the screen's lifetime.
+        if unsafe { (*self.base).LibNode.lib_Version } < 39 {
+            return Err(AmigaError::LibraryUnavailable { name: "intuition.library", version: 39 });
+        }
+        let node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
+        let tag = |id, value| t::TagItem { ti_Tag: id, ti_Data: value };
+        let mut error = 0u32;
+        let tags = [
+            tag(t::SA_DisplayID, display_id), tag(t::SA_Width, u32::from(width)),
+            tag(t::SA_Height, u32::from(height)), tag(t::SA_Depth, u32::from(depth)),
+            tag(t::SA_Type, t::CUSTOMSCREEN), tag(t::SA_Quiet, 1),
+            tag(t::SA_ErrorCode, &raw mut error as u32), tag(t::TAG_DONE, 0),
+        ];
+        // SAFETY: tags are terminated; error points to writable storage valid
+        // through the call. Tracking closes the screen before intuition.library.
+        let raw = unsafe { sys::OpenScreenTagList(self.base, null(), tags.as_ptr()) };
+        if raw.is_null() { return Err(AmigaError::ScreenOpenCode(error)); }
+        let held = unsafe { node.list(Resource::Screen { base: self.base, raw }, self._library.parent()) };
+        Ok(TemporaryScreen { _intuition: self, _held: held })
     }
 
     /// Captures Workbench screen mode and UI palette without changing preferences.
@@ -448,6 +533,12 @@ impl<'e> Intuition<'e> {
     pub fn window<'i>(&'i self, title: &str) -> WindowBuilder<'i, 'e> {
         WindowBuilder { intuition: self, title: latin1_cstring(title), width: 320, height: 200, close_gadget: false, keyboard: false, mouse: false, screen_fallback: false }
     }
+}
+
+/// Private Intuition screen closed on drop, including compact-runtime exit.
+pub struct TemporaryScreen<'i, 'e> {
+    _intuition: &'i Intuition<'e>,
+    _held: Tracked<Resource>,
 }
 
 /// Workbench display preferences captured while its public screen was locked.
