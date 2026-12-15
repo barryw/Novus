@@ -202,6 +202,12 @@ impl Dos {
         unsafe { sys::IoErr(self.base()) }
     }
 
+    /// Runs an operation without opening AmigaDOS volume requesters for this process.
+    /// The previous requester setting is restored when the closure returns.
+    pub fn without_requesters<R>(&self, run: impl FnOnce() -> R) -> R {
+        sys::dos::without_requesters(run)
+    }
+
     /// Wait for positive `ticks` AmigaDOS timer ticks (50 per second on PAL
     /// systems). Zero or negative values return immediately. Check Ctrl-C
     /// before and after when implementing a cancellable loop.
