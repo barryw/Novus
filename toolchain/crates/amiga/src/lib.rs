@@ -240,7 +240,7 @@ pub use amiga_core::fileops::DosFiles;
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
-pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, PrivatePixels, ResidentInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchPreferences};
+pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, PrivatePixels, ResidentInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchIdentity, WorkbenchPreferences};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 pub use amiga_core::hardware::{Miggy1200RtgStatus, Miggy1200WheelCounter};
 
@@ -301,7 +301,7 @@ pub mod prelude {
     // Rustdoc shows these as links, as before they moved to amiga-core.
     #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
-    pub use crate::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder, WorkbenchPreferences};
+    pub use crate::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, Window, WindowBuilder, WorkbenchIdentity, WorkbenchPreferences};
     #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
     #[doc(no_inline)]
     pub use crate::hardware::{Chipset, CpuClass, FpuClass};

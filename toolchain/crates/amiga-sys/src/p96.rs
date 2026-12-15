@@ -17,6 +17,8 @@ pub const P96IDA_BOARDNAME: u32 = 9;
 pub const P96BMA_RGBFORMAT: u32 = 7;
 /// `p96GetBitMapAttr`: bitmap belongs to Picasso96.
 pub const P96BMA_ISP96: u32 = 8;
+/// `p96GetBitMapAttr`: bitmap storage is on its Picasso96 board.
+pub const P96BMA_ISONBOARD: u32 = 9;
 /// `RGBFB_CLUT`: palette-indexed pixel format.
 pub const RGBFB_CLUT: u32 = 1;
 /// `RGBFB_R5G6B5`: 16-bit RGB565 pixel format.

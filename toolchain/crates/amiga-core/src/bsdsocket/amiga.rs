@@ -381,6 +381,13 @@ impl TcpStream<'_> {
         Ok(())
     }
 
+    /// Closes the sending half so a peer can finish reading before it replies.
+    pub fn shutdown_write(&self) -> Result<(), SocketError> {
+        // SAFETY: this stream owns a live TCP descriptor; SHUT_WR is 1.
+        (unsafe { raw_shutdown(self.socket.base(), self.fd, 1) } == 0)
+            .then_some(()).ok_or(SocketError::Transfer)
+    }
+
     /// Receive exactly `bytes.len()` bytes before connection deadline.
     pub fn read_exact(&self, mut bytes: &mut [u8]) -> Result<(), SocketError> {
         while !bytes.is_empty() {
@@ -488,6 +495,14 @@ unsafe fn raw_recv(base: u32, fd: i32, bytes: &mut [u8]) -> i32 {
         base = in(reg) base, inlateout("d0") fd as u32 => result,
         inlateout("a0") bytes.as_mut_ptr() as u32 => _, inlateout("d1") bytes.len() as u32 => _,
         inlateout("d2") 0u32 => _, lateout("a1") _); }
+    result as i32
+}
+
+unsafe fn raw_shutdown(base: u32, fd: i32, how: u32) -> i32 {
+    let result: u32;
+    unsafe { asm!("move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-84, %a6)", "move.l (%sp)+, %a6",
+        base = in(reg) base, inlateout("d0") fd as u32 => result,
+        inlateout("d1") how => _, lateout("a0") _, lateout("a1") _); }
     result as i32
 }
 

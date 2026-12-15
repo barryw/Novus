@@ -138,6 +138,11 @@ impl Exec {
         self.base
     }
 
+    /// Version and revision of a library opened at `minimum_version` or newer.
+    pub fn library_version(&self, name: &CStr, minimum_version: u32) -> Option<(u16, u16)> {
+        Library::open(name, minimum_version).map(|library| library.version_revision())
+    }
+
     /// Takes this task's pending Ctrl-C signal, if any.
     pub fn take_ctrl_c(&self) -> bool {
         // SAFETY: SetSignal reads and clears this task's own Ctrl-C bit.
@@ -447,6 +452,37 @@ impl<'e> Intuition<'e> {
         self.base
     }
 
+    /// Captures the active Workbench screen without changing preferences.
+    pub fn workbench_identity(&self, picasso: &Picasso96) -> Result<WorkbenchIdentity, AmigaError> {
+        // SAFETY: Intuition handle remains open through the version check.
+        if unsafe { (*self.base).LibNode.lib_Version } < 39 {
+            return Err(AmigaError::LibraryUnavailable { name: "intuition.library", version: 39 });
+        }
+        // SAFETY: the public screen stays locked through every field and bitmap query.
+        unsafe {
+            let screen = intuition::LockPubScreen(self.base, c"Workbench".as_ptr().cast());
+            if screen.is_null() { return Err(AmigaError::ScreenOpenFailed); }
+            let held = WorkbenchScreen { base: self.base, screen, draw: core::ptr::null_mut() };
+            let screen = &*screen;
+            let bitmap = screen.RastPort.BitMap;
+            if bitmap.is_null() { return Err(AmigaError::ScreenOpenFailed); }
+            let graphics = picasso.graphics.raw().cast();
+            let p96 = picasso.p96.raw();
+            let rtg = p96::get_bitmap_attr(p96, bitmap, p96::P96BMA_ISP96);
+            let identity = WorkbenchIdentity {
+                display_id: graphics::GetVPModeID(graphics, &screen.ViewPort) as u32,
+                rtg,
+                width: screen.Width as u16,
+                height: screen.Height as u16,
+                depth: graphics::GetBitMapAttr(graphics, bitmap, t::BMA_DEPTH),
+                format: if rtg == 0 { 0 } else { p96::get_bitmap_attr(p96, bitmap, p96::P96BMA_RGBFORMAT) },
+                onboard: if rtg == 0 { 0 } else { p96::get_bitmap_attr(p96, bitmap, p96::P96BMA_ISONBOARD) },
+            };
+            drop(held);
+            Ok(identity)
+        }
+    }
+
     /// Open a quiet private screen for a known display ID. The screen closes on drop.
     pub fn temporary_screen(&self, display_id: u32, width: u16, height: u16, depth: u8)
         -> Result<TemporaryScreen<'_, 'e>, AmigaError>
@@ -685,6 +721,25 @@ impl Drop for PrivatePixels<'_> {
         // pending blits before the screen owner can close its bitmap.
         unsafe { graphics::WaitBlit(self.graphics) };
     }
+}
+
+/// Workbench display identity captured while its public screen was locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkbenchIdentity {
+    /// Active display mode ID.
+    pub display_id: u32,
+    /// Nonzero when the active bitmap belongs to Picasso96.
+    pub rtg: u32,
+    /// Active screen width.
+    pub width: u16,
+    /// Active screen height.
+    pub height: u16,
+    /// Active bitmap depth.
+    pub depth: u32,
+    /// Picasso96 RGB format, or zero for a native bitmap.
+    pub format: u32,
+    /// Nonzero when the Picasso96 bitmap is on its board.
+    pub onboard: u32,
 }
 
 /// Workbench display preferences captured while its public screen was locked.

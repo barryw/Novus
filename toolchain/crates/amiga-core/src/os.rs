@@ -50,6 +50,12 @@ impl Library {
     /// Pointer becomes invalid when this guard is dropped.
     pub fn raw(&self) -> *mut t::Library { self.base }
 
+    /// Version and revision of this open library.
+    pub fn version_revision(&self) -> (u16, u16) {
+        // SAFETY: the library remains open for this handle's lifetime.
+        unsafe { ((*self.base).lib_Version, (*self.base).lib_Revision) }
+    }
+
     /// What is made from this library is given back before it is closed.
     pub(crate) fn parent(&self) -> Parent<'_> {
         self.held.as_ref().map_or(Parent::NONE, Tracked::parent)
