@@ -107,7 +107,9 @@ def main() -> None:
         + f'\n[target.{host}]\nllvm-config = "{llvm_config.as_posix()}"\nllvm-has-rust-patches = true\n'
     )
     run([
-        sys.executable, str(ROOT / "rust/x.py"), "--config", str(config), "build", "--stage", "1",
+        sys.executable, str(ROOT / "rust/x.py"), "--config", str(config),
+        *([f"--jobs={args.jobs}"] if args.jobs else []),
+        "build", "--stage", "1",
         "compiler/rustc", "library", "src/tools/cargo", "src/tools/rustdoc",
         # Editor support: the analyzer, and the server that expands procedural macros for it.
         "src/tools/rust-analyzer", "src/tools/rust-analyzer/crates/proc-macro-srv-cli",
