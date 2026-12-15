@@ -150,6 +150,28 @@ impl Exec {
         unsafe { exec::Wait(self.base, mask) }
     }
 
+    /// Reads or changes a named task's priority while keeping that task alive.
+    /// Returns its priority before and after the optional change.
+    pub fn task_priority(&self, name: &CStr, requested: Option<i8>) -> Option<(i8, i8)> {
+        // SAFETY: Forbid keeps the named task alive through lookup, optional
+        // SetTaskPri, and both priority reads. Permit balances every path.
+        unsafe {
+            exec::Forbid(self.base);
+            let task = exec::FindTask(self.base, name.as_ptr().cast());
+            let result = if task.is_null() {
+                None
+            } else {
+                let old = (*task).tc_Node.ln_Pri;
+                if let Some(priority) = requested {
+                    exec::SetTaskPri(self.base, task, i32::from(priority));
+                }
+                Some((old, (*task).tc_Node.ln_Pri))
+            };
+            exec::Permit(self.base);
+            result
+        }
+    }
+
     /// Capture Chip and Fast RAM totals and free bytes together.
     pub fn memory_snapshot(&self) -> MemorySnapshot {
         // SAFETY: Forbid/Permit bracket a short series of read-only Exec calls.
