@@ -331,6 +331,8 @@ impl Picasso96 {
     pub const RGB_FORMAT_CLUT: u32 = p96::RGBFB_CLUT;
     /// Picasso96 16-bit RGB565 pixel format.
     pub const RGB_FORMAT_R5G6B5: u32 = p96::RGBFB_R5G6B5;
+    /// Upper display-ID bits identifying the monitor driver.
+    pub const MONITOR_ID_MASK: u32 = t::MONITOR_ID_MASK;
 
     /// Open graphics.library V39+ and Picasso96API.library V2+.
     pub fn open() -> Result<Self, AmigaError> {
@@ -442,7 +444,7 @@ impl<'e> Intuition<'e> {
         let raw = unsafe { sys::OpenScreenTagList(self.base, null(), tags.as_ptr()) };
         if raw.is_null() { return Err(AmigaError::ScreenOpenCode(error)); }
         let held = unsafe { node.list(Resource::Screen { base: self.base, raw }, self._library.parent()) };
-        Ok(TemporaryScreen { _intuition: self, _held: held })
+        Ok(TemporaryScreen { _intuition: self, _held: held, raw, display_id, depth })
     }
 
     /// Captures Workbench screen mode and UI palette without changing preferences.
@@ -539,6 +541,114 @@ impl<'e> Intuition<'e> {
 pub struct TemporaryScreen<'i, 'e> {
     _intuition: &'i Intuition<'e>,
     _held: Tracked<Resource>,
+    raw: *mut t::Screen,
+    display_id: u32,
+    depth: u8,
+}
+
+impl TemporaryScreen<'_, '_> {
+    /// Borrow pixels of a private 8-bit CLUT or 16-bit RGB565 P96 screen.
+    pub fn pixels<'a>(&'a mut self, graphics: &'a Graphics<'_>, p96: &'a Picasso96) -> Option<PrivatePixels<'a>> {
+        if !matches!(self.depth, 8 | 16) { return None; }
+        // SAFETY: this handle owns the open screen and its RastPort.
+        let screen = unsafe { &*self.raw };
+        let width = u16::try_from(screen.Width).ok()?;
+        let height = u16::try_from(screen.Height).ok()?;
+        if width == 0 || height == 0 || screen.RastPort.BitMap.is_null() { return None; }
+        // SAFETY: bitmap belongs to the live screen and graphics.library is open.
+        if unsafe { graphics::GetBitMapAttr(graphics.base, screen.RastPort.BitMap, t::BMA_DEPTH) }
+            != u32::from(self.depth) { return None; }
+        // SAFETY: viewport belongs to the live screen and graphics.library is open.
+        if unsafe { graphics::GetVPModeID(graphics.base, &screen.ViewPort) } as u32 != self.display_id { return None; }
+        // SAFETY: display ID came from a live screen and P96 library stays open.
+        if unsafe { p96::get_mode_id_attr(p96.p96.raw(), self.display_id, p96::P96IDA_ISP96) } == 0 { return None; }
+        let format = unsafe { p96::get_mode_id_attr(p96.p96.raw(), self.display_id, p96::P96IDA_RGBFORMAT) };
+        if (self.depth == 8 && format != p96::RGBFB_CLUT)
+            || (self.depth == 16 && format != p96::RGBFB_R5G6B5) { return None; }
+        // SAFETY: screen remains open through the mutable borrow; its embedded
+        // RastPort and ViewPort have the same lifetime.
+        let raw = unsafe { &raw mut (*self.raw).RastPort };
+        let viewport = unsafe { &raw mut (*self.raw).ViewPort };
+        Some(PrivatePixels {
+            raw, viewport, width, height, depth: self.depth,
+            graphics: graphics.base, p96: p96.p96.raw(), _borrow: PhantomData,
+        })
+    }
+}
+
+/// Pixels on an owned private P96 screen. Coordinates outside the screen are rejected.
+pub struct PrivatePixels<'a> {
+    raw: *mut t::RastPort,
+    viewport: *mut t::ViewPort,
+    width: u16,
+    height: u16,
+    depth: u8,
+    graphics: graphics::Base,
+    p96: p96::Base,
+    _borrow: PhantomData<&'a mut ()>,
+}
+
+impl PrivatePixels<'_> {
+    /// Set one CLUT color with full 32-bit graphics.library channels.
+    pub fn set_rgb32(&mut self, index: u16, red: u32, green: u32, blue: u32) -> bool {
+        if self.depth != 8 || index >= 256 { return false; }
+        // SAFETY: viewport belongs to the borrowed screen throughout this call.
+        let color_map = unsafe { (*self.viewport).ColorMap };
+        if color_map.is_null() || index >= unsafe { (*color_map).Count } { return false; }
+        // SAFETY: viewport belongs to the borrowed screen and index fits its CLUT.
+        unsafe { graphics::SetRGB32(self.graphics, self.viewport, u32::from(index), red, green, blue) };
+        true
+    }
+
+    /// Write one pixel; CLUT color is a pen index, RGB565 color uses P96 encoding.
+    pub fn write_pixel(&mut self, x: u16, y: u16, color: u32) -> bool {
+        if x >= self.width || y >= self.height || (self.depth == 8 && color > 255) { return false; }
+        // SAFETY: coordinates are in bounds and both library bases remain open.
+        unsafe {
+            if self.depth == 8 {
+                let (Ok(x_word), Ok(y_word)) = (i16::try_from(x), i16::try_from(y)) else { return false; };
+                graphics::SetAPen(self.graphics, self.raw, color as u8);
+                graphics::WritePixel(self.graphics, self.raw, x_word, y_word);
+            } else {
+                p96::write_pixel(self.p96, self.raw, x, y, color);
+            }
+        }
+        true
+    }
+
+    /// Read one pixel using Picasso96API.library.
+    pub fn read_pixel(&self, x: u16, y: u16) -> Option<u32> {
+        if x >= self.width || y >= self.height { return None; }
+        // SAFETY: coordinates are in bounds and P96 library stays open.
+        Some(unsafe { p96::read_pixel(self.p96, self.raw, x, y) })
+    }
+
+    /// Fill rectangle from `(x, y)` with width and height in pixels.
+    pub fn fill_rect(&mut self, x: u16, y: u16, width: u16, height: u16, color: u32) -> bool {
+        let Some(right) = x.checked_add(width).and_then(|end| end.checked_sub(1)) else { return false; };
+        let Some(bottom) = y.checked_add(height).and_then(|end| end.checked_sub(1)) else { return false; };
+        if right >= self.width || bottom >= self.height || (self.depth == 8 && color > 255) { return false; }
+        // SAFETY: inclusive coordinates are in bounds and library bases remain open.
+        unsafe {
+            if self.depth == 8 {
+                let (Ok(x), Ok(y), Ok(right), Ok(bottom)) =
+                    (i16::try_from(x), i16::try_from(y), i16::try_from(right), i16::try_from(bottom)) else { return false; };
+                graphics::SetAPen(self.graphics, self.raw, color as u8);
+                graphics::RectFill(self.graphics, self.raw, x, y, right, bottom);
+            } else {
+                p96::rect_fill(self.p96, self.raw, x, y, right, bottom, color);
+            }
+        }
+        true
+    }
+}
+
+impl Drop for PrivatePixels<'_> {
+    fn drop(&mut self) {
+        // SAFETY: graphics.library is held through this borrow. Finish any
+        // pending blits before the screen owner can close its bitmap.
+        unsafe { graphics::WaitBlit(self.graphics) };
+    }
 }
 
 /// Workbench display preferences captured while its public screen was locked.

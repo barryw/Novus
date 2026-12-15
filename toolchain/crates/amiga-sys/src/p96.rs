@@ -44,3 +44,68 @@ pub unsafe fn get_mode_id_attr(base: Base, mode: u32, attribute: u32) -> u32 {
     }
     result
 }
+
+/// Write one pixel through Picasso96API.library vector -114.
+///
+/// # Safety
+/// `base` must be open at version 2 or later and `rastport` must belong to a
+/// live P96 screen. Coordinates must be inside that screen.
+pub unsafe fn write_pixel(base: Base, rastport: *mut t::RastPort, x: u16, y: u16, color: u32) -> u32 {
+    let result: u32;
+    // SAFETY: registers and vector follow Picasso96API_lib.fd.
+    unsafe {
+        core::arch::asm!(
+            "move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-114, %a6)", "move.l (%sp)+, %a6",
+            base = in(reg) base as u32,
+            inlateout("a1") rastport as u32 => _,
+            inlateout("d0") x as u32 => result,
+            inlateout("d1") y as u32 => _,
+            inlateout("d2") color => _,
+            lateout("a0") _,
+        );
+    }
+    result
+}
+
+/// Read one pixel through Picasso96API.library vector -120.
+///
+/// # Safety
+/// `base` must be open at version 2 or later and `rastport` must belong to a
+/// live P96 screen. Coordinates must be inside that screen.
+pub unsafe fn read_pixel(base: Base, rastport: *mut t::RastPort, x: u16, y: u16) -> u32 {
+    let result: u32;
+    // SAFETY: registers and vector follow Picasso96API_lib.fd.
+    unsafe {
+        core::arch::asm!(
+            "move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-120, %a6)", "move.l (%sp)+, %a6",
+            base = in(reg) base as u32,
+            inlateout("a1") rastport as u32 => _,
+            inlateout("d0") x as u32 => result,
+            inlateout("d1") y as u32 => _,
+            lateout("a0") _,
+        );
+    }
+    result
+}
+
+/// Fill a rectangle through Picasso96API.library vector -126.
+///
+/// # Safety
+/// `base` must be open at version 2 or later and `rastport` must belong to a
+/// live P96 screen. Inclusive coordinates must be inside that screen.
+pub unsafe fn rect_fill(base: Base, rastport: *mut t::RastPort, min_x: u16, min_y: u16, max_x: u16, max_y: u16, color: u32) {
+    // SAFETY: registers and vector follow Picasso96API_lib.fd.
+    unsafe {
+        core::arch::asm!(
+            "move.l %a6, -(%sp)", "move.l {base}, %a6", "jsr (-126, %a6)", "move.l (%sp)+, %a6",
+            base = in(reg) base as u32,
+            inlateout("a1") rastport as u32 => _,
+            inlateout("d0") min_x as u32 => _,
+            inlateout("d1") min_y as u32 => _,
+            inlateout("d2") max_x as u32 => _,
+            inlateout("d3") max_y as u32 => _,
+            inlateout("d4") color => _,
+            lateout("a0") _,
+        );
+    }
+}

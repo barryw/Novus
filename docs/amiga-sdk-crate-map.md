@@ -10,9 +10,9 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 
 | Crate | Layer | Contents |
 | --- | --- | --- |
-| `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers; reviewed Picasso96 mode-attribute vector from its external FD; reviewed owned `input.device` event request. Raw operations require explicit `unsafe`. |
+| `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers; reviewed Picasso96 mode and pixel vectors from its external FD; reviewed owned `input.device` event request. Raw operations require explicit `unsafe`. |
 | `amiga-core` | L2 | Native ownership and behavior; all FFI and unsafe code above L1. |
-| `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `args` (with the `ReadArgs` and `ToolTypes` derives), `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
+| `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `args` (with the `ReadArgs` and `ToolTypes` derives), safe `timer.device` requests, `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
 | `amiga-macros` | — | `#[amiga_library]`, `#[amiga_device]`, `#[amiga_class]`, `#[amiga_datatype]`, `#[amiga_handler]`, `#[arexx_host]`, the `ReadArgs` and `ToolTypes` derives, and `sprite!`, `copper!`, and `include_ilbm!`; use them through the `prelude` of `amiga::library`, `amiga::device`, `amiga::class`, `amiga::datatype`, `amiga::handler`, and `amiga::arexx`, and through `amiga::args` and `amiga::game`. |
 
 ## `amiga-core` modules
@@ -21,7 +21,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | --- | --- | --- |
 | crate root | Exec libraries, `Dos`, files, device I/O, workers, semaphores, instance ports, argument parsing | `parse_command_line`, `parse_decimal_u32` |
 | `args` | `ReadArgs` and icon tool types behind `#[derive(ReadArgs, ToolTypes)]` (feature `alloc`) | templates, tool type parsing |
-| `display` | `Exec`, `Graphics`, `Intuition`, safe Picasso96 mode inventory, windows, screens, `Canvas`, exit cleanup of leaked windows | no |
+| `display` | `Exec`, `Graphics`, `Intuition`, safe Picasso96 mode inventory, bounded private-screen pixels, windows, screens, `Canvas`, exit cleanup of leaked windows | no |
 | `hardware` | CPU, FPU, and chipset classes; Miggy1200 wheel counter guarded by active card registration | no |
 | `audio` | Paula's channels through `audio.device`: allocation by precedence, 8-bit samples in chip RAM, volume, rate, repeats, finished and stolen voices, exit cleanup (feature `std` or `runtime`; copying samples into chip RAM needs `std`) | no |
 | `mem` | Chip/Fast memory allocator (feature `std`) | no |

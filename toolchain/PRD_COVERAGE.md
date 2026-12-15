@@ -21,6 +21,15 @@ P96 returned RC 20. The A1200 repository's
 `docs/mode-inventory-size-performance.md` records evidence; build integration and
 alternate Picasso96/board gates remain.
 
+The Picasso96 L1 pixel vectors and L2 `TemporaryScreen::pixels` now give
+applications bounded CLUT8/RGB565 access on an owned private screen. The
+unsafe-free `FillCheck` preview passed its 20-case pixel oracle at both
+depths on Miggy1200, RC 0 without Guru; FS-UAE without P96 returned RC 20.
+Its 15,968-byte Hunk is 904 bytes larger than the corrected C fixture.
+Median 128-fill times were 35.31/41.02 ms Rust versus 30.18/40.14 ms C at
+8/16 bits. The A1200 `docs/rtg-fill-check-rust-port.md` has raw runs;
+long-duration resources and alternate Picasso96 boards remain unqualified.
+
 ## Source and build baseline
 
 - Novus source lives under `toolchain/`. Rust and LLVM sources are local forks; provenance and patch status are in [`UPSTREAM.md`](UPSTREAM.md).

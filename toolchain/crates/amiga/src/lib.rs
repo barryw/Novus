@@ -225,6 +225,13 @@ pub mod input {
     pub use amiga_sys::Exec;
     pub use amiga_sys::input::{RawKey, Unit};
 }
+/// Owned timer.device requests and E-Clock readings.
+#[cfg(target_arch = "m68k")]
+pub mod timer {
+    pub use amiga_sys::Exec;
+    pub use amiga_sys::timer::Unit;
+    pub use amiga_sys::types::EClockVal;
+}
 pub use amiga_core::{parse_command_line, parse_decimal_u32};
 pub use amiga_core::fileops::FileOps;
 #[cfg(target_arch = "m68k")]
@@ -233,7 +240,7 @@ pub use amiga_core::fileops::DosFiles;
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
-pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, ResidentInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchPreferences};
+pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, PrivatePixels, ResidentInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchPreferences};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 pub use amiga_core::hardware::Miggy1200WheelCounter;
 
