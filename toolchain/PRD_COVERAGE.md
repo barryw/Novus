@@ -85,6 +85,9 @@ another command completes them, and wakes its unit worker from interrupts.
 The safe device runtime needs deferred request ownership, completion and
 abort coordination, interrupt wakeups, and per-opener state before this
 production driver can move from C without raw hooks in application code.
+The storage DMA controller has no hardware cancel; its device must keep the
+request and buffer owned until DMA completes or a reset stops it. The current
+synchronous macro cannot safely express that lifetime either.
 
 ## Rust standard library compatibility
 
