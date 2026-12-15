@@ -35,7 +35,7 @@ extern crate std;
 #[cfg(feature = "alloc")]
 pub mod args;
 #[cfg(feature = "alloc")]
-pub use args::parse_command_line;
+pub use args::{parse_command_bytes, parse_command_line};
 
 mod chip;
 pub use chip::Chip;

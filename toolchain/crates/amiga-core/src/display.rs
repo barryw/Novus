@@ -144,6 +144,12 @@ impl Exec {
         unsafe { sys::SetSignal(self.base, 0, t::SIGBREAKF_CTRL_C) & t::SIGBREAKF_CTRL_C != 0 }
     }
 
+    /// Waits for any signal in `mask` and returns the signals received.
+    pub fn wait_signals(&self, mask: u32) -> u32 {
+        // SAFETY: ExecBase is live; Wait blocks only this task.
+        unsafe { exec::Wait(self.base, mask) }
+    }
+
     /// Capture Chip and Fast RAM totals and free bytes together.
     pub fn memory_snapshot(&self) -> MemorySnapshot {
         // SAFETY: Forbid/Permit bracket a short series of read-only Exec calls.
@@ -477,6 +483,13 @@ impl<'e> Intuition<'e> {
         mode.smp_Width = screen.Width as u16;
         mode.smp_Height = screen.Height as u16;
         mode.smp_Depth = unsafe { graphics::GetBitMapAttr(graphics.base, screen.RastPort.BitMap, t::BMA_DEPTH) } as u16;
+        let format = Library::open(p96::NAME, 2).map_or(0, |library| {
+            // SAFETY: screen is locked and the optional P96 library remains open for both queries.
+            unsafe {
+                if p96::get_bitmap_attr(library.raw(), screen.RastPort.BitMap, p96::P96BMA_ISP96) == 0 { 0 }
+                else { p96::get_bitmap_attr(library.raw(), screen.RastPort.BitMap, p96::P96BMA_RGBFORMAT) }
+            }
+        });
         let color_count = 1u32 << mode.smp_Depth.min(8);
         let mut palette: t::PalettePrefs = unsafe { core::mem::zeroed() };
         for i in 0..32 {
@@ -516,6 +529,7 @@ impl<'e> Intuition<'e> {
             width: mode.smp_Width,
             height: mode.smp_Height,
             depth: mode.smp_Depth,
+            format,
             pen_count: used as u8,
             screen_mode: [0; core::mem::size_of::<t::ScreenModePrefs>()],
             palette: [0; core::mem::size_of::<t::PalettePrefs>()],
@@ -661,6 +675,8 @@ pub struct WorkbenchPreferences {
     pub height: u16,
     /// Active bitmap depth.
     pub depth: u16,
+    /// Active Picasso96 bitmap format, or zero for a native screen or absent P96 library.
+    pub format: u32,
     /// Number of captured palette colors.
     pub pen_count: u8,
     /// Native ScreenModePrefs record, ready for an IFF SCRM chunk.

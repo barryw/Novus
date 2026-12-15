@@ -13,10 +13,39 @@ pub const P96IDA_RGBFORMAT: u32 = 5;
 pub const P96IDA_ISP96: u32 = 6;
 /// `p96GetModeIDAttr`: pointer to NUL-terminated board name.
 pub const P96IDA_BOARDNAME: u32 = 9;
+/// `p96GetBitMapAttr`: active bitmap RGB format.
+pub const P96BMA_RGBFORMAT: u32 = 7;
+/// `p96GetBitMapAttr`: bitmap belongs to Picasso96.
+pub const P96BMA_ISP96: u32 = 8;
 /// `RGBFB_CLUT`: palette-indexed pixel format.
 pub const RGBFB_CLUT: u32 = 1;
 /// `RGBFB_R5G6B5`: 16-bit RGB565 pixel format.
 pub const RGBFB_R5G6B5: u32 = 10;
+
+/// Read one Picasso96 bitmap attribute (library vector -42).
+///
+/// # Safety
+/// `base` must be an open Picasso96API.library base, version 2 or later.
+/// `bitmap` must remain live for the call.
+#[inline(always)]
+pub unsafe fn get_bitmap_attr(base: Base, bitmap: *mut t::BitMap, attribute: u32) -> u32 {
+    let result: u32;
+    // SAFETY: registers and vector follow Picasso96API_lib.fd: a0/d0 in, d0 out.
+    unsafe {
+        core::arch::asm!(
+            "move.l %a6, -(%sp)",
+            "move.l {base}, %a6",
+            "jsr (-42, %a6)",
+            "move.l (%sp)+, %a6",
+            base = in(reg) base as u32,
+            inlateout("a0") bitmap as u32 => _,
+            inlateout("d0") attribute => result,
+            lateout("d1") _,
+            lateout("a1") _,
+        );
+    }
+    result
+}
 
 /// Read one Picasso96 display-mode attribute (library vector -84).
 ///

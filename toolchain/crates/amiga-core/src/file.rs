@@ -24,6 +24,10 @@ pub enum FileError {
     Rename,
     /// Delete failed.
     Delete,
+    /// Directory creation failed.
+    CreateDir,
+    /// Filesystem change notification could not start.
+    Notify,
 }
 
 impl fmt::Display for FileError {
@@ -37,11 +41,33 @@ impl fmt::Display for FileError {
             Self::Exists => "file already exists",
             Self::Rename => "cannot rename file",
             Self::Delete => "cannot delete file",
+            Self::CreateDir => "cannot create directory",
+            Self::Notify => "cannot watch file",
         })
     }
 }
 
 impl Dos {
+    /// Creates a directory and releases its lock before returning.
+    pub fn create_dir(&self, name: &CStr) -> Result<(), FileError> {
+        // SAFETY: the returned lock belongs to this process and is released here.
+        unsafe {
+            let lock = sys::CreateDir(self.raw(), name.as_ptr().cast());
+            if lock.is_null() { return Err(FileError::CreateDir); }
+            sys::UnLock(self.raw(), lock);
+        }
+        Ok(())
+    }
+
+    /// Runs `body` while a filesystem change signal is active. Notification
+    /// and its signal end before DOS closes, including on early return.
+    pub fn with_change_signal<R>(&self, name: &CStr, body: impl FnOnce(u32) -> R) -> Result<R, FileError> {
+        let dos = sys::Dos::open(37).map_err(|_| FileError::Notify)?;
+        let notify = dos.StartNotify(name, sys::dos::NotifyBy::Signal, 0, 0)
+            .map_err(|_| FileError::Notify)?;
+        Ok(body(notify.signal_mask()))
+    }
+
     /// Checks whether an AmigaDOS path exists, preserving lookup errors.
     pub fn path_exists(&self, name: &CStr) -> Result<bool, FileError> {
         // SAFETY: lock is released before returning.

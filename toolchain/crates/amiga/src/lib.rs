@@ -232,7 +232,7 @@ pub mod timer {
     pub use amiga_sys::timer::Unit;
     pub use amiga_sys::types::EClockVal;
 }
-pub use amiga_core::{parse_command_line, parse_decimal_u32};
+pub use amiga_core::{parse_command_bytes, parse_command_line, parse_decimal_u32};
 pub use amiga_core::fileops::FileOps;
 #[cfg(target_arch = "m68k")]
 pub use amiga_core::fileops::DosFiles;

@@ -19,6 +19,11 @@ use core::fmt;
 
 /// Splits AmigaDOS Shell arguments, including quoted names and `*` escapes.
 pub fn parse_command_line(line: &[u8]) -> Vec<String> {
+    parse_command_bytes(line).into_iter().map(|bytes| bytes.into_iter().map(char::from).collect()).collect()
+}
+
+/// Splits AmigaDOS Shell arguments without recoding AmigaOS Latin-1 path bytes.
+pub fn parse_command_bytes(line: &[u8]) -> Vec<Vec<u8>> {
     let mut args = Vec::new();
     let mut pos = 0;
     while pos < line.len() {
@@ -30,7 +35,7 @@ pub fn parse_command_line(line: &[u8]) -> Vec<String> {
         if quoted {
             pos += 1;
         }
-        let mut arg = String::new();
+        let mut arg = Vec::new();
         while pos < line.len() {
             let byte = line[pos];
             if (quoted && byte == b'"')
@@ -50,7 +55,7 @@ pub fn parse_command_line(line: &[u8]) -> Vec<String> {
             } else {
                 byte
             };
-            arg.push(char::from(byte));
+            arg.push(byte);
         }
         if quoted && pos < line.len() && line[pos] == b'"' {
             pos += 1;
@@ -616,6 +621,7 @@ mod tests {
             ["fsadd", "RAM:my\"fs n\u{e9}", "PFS3"]
         );
         assert_eq!(parse_command_line(b" \t\"\"  "), [""]);
+        assert_eq!(parse_command_bytes(b"CHECK \"SYS:Pr\xE9sets\""), [b"CHECK".to_vec(), b"SYS:Pr\xE9sets".to_vec()]);
     }
 
     const fn spec(name: &'static str, kind: ArgKind) -> ArgSpec {
