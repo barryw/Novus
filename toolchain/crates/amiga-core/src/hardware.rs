@@ -22,6 +22,24 @@ impl Miggy1200WheelCounter {
     }
 }
 
+/// Read-only status flags exposed by the active Miggy1200 RTG card.
+pub struct Miggy1200RtgStatus;
+
+impl Miggy1200RtgStatus {
+    /// Attach only when the card driver is active and the register ID matches.
+    pub fn attach(exec: &crate::display::Exec) -> Option<Self> {
+        exec.resident_info(c"Miggy1200.card", false)?;
+        // SAFETY: The active card maps this aligned ID register at $B8010E.
+        (unsafe { (0x00b8_010e as *const u16).read_volatile() } == 0x8322).then_some(Self)
+    }
+
+    /// Return low four status bits: mode valid, first line ready, overrun, displayed.
+    pub fn read(&self) -> u8 {
+        // SAFETY: `attach` checked the active card and its adjacent register ID.
+        (unsafe { (0x00b8_0110 as *const u16).read_volatile() } & 0x0f) as u8
+    }
+}
+
 /// Highest 68k CPU class reported by Exec's attention flags.
 ///
 /// Exec may underreport a CPU. Apollo 68080 has

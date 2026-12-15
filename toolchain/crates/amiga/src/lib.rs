@@ -242,7 +242,7 @@ pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, S
 #[doc(inline)]
 pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, PrivatePixels, ResidentInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchPreferences};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
-pub use amiga_core::hardware::Miggy1200WheelCounter;
+pub use amiga_core::hardware::{Miggy1200RtgStatus, Miggy1200WheelCounter};
 
 /// Initializes compact runtime; standard Amiga programs initialize at startup.
 pub fn init() {
