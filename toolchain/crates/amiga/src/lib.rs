@@ -217,7 +217,7 @@ pub mod arexx {
     }
 }
 #[cfg(target_arch = "m68k")]
-pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SecretInputError, SemaphoreError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench, stop_public_instance};
+pub use amiga_core::{DeviceRegistration, DeviceTask, Dos, DosWriter, FileError, FormatError, InstanceError, InstancePorts, NamedSemaphore, SecretInputError, SemaphoreError, VolumeFlushError, Work, Worker, WorkerError, RETURN_ERROR, RETURN_FAIL, RETURN_OK, RETURN_WARN, forward_instance, is_device_resident, public_port_exists, started_from_workbench, stop_public_instance};
 
 /// Owned, safe `input.device` event requests.
 #[cfg(target_arch = "m68k")]

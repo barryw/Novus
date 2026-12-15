@@ -30,6 +30,17 @@ pub enum FileError {
     Notify,
 }
 
+/// Failure to ask a path's filesystem handler to commit dirty buffers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeFlushError {
+    /// `GetDeviceProc` requires dos.library 36 or newer.
+    DosTooOld,
+    /// Path has no available handler; contains the AmigaDOS error code.
+    Device(i32),
+    /// Handler rejected `ACTION_FLUSH`; contains the AmigaDOS error code.
+    Handler(i32),
+}
+
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -48,6 +59,36 @@ impl fmt::Display for FileError {
 }
 
 impl Dos {
+    /// Sends `ACTION_FLUSH` to the filesystem handler for `path`.
+    ///
+    /// This commits the handler's dirty buffers as far as that handler
+    /// supports; it is distinct from flushing one open file stream. Missing
+    /// volumes return an error without opening an interactive requester.
+    pub fn flush_volume(&self, path: &CStr) -> Result<(), VolumeFlushError> {
+        // SAFETY: this DOS handle keeps its library base open.
+        if unsafe { (*self.raw()).dl_lib.lib_Version } < 36 {
+            return Err(VolumeFlushError::DosTooOld);
+        }
+        let base = self.raw();
+        // SAFETY: GetDeviceProc owns the returned record until FreeDeviceProc;
+        // DoPkt0 is synchronous and uses its live handler port.
+        self.without_requesters(|| unsafe {
+            let device = sys::GetDeviceProc(base, path.as_ptr().cast(), core::ptr::null_mut());
+            if device.is_null() { return Err(VolumeFlushError::Device(sys::IoErr(base))); }
+            let port = (*device).dvp_Port;
+            if port.is_null() {
+                let error = sys::IoErr(base);
+                sys::FreeDeviceProc(base, device);
+                return Err(VolumeFlushError::Device(error));
+            }
+            sys::SetIoErr(base, 0);
+            let result = sys::DoPkt0(base, port, t::ACTION_FLUSH as i32);
+            let error = sys::IoErr(base);
+            sys::FreeDeviceProc(base, device);
+            if result == 0 { Err(VolumeFlushError::Handler(error)) } else { Ok(()) }
+        })
+    }
+
     /// Creates a directory and releases its lock before returning.
     pub fn create_dir(&self, name: &CStr) -> Result<(), FileError> {
         // SAFETY: the returned lock belongs to this process and is released here.

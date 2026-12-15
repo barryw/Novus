@@ -78,7 +78,7 @@ pub use driver::{DriverLoadError, DriverName, is_device_resident};
 #[cfg(target_arch = "m68k")]
 pub use device::{DeviceRegistration, DeviceTask};
 #[cfg(all(target_arch = "m68k", feature = "alloc"))]
-pub use file::FileError;
+pub use file::{FileError, VolumeFlushError};
 #[cfg(target_arch = "m68k")]
 pub use instance::{InstanceError, InstancePorts, forward_instance, public_port_exists, stop_public_instance};
 #[cfg(target_arch = "m68k")]
