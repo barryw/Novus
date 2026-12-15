@@ -96,6 +96,13 @@ pub mod net {
     pub use amiga_core::bsdsocket::{Ipv4Status, SocketError, SocketLibrary, TcpStream, UdpSocket};
 }
 
+/// Owned `icon.library` objects and reviewed metadata operations.
+#[cfg(target_arch = "m68k")]
+pub mod icon {
+    pub use amiga_sys::Icon;
+    pub use amiga_sys::icon::{DiskObject, IconType};
+}
+
 /// Owned Commodities broker with automatic registration and port cleanup.
 #[cfg(target_arch = "m68k")]
 pub mod commodities {

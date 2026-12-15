@@ -15,7 +15,33 @@
 extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
-use core::fmt;
+use core::{ffi::CStr, fmt};
+
+/// Quotes complete argv for `SystemTagList`, refusing Shell expansion and line controls.
+pub(crate) fn quote_shell_argv(parts: &[&CStr]) -> Option<Vec<u8>> {
+    if parts.is_empty() { return None; }
+    let mut size = 1usize;
+    for part in parts {
+        let bytes = part.to_bytes();
+        if bytes.is_empty() || bytes.iter().any(|byte| matches!(byte, b'\n' | b'\r' | b'`' | b'$' | 0x1b)) {
+            return None;
+        }
+        size = size.checked_add(bytes.len())?.checked_add(bytes.iter().filter(|byte| matches!(byte, b'*' | b'"')).count())?.checked_add(3)?;
+    }
+    let mut command = Vec::new();
+    command.try_reserve_exact(size).ok()?;
+    for (index, part) in parts.iter().enumerate() {
+        if index != 0 { command.push(b' '); }
+        command.push(b'"');
+        for &byte in part.to_bytes() {
+            if matches!(byte, b'*' | b'"') { command.push(b'*'); }
+            command.push(byte);
+        }
+        command.push(b'"');
+    }
+    command.push(0);
+    Some(command)
+}
 
 /// Splits AmigaDOS Shell arguments, including quoted names and `*` escapes.
 pub fn parse_command_line(line: &[u8]) -> Vec<String> {
@@ -622,6 +648,16 @@ mod tests {
         );
         assert_eq!(parse_command_line(b" \t\"\"  "), [""]);
         assert_eq!(parse_command_bytes(b"CHECK \"SYS:Pr\xE9sets\""), [b"CHECK".to_vec(), b"SYS:Pr\xE9sets".to_vec()]);
+    }
+
+    #[test]
+    fn quoted_argv_round_trips_and_rejects_shell_expansion() {
+        let parts = [c"C:Copy Icon", c"RAM:star*and*\"quote", c"SYS:plain"];
+        let command = quote_shell_argv(&parts).unwrap();
+        assert_eq!(parse_command_bytes(&command), parts.map(|part| part.to_bytes().to_vec()));
+        assert!(quote_shell_argv(&[c"C:tool", c"RAM:$secret"]).is_none());
+        assert!(quote_shell_argv(&[c"C:tool", c"RAM:`execute`"]).is_none());
+        assert!(quote_shell_argv(&[c"C:tool", c"line\nnext"]).is_none());
     }
 
     const fn spec(name: &'static str, kind: ArgKind) -> ArgSpec {

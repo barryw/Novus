@@ -150,6 +150,15 @@ impl<'a> DiskObject<'a> {
     /// do not go together.
     pub fn do_Type(&self) -> t::UBYTE { self.read().do_Type }
 
+    /// Changes a tool icon into a project icon after a default tool is set.
+    /// Other icon kinds can require different accompanying data.
+    pub fn set_project_type(&mut self) -> bool {
+        if self.do_DefaultTool().is_none() { return false; }
+        // SAFETY: the icon is exclusively borrowed and has the default tool a project requires.
+        unsafe { (*self.object.as_ptr()).do_Type = t::WBPROJECT as t::UBYTE };
+        true
+    }
+
     /// `do_DefaultTool`: the program that opens a project, or for a disk
     /// the program that copies it. `None` when the icon names none.
     pub fn do_DefaultTool(&self) -> Option<&core::ffi::CStr> {
@@ -310,7 +319,7 @@ impl Library {
     /// Runs `call` until it succeeds or fails with another error than
     /// `ERROR_OBJECT_IN_USE`, waiting a tenth of a second between tries, for
     /// up to two seconds.
-    fn patient(&self, call: impl Fn() -> bool) -> Result<(), crate::dos::Error> {
+    fn patient(&self, mut call: impl FnMut() -> bool) -> Result<(), crate::dos::Error> {
         for _ in 0..20 {
             if call() {
                 return Ok(());
@@ -452,6 +461,40 @@ impl Library {
 }
 
 impl V44<'_> {
+    /// Queries image dimensions with `IconControlA`. Other control tags remain
+    /// available through the raw vector; zero dimensions mean no usable image.
+    pub fn IconControlA(&self, diskobj: &DiskObject<'_>) -> Option<(u32, u32)> {
+        let (mut width, mut height) = (0u32, 0u32);
+        let tags = [
+            t::TagItem { ti_Tag: t::ICONCTRLA_GetWidth, ti_Data: (&raw mut width) as u32 },
+            t::TagItem { ti_Tag: t::ICONCTRLA_GetHeight, ti_Data: (&raw mut height) as u32 },
+            t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+        ];
+        // SAFETY: diskobj is live, both output words live through this call, and tags terminate.
+        unsafe { IconControlA(self.as_raw(), diskobj.object.as_ptr(), tags.as_ptr()) };
+        (width > 0 && height > 0).then_some((width, height))
+    }
+
+    /// Writes an icon with `PutIconTagList`; optionally notifies Workbench.
+    /// An icon with temporary tool types or default tool keeps their owned
+    /// copies live through this call.
+    pub fn PutIconTagList(&self, name: &core::ffi::CStr, diskobj: &DiskObject<'_>, notify_workbench: bool) -> Result<(), crate::dos::Error> {
+        self.process()?;
+        let name = checked(Some(name))?;
+        let mut error = 0i32;
+        let tags = [
+            t::TagItem { ti_Tag: t::ICONPUTA_NotifyWorkbench, ti_Data: u32::from(notify_workbench) },
+            t::TagItem { ti_Tag: t::ICONA_ErrorCode, ti_Data: (&raw mut error) as u32 },
+            t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+        ];
+        // SAFETY: icon, name, error word, and terminated tag list remain live for the call.
+        self.patient(|| {
+            error = 0;
+            (unsafe { PutIconTagList(self.as_raw(), name, diskobj.object.as_ptr(), tags.as_ptr()) }) != 0
+        })?;
+        if error == 0 { Ok(()) } else { Err(crate::dos::Error { code: error }) }
+    }
+
     /// Changes a colour to the one a selected icon shows in its place
     /// (`ChangeToSelectedIconColor`).
     pub fn ChangeToSelectedIconColor(&self, cr: &mut t::ColorRegister) {

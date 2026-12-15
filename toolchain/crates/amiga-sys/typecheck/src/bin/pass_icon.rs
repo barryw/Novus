@@ -30,7 +30,9 @@ fn check(icon: &Icon) -> Result<(), amiga_sys::dos::Error> {
     let set: bool = tool.set_do_ToolTypes(&entries);
     let set: bool = tool.set_do_ToolTypes(&[c"DONOTWAIT", c"LEFT=40"]);
     let set: bool = tool.set_do_DefaultTool(c"SYS:Utilities/MultiView");
+    let project: bool = tool.set_project_type();
     let set: bool = tool.set_do_DefaultTool(None);
+    let set: bool = tool.set_do_DefaultTool(c"SYS:Utilities/MultiView");
     tool.set_do_CurrentX(t::NO_ICON_POSITION as i32);
     tool.set_do_CurrentY(10);
     tool.set_do_StackSize(8192);
@@ -40,7 +42,9 @@ fn check(icon: &Icon) -> Result<(), amiga_sys::dos::Error> {
     let kept = unsafe { tool.into_raw() };
     // SAFETY: compile-only.
     let taken: Option<DiskObject<'_>> = unsafe { DiskObject::from_raw(icon, kept) };
-    if let Some(v44) = icon.v44() {
+    if let (Some(v44), Some(taken)) = (icon.v44(), taken.as_ref()) {
+        let size: Option<(u32, u32)> = v44.IconControlA(taken);
+        v44.PutIconTagList(c"RAM:tool", taken, false)?;
         let mut colour = t::ColorRegister { red: 1, green: 2, blue: 3 };
         v44.ChangeToSelectedIconColor(&mut colour);
         let _ = v44.GetDiskObject(None);

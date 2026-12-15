@@ -97,4 +97,12 @@ impl Dos {
             Some(result)
         }
     }
+
+    /// Runs a program with quoted arguments and both streams on `NIL:`.
+    /// Rejects empty arguments, line controls, `$`, and backticks to prevent
+    /// Shell expansion; returns `None` on invalid input or allocation failure.
+    pub fn run_silent_argv(&self, parts: &[&CStr], stack_size: u32) -> Option<i32> {
+        let command = crate::args::quote_shell_argv(parts)?;
+        self.run_silent(CStr::from_bytes_with_nul(&command).ok()?, stack_size)
+    }
 }

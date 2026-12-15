@@ -99,6 +99,11 @@ fn restart(dos: &Dos) -> bool {
 }
 ```
 
+For variable program paths and arguments, use `Dos::run_silent_argv()` with
+NUL-terminated strings. It quotes each argument for AmigaDOS Shell and rejects
+characters that could trigger expansion or line control. `None` also means
+invalid input or allocation failure; `Some(code)` is the command result.
+
 `Dos::device_registration()` reads only the DOS device list. It compares the
 registered handler path before reporting `Running` or `Stopped`, so callers
 can avoid touching a different filesystem that owns the same name. `None`
