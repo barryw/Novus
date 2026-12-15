@@ -43,6 +43,12 @@ impl Miggy1200RtgStatus {
         (self.word() >> 8) as u8
     }
 
+    /// Clear the sticky missed-line diagnostic for the next measurement.
+    pub fn clear_missed_lines(&self) {
+        // SAFETY: `attach` checked the active card and its adjacent register ID.
+        unsafe { (0x00b8_0110 as *mut u16).write_volatile(1) };
+    }
+
     fn word(&self) -> u16 {
         // SAFETY: `attach` checked the active card and its adjacent register ID.
         unsafe { (0x00b8_0110 as *const u16).read_volatile() }
