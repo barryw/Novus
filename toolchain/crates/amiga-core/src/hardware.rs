@@ -35,8 +35,17 @@ impl Miggy1200RtgStatus {
 
     /// Return low four status bits: mode valid, first line ready, overrun, displayed.
     pub fn read(&self) -> u8 {
+        (self.word() & 0x0f) as u8
+    }
+
+    /// Return missed line requests since the last RTG clear, capped at 255.
+    pub fn missed_lines(&self) -> u8 {
+        (self.word() >> 8) as u8
+    }
+
+    fn word(&self) -> u16 {
         // SAFETY: `attach` checked the active card and its adjacent register ID.
-        (unsafe { (0x00b8_0110 as *const u16).read_volatile() } & 0x0f) as u8
+        unsafe { (0x00b8_0110 as *const u16).read_volatile() }
     }
 }
 

@@ -79,6 +79,13 @@ long-duration resources and alternate Picasso96 boards remain unqualified.
 
 `amiga::library::prelude::*` exposes `#[amiga_library(...)]`. The exact two-export `mathutils` module from the user builds and runs with `#![forbid(unsafe_code)]`: `add` and `multiply` vectors return expected values in vamos. Macro metadata drives ROMTag, AutoInit, and ordered vector trampolines. Exports take up to 14 integer arguments in named registers (`#[export(d0, a0)]`), may return nothing, and may be private; `per_opener = State` gives each `OpenLibrary` its own base and state. The build writes `.fd`, `.sfd`, clib, proto, GCC/Clang inline, and vbcc inline headers and an LVO lock (`NAME.lvo`); a checked-in lock makes moved, removed, inserted, or changed published functions a compile error. A clang C client of `library-opener-smoke` through its generated headers passes per-opener state, register arguments, open counts, expunge, and memory checks in FS-UAE on Kickstart 2.04 and 3.2. `amiga::device::prelude::*` exposes `#[amiga_device(...)]`: units with per-unit state and unit tasks, exclusive units, safe `&[u8]`/`&mut [u8]` payloads bounded by `io_Length`, quick I/O, `AbortIO`, `CMD_RESET/STOP/START/FLUSH`, and `NSCMD_DEVICEQUERY`; `deviceprobe` passes on Kickstart 2.04 and 3.2. Raw `amiga_core::resident` traits remain available for full lifecycle and I/O control. Pending: vbcc and GCC compiles of the generated headers (only Clang is verified), assembly include/LVO files, consumer Rust bindings, pointer and struct arguments, public base structures, and Miggy1200 runs.
 
+The device macro currently replies when each handler returns. Miggy1200's
+SANA-II network device retains read/write/event requests until hardware or
+another command completes them, and wakes its unit worker from interrupts.
+The safe device runtime needs deferred request ownership, completion and
+abort coordination, interrupt wakeups, and per-opener state before this
+production driver can move from C without raw hooks in application code.
+
 ## Rust standard library compatibility
 
 Existing Rust APIs are the public interface where AmigaOS can preserve their behavior. Current native evidence:
