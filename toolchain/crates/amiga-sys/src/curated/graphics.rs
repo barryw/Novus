@@ -1028,6 +1028,14 @@ fn holds_pixels(rectangle: &t::Rectangle) -> bool {
 }
 
 impl Library {
+    /// Returns the display ID of a screen's live ViewPort (`GetVPModeID`).
+    /// `INVALID_ID` means the ViewPort has no mode. The C prototype says
+    /// `LONG`, but the result is a 32-bit display ID; retain its bit pattern.
+    pub fn GetVPModeID(&self, screen: &crate::intuition::Screen<'_>) -> t::ULONG {
+        // SAFETY: the screen guard keeps its ViewPort valid for this call.
+        unsafe { GetVPModeID(self.as_raw(), screen.view_port().as_ptr()) as u32 }
+    }
+
     /// True when the blitter handles more than 992 by 1024 pixels at once
     /// (`GFXF_BIG_BLITS`: an ECS or AGA Agnus).
     fn big_blits(&self) -> bool {

@@ -63,7 +63,6 @@ MrgCop: `view` must be an initialised `View` whose ViewPorts have all been throu
 LoadView: `view` must be NULL or a `View` prepared by `MakeVPort` and `MrgCop`, which with its copper lists, ViewPorts and bitmaps stays allocated for as long as it is displayed: until another view has been loaded and the next frame has begun (`WaitTOF`). Replaces the display of the whole system, Intuition's included: the view in `GfxBase->ActiView` before the call must be loaded again before exiting.
 ScrollVPort: `vp` must be a `ViewPort` that is in the view now displayed, with valid `RasInfo` offsets and bitmap.
 WaitBOVP: `vp` must be a valid `ViewPort` that is being displayed. Busy-waits until the beam passes its bottom line.
-GetVPModeID: `vp` must be a valid `ViewPort`. The result is `INVALID_ID`, not zero, when it has no mode.
 CalcIVG: `v` must be a valid `View` and `vp` a `ViewPort` of it.
 CoerceMode: `vp` must be a valid `ViewPort`. `flags` may hold `PRESERVE_COLORS` and `AVOID_FLICKER`.
 FreeVPortCopLists: `vp` must be a `ViewPort` whose copper lists no loaded view still uses: load another view and call `WaitTOF` first. Also frees the user copper list `UCopperListInit` made for it. The NDK 3.2 Autodocs have no entry for this vector.

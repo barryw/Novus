@@ -99,6 +99,12 @@ fn modes(gfx: &Graphics) {
     gfx.WaitBlit();
 }
 
+fn screen_mode(gfx: &Graphics, intuition: &Intuition) {
+    if let Some(screen) = intuition.LockPubScreen(c"Workbench") {
+        let _: u32 = gfx.GetVPModeID(&screen);
+    }
+}
+
 /// Text is measured on a RastPort that has no bitmap; it borrows its font.
 fn measuring<'a>(gfx: &'a Graphics, font: &'a TextFont<'a>, source: &RastPort<'_>) -> Option<RastPort<'a>> {
     let ruler: RastPort<'a> = gfx.InitRastPort(None)?;
