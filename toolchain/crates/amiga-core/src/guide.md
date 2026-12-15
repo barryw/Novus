@@ -63,6 +63,13 @@ replace an existing target or make a cross-volume update atomic. A settings
 store can use [`fileops`] to share logic
 between host tests and AmigaDOS.
 
+For large files, `open_read` and `open_write_new` return owned streams.
+`read_some` distinguishes EOF from a read error; `write_all` retries short
+writes. Call `finish` to detect a close error before renaming a staged file.
+Dropping a stream still closes it when an operation exits early. `open_write_new`
+checks for an existing name before opening, but AmigaDOS has no atomic
+exclusive-create mode; serialize writers to important settings paths.
+
 ```rust,no_run
 use amiga_core::{Dos, FileError};
 

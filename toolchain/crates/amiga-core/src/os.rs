@@ -355,7 +355,21 @@ impl Dos {
         if handle.is_null() { return None; }
         // SAFETY: the parent is this DOS base, which outlives the file.
         let held = unsafe { node.list(HeldFile { dos: self.base(), handle }, self.0.parent()) };
-        Some(File { dos: self, handle, _held: held })
+        Some(File { dos: self, handle, held: Some(held) })
+    }
+
+    /// Opens a new file for sequential writing, refusing an existing path.
+    /// A partially written file is removed by the caller if writing fails.
+    #[cfg(feature = "alloc")]
+    pub fn open_write_new(&self, name: &CStr) -> Result<File<'_>, crate::FileError> {
+        if self.path_exists(name)? { return Err(crate::FileError::Exists); }
+        let node = Reserved::<HeldFile>::new().ok_or(crate::FileError::Open)?;
+        // SAFETY: name is NUL-terminated; the registered owner closes the handle.
+        let handle = unsafe { sys::Open(self.base(), name.as_ptr().cast(), t::MODE_NEWFILE as i32) };
+        if handle.is_null() { return Err(crate::FileError::Open); }
+        // SAFETY: the DOS base outlives this returned file.
+        let held = unsafe { node.list(HeldFile { dos: self.base(), handle }, self.0.parent()) };
+        Ok(File { dos: self, handle, held: Some(held) })
     }
 
     /// The handler port behind `SYS:`, compared by identity only.
@@ -427,7 +441,7 @@ impl fmt::Write for DosWriter<'_> {
 pub struct File<'a> {
     dos: &'a Dos,
     handle: t::BPTR,
-    _held: Tracked<HeldFile>,
+    held: Option<Tracked<HeldFile>>,
 }
 
 // Nothing to give back here: the listed state does that. The impl makes the
@@ -447,11 +461,54 @@ impl Drop for HeldFile {
     fn drop(&mut self) {
         // SAFETY: Open succeeded and this value owns the handle; any
         // process may close it.
-        unsafe { sys::Close(self.dos, self.handle) };
+        if !self.handle.is_null() { unsafe { sys::Close(self.dos, self.handle) }; }
     }
 }
 
 impl File<'_> {
+    /// Reads at most `buf.len()` bytes. Zero means EOF for nonempty buffers.
+    #[cfg(feature = "alloc")]
+    pub fn read_some(&self, buf: &mut [u8]) -> Result<usize, crate::FileError> {
+        if buf.is_empty() { return Ok(0); }
+        // SAFETY: the buffer and registered handle live through this DOS call.
+        let got = unsafe { sys::Read(self.dos.base(), self.handle, buf.as_mut_ptr().cast(),
+            buf.len().min(i32::MAX as usize) as i32) };
+        if got < 0 || got as usize > buf.len() { Err(crate::FileError::Read) } else { Ok(got as usize) }
+    }
+
+    /// Writes every byte, retrying short writes.
+    #[cfg(feature = "alloc")]
+    pub fn write_all(&self, mut bytes: &[u8]) -> Result<(), crate::FileError> {
+        while !bytes.is_empty() {
+            let len = bytes.len().min(i32::MAX as usize);
+            // SAFETY: bytes and the registered handle live through this DOS call.
+            let wrote = unsafe { sys::Write(self.dos.base(), self.handle, bytes.as_ptr().cast(), len as i32) };
+            if wrote <= 0 || wrote as usize > len { return Err(crate::FileError::Write); }
+            bytes = &bytes[wrote as usize..];
+        }
+        Ok(())
+    }
+
+    /// Seeks to a byte offset from the beginning of a file.
+    #[cfg(feature = "alloc")]
+    pub fn seek_abs(&self, offset: u32) -> Result<(), crate::FileError> {
+        if offset > i32::MAX as u32 { return Err(crate::FileError::Size); }
+        // SAFETY: the registered handle stays open for this DOS call.
+        (unsafe { sys::Seek(self.dos.base(), self.handle, offset as i32, t::OFFSET_BEGINNING) } >= 0)
+            .then_some(()).ok_or(crate::FileError::Seek)
+    }
+
+    /// Closes the file and reports a filesystem close error.
+    /// Dropping without `finish` still closes it, but cannot report failure.
+    #[cfg(feature = "alloc")]
+    pub fn finish(mut self) -> Result<(), crate::FileError> {
+        let mut held = self.held.take().expect("open file has an owner").into_inner();
+        held.handle = t::BPTR::NULL;
+        // SAFETY: this is the only remaining close of the valid handle.
+        (unsafe { sys::Close(self.dos.base(), self.handle) } != 0)
+            .then_some(()).ok_or(crate::FileError::Write)
+    }
+
     /// Returns file length in bytes and seeks back to the start.
     ///
     /// Returns `None` if either seek fails.
