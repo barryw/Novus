@@ -1,9 +1,16 @@
-//! Runtime hardware classes reported by AmigaOS.
+//! Runtime hardware classes and custom-chip register access.
 //!
-//! These describe installed hardware. Compiler CPU selection still controls
-//! which instructions an executable may contain.
+//! Compiler CPU selection still controls which instructions an executable may
+//! contain; runtime reports do not.
 
 use amiga_sys::types as t;
+
+/// DMA master and bitplane enable state from the custom chip's read-only
+/// `DMACONR` register: bit 1 is DMAEN, bit 0 is BPLEN.
+pub fn dma_control_bits() -> u8 {
+    // SAFETY: every Amiga custom chipset maps the aligned DMACONR word at $DFF002.
+    (unsafe { (0x00df_f002 as *const u16).read_volatile() } >> 8 & 3) as u8
+}
 
 /// Miggy1200 FPGA wheel counter mapped at custom register `$DFF1F0`.
 /// Construction requires the active Miggy1200 P96 card driver.
