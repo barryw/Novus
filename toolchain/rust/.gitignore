@@ -78,6 +78,7 @@ tags
 tags.*
 TAGS
 TAGS.*
+!src/tools/rust-analyzer/crates/ide/src/syntax_highlighting/tags.rs
 
 ## Python
 __pycache__/
