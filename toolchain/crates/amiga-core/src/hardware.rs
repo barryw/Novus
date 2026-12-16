@@ -3,7 +3,7 @@
 //! Compiler CPU selection still controls which instructions an executable may
 //! contain; runtime reports do not.
 
-use amiga_sys::types as t;
+use amiga_sys::{exec, exec_base, types as t};
 
 /// DMA master and bitplane enable state from the custom chip's read-only
 /// `DMACONR` register: bit 1 is DMAEN, bit 0 is BPLEN.
@@ -67,6 +67,38 @@ impl Miggy1200RtgStatus {
     pub fn restore_native_output(&self) {
         // SAFETY: `attach` checked the active card and its adjacent register ID.
         unsafe { (0x00b8_0106 as *mut u16).write_volatile(0) };
+    }
+
+    /// Verify both byte lanes of the first 64 VRAM words, restoring each word.
+    /// The active display can flicker while these temporary writes run.
+    pub fn test_vram_byte_lanes(&self) -> bool {
+        // SAFETY: `attach` checked the active card and its register ID. The
+        // card maps the byte-addressable VRAM aperture at $02000000. Forbid
+        // keeps another task from drawing between each word's save and restore.
+        unsafe {
+            let exec = exec_base();
+            exec::Forbid(exec);
+            let base = 0x0200_0000 as *mut u8;
+            let mut passed = true;
+            for index in 0..64 {
+                let bytes = base.add(index * 2);
+                let word = bytes.cast::<u16>();
+                let saved = word.read_volatile();
+                bytes.write_volatile(0x5a);
+                bytes.add(1).write_volatile(0xa5);
+                let first = word.read_volatile() == 0x5aa5;
+                bytes.write_volatile(0xc3);
+                bytes.add(1).write_volatile(0x3c);
+                let second = word.read_volatile() == 0xc33c;
+                word.write_volatile(saved);
+                if !first || !second {
+                    passed = false;
+                    break;
+                }
+            }
+            exec::Permit(exec);
+            passed
+        }
     }
 
     fn word(&self) -> u16 {
