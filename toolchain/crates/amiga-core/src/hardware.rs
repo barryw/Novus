@@ -12,6 +12,13 @@ pub fn dma_control_bits() -> u8 {
     (unsafe { (0x00df_f002 as *const u16).read_volatile() } >> 8 & 3) as u8
 }
 
+/// Set custom-chip color register 0 to a 12-bit RGB value.
+/// This changes the current native display until the OS or Copper rewrites it.
+pub fn set_custom_color_zero(rgb4: u16) {
+    // SAFETY: every Amiga custom chipset maps the aligned COLOR00 word at $DFF180.
+    unsafe { (0x00df_f180 as *mut u16).write_volatile(rgb4 & 0x0fff) };
+}
+
 /// Miggy1200 FPGA wheel counter mapped at custom register `$DFF1F0`.
 /// Construction requires the active Miggy1200 P96 card driver.
 pub struct Miggy1200WheelCounter;
