@@ -9,7 +9,7 @@ fn main() {
     let Some(ndk) = env::var_os("AMIGA_NDK").map(PathBuf::from) else {
         fail("AMIGA_NDK is not set");
     };
-    for directory in ["SFD", "FD", "Include_H"] {
+    for directory in ["SFD", "FD", "Include_H", "SANA+RoadshowTCP-IP/include"] {
         println!("cargo:rerun-if-changed={}", ndk.join(directory).display());
     }
 

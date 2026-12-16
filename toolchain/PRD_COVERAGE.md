@@ -82,6 +82,11 @@ long-duration resources and alternate Picasso96 boards remain unqualified.
 The device macro currently replies when each handler returns. Miggy1200's
 SANA-II network device retains read/write/event requests until hardware or
 another command completes them, and wakes its unit worker from interrupts.
+`amiga-sys` now generates raw SANA-II declarations from the NDK's separate
+`SANA+RoadshowTCP-IP` include tree when installed. A safe SANA-II client and
+register-ABI packet callbacks are still missing; raw bindings alone do not
+qualify the C network driver for replacement. A generated-layout probe returned
+RC 0 on Miggy1200; it did not open or exercise the optional SANA-II driver.
 The safe device runtime needs deferred request ownership, completion and
 abort coordination, interrupt wakeups, and per-opener state before this
 production driver can move from C without raw hooks in application code.

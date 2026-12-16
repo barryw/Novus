@@ -779,15 +779,24 @@ fn annotate_types(bindings: &str, docs: &HeaderDocs) -> String {
 
 fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     let include = ndk.join("Include_H");
+    let sana_include = ndk.join("SANA+RoadshowTCP-IP/include");
+    let sana_header = sana_include.join("devices/sana2.h");
+    let use_sana_supplement = !include.join("devices/sana2.h").is_file() && sana_header.is_file();
     let mut headers = BTreeSet::new();
     collect_headers(&include, &include, &mut headers)?;
     headers.extend(libraries.iter().flat_map(|library| library.includes.iter().cloned()));
     headers.retain(|header| include.join(header).is_file());
-    let docs = header_docs(&include, &headers)?;
+    let mut docs = header_docs(&include, &headers)?;
+    if use_sana_supplement {
+        index_header("devices/sana2.h", &fs::read_to_string(&sana_header)?, &mut docs);
+    }
 
     let mut wrapper = String::from("#include <exec/types.h>\n");
     for header in &headers {
         writeln!(wrapper, "#include <{header}>")?;
+    }
+    if use_sana_supplement {
+        wrapper.push_str("#include <devices/sana2.h>\n");
     }
 
     // Macro fallback needs a real header file and a scratch build directory.
@@ -798,7 +807,7 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     let header = work.join("ndk_all.h");
     fs::write(&header, &wrapper)?;
 
-    let result = bindgen::Builder::default()
+    let mut builder = bindgen::Builder::default()
         .formatter(bindgen::Formatter::Prettyplease)
         .header(header.to_string_lossy())
         .clang_macro_fallback_build_dir(&work)
@@ -820,8 +829,13 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
         // Collapse NDK ASCII-art comments so rustdoc does not treat them as
         // indented Rust code blocks or doctests.
         .generate_comments(true)
-        .parse_callbacks(Box::new(CleanComments))
-        .generate();
+        .parse_callbacks(Box::new(CleanComments));
+    if use_sana_supplement {
+        builder = builder
+            .clang_arg(format!("-I{}", sana_include.display()))
+            .allowlist_file(".*/SANA\\+RoadshowTCP-IP/include/devices/sana2\\.h");
+    }
+    let result = builder.generate();
     let _ = fs::remove_dir_all(&work);
     let mut types = annotate_types(&result.map_err(|error| format!("bindgen failed: {error}"))?.to_string(), &docs);
     // BCPL pointers and strings are not numbers: give each its own type.
@@ -1722,6 +1736,15 @@ mod tests {
         }
         assert!(bindings.contains("Defined in NDK `dos/dos.h`."));
         assert!(bindings.contains("#define RETURN_OK 0"));
+    }
+
+    #[test]
+    fn includes_bundled_sana2_types_and_constants() {
+        let bindings = generate_types(&fixture("constants"), &[]).unwrap();
+        assert!(bindings.contains("pub struct IOSana2Req"));
+        assert!(bindings.contains("pub struct Sana2DeviceQuery"));
+        assert!(bindings.contains("pub const S2_DEVICEQUERY"));
+        assert!(bindings.contains("Defined in NDK `devices/sana2.h`."));
     }
 
     #[test]

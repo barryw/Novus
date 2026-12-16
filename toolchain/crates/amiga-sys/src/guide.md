@@ -8,6 +8,11 @@ at crate root. Generated types and constants live in [`types`]. Every vector
 is `unsafe`: caller must keep the library open, respect NDK pointer lifetimes,
 and dispose returned resources with the matching NDK function.
 
+When the NDK has `devices/sana2.h` in `Include_H` or its bundled
+`SANA+RoadshowTCP-IP/include` tree, [`types`] also contains SANA-II requests,
+query structures, and commands. These declarations are absent when neither
+header is installed.
+
 ## Library handles
 
 Each library has a handle type, such as [`Dos`] or [`Intuition`](struct@Intuition), whose
