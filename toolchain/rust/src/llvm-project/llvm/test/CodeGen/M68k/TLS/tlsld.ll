@@ -11,7 +11,9 @@ define dso_local ptr @get_addr() nounwind {
 ; CHECK-NEXT:    lea (myvar@TLSLDM,%a0), %a0
 ; CHECK-NEXT:    move.l %a0, (%sp)
 ; CHECK-NEXT:    jsr (__tls_get_addr@PLT,%pc)
+; CHECK-NEXT:    move.l %d0, %a0
 ; CHECK-NEXT:    lea (myvar@TLSLD,%a0), %a0
+; CHECK-NEXT:    move.l %a0, %d0
 ; CHECK-NEXT:    addq.l #4, %sp
 ; CHECK-NEXT:    rts
 entry:

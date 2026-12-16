@@ -31,7 +31,8 @@ class CCIfSubtarget<string F, CCAction A>
 def RetCC_M68k_C : CallingConv<[
   CCIfType<[f32], CCBitConvertToType<i32>>,
   CCIfType<[f64], CCCustom<"RetCC_M68k_F64">>,
-  CCIfPtr<CCAssignToReg<[A0]>>,
+  // GCC's m68k C ABI returns pointers in D0, including indirect calls.
+  CCIfPtr<CCAssignToReg<[D0]>>,
   CCIfType<[i1],   CCPromoteToType<i8>>,
   CCIfType<[i8],   CCAssignToReg<[BD0, BD1]>>,
   CCIfType<[i16],  CCAssignToReg<[WD0, WD1]>>,

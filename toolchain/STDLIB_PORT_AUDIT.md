@@ -1,5 +1,17 @@
 # Amiga Rust standard library port audit
 
+M68k C pointer returns now use D0, matching GCC Amiga C, while Rust's fast
+calling convention retains A0. An indirect `ndo_DmaAlloc` call exposed the
+mismatch: Rust read A0, then an invalid free caused a Guru. LLVM codegen
+checks cover direct and indirect C pointer returns and fast pointer returns;
+GCC and Clang assembly agree. After rebuilding compiler and Rust Hunk,
+Miggy1200 ran packaged C and safe Rust netdev TX diagnostics back to back:
+both reported 32 STOP cookies without Guru. FS-UAE's absent-device path
+returned RC 20. Final Rust Hunk is 14,916 bytes versus 61,372 bytes for
+packaged C, but the diagnostics do not cover identical checks and no matched
+speed benchmark exists. See A1200 `amiga/network/rust-netdev-diag/README.md`
+for ISO hash and scope.
+
 Compact SDK telemetry check: the opt-in A1200 `MiggyStats` port uses safe
 deadline renewal, Chip/Fast RAM snapshot, and DOS delay. Seven packets passed
 on Miggy1200; Ctrl-C returned to Shell without Guru. Its 12,612-byte Hunk is
@@ -556,8 +568,9 @@ to the table above; the 32-Hunk 68020 sweep and the board runs were repeated
 and pass with the same counts.
 
 MergeFunctions. LLVM merged a function returning a pointer with an
-identical one returning an integer. On m68k pointers return in A0 and
-integers in D0, so callers of the merged copy read the wrong register; the
+identical one returning an integer. Rust's fast calling convention returns
+pointers in A0 and integers in D0, so callers of the merged copy read the
+wrong register; the
 upstream `core_simd` `pointers` group failed 100 of 500 cases.
 `FunctionComparator` now keeps pointer and integer types distinct on m68k.
 `llvm/test/Transforms/MergeFunc/m68k-pointer-return.ll` and the first check in

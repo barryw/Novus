@@ -125,7 +125,7 @@ define ptr @return_null() {
 ; CHECK-LABEL: return_null:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    suba.l %a0, %a0
+; CHECK-NEXT:    moveq #0, %d0
 ; CHECK-NEXT:    rts
   ret ptr null
 }
@@ -134,7 +134,8 @@ define ptr @return_nonnull() {
 ; CHECK-LABEL: return_nonnull:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    move.w #200, %a0
+; CHECK-NEXT:    moveq #55, %d0
+; CHECK-NEXT:    not.b %d0
 ; CHECK-NEXT:    rts
   ret ptr inttoptr (i32 200 to ptr)
 }
@@ -143,7 +144,7 @@ define ptr @return_large_nonnull() {
 ; CHECK-LABEL: return_large_nonnull:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    move.l #74281, %a0
+; CHECK-NEXT:    move.l #74281, %d0
 ; CHECK-NEXT:    rts
   ret ptr inttoptr (i32 74281 to ptr)
 }
@@ -152,7 +153,7 @@ define ptr @return_high_unsigned_word() {
 ; CHECK-LABEL: return_high_unsigned_word:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    move.l #57344, %a0
+; CHECK-NEXT:    move.l #57344, %d0
 ; CHECK-NEXT:    rts
   ret ptr inttoptr (i32 57344 to ptr)
 }
@@ -161,7 +162,7 @@ define ptr @return_signed_word_min() {
 ; CHECK-LABEL: return_signed_word_min:
 ; CHECK:         .cfi_startproc
 ; CHECK-NEXT:  ; %bb.0:
-; CHECK-NEXT:    move.w #-32768, %a0
+; CHECK-NEXT:    move.l #-32768, %d0
 ; CHECK-NEXT:    rts
   ret ptr inttoptr (i32 -32768 to ptr)
 }

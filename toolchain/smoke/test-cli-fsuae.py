@@ -18,7 +18,7 @@ mode = next((arg.split("=", 1)[1] for arg in sys.argv[1:]
 cpu = os.environ.get("NOVUS_CPU", "68020")
 if cpu not in ("68020", "68030", "68040", "68060"):
     raise ValueError(f"unsupported FS-UAE CPU: {cpu}")
-if package not in ("cli-stub", "stdcheck", "threadcheck", "netdevcontrol"):
+if package not in ("cli-stub", "stdcheck", "threadcheck", "netdevcontrol", "rust-netdev-diag"):
     raise ValueError("unsupported Shell smoke package")
 if mode not in ("default", "backtrace", "thread-stress", "simd", "unwind", "core", "memory", "command", "command-missing", "output", "pipe-probe", "instant-clock", "bare-sleep", "time-worker-first", "spawn", "spawn-detach", "path-search", "resident", "np-exit", "np-seg", "network", "network-absent", "temp-dir-present") or (mode != "default" and package != "stdcheck"):
     raise ValueError("command, spawn, and network modes require stdcheck")
@@ -85,13 +85,13 @@ with tempfile.TemporaryDirectory() as directory:
                  'threadcheck': ' SYS:thread-result.txt'}.get(package, "")
     (drive / "S/Startup-Sequence").write_text(
         kick_line
-        + ("FailAt 31\n" if package == 'netdevcontrol' else "")
+        + ("FailAt 31\n" if package in ('netdevcontrol', 'rust-netdev-diag') else "")
         + ("Assign L: DH0:L\n" if mode == 'pipe-probe' else "")
         +
         ("Path DH0:PathBin ADD\n" if mode == 'path-search' else "")
         + ("Resident novus-resident DH0:resident-fixture ADD FORCE\n" if mode == 'resident' else "")
         + f"{package}{arguments} >SYS:cli-result.txt\n"
-        + ("Echo $RC >SYS:netdev-rc.txt\n" if package == 'netdevcontrol' else "")
+        + ("Echo $RC >SYS:netdev-rc.txt\n" if package in ('netdevcontrol', 'rust-netdev-diag') else "")
         + ("stdcheck --novus-spawn-marker-check >SYS:cli-result2.txt\n"
            if mode == 'spawn-detach' else ""))
     config = directory / "test.fs-uae"
@@ -136,7 +136,8 @@ with tempfile.TemporaryDirectory() as directory:
                         ('PASS network present' if mode == 'network' else 'PASS network absent')
                         if mode.startswith('network') else 'PASS 8 runtime checks',
                         'threadcheck': 'PASS 13 thread checks',
-                        'netdevcontrol': 'NETDEV_CONTROL_OPEN_FAIL'}.get(package, 'Hello from AmigaOS CLI')
+                        'netdevcontrol': 'NETDEV_CONTROL_OPEN_FAIL',
+                        'rust-netdev-diag': 'FAIL netdev open'}.get(package, 'Hello from AmigaOS CLI')
             while time.monotonic() < deadline:
                 shell_output = drive / 'cli-result.txt'
                 if shell_output.exists():
@@ -147,7 +148,7 @@ with tempfile.TemporaryDirectory() as directory:
                 if result.exists():
                     output = result.read_text(errors="replace")
                     if expected in output:
-                        if package == 'netdevcontrol':
+                        if package in ('netdevcontrol', 'rust-netdev-diag'):
                             rc = drive / 'netdev-rc.txt'
                             if not rc.exists():
                                 time.sleep(1)
