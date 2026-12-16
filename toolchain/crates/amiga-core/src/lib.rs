@@ -4,7 +4,7 @@
 //! the safe `amiga` crate builds on. Subsystems are modules: [`args`],
 //! [`reaction`], [`commodities`], [`handler`], [`arexx`], [`bsdsocket`],
 //! [`nfs`], [`blockdev`], [`mount`], [`rdb`], [`hunk`], [`fileops`], [`qoi`],
-//! [`game`], and [`audio`], with [`Chip`] for data in chip RAM.
+//! [`game`], [`netdev`], and [`audio`], with [`Chip`] for data in chip RAM.
 //!
 //! Features: `alloc` (default) adds the modules that allocate and needs a
 //! global allocator, from `std` or `runtime`. `std` adds `mem`; `runtime` adds
@@ -88,6 +88,8 @@ pub use worker::{Work, Worker, WorkerError};
 
 #[cfg(all(target_arch = "m68k", feature = "alloc"))]
 pub mod bsdsocket;
+#[cfg(target_arch = "m68k")]
+pub mod netdev;
 #[cfg(target_arch = "m68k")]
 pub mod commodities;
 #[cfg(feature = "alloc")]

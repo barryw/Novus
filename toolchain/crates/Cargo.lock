@@ -400,6 +400,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "netdevcontrol"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

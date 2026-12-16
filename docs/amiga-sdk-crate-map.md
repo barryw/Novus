@@ -30,6 +30,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `handler` | DOS handlers: `FileSystem`, its packet loop, raw `serve` | paths and names |
 | `arexx` | ARexx host ports, ReadArgs-style command templates | parser and dispatch |
 | `bsdsocket` | TCP over `bsdsocket.library` | no |
+| `netdev` | Tracked native netdev v1 control attachment, capabilities, STOP/DETACH cleanup; packet and DMA ownership still pending | no |
 | `nfs` | NFSv3 export discovery codec; `discover` over `bsdsocket` | codec |
 | `blockdev` | Block devices, SCSI queries, disk discovery | pure helpers |
 | `mount` | `expansion.library` DOS mounts | no |

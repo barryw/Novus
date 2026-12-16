@@ -97,8 +97,19 @@ and the target `amiga-sys` check pass. A safe, no-std layout probe checked
 key sizes, offsets, alignment, and command values on Miggy1200 and printed
 `NETDEV_ABI_PASS`; it returned to Shell without a Guru. The ISO was ejected
 and deleted with board settings unchanged. This does not open the device or
-qualify packet handling. The next step is a safe client with owned attachment,
-callback, DMA-buffer, and stop/detach lifetimes, then the Rust NetDevDiag port.
+qualify packet handling. `amiga-core::netdev::NetDevControl` now owns a v1
+control attachment with a tracked STOP/DETACH cleanup path, and `amiga` exposes
+it without application unsafe code. The m68020 build and FS-UAE missing-device
+path (RC 20) passed; Miggy1200 returned BUSY while its stack owned the interface.
+After `RemoveNetInterface Miggy1200`, two consecutive control probes printed
+`NETDEV_CONTROL_PASS`, including reopen after explicit close and reopen after
+process-exit cleanup of a deliberately forgotten owner. `AddNetInterface`
+restored the same DHCP interface, and `netinfo` showed it UP. The test ISO
+SHA-256 was `8ca9039b9a37ed3123e12ebfe85cfdba4d3794774f77aadc481225d1d456f9f0`;
+it was ejected and deleted with board settings unchanged. The control probe
+Hunk is 7,352 bytes. It does not start packet delivery, own DMA buffers, or
+qualify the Rust NetDevDiag port. The next step is safe callback and DMA-buffer
+ownership across START, STOP, completion, and DETACH.
 The safe device runtime needs deferred request ownership, completion and
 abort coordination, interrupt wakeups, and per-opener state before this
 production driver can move from C without raw hooks in application code.

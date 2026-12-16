@@ -632,6 +632,18 @@ impl HeldDevice {
             sys::WaitIO(exec, self.request.cast());
         }
     }
+
+    /// Stops an interrupted request before this owner reuses or closes it.
+    unsafe fn abort_pending(&mut self) {
+        if self.busy {
+            // SAFETY: the request is live and this owner alone waits on its port.
+            unsafe {
+                sys::AbortIO(exec_base(), self.request.cast());
+                self.wait();
+            }
+            self.busy = false;
+        }
+    }
 }
 
 impl Drop for HeldDevice {
@@ -644,10 +656,7 @@ impl Drop for HeldDevice {
         // two commands are sent.
         unsafe {
             if !self.request.is_null() {
-                if self.busy {
-                    sys::AbortIO(exec, self.request.cast());
-                    self.wait();
-                }
+                self.abort_pending();
                 if self.open {
                     if self.flush {
                         // trackdisk.device writes a changed track only when
@@ -714,6 +723,8 @@ impl IoDevice {
         // synchronous; `busy` tells the program's end a command is running.
         unsafe {
             (*r).io_Command = command as u16;
+            (*r).io_Flags = 0;
+            (*r).io_Error = 0;
             (*r).io_Data = data;
             (*r).io_Length = length;
             (*r).io_Offset = offset;
@@ -723,6 +734,12 @@ impl IoDevice {
             self.held.busy = false;
             (err, (*r).io_Actual)
         }
+    }
+
+    /// Aborts and joins a synchronous request interrupted by program exit.
+    pub(crate) fn abort_pending(&mut self) {
+        // SAFETY: this owner has the only request and reply port.
+        unsafe { self.held.abort_pending() }
     }
 
     /// Has the disk behind this device write out what it buffered and stop
