@@ -31,7 +31,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `arexx` | ARexx host ports, ReadArgs-style command templates | parser and dispatch |
 | `bsdsocket` | TCP over `bsdsocket.library` | no |
 | `netdev` | Tracked native netdev v1 control attachment and copied TX ownership through STOP/DETACH | no |
-| `sana2` | Owned SANA-II control requests for query, counters, event abort, and guarded Miggy1200 resident unload; packet callback ABI remains pending | no |
+| `sana2` | Owned Miggy1200 SANA-II control requests for query, counters, event abort, and guarded resident unload; other drivers need packet callback ABI | no |
 | `nfs` | NFSv3 export discovery codec; `discover` over `bsdsocket` | codec |
 | `blockdev` | Block devices, SCSI queries, disk discovery | pure helpers |
 | `mount` | `expansion.library` DOS mounts | no |

@@ -1,5 +1,5 @@
-//! Owned SANA-II control requests. Packet transfer callbacks are not needed
-//! for device queries, statistics, or event cancellation.
+//! Owned Miggy1200 SANA-II control requests. Packet transfer callbacks are not
+//! needed for this driver's queries, statistics, or event cancellation.
 
 use crate::{Dos, IoDevice};
 use amiga_sys::{exec, exec_base, types as t};
@@ -76,14 +76,19 @@ pub fn unload_miggy1200() -> UnloadStatus {
     }
 }
 
-/// Open SANA-II unit. Every request and reply port is released on drop.
+/// Open a Miggy1200 SANA-II unit. Every request and reply port is released on drop.
 pub struct Sana2Control {
     io: IoDevice,
 }
 
 impl Sana2Control {
-    /// Open control-only: no packet callbacks are installed or invoked.
+    /// Open the known Miggy1200 driver for control-only commands. Other SANA-II
+    /// drivers may require copy callbacks even when no packets are transferred.
     pub fn open(name: &CStr, unit: u32) -> Option<Self> {
+        let path = name.to_bytes();
+        if path != b"DEVS:Networks/miggy1200net.device" && path != b"DEVS:Networks/nanomignet.device" {
+            return None;
+        }
         IoDevice::open_initialized(name, unit, |request| {
             // SAFETY: IoDevice allocated 256 bytes, exceeding IOSana2Req's 88.
             // A null buffer manager is valid for control-only commands.

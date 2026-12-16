@@ -234,7 +234,7 @@ pub mod netdev {
     pub use amiga_core::netdev::{Capabilities, Error, Link, NetDevControl, NetDevTx, Stats, TxCompletion};
 }
 
-/// Owned SANA-II control requests for queries, counters, and self-tests.
+/// Owned Miggy1200 SANA-II control requests for queries, counters, and self-tests.
 #[cfg(target_arch = "m68k")]
 pub mod sana2 {
     pub use amiga_core::sana2::{DeviceQuery, Error, GlobalStats, Sana2Control, UnloadStatus, unload_miggy1200};

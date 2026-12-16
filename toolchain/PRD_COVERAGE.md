@@ -84,8 +84,9 @@ SANA-II network device retains read/write/event requests until hardware or
 another command completes them, and wakes its unit worker from interrupts.
 `amiga-sys` now generates raw SANA-II declarations from the NDK's separate
 `SANA+RoadshowTCP-IP` include tree when installed. A safe control-only
-SANA-II client now owns request/reply resources, synchronous queries and
-counters, and queued-event abort completion; it needs no packet callbacks.
+Miggy1200 SANA-II client now owns request/reply resources, synchronous queries
+and counters, and queued-event abort completion. It accepts only this known
+driver: other SANA-II drivers may require copy callbacks at OpenDevice time.
 Register-ABI packet callbacks and retained-request device support are still
 missing, so this does not qualify the C network driver for replacement. Rust
 NetDiag queried counters, aborted 32 queued events, and unloaded the device
