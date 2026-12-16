@@ -602,7 +602,7 @@ fn comment_after(lines: &[&str], index: usize) -> String {
 fn is_definition(lines: &[&str], index: usize, rest: &str) -> bool {
     let name = identifier(rest);
     if name.is_empty() { return false; }
-    let after = rest[name.len()..].trim_start();
+    let after = rest[name.len()..].split("/*").next().unwrap_or("").trim_start();
     if after.starts_with('{') { return true; }
     if !after.is_empty() { return false; }
     lines[index + 1..].iter().find(|line| !line.trim().is_empty())
@@ -740,20 +740,27 @@ fn annotate_types(bindings: &str, docs: &HeaderDocs) -> String {
                 if kind == "structure" || kind == "union" { owner = Some(name.into()); }
                 let field_comment = owner.as_ref().and_then(|owner| docs.fields.get(&(owner.clone(), name.into())));
                 let source = docs.items.get(name);
+                let project = source.or_else(|| owner.as_ref().and_then(|owner| docs.items.get(owner)))
+                    .is_some_and(|item| item.header.starts_with("project/"));
+                let origin = if project { "Miggy1200" } else { "NDK" };
                 let comment = field_comment.map(String::as_str).or_else(|| source.filter(|item| item.alternatives.is_empty()).map(|item| item.comment.as_str()))
                     .filter(|comment| !comment.is_empty());
                 if let Some(comment) = comment {
                     writeln!(output, "{indent}/// {}", doc_sentence(comment)).unwrap();
                 } else if kind == "field" {
-                    writeln!(output, "{indent}/// NDK header gives no separate description for this field; see the containing C declaration.").unwrap();
+                    writeln!(output, "{indent}/// {origin} header gives no separate description for this field; see the containing C declaration.").unwrap();
                 } else if kind == "constant" && source.is_some() {
-                    writeln!(output, "{indent}/// NDK header gives no separate description for this constant; see its C definition below.").unwrap();
+                    writeln!(output, "{indent}/// {origin} header gives no separate description for this constant; see its C definition below.").unwrap();
                 } else {
-                    writeln!(output, "{indent}/// Raw NDK {kind} `{name}`.").unwrap();
+                    writeln!(output, "{indent}/// Raw {origin} {kind} `{name}`.").unwrap();
                 }
                 if let Some(source) = source.filter(|_| kind != "field") {
                     if source.alternatives.is_empty() {
-                        writeln!(output, "{indent}///\n{indent}/// Defined in NDK `{}`.", source.header).unwrap();
+                        if source.header.starts_with("project/") {
+                            writeln!(output, "{indent}///\n{indent}/// Defined in Miggy1200 `{}`.", source.header.trim_start_matches("project/")).unwrap();
+                        } else {
+                            writeln!(output, "{indent}///\n{indent}/// Defined in NDK `{}`.", source.header).unwrap();
+                        }
                     } else {
                         writeln!(output, "{indent}///\n{indent}/// NDK declarations vary by header or condition; Rust value above is from this build.").unwrap();
                     }
@@ -779,6 +786,8 @@ fn annotate_types(bindings: &str, docs: &HeaderDocs) -> String {
 
 fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     let include = ndk.join("Include_H");
+    let project_include = Path::new(env!("CARGO_MANIFEST_DIR")).join("include");
+    let netdev_header = project_include.join("devices/netdev.h");
     let sana_include = ndk.join("SANA+RoadshowTCP-IP/include");
     let sana_header = sana_include.join("devices/sana2.h");
     let use_sana_supplement = !include.join("devices/sana2.h").is_file() && sana_header.is_file();
@@ -790,6 +799,7 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     if use_sana_supplement {
         index_header("devices/sana2.h", &fs::read_to_string(&sana_header)?, &mut docs);
     }
+    index_header("project/devices/netdev.h", &fs::read_to_string(&netdev_header)?, &mut docs);
 
     let mut wrapper = String::from("#include <exec/types.h>\n");
     for header in &headers {
@@ -798,6 +808,7 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
     if use_sana_supplement {
         wrapper.push_str("#include <devices/sana2.h>\n");
     }
+    wrapper.push_str("#include <devices/netdev.h>\n");
 
     // Macro fallback needs a real header file and a scratch build directory.
     // One directory per call: tests generate from several threads of one process.
@@ -816,6 +827,8 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
         .clang_arg("-fpack-struct=2")
         .clang_arg("-nostdlibinc")
         .clang_arg("-ffreestanding")
+        // This project's netdev ABI takes precedence if an NDK gains a header of the same name.
+        .clang_arg(format!("-I{}", project_include.display()))
         .clang_arg(format!("-I{}", include.display()))
         // WA_* and friends are cast expressions that bindgen's parser rejects.
         .clang_macro_fallback()
@@ -824,6 +837,8 @@ fn generate_types(ndk: &Path, libraries: &[Library]) -> Res<String> {
         .default_enum_style(bindgen::EnumVariation::Consts)
         .with_codegen_config(bindgen::CodegenConfig::TYPES | bindgen::CodegenConfig::VARS)
         .allowlist_file(".*/Include_H/.*")
+        .allowlist_file(".*/include/devices/netdev\\.h")
+        .blocklist_type("netdev_abi_assert_.*")
         .layout_tests(true)
         .derive_debug(false)
         // Collapse NDK ASCII-art comments so rustdoc does not treat them as
@@ -1711,7 +1726,7 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
     fs::write(out.join("ndk_bindings.rs"), modules)?;
 
     Ok(format!(
-        "{} libraries, {total} vector functions ({curated_count} reviewed methods, {safe_count} marked safe, {contract_count} with a safety contract, {varargs} varargs, {vector_autodocs} with NDK Autodocs), {support_functions} link-library functions, {constants} NDK constants, {verified} named FD vectors, {} aliases and varargs verified by FD LVO, {} without FD: [{}], {} opaque types",
+        "{} libraries, {total} vector functions ({curated_count} reviewed methods, {safe_count} marked safe, {contract_count} with a safety contract, {varargs} varargs, {vector_autodocs} with NDK Autodocs), {support_functions} link-library functions, {constants} C header constants, {verified} named FD vectors, {} aliases and varargs verified by FD LVO, {} without FD: [{}], {} opaque types",
         libraries.len(),
         aliases.len(),
         without_fd.len(),
@@ -1745,6 +1760,22 @@ mod tests {
         assert!(bindings.contains("pub struct Sana2DeviceQuery"));
         assert!(bindings.contains("pub const S2_DEVICEQUERY"));
         assert!(bindings.contains("Defined in NDK `devices/sana2.h`."));
+    }
+
+    #[test]
+    fn includes_project_netdev_abi() {
+        let bindings = generate_types(&fixture("constants"), &[]).unwrap();
+        for name in ["NetDevAttach", "NetDevDrvOps", "NetDevStackOps", "NetDevTxDesc", "NetDevRxDesc", "NetDevStats"] {
+            assert!(bindings.contains(&format!("pub struct {name}")), "missing {name}");
+        }
+        for name in ["NETDEV_CMD_ATTACH", "NETDEV_ABI_VERSION", "NDERR_BUSY"] {
+            assert!(bindings.contains(&format!("pub const {name}")), "missing {name}");
+        }
+        assert!(bindings.contains("Defined in Miggy1200 `devices/netdev.h`."));
+        assert!(bindings.contains("Raw Miggy1200 structure `NetDevAttach`."));
+        assert!(bindings.contains("Raw Miggy1200 structure `NetDevDrvOps`."));
+        assert!(bindings.contains("Raw Miggy1200 structure `NetDevStackOps`."));
+        assert!(!bindings.contains("pub type netdev_abi_assert_"));
     }
 
     #[test]

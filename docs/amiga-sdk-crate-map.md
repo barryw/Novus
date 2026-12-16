@@ -10,7 +10,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 
 | Crate | Layer | Contents |
 | --- | --- | --- |
-| `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers; reviewed Picasso96 mode and pixel vectors from its external FD; reviewed owned `input.device` event request. Raw operations require explicit `unsafe`. |
+| `amiga-sys` | L1 | Raw NDK bindings generated from `AMIGA_NDK`: library vectors, structures, constants, `amiga.lib` helpers; bundled Miggy1200 netdev v1 types and constants; reviewed Picasso96 mode and pixel vectors from its external FD; reviewed owned `input.device` event request. Raw operations require explicit `unsafe`. |
 | `amiga-core` | L2 | Native ownership and behavior; all FFI and unsafe code above L1. |
 | `amiga` | L3 | Application API, `#![forbid(unsafe_code)]`. Re-exports L2 types and adds `args` (with the `ReadArgs` and `ToolTypes` derives), safe `timer.device` requests, `layout`, `prelude`, `version_cookie!`, and the resident authoring attributes. |
 | `amiga-macros` | — | `#[amiga_library]`, `#[amiga_device]`, `#[amiga_class]`, `#[amiga_datatype]`, `#[amiga_handler]`, `#[arexx_host]`, the `ReadArgs` and `ToolTypes` derives, and `sprite!`, `copper!`, and `include_ilbm!`; use them through the `prelude` of `amiga::library`, `amiga::device`, `amiga::class`, `amiga::datatype`, `amiga::handler`, and `amiga::arexx`, and through `amiga::args` and `amiga::game`. |

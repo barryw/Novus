@@ -87,6 +87,18 @@ another command completes them, and wakes its unit worker from interrupts.
 register-ABI packet callbacks are still missing; raw bindings alone do not
 qualify the C network driver for replacement. A generated-layout probe returned
 RC 0 on Miggy1200; it did not open or exercise the optional SANA-II driver.
+Miggy1200's native `netdev` v1 is a separate custom ABI, not an NDK header.
+`amiga-sys` now bundles the BSD-3-Clause `devices/netdev.h` from A1200-ULX3S
+commit `2570d852` (SHA-256
+`9f68e2382e76af4aa6486f21d166b94f57003840b3d2427b357c34b8ae32ece6`)
+and generates its raw types and constants. Its C packing assertions and
+bindgen's Rust size/offset assertions compile for m68020; 37 generator tests
+and the target `amiga-sys` check pass. A safe, no-std layout probe checked
+key sizes, offsets, alignment, and command values on Miggy1200 and printed
+`NETDEV_ABI_PASS`; it returned to Shell without a Guru. The ISO was ejected
+and deleted with board settings unchanged. This does not open the device or
+qualify packet handling. The next step is a safe client with owned attachment,
+callback, DMA-buffer, and stop/detach lifetimes, then the Rust NetDevDiag port.
 The safe device runtime needs deferred request ownership, completion and
 abort coordination, interrupt wakeups, and per-opener state before this
 production driver can move from C without raw hooks in application code.

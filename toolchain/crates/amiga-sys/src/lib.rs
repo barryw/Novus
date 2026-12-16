@@ -1,10 +1,11 @@
-//! AmigaOS bindings generated at build time from the NDK named by `AMIGA_NDK`.
+//! AmigaOS bindings generated at build time from the NDK named by `AMIGA_NDK`
+//! and the bundled Miggy1200 netdev v1 header.
 //!
 //! Each library has a handle, such as [`Dos`] or [`Intuition`](struct@Intuition), whose methods
 //! are its vectors under their NDK names. Each library also has a module, such
 //! as [`intuition`], with the raw vectors: the same names, the library base as
-//! first argument, raw pointers throughout. NDK structures and constants are
-//! in [`types`].
+//! first argument, raw pointers throughout. NDK and netdev structures and
+//! constants are in [`types`].
 #![doc = include_str!("guide.md")]
 
 #![no_std]
@@ -43,7 +44,8 @@ pub mod ddebug {
     include!(concat!(env!("OUT_DIR"), "/ddebug.rs"));
 }
 
-/// Constants generated from every NDK header. `types` remains available for existing callers.
+/// Constants generated from NDK headers and the Miggy1200 netdev v1 header.
+/// `types` remains available for existing callers.
 pub use types as constants;
 
 const _: () = assert!(constants::RETURN_OK == 0 && constants::RETURN_ERROR == 10 && constants::RETURN_FAIL == 20);

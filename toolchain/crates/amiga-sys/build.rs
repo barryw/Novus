@@ -16,6 +16,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let curated = Path::new(&env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR")).join("src/curated");
     println!("cargo:rerun-if-changed={}", curated.display());
+    println!("cargo:rerun-if-changed={}", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ndkgen/include/devices/netdev.h").display());
     match ndkgen::generate(Path::new(&ndk), &out, &curated) {
         Ok(summary) => {
             for library in ["amiga", "debug", "ddebug"] {
