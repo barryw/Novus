@@ -22,7 +22,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | crate root | Exec libraries, `Dos`, files, device I/O, workers, semaphores, instance ports, argument parsing | `parse_command_line`, `parse_decimal_u32` |
 | `args` | `ReadArgs` and icon tool types behind `#[derive(ReadArgs, ToolTypes)]` (feature `alloc`) | templates, tool type parsing |
 | `display` | `Exec`, `Graphics`, `Intuition`, safe Picasso96 mode inventory, bounded private-screen pixels, windows, screens, `Canvas`, exit cleanup of leaked windows | no |
-| `hardware` | CPU, FPU, and chipset classes; Miggy1200 wheel, RTG status, and network FPGA diagnostics guarded by active card registration and register identity | no |
+| `hardware` | CPU, FPU, and chipset classes; Miggy1200 wheel, RTG status/front-porch controls, and network FPGA diagnostics guarded by active card registration and register identity | no |
 | `audio` | Paula's channels through `audio.device`: allocation by precedence, 8-bit samples in chip RAM, volume, rate, repeats, finished and stolen voices, exit cleanup (feature `std` or `runtime`; copying samples into chip RAM needs `std`) | no |
 | `mem` | Chip/Fast memory allocator (feature `std`) | no |
 | `reaction` | ReAction class libraries, owned BOOPSI objects, section `Flow` | no |

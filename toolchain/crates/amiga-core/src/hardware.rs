@@ -167,6 +167,23 @@ impl Miggy1200RtgStatus {
         (self.word() >> 8) as u8
     }
 
+    /// Current HDMI front-porch counter, if FPGA reports a supported value.
+    pub fn hdmi_front_porch(&self) -> Option<u16> {
+        // SAFETY: `attach` checked the active card and nearby RTG identity.
+        let value = unsafe { (0x00b8_0112 as *const u16).read_volatile() };
+        (12..=24).contains(&value).then_some(value)
+    }
+
+    /// Change HDMI front porch within the FPGA's 12..24 counter range.
+    /// Returns false without a write if current or requested value is invalid.
+    pub fn set_hdmi_front_porch(&self, porch: u16) -> bool {
+        if !(12..=24).contains(&porch) || self.hdmi_front_porch().is_none() { return false; }
+        // SAFETY: `attach` checked the active card, and both values are within
+        // the FPGA register contract. Readback confirms the frame setting.
+        unsafe { (0x00b8_0112 as *mut u16).write_volatile(porch) };
+        self.hdmi_front_porch() == Some(porch)
+    }
+
     /// Clear the sticky missed-line diagnostic for the next measurement.
     pub fn clear_missed_lines(&self) {
         // SAFETY: `attach` checked the active card and its adjacent register ID.
