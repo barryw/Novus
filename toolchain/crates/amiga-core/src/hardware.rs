@@ -36,6 +36,116 @@ impl Miggy1200WheelCounter {
     }
 }
 
+/// Snapshot of Miggy1200 network FPGA transport registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Miggy1200NetworkSnapshot {
+    /// Unit index (0 Wi-Fi, 1 Ethernet).
+    pub unit: u8,
+    /// FPGA transport version.
+    pub version: u16,
+    /// Current hardware reset epoch.
+    pub epoch: u16,
+    /// Link and online status flags.
+    pub status: u16,
+    /// TX slots awaiting companion processing.
+    pub tx_pending: u16,
+    /// TX slots completed by companion.
+    pub tx_done: u16,
+    /// RX slots ready for CPU.
+    pub rx_ready: u16,
+    /// Hardware RX drop counter.
+    pub rx_drops: u16,
+    /// Protocol error counter.
+    pub protocol_errors: u16,
+    /// Enabled interrupt sources.
+    pub irq_mask: u16,
+    /// Pending interrupt sources.
+    pub irq_pending: u16,
+}
+
+/// Read-only access to a present Miggy1200 network transport unit.
+pub struct Miggy1200NetworkTransport { base: usize, unit: u8 }
+
+impl Miggy1200NetworkTransport {
+    /// Attach only with the Miggy1200 card driver active and a matching FPGA
+    /// transport identity. Unit 1 requires the multi-port capability block.
+    pub fn attach(exec: &crate::display::Exec, unit: u8) -> Option<Self> {
+        if unit > 1 { return None; }
+        exec.resident_info(c"Miggy1200.card", false)?;
+        const ROOT: usize = 0x00b8_0200;
+        // SAFETY: the active Miggy1200 card maps the network register aperture.
+        let read = |offset| unsafe { ((ROOT + offset) as *const u16).read_volatile() };
+        if unit == 1 {
+            if read(0x40) != 0x4e32 || read(0x42) != 1 || read(0x46) != 0x100 || read(0x48) != 2 || read(0x44) & !3 != 0 || read(0x44) & 2 == 0 {
+                return None;
+            }
+        }
+        let base = ROOT + usize::from(unit) * 0x100;
+        // SAFETY: the card and unit capability checks above bound this read.
+        if unsafe { (base as *const u16).read_volatile() } != 0x4e45 ||
+            unsafe { ((base + 2) as *const u16).read_volatile() } != 1 { return None; }
+        Some(Self { base, unit })
+    }
+
+    fn read(&self, offset: usize) -> u16 {
+        // SAFETY: attach validated this unit's aperture and identity.
+        unsafe { ((self.base + offset) as *const u16).read_volatile() }
+    }
+
+    /// Capture transport status and loss counters.
+    pub fn snapshot(&self) -> Miggy1200NetworkSnapshot {
+        Miggy1200NetworkSnapshot {
+            unit: self.unit, version: self.read(2), epoch: self.read(8),
+            status: self.read(6), tx_pending: self.read(14), tx_done: self.read(16),
+            rx_ready: self.read(30), rx_drops: self.read(48), protocol_errors: self.read(50),
+            irq_mask: self.read(10), irq_pending: self.read(12),
+        }
+    }
+
+    /// Whether FPGA can auto-advance a packet word index per data access.
+    pub fn auto_index(&self) -> bool { self.read(0x34) & 0x80 != 0 }
+
+    /// Measure 32 passes of 1024 packet words with explicit or auto indexing.
+    /// Returns checksum for reads, or `None` if network queues are active.
+    /// Stop TCP/IP stack before calling; this writes slot-zero packet RAM.
+    #[inline(never)]
+    pub fn pio_bench(&self, buffer: &mut [u16; 1024], read: bool, auto: bool) -> Option<u32> {
+        let state = self.snapshot();
+        if state.status & 2 != 0 || state.tx_pending != 0 || state.rx_ready != 0 || auto && !self.auto_index() {
+            return None;
+        }
+        // SAFETY: attach checked transport identity; inactive queues above
+        // leave slot-zero packet RAM available for this bounded benchmark.
+        unsafe {
+            ((self.base + 0x14) as *mut u16).write_volatile(0);
+            ((self.base + 0x20) as *mut u16).write_volatile(0);
+        }
+        let (index, data) = if read { (0x22, 0x24) } else { (0x16, 0x18) };
+        let mut sink = 0u32;
+        for _ in 0..32 {
+            if auto {
+                // SAFETY: auto-index capability was verified above.
+                unsafe { ((self.base + index) as *mut u16).write_volatile(0x8000) };
+            }
+            for (word, item) in buffer.iter_mut().enumerate() {
+                // SAFETY: index is within 1024-word packet slot. Volatile
+                // accesses preserve one FPGA bus transaction per word.
+                unsafe {
+                    if !auto { ((self.base + index) as *mut u16).write_volatile(word as u16); }
+                    if read {
+                        *item = ((self.base + data) as *const u16).read_volatile();
+                        if !auto { sink = sink.wrapping_add(u32::from(*item)); }
+                    } else {
+                        ((self.base + data) as *mut u16).write_volatile(*item);
+                    }
+                }
+            }
+            if read && auto { core::hint::black_box(&*buffer); }
+        }
+        Some(sink)
+    }
+}
+
 /// Status flags and diagnostic controls exposed by the active Miggy1200 RTG card.
 pub struct Miggy1200RtgStatus;
 

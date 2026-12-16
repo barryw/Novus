@@ -22,7 +22,7 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | crate root | Exec libraries, `Dos`, files, device I/O, workers, semaphores, instance ports, argument parsing | `parse_command_line`, `parse_decimal_u32` |
 | `args` | `ReadArgs` and icon tool types behind `#[derive(ReadArgs, ToolTypes)]` (feature `alloc`) | templates, tool type parsing |
 | `display` | `Exec`, `Graphics`, `Intuition`, safe Picasso96 mode inventory, bounded private-screen pixels, windows, screens, `Canvas`, exit cleanup of leaked windows | no |
-| `hardware` | CPU, FPU, and chipset classes; Miggy1200 wheel counter guarded by active card registration; RTG status also checks register ID | no |
+| `hardware` | CPU, FPU, and chipset classes; Miggy1200 wheel, RTG status, and network FPGA diagnostics guarded by active card registration and register identity | no |
 | `audio` | Paula's channels through `audio.device`: allocation by precedence, 8-bit samples in chip RAM, volume, rate, repeats, finished and stolen voices, exit cleanup (feature `std` or `runtime`; copying samples into chip RAM needs `std`) | no |
 | `mem` | Chip/Fast memory allocator (feature `std`) | no |
 | `reaction` | ReAction class libraries, owned BOOPSI objects, section `Flow` | no |
@@ -30,7 +30,8 @@ app -> amiga (L3) -> amiga-core (L2) -> amiga-sys (L1)
 | `handler` | DOS handlers: `FileSystem`, its packet loop, raw `serve` | paths and names |
 | `arexx` | ARexx host ports, ReadArgs-style command templates | parser and dispatch |
 | `bsdsocket` | TCP over `bsdsocket.library` | no |
-| `netdev` | Tracked native netdev v1 control attachment, capabilities, STOP/DETACH cleanup; packet and DMA ownership still pending | no |
+| `netdev` | Tracked native netdev v1 control attachment and copied TX ownership through STOP/DETACH | no |
+| `sana2` | Owned SANA-II control requests for query, counters, event abort, and guarded Miggy1200 resident unload; packet callback ABI remains pending | no |
 | `nfs` | NFSv3 export discovery codec; `discover` over `bsdsocket` | codec |
 | `blockdev` | Block devices, SCSI queries, disk discovery | pure helpers |
 | `mount` | `expansion.library` DOS mounts | no |

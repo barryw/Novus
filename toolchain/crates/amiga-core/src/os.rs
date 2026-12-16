@@ -223,6 +223,16 @@ impl Dos {
         unsafe { sys::Delay(self.base(), ticks) };
     }
 
+    /// AmigaDOS DateStamp as absolute 50 Hz ticks since the Amiga epoch.
+    pub fn ticks_now(&self) -> u64 {
+        let mut stamp = t::DateStamp { ds_Days: 0, ds_Minute: 0, ds_Tick: 0 };
+        // SAFETY: DOS base remains open and DateStamp writes this local value.
+        unsafe { sys::DateStamp(self.base(), &raw mut stamp) };
+        u64::from(stamp.ds_Days as u32) * 86_400 * u64::from(t::TICKS_PER_SECOND)
+            + u64::from(stamp.ds_Minute as u32) * 60 * u64::from(t::TICKS_PER_SECOND)
+            + u64::from(stamp.ds_Tick as u32)
+    }
+
     /// Inhibits a handler until the returned guard drops. `device` must end
     /// in `:`.
     pub fn inhibit(&self, device: &CStr) -> Result<InhibitGuard<'_>, FormatError> {
@@ -689,6 +699,11 @@ impl IoDevice {
     /// Returns `None` if any resource cannot be created or the device rejects
     /// `OpenDevice`.
     pub fn open(name: &CStr, unit: u32) -> Option<Self> {
+        Self::open_initialized(name, unit, |_| {})
+    }
+
+    /// Initialize device-specific request fields before OpenDevice reads them.
+    pub(crate) fn open_initialized(name: &CStr, unit: u32, initialize: impl FnOnce(*mut t::IOStdReq)) -> Option<Self> {
         let exec = exec_base();
         let node = Reserved::<HeldDevice>::new()?;
         let mut held = HeldDevice { port: null_mut(), request: null_mut(), open: false, busy: false, flush: false };
@@ -703,6 +718,7 @@ impl IoDevice {
             if held.request.is_null() {
                 return None;
             }
+            initialize(held.request);
             if sys::OpenDevice(exec, name.as_ptr().cast(), unit, held.request.cast(), 0) != 0 {
                 return None;
             }
@@ -712,6 +728,56 @@ impl IoDevice {
             Some(Self { request, held: node.list(held, Parent::NONE) })
         }
     }
+
+    /// Run a command whose request layout extends IORequest rather than IOStdReq.
+    ///
+    /// # Safety
+    /// `configure` must write only fields valid for the opened request; every
+    /// pointer it installs must remain live until DoIO returns.
+    pub(crate) unsafe fn do_raw_io(&mut self, command: u16, configure: impl FnOnce(*mut t::IORequest)) -> i8 {
+        let request = self.request.cast::<t::IORequest>();
+        // SAFETY: caller supplies a valid extended request and live payload.
+        unsafe {
+            (*request).io_Command = command;
+            (*request).io_Flags = 0;
+            (*request).io_Error = 0;
+            configure(request);
+            self.held.busy = true;
+            let error = sys::DoIO(exec_base(), request) as i8;
+            self.held.busy = false;
+            error
+        }
+    }
+
+    /// Send an extended request, run a bounded action, abort, and collect reply.
+    ///
+    /// # Safety
+    /// `configure` must produce a valid request whose payload lives until
+    /// WaitIO returns. `pending` must not reuse this request or its port.
+    pub(crate) unsafe fn send_abort_raw(
+        &mut self,
+        command: u16,
+        configure: impl FnOnce(*mut t::IORequest),
+        pending: impl FnOnce(),
+    ) -> (i8, u8) {
+        let request = self.request.cast::<t::IORequest>();
+        // SAFETY: this owner alone uses the live request and reply port.
+        unsafe {
+            (*request).io_Command = command;
+            (*request).io_Flags = t::IOF_QUICK as u8;
+            (*request).io_Error = 0;
+            configure(request);
+            self.held.busy = true;
+            sys::SendIO(exec_base(), request);
+            pending();
+            sys::AbortIO(exec_base(), request);
+            self.held.wait();
+            self.held.busy = false;
+            ((*request).io_Error, (*request).io_Flags)
+        }
+    }
+
+    pub(crate) fn raw_request(&self) -> *mut t::IOStdReq { self.request }
 
     /// Runs one command synchronously; returns `(io_Error, io_Actual)`.
     ///

@@ -119,6 +119,21 @@ pub struct ResidentInfo {
     pub revision: u16,
     /// Open count at capture time.
     pub open_count: u16,
+    /// Exec library/device flags at capture time.
+    pub flags: u8,
+}
+
+/// Named task state captured while Exec task switching was inhibited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskInfo {
+    /// Scheduler priority.
+    pub priority: i8,
+    /// Exec task state code.
+    pub state: u8,
+    /// Signals currently awaited.
+    pub waiting: u32,
+    /// Signals received.
+    pub received: u32,
 }
 
 impl Exec {
@@ -177,6 +192,23 @@ impl Exec {
         }
     }
 
+    /// Snapshot a named task without returning a pointer that can expire.
+    pub fn task_info(&self, name: &CStr) -> Option<TaskInfo> {
+        // SAFETY: Forbid keeps the task live through lookup and field copies.
+        unsafe {
+            exec::Forbid(self.base);
+            let task = exec::FindTask(self.base, name.as_ptr().cast());
+            let result = task.as_ref().map(|task| TaskInfo {
+                priority: task.tc_Node.ln_Pri,
+                state: task.tc_State,
+                waiting: task.tc_SigWait,
+                received: task.tc_SigRecvd,
+            });
+            exec::Permit(self.base);
+            result
+        }
+    }
+
     /// Capture Chip and Fast RAM totals and free bytes together.
     pub fn memory_snapshot(&self) -> MemorySnapshot {
         // SAFETY: Forbid/Permit bracket a short series of read-only Exec calls.
@@ -212,6 +244,7 @@ impl Exec {
                 version: entry.lib_Version,
                 revision: entry.lib_Revision,
                 open_count: entry.lib_OpenCnt,
+                flags: entry.lib_Flags,
             });
             exec::Permit(self.base);
             result

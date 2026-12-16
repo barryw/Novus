@@ -83,10 +83,14 @@ The device macro currently replies when each handler returns. Miggy1200's
 SANA-II network device retains read/write/event requests until hardware or
 another command completes them, and wakes its unit worker from interrupts.
 `amiga-sys` now generates raw SANA-II declarations from the NDK's separate
-`SANA+RoadshowTCP-IP` include tree when installed. A safe SANA-II client and
-register-ABI packet callbacks are still missing; raw bindings alone do not
-qualify the C network driver for replacement. A generated-layout probe returned
-RC 0 on Miggy1200; it did not open or exercise the optional SANA-II driver.
+`SANA+RoadshowTCP-IP` include tree when installed. A safe control-only
+SANA-II client now owns request/reply resources, synchronous queries and
+counters, and queued-event abort completion; it needs no packet callbacks.
+Register-ABI packet callbacks and retained-request device support are still
+missing, so this does not qualify the C network driver for replacement. Rust
+NetDiag queried counters, aborted 32 queued events, and unloaded the device
+on Miggy1200 without a Guru; the driver remains C. A generated-layout probe
+also returned RC 0 on Miggy1200.
 Miggy1200's native `netdev` v1 is a separate custom ABI, not an NDK header.
 `amiga-sys` now bundles the BSD-3-Clause `devices/netdev.h` from A1200-ULX3S
 commit `2570d852` (SHA-256

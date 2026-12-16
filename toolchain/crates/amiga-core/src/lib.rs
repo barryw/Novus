@@ -91,6 +91,8 @@ pub mod bsdsocket;
 #[cfg(target_arch = "m68k")]
 pub mod netdev;
 #[cfg(target_arch = "m68k")]
+pub mod sana2;
+#[cfg(target_arch = "m68k")]
 pub mod commodities;
 #[cfg(feature = "alloc")]
 pub mod handler;
