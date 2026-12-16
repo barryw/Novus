@@ -27,6 +27,8 @@ pub enum Error {
     Open,
     /// Exit cleanup could not reserve an owner before attachment.
     NoMemory,
+    /// Attachment was already closed.
+    Closed,
     /// Device returned this `io_Error` for a control command.
     Command(i8),
     /// Attachment did not negotiate v1 or omitted required driver operations.
@@ -38,6 +40,7 @@ impl fmt::Display for Error {
         match self {
             Self::Open => f.write_str("netdev device could not be opened"),
             Self::NoMemory => f.write_str("netdev attachment owner allocation failed"),
+            Self::Closed => f.write_str("netdev attachment is closed"),
             Self::Command(code) => write!(f, "netdev command failed with io_Error {code}"),
             Self::InvalidAttachment => f.write_str("netdev attachment has invalid v1 fields"),
         }
@@ -69,6 +72,47 @@ pub struct Capabilities {
     pub tx_in_flight_max: u16,
     /// Total buffers in the driver's RX pool.
     pub rx_pool_bufs: u32,
+}
+
+/// Current link state, as reported by the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// Link has carrier.
+    pub up: bool,
+    /// Driver reports full duplex.
+    pub full_duplex: bool,
+    /// Negotiated speed; zero when unavailable.
+    pub speed_mbps: u16,
+}
+
+/// Counters since attachment. Packet counters are 64-bit; hardware loss
+/// counters are 32-bit in netdev v1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// Received packets.
+    pub rx_packets: u64,
+    /// Received bytes.
+    pub rx_bytes: u64,
+    /// Frames rejected due to CRC, length, or transfer errors.
+    pub rx_errors: u64,
+    /// Frames dropped by software or backpressure.
+    pub rx_dropped: u64,
+    /// Transmitted packets.
+    pub tx_packets: u64,
+    /// Transmitted bytes.
+    pub tx_bytes: u64,
+    /// Transmission errors.
+    pub tx_errors: u64,
+    /// Accepted packets never sent, including those stopped before transmission.
+    pub tx_dropped: u64,
+    /// Frames lost because hardware receive ring was full.
+    pub rx_overruns: u32,
+    /// Frames lost because hardware receive FIFO overflowed.
+    pub rx_fifo_overflows: u32,
+}
+
+fn counter(value: t::NetDevU64) -> u64 {
+    (u64::from(value.ndu_Hi) << 32) | u64::from(value.ndu_Lo)
 }
 
 struct Attached {
@@ -150,6 +194,46 @@ impl NetDevControl {
 
     /// Returns capability values copied from successful attachment.
     pub fn capabilities(&self) -> Capabilities { self.caps }
+
+    /// Reads link state without starting packet delivery.
+    pub fn link(&mut self) -> Result<Link, Error> {
+        if !self.state.active { return Err(Error::Closed); }
+        let mut raw = t::NetDevLinkState { ndls_Flags: 0, ndls_SpeedMbps: 0 };
+        // SAFETY: The synchronous command writes only this live output struct.
+        let (error, _) = unsafe {
+            self.state.io.do_io(t::NETDEV_CMD_GET_LINK, (&raw mut raw).cast(), size_of::<t::NetDevLinkState>() as u32, 0)
+        };
+        if error != 0 { return Err(Error::Command(error)); }
+        Ok(Link {
+            up: raw.ndls_Flags & t::NDLF_UP as u16 != 0,
+            full_duplex: raw.ndls_Flags & t::NDLF_FULL_DUPLEX as u16 != 0,
+            speed_mbps: raw.ndls_SpeedMbps,
+        })
+    }
+
+    /// Reads counters since attachment without starting packet delivery.
+    pub fn stats(&mut self) -> Result<Stats, Error> {
+        if !self.state.active { return Err(Error::Closed); }
+        // SAFETY: NetDevStats contains only plain integers and arrays.
+        let mut raw: t::NetDevStats = unsafe { zeroed() };
+        // SAFETY: The synchronous command writes only this live output struct.
+        let (error, _) = unsafe {
+            self.state.io.do_io(t::NETDEV_CMD_GET_STATS, (&raw mut raw).cast(), size_of::<t::NetDevStats>() as u32, 0)
+        };
+        if error != 0 { return Err(Error::Command(error)); }
+        Ok(Stats {
+            rx_packets: counter(raw.nds_RxPackets),
+            rx_bytes: counter(raw.nds_RxBytes),
+            rx_errors: counter(raw.nds_RxErrors),
+            rx_dropped: counter(raw.nds_RxDropped),
+            tx_packets: counter(raw.nds_TxPackets),
+            tx_bytes: counter(raw.nds_TxBytes),
+            tx_errors: counter(raw.nds_TxErrors),
+            tx_dropped: counter(raw.nds_TxDropped),
+            rx_overruns: raw.nds_RxOverruns,
+            rx_fifo_overflows: raw.nds_RxFifoOvfl,
+        })
+    }
 
     /// Stops and detaches now, reporting any driver error. Drop retries after
     /// an error; the underlying device closes after this owner releases it.

@@ -107,7 +107,13 @@ process-exit cleanup of a deliberately forgotten owner. `AddNetInterface`
 restored the same DHCP interface, and `netinfo` showed it UP. The test ISO
 SHA-256 was `8ca9039b9a37ed3123e12ebfe85cfdba4d3794774f77aadc481225d1d456f9f0`;
 it was ejected and deleted with board settings unchanged. The control probe
-Hunk is 7,352 bytes. It does not start packet delivery, own DMA buffers, or
+Hunk was 7,352 bytes. Safe `link()` and `stats()` reads now reject closed
+attachments. The 8,508-byte Hunk passed the m68020 build, FS-UAE
+missing-device RC 20, and two consecutive Miggy1200 launches after interface
+removal. The second launch checked exit cleanup again; `AddNetInterface` restored DHCP and
+`netinfo` showed UP. ISO SHA-256 was
+`29006da47b1f14ebf63150129a43a5dbbbaf26c17f51df4c9c958fc5118a2c4a`,
+ejected and deleted with settings unchanged. It does not start packet delivery, own DMA buffers, or
 qualify the Rust NetDevDiag port. The next step is safe callback and DMA-buffer
 ownership across START, STOP, completion, and DETACH.
 The safe device runtime needs deferred request ownership, completion and

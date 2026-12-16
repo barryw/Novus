@@ -231,7 +231,7 @@ pub use amiga_core::File as DosFile;
 /// Safe control attachment to Miggy1200's native netdev v1 device.
 #[cfg(target_arch = "m68k")]
 pub mod netdev {
-    pub use amiga_core::netdev::{Capabilities, Error, NetDevControl};
+    pub use amiga_core::netdev::{Capabilities, Error, Link, NetDevControl, Stats};
 }
 
 /// Owned, safe `input.device` event requests.

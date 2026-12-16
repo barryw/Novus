@@ -23,8 +23,27 @@ fn run() -> i32 {
         dos.print(b"NETDEV_CONTROL_CAPS_FAIL\n");
         return 20;
     }
+    if dev.link().is_err() {
+        dos.print(b"NETDEV_CONTROL_LINK_FAIL\n");
+        return 20;
+    }
+    let stats = match dev.stats() {
+        Ok(stats) => stats,
+        Err(_) => {
+            dos.print(b"NETDEV_CONTROL_STATS_FAIL\n");
+            return 20;
+        }
+    };
+    if stats.rx_packets != 0 || stats.tx_packets != 0 || stats.tx_dropped != 0 {
+        dos.print(b"NETDEV_CONTROL_IDLE_STATS_FAIL\n");
+        return 20;
+    }
     if dev.close().is_err() {
         dos.print(b"NETDEV_CONTROL_CLOSE_FAIL\n");
+        return 20;
+    }
+    if dev.link() != Err(Error::Closed) || dev.stats() != Err(Error::Closed) {
+        dos.print(b"NETDEV_CONTROL_CLOSED_READ_FAIL\n");
         return 20;
     }
     drop(dev);
