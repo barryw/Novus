@@ -29,7 +29,7 @@ impl Miggy1200WheelCounter {
     }
 }
 
-/// Read-only status flags exposed by the active Miggy1200 RTG card.
+/// Status flags and diagnostic controls exposed by the active Miggy1200 RTG card.
 pub struct Miggy1200RtgStatus;
 
 impl Miggy1200RtgStatus {
@@ -54,6 +54,12 @@ impl Miggy1200RtgStatus {
     pub fn clear_missed_lines(&self) {
         // SAFETY: `attach` checked the active card and its adjacent register ID.
         unsafe { (0x00b8_0110 as *mut u16).write_volatile(1) };
+    }
+
+    /// Disable test RTG output and restore the native display path.
+    pub fn restore_native_output(&self) {
+        // SAFETY: `attach` checked the active card and its adjacent register ID.
+        unsafe { (0x00b8_0106 as *mut u16).write_volatile(0) };
     }
 
     fn word(&self) -> u16 {
