@@ -276,6 +276,12 @@ impl<'e> Graphics<'e> {
         unsafe { graphics::WaitBlit(self.base) };
     }
 
+    /// Wait until the next display frame, yielding the current task.
+    pub fn wait_frame(&self) {
+        // SAFETY: graphics.library stays open for this call.
+        unsafe { graphics::WaitTOF(self.base) };
+    }
+
     /// Returns native custom-chip generation reported by graphics.library.
     ///
     /// RTG display modes can coexist with any native chipset.

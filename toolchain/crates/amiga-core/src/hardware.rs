@@ -63,6 +63,39 @@ impl Miggy1200RtgStatus {
         unsafe { (0x00b8_0110 as *mut u16).write_volatile(1) };
     }
 
+    /// Check RTGTest8 status across 120 frames and color its health bar.
+    /// Returns `None` unless the indexed test mode is active. Register status
+    /// alone cannot prove that the HDMI picture is visible.
+    pub fn test_indexed_scanout(&self, graphics: &crate::display::Graphics<'_>) -> Option<bool> {
+        if !self.indexed_test_mode() { return None; }
+        self.clear_missed_lines();
+        for _ in 0..120 { graphics.wait_frame(); }
+        // Keep another task from switching modes between check and palette write.
+        // SAFETY: Exec is present for a running AmigaOS task.
+        unsafe { exec::Forbid(exec_base()) };
+        let mode = self.indexed_test_mode();
+        let healthy = self.word() == 0x000b;
+        if mode {
+            // SAFETY: the guarded indexed test mode maps palette entry 4 here.
+            unsafe { (0x00b8_0410 as *mut u32).write_volatile(if healthy { 0x0000_ff00 } else { 0x00ff_0000 }) };
+        }
+        // SAFETY: balances Forbid above.
+        unsafe { exec::Permit(exec_base()) };
+        mode.then_some(healthy)
+    }
+
+    fn indexed_test_mode(&self) -> bool {
+        // SAFETY: `attach` verified the active card and its register ID.
+        unsafe {
+            (0x00b8_0100 as *const u32).read_volatile() == 0x0200_0000
+                && (0x00b8_0104 as *const u16).read_volatile() == 35
+                && (0x00b8_0106 as *const u16).read_volatile() == 1
+                && (0x00b8_0108 as *const u16).read_volatile() == 720
+                && (0x00b8_010a as *const u16).read_volatile() == 480
+                && (0x00b8_010c as *const u16).read_volatile() == 720
+        }
+    }
+
     /// Disable test RTG output and restore the native display path.
     pub fn restore_native_output(&self) {
         // SAFETY: `attach` checked the active card and its adjacent register ID.
