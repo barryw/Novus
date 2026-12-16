@@ -28,6 +28,18 @@ library open while objects exist. A class without `public` is private; get its
 
 The class works on Kickstart 2.04 and later.
 
+## Packed `OM_GET` validation, 2026-12-16
+
+Linux NDK generation represents `opGet` as `repr(C, packed(2))`; the SDK copies
+its storage pointer before entering the attribute callback. An A1200/020
+FS-UAE `classprobe` run passed attribute, draw, method, and 100-object memory
+checks. The Linux-built class Hunk (SHA-256
+`745dc7984266569995aaea348e4321d431bef97063dcf1c65663e0412cec8b38`)
+passed the same `classprobe` on Miggy1200: RC 0, steady memory across 100
+objects, no Guru. [Capture](evidence/miggy1200-packed-opget.png); test ISO
+SHA-256 `28f2d7c0821d1c5ad190f7e86d6530af324b19d5cd0ed4212bfbd4bae9e5f9ea`.
+The ISO was ejected and deleted; board settings matched their pretest values.
+
 ## Write a class
 
 `src/lib.rs` is the whole class. The attribute names the file

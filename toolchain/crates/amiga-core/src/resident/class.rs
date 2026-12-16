@@ -937,10 +937,12 @@ unsafe fn methods<T: Definition>(class: *mut t::IClass, object: t::APTR, message
             let result = if id == t::OM_GET {
                 // SAFETY: the method ID says the message is an opGet.
                 let message = unsafe { &*(raw.message as *const t::opGet) };
+                // `opGet` can be packed to two-byte alignment; capture the pointer by value.
+                let storage = message.opg_Storage;
                 value.get(message.opg_AttrID).map(|data| {
-                    if !message.opg_Storage.is_null() {
+                    if !storage.is_null() {
                         // SAFETY: the caller supplies storage for the value.
-                        unsafe { *message.opg_Storage = data };
+                        unsafe { *storage = data };
                     }
                     1
                 })
