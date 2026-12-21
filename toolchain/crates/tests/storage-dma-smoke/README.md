@@ -5,7 +5,7 @@ partitions. Unit 0 reads from the board's first SD unit. Unit 2 reads from
 the selected CD image. Opening a transport binds it to that unit for its
 lifetime. The test client opens the installed C providers
 (`scsi.device` unit 0 and `miggy1200cd.device` unit 0) as references.
-Its only write request goes to the Rust fixture's read-only CD unit and
+The read-parity probe's only write request goes to the Rust fixture's read-only CD unit and
 must report write protection.
 
 Build with the normal Novus toolchain from the repository root:
@@ -34,7 +34,28 @@ The register protocol and address checks follow the A1200 project's
 sd-lide framework credits Matthew Harlum and Dennis van Weeren.
 [Storage port license](../../amiga-core/src/resident/COPYING.miggy-storage).
 
-### Miggy1200 results, 2026-12-21
+### CD eject check
+
+`deviceprobe --storage-eject` checks the ISO9660 volume identifier
+`EJECTCHECK` before sending any eject command. Use a disposable ISO with
+that label. Copy the probe and resident to RAM, close the Workbench CD
+drawer, and run from a RAM or system Shell with its working directory off
+the disc. The probe checks SD refusal and CD load refusal while the ISO is
+present, ejects it through the Rust resident, queries the installed CD
+driver independently, then repeats eject on the empty drive. Restore the
+original CD selection after the test.
+
+The Miggy1200 run on 2026-12-21 completed one eject in 12,954 µs.
+The installed C driver observed an empty drive and the Rust resident
+expunged. The eject-capable fixture was 12,040 bytes (1,472 bytes larger
+than the read-parity version), SHA-256
+`46d00f2c39a59571fd2552db2aa0f5deb692de552076c4265d89ca9787c76074`.
+The same build passed 48 storage lifecycle cycles and three general
+resident suites on the board. FS-UAE 3.1 and 3.2 passed the absent-device
+and resident suites. The eject duration is a single observation.
+[Board output](eject-hardware.txt).
+
+### Read-parity fixture, 2026-12-21
 
 The 10,568-byte test resident (SHA-256
 `b355ceb5b8de3f94dc6d35bb404789b941d6176f0f25a4dc03a3ab2bb00b60e4`)

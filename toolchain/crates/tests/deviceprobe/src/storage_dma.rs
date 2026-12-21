@@ -210,6 +210,44 @@ fn check_unit(port: *mut t::MsgPort, unit: u32, native: &CStr, block: usize) -> 
     Ok(())
 }
 
+/// Eject only our disposable ISO. Run entirely from RAM with the CD drawer closed.
+pub(super) fn eject(port: *mut t::MsgPort) -> Result<(), String> {
+    let rust = device(FILE, 2, port)?;
+    let native = device(c"miggy1200cd.device", 0, port)?;
+    let sd = device(FILE, 0, port)?;
+    let mut pvd = [0u8; 2048];
+    let read = do_io(rust.0, t::CMD_READ as u16, pvd.as_mut_ptr(), 2048, 16 * 2048);
+    if read != (0, 2048) || &pvd[..7] != b"\x01CD001\x01"
+        || &pvd[40..50] != b"EJECTCHECK" || !pvd[50..72].iter().all(|&b| b == 0 || b == b' ') {
+        return Err("expected disposable EJECTCHECK ISO".into());
+    }
+    let scalar = |dev: &Device, command: u16, length: u32|
+        do_io(dev.0, command, core::ptr::null_mut(), length, 0);
+    let cmd = t::TD_EJECT as u16;
+    for (dev, length) in [(&sd, 1), (&rust, 0)] {
+        let (error, _) = scalar(dev, cmd, length);
+        if error != t::IOERR_NOCMD as i8 { return Err(format!("unsupported eject/load: {error}")); }
+    }
+    if scalar(&native, t::TD_CHANGESTATE as u16, 0) != (0, 0) {
+        return Err("installed driver did not see the test disc".into());
+    }
+    let start = Instant::now();
+    let first = scalar(&rust, cmd, 1);
+    let elapsed = start.elapsed().as_micros();
+    if first != (0, 0) { return Err(format!("eject returned {first:?}")); }
+    for result in [scalar(&native, t::TD_CHANGESTATE as u16, 0), scalar(&rust, cmd, 1)] {
+        if result != (0, 1) { return Err(format!("empty drive returned {result:?}")); }
+    }
+    if scalar(&rust, 20, 0) != (0, 0) { return Err("nonzero capacity after eject".into()); }
+    drop(sd);
+    drop(native);
+    drop(rust);
+    flush();
+    if loaded(NAME) { return Err("fixture retained after eject".into()); }
+    println!("PASS CD eject {elapsed} us, empty repeat, installed CD reports empty, SD eject and CD load refused, fixture expunged");
+    Ok(())
+}
+
 pub(super) fn run(port: *mut t::MsgPort, absent: bool) -> Result<(), String> {
     if loaded(NAME) {
         return Err("test resident already loaded".into());

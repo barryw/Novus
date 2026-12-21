@@ -98,6 +98,13 @@ logical block contains four such sectors. Within the read callback, use
 `read_blocks_into` to fill the caller's buffer. The worker owns the timer used
 for DMA waits and closes it before its task exits. The transport holds the
 shared SD/CD semaphore until the engine is idle and cache maintenance ends.
+For CD eject, pass the queued request's DMA worker to `MiggySdDma::eject_cd`.
+It returns whether a disc was present. An empty drive needs no firmware
+command. The worker uses the Wi-Fi tools' native Companion semaphore, checks
+the firmware reply token, and verifies the drive is empty before reporting
+success. SD units reject this operation. `Request::length` reads the scalar
+load/eject parameter without requiring an `io_Data` buffer.
+
 See the [native storage check](crates/tests/storage-dma-smoke/README.md).
 
 ## Changing a published library

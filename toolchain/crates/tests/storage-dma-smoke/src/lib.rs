@@ -71,6 +71,15 @@ mod storage {
         read(unit, request)
     }
 
+    #[command(TD_EJECT)]
+    pub fn eject(unit: &Storage, request: &mut Request) -> Result<u32, i8> {
+        if request.length()? == 0 {
+            return Err(amiga::device::IOERR_NOCMD);
+        }
+        let mut worker = request.dma_worker().ok_or(IOERR_ABORTED)?;
+        Ok(u32::from(!unit.eject_cd(&mut worker)?))
+    }
+
     // Exercise the real CD write-protection path without exposing SD writes.
     #[command(CMD_WRITE)]
     pub fn write(unit: &mut Storage, request: &mut Request) -> Result<u32, i8> {

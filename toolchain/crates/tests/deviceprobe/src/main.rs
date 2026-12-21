@@ -520,8 +520,12 @@ fn main() {
         assert!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "test resident already loaded");
         RAM_DEVICES.store(true, Relaxed);
     }
-    if let Some(mode) = std::env::args().find(|arg| arg == "--storage-dma" || arg == "--storage-dma-absent") {
-        let result = storage_dma::run(port, mode.ends_with("-absent"));
+    if let Some(mode) = std::env::args().find(|arg| arg == "--storage-dma" || arg == "--storage-dma-absent" || arg == "--storage-eject") {
+        let result = if mode == "--storage-eject" {
+            storage_dma::eject(port)
+        } else {
+            storage_dma::run(port, mode.ends_with("-absent"))
+        };
         unsafe { exec::DeleteMsgPort(exec_base(), port) };
         if let Err(reason) = result {
             println!("FAIL storage DMA: {reason}");

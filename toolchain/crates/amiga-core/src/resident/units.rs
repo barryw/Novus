@@ -145,6 +145,13 @@ impl Request<'_> {
         (length == 0 || length >= size_of::<t::IOStdReq>()).then_some(self.io.cast())
     }
 
+    /// Scalar io_Length for commands such as TD_EJECT that have no data buffer.
+    pub fn length(&self) -> Result<u32, i8> {
+        let io = self.standard().ok_or(t::IOERR_BADLENGTH as i8)?;
+        // SAFETY: standard() checked the live IOStdReq header.
+        Ok(unsafe { (*io).io_Length })
+    }
+
     /// Validated `io_Offset`, `io_Data`, and `io_Length`.
     fn payload(&self) -> Result<(u32, *mut u8, usize), i8> {
         let standard = self.standard().ok_or(t::IOERR_BADLENGTH as i8)?;

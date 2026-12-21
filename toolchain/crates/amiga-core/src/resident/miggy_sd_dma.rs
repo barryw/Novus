@@ -315,6 +315,17 @@ impl MiggySdDma {
             .map_err(|_| t::IOERR_ABORTED as i8)?
     }
 
+    /// Eject the currently selected ISO, returning whether media was present.
+    /// An empty drive succeeds without contacting firmware. A busy mailbox or
+    /// a disc still present after acknowledgement returns TDERR_DriveInUse.
+    pub fn eject_cd(&self, worker: &mut DmaWorker<'_>) -> Result<bool, i8> {
+        if !self.is_cd() { return Err(t::IOERR_NOCMD as i8); }
+        if self.cd_media(worker)?.sectors == 0 { return Ok(false); }
+        super::miggy_companion::eject(worker.timer)?;
+        if self.cd_media(worker)?.sectors != 0 { return Err(t::TDERR_DriveInUse as i8); }
+        Ok(true)
+    }
+
     /// Query CD media from a normal queued device request.
     pub fn cd_media_request(&self, request: &mut Request) -> Result<MiggyCdMedia, i8> {
         let mut worker = request.dma_worker().ok_or(t::IOERR_ABORTED as i8)?;

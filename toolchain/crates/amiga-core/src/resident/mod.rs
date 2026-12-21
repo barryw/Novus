@@ -7,6 +7,8 @@ pub mod class;
 pub mod datatype;
 mod guard;
 mod opener;
+mod miggy_semaphore;
+mod miggy_companion;
 mod miggy_sd_bus;
 mod miggy_sd_dma;
 pub use miggy_sd_dma::{DmaWorker, MiggyCdMedia, MiggySdDma, MiggySdDmaError};
