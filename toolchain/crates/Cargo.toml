@@ -7,7 +7,7 @@ members = [
     "projects/*",
     # Target integration probes
     "tests/audioprobe", "tests/classprobe", "tests/commodityprobe", "tests/crashapp", "tests/datatypeprobe", "tests/deviceprobe", "tests/divcheck", "tests/dmawatch", "tests/fsprobe", "tests/gameprobe", "tests/handlerprobe", "tests/hunkcheck", "tests/launchapp", "tests/launchprobe", "tests/memdiff", "tests/opencount", "tests/probehandler", "tests/qoiprobe", "tests/rdargsprobe", "tests/romprobe",
-    "tests/reactioncheck", "tests/residentprobe", "tests/runtimecheck", "tests/stdcheck", "tests/storage-dma-smoke", "tests/threadcheck", "tests/workerprobe", "tests/netdevcontrol",
+    "tests/reactioncheck", "tests/residentprobe", "tests/runtimecheck", "tests/stdcheck", "tests/storage-dma-smoke", "tests/trackdisk-change-smoke", "tests/threadcheck", "tests/workerprobe", "tests/netdevcontrol",
 ]
 
 # Everything is optimized for size: memory is scarce on the target, and

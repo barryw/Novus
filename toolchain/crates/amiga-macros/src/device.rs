@@ -8,7 +8,7 @@ use syn::{Expr, FnArg, Item, ItemMod, Lit, LitByteStr, Meta, ReturnType, Token, 
 /// Standard command names a `#[command]` may use.
 const NAMED: &[(&str, u16)] = &[
     ("CMD_RESET", 1), ("CMD_READ", 2), ("CMD_WRITE", 3), ("CMD_UPDATE", 4), ("CMD_CLEAR", 5),
-    ("TD_MOTOR", 9), ("TD_FORMAT", 11), ("TD_CHANGENUM", 13), ("TD_CHANGESTATE", 14),
+    ("TD_REMOVE", 12), ("TD_ADDCHANGEINT", 20), ("TD_REMCHANGEINT", 21), ("TD_MOTOR", 9), ("TD_FORMAT", 11), ("TD_CHANGENUM", 13), ("TD_CHANGESTATE", 14),
     ("TD_PROTSTATUS", 15), ("TD_GETDRIVETYPE", 18), ("TD_GETGEOMETRY", 22), ("TD_EJECT", 23),
     ("TD_READ64", 24), ("TD_WRITE64", 25), ("TD_FORMAT64", 27), ("HD_SCSICMD", 28),
     ("ETD_READ", 0x8002), ("ETD_WRITE", 0x8003), ("ETD_FORMAT", 0x800b),
@@ -102,12 +102,14 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
     let mut unit: Option<Type> = None;
     let mut units = None;
     let mut exclusive = false;
+    let mut trackdisk_changes = false;
     let mut device_type = None;
     let mut stack = None;
     for option in &definition.options {
         let unknown = || syn::Error::new_spanned(option,
-            "unknown or repeated device option; expected unit = Type, units = N, exclusive, device_type = N, or stack = N");
+            "unknown or repeated device option; expected unit = Type, units = N, exclusive, trackdisk_changes, device_type = N, or stack = N");
         match option {
+            Meta::Path(path) if path.is_ident("trackdisk_changes") && !trackdisk_changes => trackdisk_changes = true,
             Meta::Path(path) if path.is_ident("exclusive") && !exclusive => exclusive = true,
             Meta::NameValue(pair) if pair.path.is_ident("unit") && unit.is_none() => {
                 unit = Some(syn::parse2(pair.value.to_token_stream())?);
@@ -132,7 +134,10 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
             _ => return Err(unknown()),
         }
     }
-    let (units, device_type, stack) = (units.unwrap_or(1), device_type.unwrap_or(0), stack.unwrap_or(4096));
+    if trackdisk_changes && unit.is_none() {
+        return Err(syn::Error::new(definition.name.span(), "trackdisk_changes requires unit = Type implementing TrackdiskMedia"));
+    }
+    let (units, device_type, stack) = (units.unwrap_or(1), device_type.unwrap_or(if trackdisk_changes { 5 } else { 0 }), stack.unwrap_or(4096));
 
     let mut module: ItemMod = syn::parse2(input)?;
     let module_span = module.ident.span();
@@ -167,6 +172,9 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
             return Err(syn::Error::new_spanned(&function.sig, "duplicate #[command]"));
         }
         let (number, quick) = parse_command(&annotations[0])?;
+        if trackdisk_changes && matches!(number, 12 | 13 | 20 | 21) {
+            return Err(syn::Error::new_spanned(&annotations[0], "trackdisk_changes handles this notification command"));
+        }
         if commands.iter().any(|(existing, _)| *existing == number) {
             return Err(syn::Error::new_spanned(&annotations[0], "duplicate device command number"));
         }
@@ -220,6 +228,7 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
     }
     let modes = commands.iter().map(|(number, quick)| quote!(#number => ::core::option::Option::Some(#quick),));
     let mut supported: Vec<u16> = commands.iter().map(|(number, _)| *number).chain([1]).chain(BUILT_IN.map(|(_, number)| number)).collect();
+    if trackdisk_changes { supported.extend([12, 13, 20, 21]); }
     supported.sort_unstable();
     supported.dedup();
     supported.push(0);
@@ -235,11 +244,19 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         Some(create) => quote!(::amiga::device::device_open_with::<__NovusDevice>(device, request, unit, #create)),
         None => quote!(::amiga::device::device_open::<__NovusDevice>(device, request, unit, flags)),
     };
+    let media = trackdisk_changes.then(|| quote! {
+        const TRACKDISK_CHANGES: bool = true;
+        fn refresh_media(unit: &mut Self::Unit, worker: &mut ::amiga::device::DmaWorker<'_>) -> Result<(), i8> {
+            ::amiga::device::TrackdiskMedia::refresh_media(unit, worker)
+        }
+        fn change_count(unit: &Self::Unit) -> u32 { ::amiga::device::TrackdiskMedia::change_count(unit) }
+    });
     let generated = quote! {
         #[doc(hidden)]
         pub struct __NovusDevice;
         impl ::amiga::device::DeviceDefinition for __NovusDevice {
             type Unit = #unit_type;
+            #media
             const REQUEST_CONTEXT: bool = #needs_request_context;
             const UNITS: u32 = #units;
             const EXCLUSIVE: bool = #exclusive;
@@ -350,6 +367,18 @@ mod tests {
         assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("stack must be"));
         let options = quote!(name = "example.device", version = 1, revision = 0, shared);
         assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("unknown or repeated device option"));
+    }
+
+    #[test]
+    fn trackdisk_runtime_owns_change_commands_only_for_opted_in_units() {
+        let opts = quote!(name = "example.device", version = 1, revision = 0, unit = Disk, trackdisk_changes);
+        let expanded = expand_device(opts.clone(), quote!(mod d {
+            #[command(9)] pub fn motor() -> i8 { 0 }
+        })).unwrap().to_string();
+        assert!(expanded.contains("TrackdiskMedia") && expanded.contains("TRACKDISK_CHANGES"));
+        assert!(error(opts, quote!(mod d {
+            #[command(TD_ADDCHANGEINT)] pub fn add() -> i8 { 0 }
+        })).contains("handles this notification command"));
     }
 
     #[test]

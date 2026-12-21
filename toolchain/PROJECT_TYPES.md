@@ -107,6 +107,24 @@ load/eject parameter without requiring an `io_Data` buffer.
 
 See the [native storage check](crates/tests/storage-dma-smoke/README.md).
 
+### Trackdisk media changes
+
+Add the `trackdisk_changes` flag to `#[amiga_device]` and implement
+`TrackdiskMedia` for the unit. In `refresh_media`, sample the drive using
+the supplied DMA worker. In `change_count`, return the cached generation.
+The first open waits for the initial sample and fails if the unit cannot
+start polling. Subsequent poll errors preserve the last published count.
+
+The SDK checks for changes about once per second while the unit is open
+and publishes count changes observed by command handlers. It implements
+`TD_CHANGENUM`, `TD_ADDCHANGEINT`, `TD_REMCHANGEINT`, and legacy
+`TD_REMOVE`. Native clients keep the interrupt descriptor and its callback
+data live throughout registration. Submit ADD asynchronously, then reuse
+the same request for REM and wait for the reply before freeing it. Clear a
+legacy registration by passing a null pointer to `TD_REMOVE`.
+
+See the [notification fixture](crates/tests/trackdisk-change-smoke/README.md).
+
 ### Direct SCSI commands
 
 Use `Request::scsi` inside an `HD_SCSICMD` handler. The callback receives

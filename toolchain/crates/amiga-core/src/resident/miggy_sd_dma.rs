@@ -106,6 +106,39 @@ impl WorkerTimer {
         Ok(())
     }
 
+    // A dedicated request and port keep the periodic wake independent of DMA's synchronous timer.
+    pub(super) fn arm_poll(&mut self) {
+        unsafe {
+            let r = &mut *self.request;
+            r.tr_node.io_Command = t::TR_ADDREQUEST as u16;
+            r.tr_time = t::timeval { tv_secs: 1, tv_micro: 0 };
+            exec::SendIO(exec_base(), &raw mut r.tr_node);
+        }
+    }
+
+    pub(super) fn signal_mask(&self) -> u32 {
+        unsafe { 1 << (*self.port).mp_SigBit }
+    }
+
+    pub(super) fn poll_elapsed(&mut self) -> bool {
+        unsafe {
+            let io = &raw mut (*self.request).tr_node;
+            if exec::CheckIO(exec_base(), io).is_null() { return false; }
+            exec::WaitIO(exec_base(), io);
+        }
+        self.arm_poll();
+        true
+    }
+
+    pub(super) fn stop_poll(&mut self) {
+        unsafe {
+            let io = &raw mut (*self.request).tr_node;
+            exec::AbortIO(exec_base(), io);
+            exec::WaitIO(exec_base(), io);
+        }
+        self.close();
+    }
+
     pub(super) fn close(&mut self) {
         if self.request.is_null() {
             return;

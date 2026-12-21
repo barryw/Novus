@@ -8,6 +8,7 @@
 //! Prints PASS or FAIL lines.
 
 mod storage_dma;
+mod trackdisk_change;
 
 use amiga_sys::{exec, exec_base, types as t};
 use core::ffi::CStr;
@@ -519,6 +520,13 @@ fn main() {
     if std::env::args().any(|arg| arg == "--ram-devices") {
         assert!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "test resident already loaded");
         RAM_DEVICES.store(true, Relaxed);
+    }
+    if let Some(mode) = std::env::args().find(|a| a == "--trackdisk-changes" || a == "--cd-media-changes") {
+        let result = if mode == "--trackdisk-changes" { trackdisk_change::fixture(port) }
+            else { trackdisk_change::cd(port) };
+        unsafe { exec::DeleteMsgPort(exec_base(), port) };
+        if let Err(reason) = result { println!("FAIL trackdisk changes: {reason}"); std::process::exit(20); }
+        return;
     }
     if let Some(mode) = std::env::args().find(|arg| arg == "--storage-dma" || arg == "--storage-dma-absent" || arg == "--storage-eject") {
         let result = if mode == "--storage-eject" {

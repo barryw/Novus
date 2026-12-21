@@ -32,6 +32,12 @@ pub trait DeviceDefinition: 'static {
     /// Generated devices need a worker context only for handlers taking Request.
     #[doc(hidden)]
     const REQUEST_CONTEXT: bool = true;
+    #[doc(hidden)]
+    const TRACKDISK_CHANGES: bool = false;
+    #[doc(hidden)]
+    fn refresh_media(_: &mut Self::Unit, _: &mut DmaWorker<'_>) -> Result<(), i8> { Ok(()) }
+    #[doc(hidden)]
+    fn change_count(_: &Self::Unit) -> u32 { 0 }
     /// Number of units; unit numbers run from zero.
     const UNITS: u32;
     /// Whether a unit accepts only one opener at a time.
@@ -63,6 +69,8 @@ pub struct Request<'a> {
     worker: Option<DmaWorker<'a>>,
 }
 
+mod changes;
+pub use changes::TrackdiskMedia;
 mod scsi;
 pub use scsi::{ScsiAutoSense, ScsiCommand, ScsiCompletion, ScsiData, ScsiOutput};
 
@@ -420,7 +428,15 @@ unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::I
     let state = unsafe { &mut (*block).state };
     let mut held = HeldSdBus::default();
     let mut request = Request { io, worker: timer.map(|timer| DmaWorker { bus: &mut held, timer }) };
-    if catch(|| D::run(state, &mut request)).is_none() {
+    let outcome = if D::TRACKDISK_CHANGES {
+        catch(|| {
+            D::run(state, &mut request);
+            unsafe { changes::publish(block, D::change_count(state)) };
+        })
+    } else {
+        catch(|| D::run(state, &mut request))
+    };
+    if outcome.is_none() {
         // SAFETY: the request is still the device's until it is replied.
         unsafe { (*io).io_Error = t::IOERR_ABORTED as i8 };
     }
@@ -471,7 +487,9 @@ fn open_unit<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle, 
 /// Allocates a unit with its state, port, and task, and starts the task.
 unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u32,
     init: impl FnOnce(&mut MaybeUninit<D::Unit>) -> bool) -> *mut UnitBlock<D::Unit> {
-    let header = size_of::<UnitBlock<D::Unit>>().next_multiple_of(4);
+    let header = if D::TRACKDISK_CHANGES {
+        changes::offset::<D::Unit>() + size_of::<changes::Watch>()
+    } else { size_of::<UnitBlock<D::Unit>>() }.next_multiple_of(4);
     let Some(stack) = D::STACK.checked_next_multiple_of(4) else { return null_mut(); };
     // AllocMem guarantees longword alignment; stronger Rust unit alignments need room to round up.
     let alignment = align_of::<UnitBlock<D::Unit>>();
@@ -511,12 +529,30 @@ unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u3
         (*task).tc_SPUpper = low.add(stack as usize).cast();
         (*task).tc_SPReg = (*task).tc_SPUpper;
         (*task).tc_UserData = block.cast();
+        if D::TRACKDISK_CHANGES {
+            changes::initialize(block);
+            exec::SetSignal(exec_base(), 0, t::SIGF_SINGLE);
+        }
         if broken() || exec::AddTask(exec_base(), task, unit_task::<D> as *const () as t::APTR, null_mut()).is_null() {
             catch(|| ptr::drop_in_place(&raw mut (*block).state));
             unlink_unit(device, block);
             (*device).header.dd_Library.lib_OpenCnt -= 1;
             exec::FreeMem(exec_base(), allocation, bytes);
             return null_mut();
+        }
+        if D::TRACKDISK_CHANGES {
+            let w = changes::watch(block);
+            while !read_volatile(&raw const (*w).ready) && !read_volatile(&raw const (*block).ended) {
+                exec::Wait(exec_base(), t::SIGF_SINGLE);
+            }
+            exec::SetSignal(exec_base(), 0, t::SIGF_SINGLE);
+            if !(*w).ready {
+                catch(|| ptr::drop_in_place(&raw mut (*block).state));
+                unlink_unit(device, block);
+                (*device).header.dd_Library.lib_OpenCnt -= 1;
+                exec::FreeMem(exec_base(), allocation, bytes);
+                return null_mut();
+            }
         }
         (*device).header.dd_Library.lib_OpenCnt -= 1;
         block
@@ -596,6 +632,7 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
         let block = (*io).io_Unit.cast::<UnitBlock<D::Unit>>();
         (*io).io_Error = 0;
         let command = (*io).io_Command;
+        if D::TRACKDISK_CHANGES && changes::command(block, io) { return HANDLED; }
         let mode = match u32::from(command) {
             t::NSCMD_DEVICEQUERY => {
                 device_query::<D>(io);
@@ -615,6 +652,7 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
                 None
             }
             t::CMD_FLUSH => {
+                if D::TRACKDISK_CHANGES { changes::flush(block); }
                 flush(block);
                 None
             }
@@ -623,6 +661,7 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
                     exec::Disable(exec_base());
                     (*block).stopped = false;
                     exec::Enable(exec_base());
+                    if D::TRACKDISK_CHANGES { changes::flush(block); }
                     flush(block);
                 }
                 let mode = D::mode(command);
@@ -648,7 +687,7 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
             if (*io).io_Flags & quick_flag == 0 {
                 exec::ReplyMsg(exec_base(), io.cast());
             }
-        } else if quick && (*block).current.is_null() && !(*block).stopped && (*list).lh_TailPred == list.cast() {
+        } else if quick && (!D::TRACKDISK_CHANGES || !(*changes::watch(block)).polling) && (*block).current.is_null() && !(*block).stopped && (*list).lh_TailPred == list.cast() {
             (*block).current = io;
             exec::Enable(exec_base());
             run::<D>(block, io, None);
@@ -678,6 +717,10 @@ pub fn device_abort_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
     unsafe {
         let block = (*io).io_Unit.cast::<UnitBlock<D::Unit>>();
         exec::Disable(exec_base());
+        if D::TRACKDISK_CHANGES && changes::abort(block, io) {
+            exec::Enable(exec_base());
+            return 0;
+        }
         let mut node = (*port(block)).mp_MsgList.lh_Head;
         while !(*node).ln_Succ.is_null() && node != io.cast() {
             node = (*node).ln_Succ;
@@ -733,14 +776,35 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
         (*port).mp_Flags = t::PA_SIGNAL as u8;
         exec::Enable(exec_base());
         let mut timer = WorkerTimer::new();
+        let mut poll = WorkerTimer::new();
+        let mut mask = 1 << signal;
+        let mut armed = false;
+        if D::TRACKDISK_CHANGES && poll.ensure_open().is_ok() && changes::sample::<D>(block, &mut timer) {
+            poll.arm_poll();
+            armed = true;
+            mask |= poll.signal_mask();
+            changes::started(block, true);
+        }
         'serve: loop {
+            if D::TRACKDISK_CHANGES && !armed { break; }
             loop {
+                let due = D::TRACKDISK_CHANGES && poll.poll_elapsed();
                 exec::Disable(exec_base());
                 if (*block).closing || broken() {
                     // Nothing signals this task once it stops listening.
                     (*port).mp_Flags = t::PA_IGNORE as u8;
                     exec::Enable(exec_base());
                     break 'serve;
+                }
+                if due && (*block).current.is_null() {
+                    let w = changes::watch(block);
+                    (*w).polling = true;
+                    exec::Enable(exec_base());
+                    changes::sample::<D>(block, &mut timer);
+                    exec::Disable(exec_base());
+                    (*w).polling = false;
+                    exec::Enable(exec_base());
+                    continue;
                 }
                 // A quick BeginIO may be running a handler; it wakes us after.
                 let io = if (*block).stopped || !(*block).current.is_null() {
@@ -760,9 +824,13 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
                 (*block).current = null_mut();
                 exec::Enable(exec_base());
             }
-            exec::Wait(exec_base(), 1 << signal);
+            exec::Wait(exec_base(), mask);
         }
-        if D::REQUEST_CONTEXT { timer.close(); }
+        if D::TRACKDISK_CHANGES {
+            if armed { poll.stop_poll(); } else { poll.close(); }
+            changes::flush(block);
+        }
+        if D::REQUEST_CONTEXT || D::TRACKDISK_CHANGES { timer.close(); }
         // Once the device is broken, queued requests are not run.
         flush(block);
         // Returning under Forbid ends this task in Exec's finalizer, which
@@ -770,6 +838,7 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
         // stack only after that.
         exec::Forbid(exec_base());
         (*block).ended = true;
+        if D::TRACKDISK_CHANGES { changes::started(block, false); }
         let closer = (*block).closer;
         if !closer.is_null() {
             exec::Signal(exec_base(), closer, t::SIGF_SINGLE);
