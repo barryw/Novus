@@ -19,14 +19,14 @@
 
 use super::{DeviceContext, broken, catch};
 use amiga_sys::{exec, exec_base, types as t};
-use core::mem::size_of;
+use core::mem::{MaybeUninit, align_of, size_of};
 use core::ptr::{self, null, null_mut, read_volatile};
 
 /// What an `#[amiga_device]` definition gives the device runtime.
 pub trait DeviceDefinition: 'static {
-    /// State of one open unit, made by `Default` when the unit first opens
+    /// State of one open unit, made when the unit first opens
     /// and dropped when it last closes.
-    type Unit: Default;
+    type Unit;
     /// Number of units; unit numbers run from zero.
     const UNITS: u32;
     /// Whether a unit accepts only one opener at a time.
@@ -172,6 +172,7 @@ struct UnitBlock<U> {
     next: *mut UnitBlock<U>,
     number: u32,
     bytes: u32,
+    allocation: t::APTR,
     /// Request a handler is running, by the unit task or a quick `BeginIO`.
     current: *mut t::IORequest,
     stopped: bool,
@@ -243,23 +244,39 @@ unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::I
 }
 
 /// Opens unit `unit`, making its state and task on its first open.
-pub fn device_open<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle, unit: u32, _flags: u32) -> i32 {
+pub fn device_open<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle, unit: u32, _flags: u32) -> i32
+where D::Unit: Default {
+    open_unit::<D>(device, request, unit, |out| { out.write(D::Unit::default()); true })
+}
+
+/// Open with a fallible constructor for a new unit. Existing units reuse their state.
+pub fn device_open_with<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle, unit: u32,
+                                             create: fn(u32) -> Option<D::Unit>) -> i32 {
+    open_unit::<D>(device, request, unit, |out| match create(unit) {
+        Some(state) => { out.write(state); true }
+        None => false,
+    })
+}
+
+fn open_unit<D: DeviceDefinition>(device: DeviceHandle, request: RequestHandle, unit: u32,
+                                  init: impl FnOnce(&mut MaybeUninit<D::Unit>) -> bool) -> i32 {
     if unit >= D::UNITS || broken() {
         return t::IOERR_OPENFAIL;
     }
     // SAFETY: Exec calls Open under Forbid with its live base and request;
     // the unit list in `user_data` changes only under that Forbid.
     unsafe {
+        if (*device.0).header.dd_Library.lib_OpenCnt == u16::MAX { return t::IOERR_UNITBUSY; }
         let mut block = (*device.0).user_data.cast::<UnitBlock<D::Unit>>();
         while !block.is_null() && (*block).number != unit {
             block = (*block).next;
         }
         if block.is_null() {
-            block = start_unit::<D>(device.0, unit);
+            block = start_unit::<D>(device.0, unit, init);
             if block.is_null() {
                 return t::IOERR_OPENFAIL;
             }
-        } else if D::EXCLUSIVE {
+        } else if D::EXCLUSIVE || (*block).unit.unit_OpenCnt == 0 {
             return t::IOERR_UNITBUSY;
         }
         (*block).unit.unit_OpenCnt += 1;
@@ -269,24 +286,37 @@ pub fn device_open<D: DeviceDefinition>(device: DeviceHandle, request: RequestHa
 }
 
 /// Allocates a unit with its state, port, and task, and starts the task.
-unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u32) -> *mut UnitBlock<D::Unit> {
-    let header = (size_of::<UnitBlock<D::Unit>>() + 3) & !3;
-    let stack = (D::STACK + 3) & !3;
-    let bytes = header as u32 + stack;
+unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u32,
+    init: impl FnOnce(&mut MaybeUninit<D::Unit>) -> bool) -> *mut UnitBlock<D::Unit> {
+    let header = size_of::<UnitBlock<D::Unit>>().next_multiple_of(4);
+    let Some(stack) = D::STACK.checked_next_multiple_of(4) else { return null_mut(); };
+    // AllocMem guarantees longword alignment; stronger Rust unit alignments need room to round up.
+    let alignment = align_of::<UnitBlock<D::Unit>>();
+    let padding = alignment.saturating_sub(4);
+    let Some(bytes) = (header as u32).checked_add(stack).and_then(|n| n.checked_add(padding as u32))
+        .filter(|n| *n <= isize::MAX as u32) else { return null_mut(); };
     unsafe {
-        let block = exec::AllocMem(exec_base(), bytes, t::MEMF_PUBLIC | t::MEMF_CLEAR).cast::<UnitBlock<D::Unit>>();
-        if block.is_null() {
-            return null_mut();
-        }
+        let allocation = exec::AllocMem(exec_base(), bytes, t::MEMF_PUBLIC | t::MEMF_CLEAR);
+        if allocation.is_null() { return null_mut(); }
+        let raw = allocation.cast::<u8>();
+        let block = raw.add(raw.align_offset(alignment)).cast::<UnitBlock<D::Unit>>();
+        (*block).allocation = allocation;
         let port = port(block);
         (*port).mp_Node.ln_Type = t::NT_MSGPORT as u8;
         (*port).mp_Flags = t::PA_IGNORE as u8;
         new_list(&raw mut (*port).mp_MsgList, t::NT_MESSAGE);
         (*block).number = number;
         (*block).bytes = bytes;
-        // A panic in `default` writes no state, so only the memory goes.
-        if catch(|| ptr::write(&raw mut (*block).state, D::Unit::default())).is_none() {
-            exec::FreeMem(exec_base(), block.cast(), bytes);
+        // A constructor may yield. Reserve this unit and hold the resident until it returns.
+        (*device).header.dd_Library.lib_OpenCnt += 1;
+        (*block).next = (*device).user_data.cast();
+        (*device).user_data = block.cast();
+        let output = &mut *(&raw mut (*block).state).cast::<MaybeUninit<D::Unit>>();
+        // Both constructors write only after the user function has returned successfully.
+        if catch(|| init(output)) != Some(true) {
+            unlink_unit(device, block);
+            (*device).header.dd_Library.lib_OpenCnt -= 1;
+            exec::FreeMem(exec_base(), allocation, bytes);
             return null_mut();
         }
         let task = &raw mut (*block).task;
@@ -298,14 +328,26 @@ unsafe fn start_unit<D: DeviceDefinition>(device: *mut DeviceContext, number: u3
         (*task).tc_SPUpper = low.add(stack as usize).cast();
         (*task).tc_SPReg = (*task).tc_SPUpper;
         (*task).tc_UserData = block.cast();
-        if exec::AddTask(exec_base(), task, unit_task::<D> as *const () as t::APTR, null_mut()).is_null() {
+        if broken() || exec::AddTask(exec_base(), task, unit_task::<D> as *const () as t::APTR, null_mut()).is_null() {
             catch(|| ptr::drop_in_place(&raw mut (*block).state));
-            exec::FreeMem(exec_base(), block.cast(), bytes);
+            unlink_unit(device, block);
+            (*device).header.dd_Library.lib_OpenCnt -= 1;
+            exec::FreeMem(exec_base(), allocation, bytes);
             return null_mut();
         }
-        (*block).next = (*device).user_data.cast();
-        (*device).user_data = block.cast();
+        (*device).header.dd_Library.lib_OpenCnt -= 1;
         block
+    }
+}
+
+/// Unlink a known unit while Exec holds Forbid.
+unsafe fn unlink_unit<U>(device: *mut DeviceContext, block: *mut UnitBlock<U>) {
+    unsafe {
+        let mut link = (&raw mut (*device).user_data).cast::<*mut UnitBlock<U>>();
+        while *link != block {
+            link = &raw mut (**link).next;
+        }
+        *link = (*block).next;
     }
 }
 
@@ -331,11 +373,7 @@ pub fn device_close<D: DeviceDefinition>(device: DeviceHandle, request: RequestH
         if (*block).unit.unit_OpenCnt != 0 {
             return;
         }
-        let mut link = (&raw mut (*device.0).user_data).cast::<*mut UnitBlock<D::Unit>>();
-        while *link != block {
-            link = &raw mut (**link).next;
-        }
-        *link = (*block).next;
+        unlink_unit(device.0, block);
         exec::SetSignal(exec, 0, t::SIGF_SINGLE);
         exec::Disable(exec);
         (*block).closing = true;
@@ -361,7 +399,7 @@ pub fn device_close<D: DeviceDefinition>(device: DeviceHandle, request: RequestH
         // `ended` in, so nothing runs on its stack any more.
         flush(block);
         catch(|| ptr::drop_in_place(&raw mut (*block).state));
-        exec::FreeMem(exec, block.cast(), (*block).bytes);
+        exec::FreeMem(exec, (*block).allocation, (*block).bytes);
     }
 }
 

@@ -122,9 +122,25 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         .ok_or_else(|| syn::Error::new(module_span, "device module must be inline"))?;
     let mut commands: Vec<(u16, bool)> = Vec::new();
     let mut arms = Vec::new();
+    let mut open_hook = None;
     for item in items.iter_mut() {
         let Item::Fn(function) = item else { continue };
         let annotations: Vec<_> = function.attrs.iter().filter(|attr| attr.path().is_ident("command")).cloned().collect();
+        let mut hooks = function.attrs.iter().filter(|attr| attr.path().is_ident("on_open"));
+        if let Some(hook) = hooks.next() {
+            if !matches!(hook.meta, Meta::Path(_)) || hooks.next().is_some() || open_hook.is_some()
+                || !annotations.is_empty() || unit.is_none() {
+                return Err(syn::Error::new_spanned(hook, "expected one #[on_open] on a separate function with unit = Type"));
+            }
+            check_plain(function, "on_open")?;
+            // The generated function pointer checks the types, including Rust aliases.
+            if function.sig.inputs.len() != 1 || matches!(function.sig.output, ReturnType::Default) {
+                return Err(syn::Error::new_spanned(&function.sig, "on_open must take u32 and return Option<Unit>"));
+            }
+            open_hook = Some(function.sig.ident.clone());
+            function.attrs.retain(|attr| !attr.path().is_ident("on_open"));
+            continue;
+        }
         if annotations.is_empty() {
             continue;
         }
@@ -190,6 +206,10 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
     let manifest = format!("NOVUS_DEVICE_V2\0{name}\0{}\0{}\0", definition.version, definition.revision);
     let manifest_bytes = LitByteStr::new(manifest.as_bytes(), definition.name.span());
     let manifest_len = manifest.len();
+    let open = match open_hook {
+        Some(create) => quote!(::amiga::device::device_open_with::<__NovusDevice>(device, request, unit, #create)),
+        None => quote!(::amiga::device::device_open::<__NovusDevice>(device, request, unit, flags)),
+    };
     let generated = quote! {
         #[doc(hidden)]
         pub struct __NovusDevice;
@@ -217,7 +237,7 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         #[doc(hidden)]
         extern "C" fn __novus_device_open(device: ::amiga::device::DeviceHandle, request: ::amiga::device::RequestHandle,
                                           unit: u32, flags: u32) -> i32 {
-            ::amiga::device::device_open::<__NovusDevice>(device, request, unit, flags)
+            #open
         }
         #[doc(hidden)]
         extern "C" fn __novus_device_close(device: ::amiga::device::DeviceHandle, request: ::amiga::device::RequestHandle) -> i32 {
@@ -304,6 +324,26 @@ mod tests {
         assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("stack must be"));
         let options = quote!(name = "example.device", version = 1, revision = 0, shared);
         assert!(error(options, quote!(mod e { #[command(9)] pub fn f() -> i8 { 0 } })).contains("unknown or repeated device option"));
+    }
+
+    #[test]
+    fn optional_unit_constructor() {
+        let options = quote!(name = "example.device", version = 1, revision = 0, unit = Disk);
+        let generated = expand_device(options.clone(), quote!(mod d {
+            pub struct Disk;
+            #[on_open] pub fn open(unit: u32) -> Option<Disk> { (unit == 0).then_some(Disk) }
+            #[command(9)] pub fn io() -> i8 { 0 }
+        })).unwrap().to_string();
+        assert!(generated.contains("device_open_with"), "{generated}");
+        assert!(error(options.clone(), quote!(mod d {
+            #[on_open] #[command(9)] pub fn io() -> i8 { 0 }
+        })).contains("separate function"));
+        assert!(error(options, quote!(mod d {
+            #[on_open] pub fn open() -> Option<Disk> { None }
+        })).contains("take u32"));
+        assert!(error(basic(), quote!(mod d {
+            #[on_open] pub fn open(unit: u32) -> Option<()> { None }
+        })).contains("unit = Type"));
     }
 
     #[test]

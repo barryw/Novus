@@ -175,7 +175,7 @@ pub mod device {
     #[doc(hidden)]
     pub use amiga_core::resident::{
         DeviceDefinition, DeviceHandle, Outcome, Request, RequestHandle, device_abort_io, device_begin_io,
-        device_close, device_open,
+        device_close, device_open, device_open_with,
     };
 }
 /// Declarative BOOPSI classes (feature `resident`).

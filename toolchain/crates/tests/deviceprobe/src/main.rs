@@ -54,7 +54,14 @@ fn delete(io: Io) {
     unsafe { exec::DeleteIORequest(exec_base(), io.cast()) }
 }
 
+static RAM_DEVICES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn open(name: &CStr, unit: u32, port: *mut t::MsgPort) -> Result<Io, i8> {
+    let name = if RAM_DEVICES.load(Relaxed) && !loaded(name) {
+        if name == ASYNC { c"RAM:OU21/device-async-smoke.device" }
+        else if name == EXCLUSIVE { c"RAM:OU21/device-macro-smoke.device" }
+        else { name }
+    } else { name };
     let io = new_request(port);
     // SAFETY: a fresh request; the name is NUL-terminated.
     match unsafe { exec::OpenDevice(exec_base(), name.as_ptr().cast(), unit, io.cast(), 0) } {
@@ -196,7 +203,7 @@ fn query(io: Io) {
             next = next.add(1);
         }
     }
-    check!(commands == [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 22, 23, 24, 25, 0x4000], "supported commands {commands:x?}");
+    check!(commands == [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 22, 23, 24, 25, 26, 0x4000], "supported commands {commands:x?}");
 }
 
 fn exercise(port: *mut t::MsgPort, quiet: bool) {
@@ -208,7 +215,24 @@ fn exercise(port: *mut t::MsgPort, quiet: bool) {
         }
     };
     let unit1 = open(ASYNC, 1, port).expect("open unit 1");
-    check!(open(ASYNC, 2, port) == Err(t::IOERR_OPENFAIL as i8), "unit 2 is out of range");
+    check!(open(ASYNC, 4, port) == Err(t::IOERR_OPENFAIL as i8), "unit 4 is out of range");
+    for _ in 0..16 {
+        let before = device_opens(unit0);
+        match open(ASYNC, 2, port) {
+            Err(error) => check!(error == t::IOERR_OPENFAIL as i8, "absent unit error: {error}"),
+            Ok(io) => { close(io); check!(false, "absent unit unexpectedly opened"); }
+        }
+        check!(device_opens(unit0) == before, "rejected open changed device count");
+        check!(do_io(unit0, 26, null_mut(), 0, 1).0 == 0, "make unit available");
+        let first = open(ASYNC, 2, port).expect("retry after rejection");
+        check!(do_io(unit0, 26, null_mut(), 0, 0).0 == 0, "clear hardware condition");
+        let second = open(ASYNC, 2, port).expect("reuse initialized unit");
+        check!(do_io(second, WRITES, null_mut(), 0, 0) == (0, 2), "constructor received unit number");
+        check!(unit_opens(first) == 2, "second opener shares the unit");
+        close(second);
+        close(first);
+        check!(device_opens(unit0) == before, "accepted and closed opens balance");
+    }
     check!(device_opens(unit0) == 2 && unit_opens(unit0) == 1 && unit_opens(unit1) == 1,
            "open counts: device {}, units {} {}", device_opens(unit0), unit_opens(unit0), unit_opens(unit1));
     query(unit0);
@@ -462,6 +486,10 @@ fn main() {
     // SAFETY: a fresh port, deleted at the end.
     let port = unsafe { exec::CreateMsgPort(exec_base()) };
     assert!(!port.is_null());
+    if std::env::args().any(|arg| arg == "--ram-devices") {
+        assert!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "test resident already loaded");
+        RAM_DEVICES.store(true, Relaxed);
+    }
     // The first run loads both devices and settles one-time allocations.
     exercise(port, false);
     flush();
@@ -471,6 +499,15 @@ fn main() {
     let after = unsafe { exec::AvailMem(exec_base(), 0) };
     check!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "devices expunged");
     check!(before == after, "memory after expunge: {before} before, {after} after");
+    for _ in 0..2 {
+        let keep = open(ASYNC, 0, port).expect("healthy unit");
+        check!(open(ASYNC, 3, port) == Err(t::IOERR_OPENFAIL as i8), "constructor panic refused");
+        check!(device_opens(keep) == 1, "constructor panic released reservation");
+        check!(open(ASYNC, 1, port) == Err(t::IOERR_OPENFAIL as i8), "broken device rejects opens");
+        close(keep);
+        flush();
+        check!(!loaded(ASYNC), "constructor panic did not pin resident");
+    }
     // Twice again: the first run settles the thread's and the timer's allocations.
     hazards(port);
     let before = unsafe { exec::AvailMem(exec_base(), 0) };
@@ -480,7 +517,7 @@ fn main() {
     // SAFETY: no request uses the port any more.
     unsafe { exec::DeleteMsgPort(exec_base(), port) };
     match FAILURES.load(Relaxed) {
-        0 => println!("PASS device runtime: async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics"),
+        0 => println!("PASS device runtime: fallible open, retry, shared state, constructor panic, async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics"),
         failures => {
             println!("FAIL device runtime: {failures} checks");
             std::process::exit(20);

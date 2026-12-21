@@ -15,7 +15,7 @@ pub use opener::{LibraryHandle, close_opener, open_opener, with_opener};
 #[doc(hidden)]
 pub use units::{
     DeviceDefinition, DeviceHandle, Outcome, Request, RequestHandle, device_abort_io, device_begin_io,
-    device_close, device_open,
+    device_close, device_open, device_open_with,
 };
 
 /// Exec library base passed to resident lifecycle hooks.

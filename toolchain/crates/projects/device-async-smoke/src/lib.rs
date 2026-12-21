@@ -6,7 +6,7 @@ use amiga::device::prelude::*;
 // Two units of 256 bytes each, served by unit tasks: CMD_READ, CMD_WRITE,
 // CMD_UPDATE, and CMD_CLEAR, plus a quick size query, and test commands
 // that hold a unit task or panic.
-#[amiga_device(name = "device-async-smoke.device", version = 1, revision = 0, unit = Store, units = 2, device_type = 14)]
+#[amiga_device(name = "device-async-smoke.device", version = 1, revision = 0, unit = Store, units = 4, device_type = 14)]
 mod store {
     use amiga::device::prelude::*;
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -15,15 +15,26 @@ mod store {
     static RELEASED: AtomicBool = AtomicBool::new(false);
 
     /// One unit's bytes and its write count.
+    #[repr(align(32))]
     pub struct Store {
         bytes: [u8; 256],
         writes: u32,
     }
 
-    impl Default for Store {
-        fn default() -> Self {
-            Self { bytes: [0; 256], writes: 0 }
-        }
+    // Unit 2 models removable hardware controlled by command 26.
+    static PRESENT: AtomicBool = AtomicBool::new(false);
+
+    #[on_open]
+    pub fn open(number: u32) -> Option<Store> {
+        if number == 3 { panic!("constructor panic"); }
+        if number == 2 && !PRESENT.load(Ordering::Relaxed) { return None; }
+        Some(Store { bytes: [0; 256], writes: if number == 2 { number } else { 0 } })
+    }
+
+    #[command(26, quick)]
+    pub fn set_present(value: u32) -> i8 {
+        PRESENT.store(value != 0, Ordering::Relaxed);
+        0
     }
 
     fn range(offset: u32, length: usize) -> Result<core::ops::Range<usize>, i8> {

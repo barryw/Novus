@@ -47,6 +47,27 @@ datatype and its descriptor from a decoder function.
 `amiga_core::resident::{LibraryHooks, DeviceHooks, ClassHooks}` remain
 full-control paths for custom vectors, raw dispatchers, and hardware interrupts.
 
+## Fallible device unit creation
+
+By default, a generated device creates its unit state with `Default`. A device
+that must acquire hardware or reject absent units can supply a constructor in
+its `#[amiga_device(..., unit = CdUnit)]` module.
+
+```rust
+#[on_open]
+pub fn open(number: u32) -> Option<CdUnit> {
+    if number != 0 { return None; }
+    CdUnit::try_open()
+}
+```
+
+The constructor runs on the opener's stack. Keep large scratch buffers out
+of that stack. Returning `None` releases the reservation and returns
+`IOERR_OPENFAIL`; a later open can retry. Other openers of the same shared unit
+reuse its state after initialization. A same-unit open during construction
+returns `IOERR_UNITBUSY`. The last close drops the state. A constructor panic
+uses the resident panic policy and prevents further opens until expunge.
+
 ## Changing a published library
 
 Clients compile each function's LVO into their code: -30 for the first

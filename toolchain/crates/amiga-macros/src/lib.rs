@@ -136,7 +136,10 @@ pub fn amiga_library(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// Options: `unit = Type` is the state of one unit, made by `Default` on the
-/// unit's first `OpenDevice` and dropped on its last `CloseDevice`; `units = N`
+/// unit's first `OpenDevice` unless a `#[on_open]` constructor is supplied.
+/// A constructor has signature `pub fn open(number: u32) -> Option<Unit>`.
+/// Returning `None` rejects that open. Subsequent shared opens reuse the
+/// initialized state, which drops on the last `CloseDevice`. `units = N`
 /// accepts unit numbers 0 to N-1 (default 1); `exclusive` lets a unit have one
 /// opener at a time (others get `IOERR_UNITBUSY`); `device_type = N` is the
 /// `NSDEVTYPE_*` value (default 0); `stack = N` sizes each unit task's stack
