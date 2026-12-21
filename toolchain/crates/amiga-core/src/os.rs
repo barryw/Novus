@@ -337,8 +337,25 @@ impl Dos {
 
     /// Byte and `core::fmt::Write` output to the process's standard error.
     pub fn stderr(&self) -> DosWriter<'_> {
-        // SAFETY: ErrorOutput returns this process's standard error handle.
-        let handle = t::BPTR(unsafe { sys::ErrorOutput(self.base()) } as _);
+        let handle = if !sys::in_process() {
+            t::BPTR::NULL
+        } else {
+            let version = self.0.version_revision().0;
+            // SAFETY: only processes have DOS streams. V47 added ErrorOutput;
+            // V36 added pr_CES. A null error stream inherits Output().
+            unsafe {
+                if version >= 47 {
+                    t::BPTR(sys::ErrorOutput(self.base()) as _)
+                } else {
+                    let process = (*exec_base()).ThisTask.cast::<t::Process>();
+                    if version >= 36 && !(*process).pr_CES.is_null() {
+                        (*process).pr_CES
+                    } else {
+                        sys::Output(self.base())
+                    }
+                }
+            }
+        };
         DosWriter { dos: self, handle }
     }
 
