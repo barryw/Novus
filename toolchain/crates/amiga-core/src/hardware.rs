@@ -147,14 +147,22 @@ impl Miggy1200NetworkTransport {
 }
 
 /// Status flags and diagnostic controls exposed by the active Miggy1200 RTG card.
-pub struct Miggy1200RtgStatus;
+/// The guard keeps the card open until the last access through this handle.
+pub struct Miggy1200RtgStatus {
+    _card: crate::Library,
+}
 
 impl Miggy1200RtgStatus {
-    /// Attach only when the card driver is active and the register ID matches.
+    /// Open the active card and check its register ID before granting access.
     pub fn attach(exec: &crate::display::Exec) -> Option<Self> {
-        exec.resident_info(c"Miggy1200.card", false)?;
-        // SAFETY: The active card maps this aligned ID register at $B8010E.
-        (unsafe { (0x00b8_010e as *const u16).read_volatile() } == 0x8322).then_some(Self)
+        let resident = exec.resident_info(c"Miggy1200.card", false)?;
+        let card = crate::Library::open(c"Miggy1200.card", 2)?;
+        // Miggy1200.card's Open returns its resident base. Reject a replacement
+        // between the list lookup and open before reading hardware.
+        if card.raw() as usize != resident.address as usize { return None; }
+        // SAFETY: the open card maps this aligned register and remains held by Self.
+        let id = unsafe { (0x00b8_010e as *const u16).read_volatile() };
+        (id == 0x8322).then_some(Self { _card: card })
     }
 
     /// Return low four status bits: mode valid, first line ready, overrun, displayed.
