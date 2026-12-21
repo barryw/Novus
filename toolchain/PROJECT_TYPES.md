@@ -10,6 +10,15 @@ Every starter forbids unsafe code in its application crate. Using raw NDK
 operations requires deliberately removing that guard and writing an explicit
 unsafe block; ordinary applications can stay in the owned SDK APIs.
 
+For a Cargo package with several programs, select one by name:
+
+```sh
+python3 toolchain/build-executable-llvm.py cli rtg-hdmi-front --project-dir ./rust-hdmi-front --bin hdmi-front17
+```
+
+The builder prints the selected Hunk's path. Its `.sym` and `.stack` files use
+the same basename. Omitting `--bin` selects the binary named after the package.
+
 | Type | Starter | LLVM artifact | Native execution evidence |
 | --- | --- | --- | --- |
 | Shell | `cli-stub` | Hunk on Mac/Linux | FS-UAE prints expected output without stack warning; vamos output passes but reports a stack warning not reproduced in FS-UAE |

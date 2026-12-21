@@ -2,6 +2,7 @@
 """Build a Rust Shell, Workbench, commodity, or DOS handler executable with LLVM."""
 
 import argparse
+import filecmp
 import os
 import platform
 import re
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from runpy import run_path
+from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,11 +25,15 @@ fingerprint_rustflags = run_path(str(ROOT / "stdlib_cache.py"))["fingerprint_rus
 verify_packaged_source = run_path(str(ROOT / "stdlib_cache.py"))["verify_packaged_source"]
 
 
-def build(kind: str, package: str, project_dir: Path | None = None) -> Path:
+def build(kind: str, package: str, project_dir: Path | None = None,
+          bin_name: str | None = None) -> Path:
     if kind not in ("cli", "workbench", "commodity", "handler"):
         raise ValueError(f"unsupported LLVM executable type: {kind}")
     if not re.fullmatch(r"[a-z][a-z0-9-]*", package):
         raise ValueError(f"invalid package name: {package}")
+    if bin_name is not None and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", bin_name):
+        raise ValueError(f"invalid binary name: {bin_name}")
+    executable = bin_name or package
     project = Path(project_dir).resolve() if project_dir is not None else None
     if not ((project / "Cargo.toml").is_file() if project is not None else
             any((CRATES / directory / package / "Cargo.toml").is_file()
@@ -62,26 +68,32 @@ def build(kind: str, package: str, project_dir: Path | None = None) -> Path:
                           (RUST / "rustc", LLVM / "llvm-mc", LLVM / "ld.lld",
                            LLVM / "llvm-amiga-hunk", DRIVER))
     target_dir = CRATES / environment.get("CARGO_TARGET_DIR", "target")
-    symbols = target_dir / "m68020-unknown-amigaos/release" / f"{package}.sym"
+    symbols = target_dir / "m68020-unknown-amigaos/release" / f"{executable}.sym"
     environment["NOVUS_SYMBOL_OUTPUT"] = str(symbols)
     command = [RUST / "cargo"]
     selection = ["-p", package]
     if project is not None:
         selection += ["--manifest-path", str(project / "Cargo.toml")]
+    target = [*selection, "--bin", executable]
     if kind == "handler":
-        command.extend(["rustc", "--release", *selection,
+        command.extend(["rustc", "--release", *target,
                         "--", "-C", "link-arg=--handler"])
     else:
-        command.extend(["build", "--release", *selection])
+        command.extend(["build", "--release", *target])
     subprocess.run(command, cwd=CRATES, env=environment, check=True)
-    if not symbols.is_file():
-        # Cargo can reuse an executable built before the linker wrote sidecars.
-        subprocess.run([RUST / "cargo", "clean", "--release", *selection],
-                       cwd=CRATES, env=environment, check=True)
-        subprocess.run(command, cwd=CRATES, env=environment, check=True)
-    if not symbols.is_file():
-        raise ValueError(f"linked symbol file missing: {symbols}")
-    output = target_dir / "m68020-unknown-amigaos/release" / package
+    output = symbols.with_suffix("")
+    stack = symbols.with_suffix(".stack")
+    if not (symbols.is_file() and stack.is_file()):
+        # Cargo tracks the Hunk alone. Recover its sidecars without cleaning sibling binaries.
+        with TemporaryDirectory(prefix="novus-relink-") as directory:
+            rebuilt = Path(directory) / output.relative_to(target_dir)
+            recovery = dict(environment, CARGO_TARGET_DIR=directory,
+                            NOVUS_SYMBOL_OUTPUT=str(rebuilt.with_suffix(".sym")))
+            subprocess.run(command, cwd=CRATES, env=recovery, check=True)
+            if not filecmp.cmp(output, rebuilt, shallow=False):
+                raise ValueError(f"rebuilt Hunk differs from cached executable: {output}")
+            for sidecar in (symbols, stack):
+                shutil.copyfile(rebuilt.with_suffix(sidecar.suffix), sidecar)
     if not output.is_file() or output.read_bytes()[:4] != b"\0\0\3\xf3":
         raise ValueError(f"linked Hunk missing: {output}")
     if os.name != "nt" and not os.access(output, os.X_OK):
@@ -125,10 +137,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("cli", "workbench", "commodity", "handler"))
     parser.add_argument("package")
+    parser.add_argument("--bin", help="Cargo binary target (defaults to package name)")
     parser.add_argument("--project-dir", type=Path,
                         help="build an executable crate outside the Novus workspace")
     args = parser.parse_args()
     try:
-        print(build(args.kind, args.package, args.project_dir))
+        print(build(args.kind, args.package, args.project_dir, args.bin))
     except (FileNotFoundError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"novus executable build: {error}\n")
