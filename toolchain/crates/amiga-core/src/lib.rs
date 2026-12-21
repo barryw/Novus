@@ -106,6 +106,8 @@ pub mod reaction;
 pub mod display;
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "runtime")))]
 pub mod hardware;
+#[cfg(any(test, all(target_arch = "m68k", feature = "alloc", any(feature = "std", feature = "runtime"))))]
+mod rtg_dump;
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "runtime")))]
 pub mod audio;
 #[cfg(all(target_arch = "m68k", feature = "std"))]

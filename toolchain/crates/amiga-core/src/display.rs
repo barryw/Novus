@@ -391,6 +391,14 @@ pub enum P96ModeError {
     WalkLimit,
 }
 
+impl core::fmt::Display for P96ModeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self { Self::WalkLimit => f.write_str("Picasso96 mode list exceeded 4096 entries") }
+    }
+}
+
+impl core::error::Error for P96ModeError {}
+
 /// Picasso96API.library plus graphics.library, both closed on drop.
 pub struct Picasso96 {
     // Drop P96 before graphics; its expunge path may use graphics.library.

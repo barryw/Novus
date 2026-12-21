@@ -2,6 +2,16 @@
 
 Source requirements: [`docs/novus-prd.md`](../docs/novus-prd.md). This is a working audit, not release certification. Started: 2026-11-26.
 
+The Miggy1200 RTG capture uses an owned card handle, a checked 2 MiB VRAM
+aperture, and a staged DOS file. The A1200 RTGDump release matched all
+345,626 indexed bytes and 691,226 RGB565 bytes on Miggy1200. After warmup,
+seven free-memory readings across six more alternating screen tests were
+23,200,416 bytes each. Both FS-UAE Kickstarts exercised protected
+destinations, held files and failed writes. The 68020 replay covers failed
+close, failed publication and failed rollback. If DOS cannot restore the
+old name, the staging drawer retains the old contents. Power loss and other
+board revisions remain untested.
+
 Compact SDK hardware check: the opt-in A1200 `MiggyStats` port uses
 `amiga::net::UdpSocket::renew_deadline`, `Exec::memory_snapshot`, and
 `Dos::delay`. It sent seven valid 32-byte packets on Miggy1200, then Ctrl-C

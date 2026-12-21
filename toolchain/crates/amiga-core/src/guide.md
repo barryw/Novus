@@ -63,6 +63,13 @@ replace an existing target or make a cross-volume update atomic. A settings
 store can use [`fileops`] to share logic
 between host tests and AmigaDOS.
 
+Use `Dos::replace_file_with` to publish a complete file after writing it.
+The callback receives an owned stream by reference. Returning an error
+discards the staged output. A successful write and close precede publication.
+The sibling `name.tmp` drawer excludes a second writer using the same API.
+On replacement, DOS briefly removes the old name. If rollback fails, recover
+the previous contents from `name.tmp/old`.
+
 For large files, `open_read` and `open_write_new` return owned streams.
 `read_some` distinguishes EOF from a read error; `write_all` retries short
 writes. Call `finish` to detect a close error before renaming a staged file.

@@ -41,6 +41,8 @@ pub enum VolumeFlushError {
     Handler(i32),
 }
 
+impl core::error::Error for FileError {}
+
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -87,6 +89,69 @@ impl Dos {
             sys::FreeDeviceProc(base, device);
             if result == 0 { Err(VolumeFlushError::Handler(error)) } else { Ok(()) }
         })
+    }
+
+    /// Write and close a staged file before publishing it under `name`.
+    /// A sibling `name.tmp` directory serializes writers using this method.
+    /// Refuses directories, protected files and occupied staging directories.
+    /// AmigaDOS cannot rename over a file: its old name is briefly absent.
+    /// If rollback fails, the original remains in `name.tmp/old`.
+    pub fn replace_file_with<T, E: From<FileError>>(
+        &self,
+        name: &CStr,
+        write: impl FnOnce(&crate::File<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        use alloc::ffi::CString;
+        fn append(name: &CStr, suffix: &[u8]) -> Result<CString, FileError> {
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(name.to_bytes().len() + suffix.len() + 1)
+                .map_err(|_| FileError::Size)?;
+            bytes.extend_from_slice(name.to_bytes());
+            bytes.extend_from_slice(suffix);
+            CString::new(bytes).map_err(|_| FileError::Open)
+        }
+        if matches!(name.to_bytes().last(), None | Some(b':' | b'/')) {
+            return Err(FileError::Open.into());
+        }
+        let stage = append(name, b".tmp")?;
+        let new = append(&stage, b"/new")?;
+        let old = append(&stage, b"/old")?;
+        self.create_dir(&stage)?;
+        let result = (|| {
+            let file = self.open_write_new(&new)?;
+            let value = write(&file)?;
+            file.finish()?;
+            if !self.path_exists(name)? {
+                self.rename_file(&new, name)?;
+                return Ok(value);
+            }
+
+            // Only move a writable, deletable regular file out of the way.
+            let dos = sys::Dos::open(37).map_err(|_| FileError::Open)?;
+            let replaceable = |path: &CStr| -> Result<(), FileError> {
+                let lock = dos.Lock(path, sys::dos::Access::Write).map_err(|_| FileError::Rename)?;
+                let info = dos.Examine(&lock).map_err(|_| FileError::Rename)?;
+                if info.fib_DirEntryType != t::ST_FILE ||
+                    info.fib_Protection & (t::FIBF_WRITE | t::FIBF_DELETE) as i32 != 0 {
+                    return Err(FileError::Rename);
+                }
+                Ok(())
+            };
+            replaceable(name)?;
+            self.rename_file(name, &old)?;
+            if let Err(err) = replaceable(&old).and_then(|()| self.rename_file(&new, name)) {
+                self.rename_file(&old, name)?;
+                return Err(err.into());
+            }
+            if !self.delete_file(&old) { return Err(FileError::Delete.into()); }
+            Ok(value)
+        })();
+        if self.path_exists(&new)? && !self.delete_file(&new) {
+            return Err(FileError::Delete.into());
+        }
+        // A failed rollback or backup deletion leaves the recovery drawer intact.
+        if !self.delete_file(&stage) && result.is_ok() { return Err(FileError::Delete.into()); }
+        result
     }
 
     /// Creates a directory and releases its lock before returning.

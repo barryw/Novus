@@ -152,6 +152,41 @@ pub struct Miggy1200RtgStatus {
     _card: crate::Library,
 }
 
+/// Failure while writing an RTG1 capture to an open DOS file.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtgDumpError {
+    /// Invalid or changing display descriptor.
+    Descriptor,
+    /// The caller requested cancellation with Ctrl-C.
+    Cancelled,
+    /// DOS rejected a write.
+    File(crate::FileError),
+}
+
+#[cfg(feature = "alloc")]
+impl core::fmt::Display for RtgDumpError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Descriptor => f.write_str("invalid or changing RTG framebuffer"),
+            Self::Cancelled => f.write_str("RTG capture cancelled"),
+            Self::File(error) => core::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl core::error::Error for RtgDumpError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self { Self::File(error) => Some(error), _ => None }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<crate::FileError> for RtgDumpError {
+    fn from(error: crate::FileError) -> Self { Self::File(error) }
+}
+
 impl Miggy1200RtgStatus {
     /// Open the active card and check its register ID before granting access.
     pub fn attach(exec: &crate::display::Exec) -> Option<Self> {
@@ -163,6 +198,37 @@ impl Miggy1200RtgStatus {
         // SAFETY: the open card maps this aligned register and remains held by Self.
         let id = unsafe { (0x00b8_010e as *const u16).read_volatile() };
         (id == 0x8322).then_some(Self { _card: card })
+    }
+
+    /// Write the RTG1 header and framebuffer to an open file without allocating
+    /// a framebuffer-sized buffer. Pixels may change while the display is live.
+    /// The caller owns the output file and checks its final close result.
+    #[cfg(feature = "alloc")]
+    pub fn write_framebuffer_dump(
+        &self,
+        exec: &crate::display::Exec,
+        file: &crate::File<'_>,
+    ) -> Result<u32, RtgDumpError> {
+        // SAFETY: the open card maps these nine aligned display registers.
+        let registers = || core::array::from_fn(|i| unsafe {
+            ((0x00b8_0100 + 2 * i) as *const u16).read_volatile()
+        });
+        let initial: [u16; 9] = registers();
+        let layout = crate::rtg_dump::layout(initial).ok_or(RtgDumpError::Descriptor)?;
+        let check = || {
+            if exec.take_ctrl_c() { return Err(RtgDumpError::Cancelled); }
+            // Word eight is the live missed-line counter and status flags.
+            if registers()[..8] != initial[..8] { return Err(RtgDumpError::Descriptor); }
+            Ok(())
+        };
+        file.write_all(&layout.header).map_err(RtgDumpError::File)?;
+        check()?;
+        // SAFETY: layout checked the full range against the card's VRAM aperture.
+        // The card remains open while DOS consumes the bytes synchronously.
+        unsafe { file.write_all_from_raw(layout.start as *const u8, layout.length as usize) }
+            .map_err(RtgDumpError::File)?;
+        check()?;
+        Ok(layout.length)
     }
 
     /// Return low four status bits: mode valid, first line ready, overrun, displayed.

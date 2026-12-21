@@ -505,13 +505,31 @@ impl File<'_> {
 
     /// Writes every byte, retrying short writes.
     #[cfg(feature = "alloc")]
-    pub fn write_all(&self, mut bytes: &[u8]) -> Result<(), crate::FileError> {
-        while !bytes.is_empty() {
-            let len = bytes.len().min(i32::MAX as usize);
-            // SAFETY: bytes and the registered handle live through this DOS call.
-            let wrote = unsafe { sys::Write(self.dos.base(), self.handle, bytes.as_ptr().cast(), len as i32) };
-            if wrote <= 0 || wrote as usize > len { return Err(crate::FileError::Write); }
-            bytes = &bytes[wrote as usize..];
+    pub fn write_all(&self, bytes: &[u8]) -> Result<(), crate::FileError> {
+        // SAFETY: the slice is readable for its entire length.
+        unsafe { self.write_all_from_raw(bytes.as_ptr(), bytes.len()) }
+    }
+
+    /// Write from a readable device mapping without creating a Rust reference.
+    ///
+    /// # Safety
+    /// `bytes` must remain mapped and readable for `len` bytes until return.
+    #[cfg(feature = "alloc")]
+    pub(crate) unsafe fn write_all_from_raw(
+        &self,
+        mut bytes: *const u8,
+        mut len: usize,
+    ) -> Result<(), crate::FileError> {
+        while len != 0 {
+            let part = len.min(i32::MAX as usize);
+            // SAFETY: caller keeps the buffer mapped and this handle is registered.
+            let wrote =
+                unsafe { sys::Write(self.dos.base(), self.handle, bytes.cast(), part as i32) };
+            if wrote <= 0 || wrote as usize > part {
+                return Err(crate::FileError::Write);
+            }
+            bytes = bytes.wrapping_add(wrote as usize);
+            len -= wrote as usize;
         }
         Ok(())
     }
