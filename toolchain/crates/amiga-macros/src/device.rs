@@ -6,7 +6,15 @@ use syn::spanned::Spanned;
 use syn::{Expr, FnArg, Item, ItemMod, Lit, LitByteStr, Meta, ReturnType, Token, Type};
 
 /// Standard command names a `#[command]` may use.
-const NAMED: [(&str, u16); 5] = [("CMD_RESET", 1), ("CMD_READ", 2), ("CMD_WRITE", 3), ("CMD_UPDATE", 4), ("CMD_CLEAR", 5)];
+const NAMED: &[(&str, u16)] = &[
+    ("CMD_RESET", 1), ("CMD_READ", 2), ("CMD_WRITE", 3), ("CMD_UPDATE", 4), ("CMD_CLEAR", 5),
+    ("TD_MOTOR", 9), ("TD_FORMAT", 11), ("TD_CHANGENUM", 13), ("TD_CHANGESTATE", 14),
+    ("TD_PROTSTATUS", 15), ("TD_GETDRIVETYPE", 18), ("TD_GETGEOMETRY", 22), ("TD_EJECT", 23),
+    ("TD_READ64", 24), ("TD_WRITE64", 25), ("TD_FORMAT64", 27), ("HD_SCSICMD", 28),
+    ("ETD_READ", 0x8002), ("ETD_WRITE", 0x8003), ("ETD_FORMAT", 0x800b),
+    ("NSCMD_TD_READ64", 0xc000), ("NSCMD_TD_WRITE64", 0xc001), ("NSCMD_TD_FORMAT64", 0xc003),
+    ("NSCMD_ETD_READ64", 0xe000), ("NSCMD_ETD_WRITE64", 0xe001), ("NSCMD_ETD_FORMAT64", 0xe003),
+];
 /// Commands the device runtime always handles.
 const BUILT_IN: [(&str, u16); 4] = [("CMD_STOP", 6), ("CMD_START", 7), ("CMD_FLUSH", 8), ("NSCMD_DEVICEQUERY", 0x4000)];
 
@@ -42,7 +50,7 @@ fn parse_command(attribute: &syn::Attribute) -> syn::Result<(u16, bool)> {
             match NAMED.iter().chain(&BUILT_IN).find(|(known, _)| *known == name) {
                 Some((_, number)) => *number,
                 None => return Err(syn::Error::new_spanned(&command,
-                    "expected a command number or CMD_RESET, CMD_READ, CMD_WRITE, CMD_UPDATE, or CMD_CLEAR")),
+                    "expected a command number or a supported Exec or trackdisk command name")),
             }
         }
         _ => integer::<u16>(&command, "command")?,
@@ -130,6 +138,7 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
     let module_span = module.ident.span();
     let (_, items) = module.content.as_mut()
         .ok_or_else(|| syn::Error::new(module_span, "device module must be inline"))?;
+    let mut needs_request_context = false;
     let mut commands: Vec<(u16, bool)> = Vec::new();
     let mut arms = Vec::new();
     let mut open_hook = None;
@@ -178,6 +187,7 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
             if parameter == Parameter::Request && parameters.iter().any(|p| *p != Parameter::Unit) {
                 return Err(syn::Error::new_spanned(&argument.ty, "use &mut Request without offset or data arguments"));
             }
+            needs_request_context |= parameter == Parameter::Request;
             parameters.push(parameter);
         }
         let result = match &function.sig.output {
@@ -230,6 +240,7 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         pub struct __NovusDevice;
         impl ::amiga::device::DeviceDefinition for __NovusDevice {
             type Unit = #unit_type;
+            const REQUEST_CONTEXT: bool = #needs_request_context;
             const UNITS: u32 = #units;
             const EXCLUSIVE: bool = #exclusive;
             const STACK: u32 = #stack;

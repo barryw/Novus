@@ -82,6 +82,24 @@ reacquisition after normal return and panic, and free memory after expunge on
 FS-UAE Kickstarts 3.1 and 3.2 and on Miggy1200 (AmigaOS 3.2.3). This check
 covers ownership of the register bank. It does not issue a DMA transfer.
 
+### Block storage commands
+
+A block driver can pass its logical sector size, capacity, and media change
+count to `Request::read_blocks` or `write_blocks`. These methods decode
+standard trackdisk, TD64, and NSD offsets and validate the request before
+calling the handler with a starting sector and a bounded buffer. Read output
+uses `MaybeUninit<u8>` because an Exec caller may supply fresh memory.
+
+On Miggy1200, keep `MiggySdDma` in unit state. `open_sd(number)` and
+`open_cd()` bind the transport to its unit. Transfers have no unit argument,
+and a CD handle rejects writes. Use `cd_media_request` to
+obtain a CD generation and capacity in 512-byte transport sectors. A CD
+logical block contains four such sectors. Within the read callback, use
+`read_blocks_into` to fill the caller's buffer. The worker owns the timer used
+for DMA waits and closes it before its task exits. The transport holds the
+shared SD/CD semaphore until the engine is idle and cache maintenance ends.
+See the [native storage check](crates/tests/storage-dma-smoke/README.md).
+
 ## Changing a published library
 
 Clients compile each function's LVO into their code: -30 for the first

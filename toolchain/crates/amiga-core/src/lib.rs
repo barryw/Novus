@@ -50,6 +50,10 @@ pub mod fileops;
 pub mod hunk;
 #[cfg(feature = "alloc")]
 pub mod nfs;
+#[cfg(any(test, all(target_arch = "m68k", feature = "resident")))]
+mod block_range;
+#[cfg(any(test, all(target_arch = "m68k", feature = "resident")))]
+mod miggy_sd_dma_policy;
 pub mod qoi;
 #[cfg(feature = "alloc")]
 pub mod rdb;

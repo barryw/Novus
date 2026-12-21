@@ -8,6 +8,8 @@ pub mod datatype;
 mod guard;
 mod opener;
 mod miggy_sd_bus;
+mod miggy_sd_dma;
+pub use miggy_sd_dma::{DmaWorker, MiggyCdMedia, MiggySdDma, MiggySdDmaError};
 pub use miggy_sd_bus::{MiggySdBus, MiggySdBusError};
 mod units;
 #[doc(hidden)]

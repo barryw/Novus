@@ -17,6 +17,7 @@
 //! requests end with `IOERR_ABORTED` too), and each unit task replies its
 //! queued requests the same way and ends. Closing still frees every unit.
 
+use super::miggy_sd_dma::{DmaWorker, WorkerTimer};
 use super::miggy_sd_bus::{HeldSdBus, MiggySdBus, MiggySdBusError};
 use super::{DeviceContext, broken, catch};
 use amiga_sys::{exec, exec_base, types as t};
@@ -28,6 +29,9 @@ pub trait DeviceDefinition: 'static {
     /// State of one open unit, made when the unit first opens
     /// and dropped when it last closes.
     type Unit;
+    /// Generated devices need a worker context only for handlers taking Request.
+    #[doc(hidden)]
+    const REQUEST_CONTEXT: bool = true;
     /// Number of units; unit numbers run from zero.
     const UNITS: u32;
     /// Whether a unit accepts only one opener at a time.
@@ -56,7 +60,7 @@ pub struct RequestHandle(*mut t::IORequest);
 /// One I/O request, as a command handler sees it.
 pub struct Request<'a> {
     io: *mut t::IORequest,
-    worker_bus: Option<&'a mut HeldSdBus>,
+    worker: Option<DmaWorker<'a>>,
 }
 
 mod sealed {
@@ -101,6 +105,11 @@ impl Outcome for Result<u32, i8> {
     }
 }
 
+/// Extended TD64 read with both a high offset and media generation.
+pub const NSCMD_ETD_READ64: u16 = 0xe000;
+const NSCMD_ETD_WRITE64: u16 = 0xe001;
+const NSCMD_ETD_FORMAT64: u16 = 0xe003;
+
 impl Request<'_> {
     /// Claim the shared Miggy1200 SD/CD DMA register bank for this callback.
     /// A worker releases its claim on return or resident panic. Inline
@@ -108,7 +117,13 @@ impl Request<'_> {
     pub fn with_sd_bus<R>(&mut self, bus: &MiggySdBus, call: impl FnOnce() -> R)
         -> Result<R, MiggySdBusError>
     {
-        self.worker_bus.as_deref_mut().ok_or(MiggySdBusError::WrongContext)?.with_lock(bus, call)
+        self.worker.as_mut().ok_or(MiggySdBusError::WrongContext)?.bus.with_lock(bus, call)
+    }
+
+    /// Storage services of the task processing this request. Inline BeginIO
+    /// handlers have no worker and cannot submit synchronous storage DMA.
+    pub fn dma_worker(&mut self) -> Option<DmaWorker<'_>> {
+        self.worker.as_mut().map(|worker| DmaWorker { bus: worker.bus, timer: worker.timer })
     }
 
     /// The request's `io_Command`.
@@ -138,7 +153,7 @@ impl Request<'_> {
         if length > i32::MAX as u32 {
             return Err(t::IOERR_BADLENGTH as i8);
         }
-        if length != 0 && data.is_null() {
+        if length != 0 && (data.is_null() || (data as usize).checked_add(length as usize).is_none()) {
             return Err(t::IOERR_BADADDRESS as i8);
         }
         Ok((offset, if length == 0 { ptr::NonNull::dangling().as_ptr() } else { data }, length as usize))
@@ -165,6 +180,85 @@ impl Request<'_> {
             Ok((offset, data, length)) => call(offset, unsafe { core::slice::from_raw_parts_mut(data, length) }).finish(self),
             Err(error) => self.set_error(error),
         }
+    }
+
+    fn block_payload(&mut self, sector_bytes: u32, total_sectors: u32,
+                     change_count: u32, writing: bool) -> Result<(u32, *mut u8, usize), i8> {
+        let command = self.command();
+        let is_64 = if writing {
+            matches!(command, c if c == t::TD_WRITE64 as u16 || c == t::TD_FORMAT64 as u16
+                || c == t::NSCMD_TD_WRITE64 as u16 || c == t::NSCMD_TD_FORMAT64 as u16
+                || c == NSCMD_ETD_WRITE64 || c == NSCMD_ETD_FORMAT64)
+        } else {
+            matches!(command, c if c == t::TD_READ64 as u16
+                || c == t::NSCMD_TD_READ64 as u16 || c == NSCMD_ETD_READ64)
+        };
+        let is_etd = if writing {
+            matches!(command, c if c == t::ETD_WRITE as u16 || c == t::ETD_FORMAT as u16
+                || c == NSCMD_ETD_WRITE64 || c == NSCMD_ETD_FORMAT64)
+        } else {
+            command == t::ETD_READ as u16 || command == NSCMD_ETD_READ64
+        };
+        let standard = self.standard().ok_or(t::IOERR_BADLENGTH as i8)?;
+        // SAFETY: standard() checked the IOStdReq header. ETD fields are
+        // accessed only after checking the full IOExtTD message length.
+        let high = unsafe { if is_64 { (*standard).io_Actual } else { 0 } };
+        unsafe { (*standard).io_Actual = 0 };
+        let basic = if writing { command == t::CMD_WRITE as u16 || command == t::TD_FORMAT as u16 }
+            else { command == t::CMD_READ as u16 };
+        if !basic && !is_64 && !is_etd {
+            return Err(t::IOERR_NOCMD as i8);
+        }
+        if is_etd {
+            let message_length = unsafe { (*self.io).io_Message.mn_Length as usize };
+            if message_length < size_of::<t::IOExtTD>() {
+                return Err(t::IOERR_BADLENGTH as i8);
+            }
+            let count = unsafe { (*self.io.cast::<t::IOExtTD>()).iotd_Count };
+            if count < change_count {
+                return Err(t::TDERR_DiskChanged as i8);
+            }
+        }
+        self.payload().and_then(|(offset, data, length)| {
+            let header_start = standard as usize;
+            let header_bytes = if is_etd { size_of::<t::IOExtTD>() } else { size_of::<t::IOStdReq>() };
+            let start = data as usize;
+            if start < header_start + header_bytes && header_start < start + length {
+                return Err(t::IOERR_BADADDRESS as i8);
+            }
+            let first = crate::block_range::block_read_range(high, offset, length as u32, sector_bytes, total_sectors, is_64)
+                .map_err(|error| match error {
+                    crate::block_range::BlockRangeError::Length => t::IOERR_BADLENGTH as i8,
+                    crate::block_range::BlockRangeError::Address => t::IOERR_BADADDRESS as i8,
+                })?;
+            Ok((first, data, length))
+        })
+    }
+
+    /// Decode a trackdisk read and lend its checked output buffer to a unit.
+    /// Worker capability is narrow so the callback cannot reborrow payload.
+    /// `io_Actual` is the high offset on TD64 input and byte count on return.
+    pub fn read_blocks(&mut self, sector_bytes: u32, total_sectors: u32, change_count: u32,
+                       call: impl FnOnce(Option<DmaWorker<'_>>, u32, &mut [MaybeUninit<u8>]) -> Result<u32, i8>) -> Result<u32, i8> {
+        let (first, data, length) = self.block_payload(sector_bytes, total_sectors, change_count, false)?;
+        let worker = self.dma_worker();
+        // SAFETY: payload checked requester-owned output before lending it.
+        let output = unsafe { core::slice::from_raw_parts_mut(data.cast(), length) };
+        let actual = call(worker, first, output)?;
+        if actual > length as u32 { return Err(t::IOERR_BADLENGTH as i8); }
+        Ok(actual)
+    }
+
+    /// Decode a trackdisk write/format and lend checked input bytes.
+    pub fn write_blocks(&mut self, sector_bytes: u32, total_sectors: u32, change_count: u32,
+                        call: impl FnOnce(Option<DmaWorker<'_>>, u32, &[u8]) -> Result<u32, i8>) -> Result<u32, i8> {
+        let (first, data, length) = self.block_payload(sector_bytes, total_sectors, change_count, true)?;
+        let worker = self.dma_worker();
+        // SAFETY: payload checked requester-owned input before lending it.
+        let input = unsafe { core::slice::from_raw_parts(data, length) };
+        let actual = call(worker, first, input)?;
+        if actual > length as u32 { return Err(t::IOERR_BADLENGTH as i8); }
+        Ok(actual)
     }
 
     /// Runs a handler that takes `io_Offset` and `io_Data` as read-only bytes.
@@ -246,12 +340,12 @@ unsafe fn flush<U>(block: *mut UnitBlock<U>) {
 
 /// Runs the handler of one request; a panic in it ends the request with
 /// `IOERR_ABORTED`.
-unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::IORequest, worker: bool) {
+unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::IORequest, timer: Option<&mut WorkerTimer>) {
     // SAFETY: the caller made `io` the unit's current request, which gives
     // it the unit's state until it clears `current`.
     let state = unsafe { &mut (*block).state };
     let mut held = HeldSdBus::default();
-    let mut request = Request { io, worker_bus: worker.then_some(&mut held) };
+    let mut request = Request { io, worker: timer.map(|timer| DmaWorker { bus: &mut held, timer }) };
     if catch(|| D::run(state, &mut request)).is_none() {
         // SAFETY: the request is still the device's until it is replied.
         unsafe { (*io).io_Error = t::IOERR_ABORTED as i8 };
@@ -483,7 +577,7 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
         } else if quick && (*block).current.is_null() && !(*block).stopped && (*list).lh_TailPred == list.cast() {
             (*block).current = io;
             exec::Enable(exec_base());
-            run::<D>(block, io, false);
+            run::<D>(block, io, None);
             exec::Disable(exec_base());
             (*block).current = null_mut();
             if (*io).io_Flags & quick_flag == 0 {
@@ -527,7 +621,7 @@ pub fn device_abort_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
 /// Fills a New Style Device query result.
 unsafe fn device_query<D: DeviceDefinition>(io: *mut t::IORequest) {
     let size = size_of::<t::NSDeviceQueryResult>() as u32;
-    let request = Request { io, worker_bus: None };
+    let request = Request { io, worker: None };
     unsafe {
         match request.standard() {
             Some(standard) if !(*standard).io_Data.is_null() && (*standard).io_Length >= size => {
@@ -564,6 +658,7 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
         (*port).mp_SigTask = me.cast();
         (*port).mp_Flags = t::PA_SIGNAL as u8;
         exec::Enable(exec_base());
+        let mut timer = WorkerTimer::new();
         'serve: loop {
             loop {
                 exec::Disable(exec_base());
@@ -585,7 +680,7 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
                 }
                 (*block).current = io;
                 exec::Enable(exec_base());
-                run::<D>(block, io, true);
+                run::<D>(block, io, D::REQUEST_CONTEXT.then_some(&mut timer));
                 exec::Disable(exec_base());
                 exec::ReplyMsg(exec_base(), io.cast());
                 (*block).current = null_mut();
@@ -593,6 +688,7 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
             }
             exec::Wait(exec_base(), 1 << signal);
         }
+        if D::REQUEST_CONTEXT { timer.close(); }
         // Once the device is broken, queued requests are not run.
         flush(block);
         // Returning under Forbid ends this task in Exec's finalizer, which

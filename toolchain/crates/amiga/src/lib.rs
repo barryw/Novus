@@ -160,7 +160,7 @@ pub mod device {
         };
     }
     #[cfg(all(target_arch = "m68k", feature = "resident"))]
-    pub use amiga_core::resident::{MiggySdBus, MiggySdBusError};
+    pub use amiga_core::resident::{DmaWorker, MiggyCdMedia, MiggySdBus, MiggySdBusError, MiggySdDma, MiggySdDmaError};
     /// Device or unit could not be opened.
     pub const IOERR_OPENFAIL: i8 = -1;
     /// Request was aborted.

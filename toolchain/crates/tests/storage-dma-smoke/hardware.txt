@@ -1,0 +1,23 @@
+DMA_MEDIA unit=2 transport_sectors=1800
+DMA_READ unit=2 bytes=2048 odd=false pairs=7 C_us=2541 Rust_us=3194
+DMA_READ unit=2 bytes=67584 odd=false pairs=5 C_us=25019 Rust_us=26153
+DMA_READ unit=2 bytes=2048 odd=true pairs=7 C_us=5166 Rust_us=4819
+DMA_READ unit=2 bytes=67584 odd=true pairs=5 C_us=124659 Rust_us=96528
+DMA_MEDIA unit=0 transport_sectors=134223840
+DMA_READ unit=0 bytes=512 odd=false pairs=7 C_us=1791 Rust_us=2724
+DMA_READ unit=0 bytes=66048 odd=false pairs=5 C_us=24639 Rust_us=25465
+DMA_READ unit=0 bytes=512 odd=true pairs=7 C_us=2481 Rust_us=3160
+DMA_READ unit=0 bytes=66048 odd=true pairs=5 C_us=124073 Rust_us=94864
+PASS 48 storage open/read/close cycles; steady free memory 23054960
+PASS storage DMA SD/CD read parity and CD write protection
+DMA_RC 0
+exercise done
+PASS device runtime: SD semaphore claim, inline refusal, panic release, fallible open, retry, shared state, constructor panic, async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics
+UNIT_1_RC 0
+exercise done
+PASS device runtime: SD semaphore claim, inline refusal, panic release, fallible open, retry, shared state, constructor panic, async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics
+UNIT_2_RC 0
+exercise done
+PASS device runtime: SD semaphore claim, inline refusal, panic release, fallible open, retry, shared state, constructor panic, async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics
+UNIT_3_RC 0
+GUARD_RC 0

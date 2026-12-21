@@ -7,6 +7,8 @@
 //! handler, and handlers that panic on the unit task and inside BeginIO.
 //! Prints PASS or FAIL lines.
 
+mod storage_dma;
+
 use amiga_sys::{exec, exec_base, types as t};
 use core::ffi::CStr;
 use core::mem::size_of;
@@ -174,10 +176,20 @@ fn loaded(name: &CStr) -> bool {
 }
 
 /// A request Exec cannot satisfy makes it expunge every unused device.
-fn flush() {
-    // SAFETY: the allocation fails; nothing is returned to free.
-    let memory = unsafe { exec::AllocMem(exec_base(), 0x7fff_fff0, t::MEMF_PUBLIC) };
-    assert!(memory.is_null());
+fn flush() -> u32 {
+    // Other tasks can refill reclaimable caches as soon as AllocMem returns.
+    // Sample the same post-expunge state on both sides of the exercise.
+    let (memory, free) = unsafe {
+        let base = exec_base();
+        exec::Forbid(base);
+        let memory = exec::AllocMem(base, 0x7fff_fff0, t::MEMF_PUBLIC);
+        if !memory.is_null() { exec::FreeMem(base, memory, 0x7fff_fff0); }
+        let free = exec::AvailMem(base, t::MEMF_ANY);
+        exec::Permit(base);
+        (memory, free)
+    };
+    assert!(memory.is_null(), "memory pressure did not expunge residents");
+    free
 }
 
 fn read_unit(io: Io) -> [u8; 256] {
@@ -508,13 +520,20 @@ fn main() {
         assert!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "test resident already loaded");
         RAM_DEVICES.store(true, Relaxed);
     }
+    if let Some(mode) = std::env::args().find(|arg| arg == "--storage-dma" || arg == "--storage-dma-absent") {
+        let result = storage_dma::run(port, mode.ends_with("-absent"));
+        unsafe { exec::DeleteMsgPort(exec_base(), port) };
+        if let Err(reason) = result {
+            println!("FAIL storage DMA: {reason}");
+            std::process::exit(20);
+        }
+        return;
+    }
     // The first run loads both devices and settles one-time allocations.
     exercise(port, false);
-    flush();
-    let before = unsafe { exec::AvailMem(exec_base(), 0) };
+    let before = flush();
     exercise(port, true);
-    flush();
-    let after = unsafe { exec::AvailMem(exec_base(), 0) };
+    let after = flush();
     check!(!loaded(ASYNC) && !loaded(EXCLUSIVE), "devices expunged");
     check!(before == after, "memory after expunge: {before} before, {after} after");
     for _ in 0..2 {
@@ -528,9 +547,9 @@ fn main() {
     }
     // Twice again: the first run settles the thread's and the timer's allocations.
     hazards(port);
-    let before = unsafe { exec::AvailMem(exec_base(), 0) };
+    let before = flush();
     hazards(port);
-    let after = unsafe { exec::AvailMem(exec_base(), 0) };
+    let after = flush();
     check!(before == after, "memory over a close while running and two panics: {before} before, {after} after");
     // SAFETY: no request uses the port any more.
     unsafe { exec::DeleteMsgPort(exec_base(), port) };
