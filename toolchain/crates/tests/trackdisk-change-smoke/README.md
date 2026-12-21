@@ -10,6 +10,11 @@ registration, triggers another change, and checks that only the legacy
 client receives it. Four rounds exercise immediate removal, abort, flush,
 reset, final close, startup failure, expunge, and free-memory accounting.
 
+Two private 512-byte RAM sectors exercise the shared write handler for ten
+standard, extended, TD64, and NSD write and format commands. The probe
+reads both sectors after each command, checks their contents, and verifies
+rejection of partial sectors, out-of-range addresses, and stale requests.
+
 The separate `deviceprobe --cd-media-changes` test requires Miggy1200,
 the Rust CD resident in `RAM:OU21/`, and the installed native CD device.
 Launch from RAM and close the CD drawer. Start with disposable volume

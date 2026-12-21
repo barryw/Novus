@@ -180,6 +180,7 @@ pub(super) fn fixture(port: *mut t::MsgPort) -> Result<(), String> {
         reg.remove()?;
         expect(scalar(&d, 31, 0), (0, 0), "quick change")?;
         interrupts(1, 2, 2)?;
+        if round == 0 { ram_writes(&d, port)?; }
         drop(old);
         drop(other);
         drop(reg);
@@ -211,6 +212,51 @@ pub(super) fn fixture(port: *mut t::MsgPort) -> Result<(), String> {
         "PASS trackdisk polling, quick update, simultaneous legacy and modern subscribers, removal, abort, flush, reset, refused unit, final close and expunge"
     );
     Ok(())
+}
+
+// Exercise every write and format alias against two private RAM sectors.
+fn ram_writes(d: &Device, port: *mut t::MsgPort) -> Result<(), String> {
+    let raw = unsafe { exec::CreateIORequest(exec_base(), port, size_of::<t::IOExtTD>() as u32) };
+    if raw.is_null() { return Err("cannot allocate extended write request".into()); }
+    let io: Io = raw.cast();
+    unsafe {
+        (*io).io_Device = (*d.0).io_Device;
+        (*io).io_Unit = (*d.0).io_Unit;
+    }
+    let result = (|| {
+        let mut expected = [0u8; 1024];
+        let mut data = [0u8; 512];
+        for (index, command) in [3,11,25,27,0xc001,0xc003,0x8003,0x800b,0xe001,0xe003].into_iter().enumerate() {
+            let offset = 512 * (index % 2);
+            data.fill(0x50 + index as u8);
+            let mut submit = |length, byte_offset, high, count| {
+                super::set(io, command, data.as_mut_ptr(), length, byte_offset);
+                unsafe {
+                    (*raw.cast::<t::IOExtTD>()).iotd_Count = count;
+                    (*io).io_Actual = high;
+                    exec::DoIO(exec_base(), raw.cast());
+                }
+                super::result(io)
+            };
+            expect(submit(512,offset as u32,0,2), (0,512), "RAM sector write")?;
+            expect(submit(511,offset as u32,0,2), (t::IOERR_BADLENGTH as i8,0), "short RAM write")?;
+            expect(submit(512,1024,0,2), (t::IOERR_BADADDRESS as i8,0), "past-end RAM write")?;
+            if matches!(command, 25|27|0xc001|0xc003|0xe001|0xe003) {
+                expect(submit(512,0,1,2), (t::IOERR_BADADDRESS as i8,0), "wide offset")?;
+            }
+            if matches!(command, 0x8003|0x800b|0xe001|0xe003) {
+                expect(submit(512,0,0,1), (t::TDERR_DiskChanged as i8,0), "stale RAM write")?;
+            }
+            expected[offset..offset+512].copy_from_slice(&data);
+            let mut got = [0xcc; 1024];
+            expect(do_io(d.0, t::CMD_READ as u16, got.as_mut_ptr(), 1024, 0),(0,1024),"RAM readback")?;
+            if got != expected { return Err(format!("RAM format/write {command:04x} changed wrong bytes")); }
+        }
+        println!("PASS ten RAM write/format aliases, readback, neighboring sector, partial, past-end, wide offset and stale requests");
+        Ok(())
+    })();
+    delete(io);
+    result
 }
 
 fn disc(d: &Device, name: &[u8]) -> Result<(), String> {

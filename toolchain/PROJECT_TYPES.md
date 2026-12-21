@@ -84,6 +84,9 @@ covers ownership of the register bank. It does not issue a DMA transfer.
 
 ### Block storage commands
 
+A handler can carry multiple `#[command(...)]` attributes to implement related
+command numbers with one function. Each attribute retains its own quick flag.
+
 A block driver can pass its logical sector size, capacity, and media change
 count to `Request::read_blocks` or `write_blocks`. These methods decode
 standard trackdisk, TD64, and NSD offsets and validate the request before

@@ -168,15 +168,17 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         if annotations.is_empty() {
             continue;
         }
-        if annotations.len() != 1 {
-            return Err(syn::Error::new_spanned(&function.sig, "duplicate #[command]"));
-        }
-        let (number, quick) = parse_command(&annotations[0])?;
-        if trackdisk_changes && matches!(number, 12 | 13 | 20 | 21) {
-            return Err(syn::Error::new_spanned(&annotations[0], "trackdisk_changes handles this notification command"));
-        }
-        if commands.iter().any(|(existing, _)| *existing == number) {
-            return Err(syn::Error::new_spanned(&annotations[0], "duplicate device command number"));
+        let mut numbers = Vec::new();
+        for annotation in &annotations {
+            let (number, quick) = parse_command(annotation)?;
+            if trackdisk_changes && matches!(number, 12 | 13 | 20 | 21) {
+                return Err(syn::Error::new_spanned(annotation, "trackdisk_changes handles this notification command"));
+            }
+            if commands.iter().any(|(existing, _)| *existing == number) {
+                return Err(syn::Error::new_spanned(annotation, "duplicate device command number"));
+            }
+            commands.push((number, quick));
+            numbers.push(number);
         }
         function.attrs.retain(|attr| !attr.path().is_ident("command"));
         check_plain(function, "command")?;
@@ -215,13 +217,12 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         let offset = if parameters.contains(&Parameter::Offset) { quote!(__novus_offset) } else { quote!(_) };
         let call = quote!(#ident(#(#arguments),*));
         arms.push(match parameters.last() {
-            Some(Parameter::Request) => quote!(#number => ::amiga::device::Outcome::finish(#call, __novus_request),),
-            Some(Parameter::Data { mutable: true }) => quote!(#number => __novus_request.read(|#offset, __novus_data| #call),),
-            Some(Parameter::Data { mutable: false }) => quote!(#number => __novus_request.write(|#offset, __novus_data| #call),),
-            _ if parameters.contains(&Parameter::Offset) => quote!(#number => __novus_request.offset(|__novus_offset| #call),),
-            _ => quote!(#number => __novus_request.plain(|| #call),),
+            Some(Parameter::Request) => quote!(#(#numbers)|* => ::amiga::device::Outcome::finish(#call, __novus_request),),
+            Some(Parameter::Data { mutable: true }) => quote!(#(#numbers)|* => __novus_request.read(|#offset, __novus_data| #call),),
+            Some(Parameter::Data { mutable: false }) => quote!(#(#numbers)|* => __novus_request.write(|#offset, __novus_data| #call),),
+            _ if parameters.contains(&Parameter::Offset) => quote!(#(#numbers)|* => __novus_request.offset(|__novus_offset| #call),),
+            _ => quote!(#(#numbers)|* => __novus_request.plain(|| #call),),
         });
-        commands.push((number, quick));
     }
     if commands.is_empty() {
         return Err(syn::Error::new(module_span, "device must have at least one #[command(N)] function"));
@@ -338,6 +339,18 @@ mod tests {
         assert!(error(basic(), quote!(mod example {
             #[command(1)] pub fn first() -> i8 { 0 }
             #[command(CMD_RESET)] pub fn second() -> i8 { 0 }
+        })).contains("duplicate device command"));
+    }
+
+    #[test]
+    fn multiple_commands_can_share_a_handler() {
+        let device = quote!(mod example {
+            #[command(CMD_READ)] #[command(TD_READ64, quick)]
+            pub fn read() -> i8 { 0 }
+        });
+        assert!(expand_device(basic(), device).is_ok());
+        assert!(error(basic(), quote!(mod example {
+            #[command(CMD_READ)] #[command(2)] pub fn read() -> i8 { 0 }
         })).contains("duplicate device command"));
     }
 
