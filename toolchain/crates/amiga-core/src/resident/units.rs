@@ -17,6 +17,7 @@
 //! requests end with `IOERR_ABORTED` too), and each unit task replies its
 //! queued requests the same way and ends. Closing still frees every unit.
 
+use super::miggy_sd_bus::{HeldSdBus, MiggySdBus, MiggySdBusError};
 use super::{DeviceContext, broken, catch};
 use amiga_sys::{exec, exec_base, types as t};
 use core::mem::{MaybeUninit, align_of, size_of};
@@ -53,7 +54,10 @@ pub struct DeviceHandle(*mut DeviceContext);
 pub struct RequestHandle(*mut t::IORequest);
 
 /// One I/O request, as a command handler sees it.
-pub struct Request(*mut t::IORequest);
+pub struct Request<'a> {
+    io: *mut t::IORequest,
+    worker_bus: Option<&'a mut HeldSdBus>,
+}
 
 mod sealed {
     pub trait Sealed {}
@@ -97,24 +101,33 @@ impl Outcome for Result<u32, i8> {
     }
 }
 
-impl Request {
+impl Request<'_> {
+    /// Claim the shared Miggy1200 SD/CD DMA register bank for this callback.
+    /// A worker releases its claim on return or resident panic. Inline
+    /// BeginIO handlers cannot wait and receive `WrongContext`.
+    pub fn with_sd_bus<R>(&mut self, bus: &MiggySdBus, call: impl FnOnce() -> R)
+        -> Result<R, MiggySdBusError>
+    {
+        self.worker_bus.as_deref_mut().ok_or(MiggySdBusError::WrongContext)?.with_lock(bus, call)
+    }
+
     /// The request's `io_Command`.
     pub fn command(&self) -> u16 {
         // SAFETY: the runtime makes a Request only for a live request.
-        unsafe { (*self.0).io_Command }
+        unsafe { (*self.io).io_Command }
     }
 
     fn set_error(&mut self, error: i8) {
         // SAFETY: the request is live and owned by the device until replied.
-        unsafe { (*self.0).io_Error = error };
+        unsafe { (*self.io).io_Error = error };
     }
 
     /// The request as an `IOStdReq`, unless its `mn_Length` says it is shorter.
     /// Requests with `mn_Length` zero are trusted, as Exec devices always have.
     fn standard(&self) -> Option<*mut t::IOStdReq> {
         // SAFETY: the request is live; `mn_Length` is in its Message header.
-        let length = usize::from(unsafe { (*self.0).io_Message.mn_Length });
-        (length == 0 || length >= size_of::<t::IOStdReq>()).then_some(self.0.cast())
+        let length = usize::from(unsafe { (*self.io).io_Message.mn_Length });
+        (length == 0 || length >= size_of::<t::IOStdReq>()).then_some(self.io.cast())
     }
 
     /// Validated `io_Offset`, `io_Data`, and `io_Length`.
@@ -233,11 +246,13 @@ unsafe fn flush<U>(block: *mut UnitBlock<U>) {
 
 /// Runs the handler of one request; a panic in it ends the request with
 /// `IOERR_ABORTED`.
-unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::IORequest) {
+unsafe fn run<D: DeviceDefinition>(block: *mut UnitBlock<D::Unit>, io: *mut t::IORequest, worker: bool) {
     // SAFETY: the caller made `io` the unit's current request, which gives
     // it the unit's state until it clears `current`.
     let state = unsafe { &mut (*block).state };
-    if catch(|| D::run(state, &mut Request(io))).is_none() {
+    let mut held = HeldSdBus::default();
+    let mut request = Request { io, worker_bus: worker.then_some(&mut held) };
+    if catch(|| D::run(state, &mut request)).is_none() {
         // SAFETY: the request is still the device's until it is replied.
         unsafe { (*io).io_Error = t::IOERR_ABORTED as i8 };
     }
@@ -468,7 +483,7 @@ pub fn device_begin_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
         } else if quick && (*block).current.is_null() && !(*block).stopped && (*list).lh_TailPred == list.cast() {
             (*block).current = io;
             exec::Enable(exec_base());
-            run::<D>(block, io);
+            run::<D>(block, io, false);
             exec::Disable(exec_base());
             (*block).current = null_mut();
             if (*io).io_Flags & quick_flag == 0 {
@@ -512,7 +527,7 @@ pub fn device_abort_io<D: DeviceDefinition>(request: RequestHandle) -> i32 {
 /// Fills a New Style Device query result.
 unsafe fn device_query<D: DeviceDefinition>(io: *mut t::IORequest) {
     let size = size_of::<t::NSDeviceQueryResult>() as u32;
-    let request = Request(io);
+    let request = Request { io, worker_bus: None };
     unsafe {
         match request.standard() {
             Some(standard) if !(*standard).io_Data.is_null() && (*standard).io_Length >= size => {
@@ -570,7 +585,7 @@ extern "C" fn unit_task<D: DeviceDefinition>() {
                 }
                 (*block).current = io;
                 exec::Enable(exec_base());
-                run::<D>(block, io);
+                run::<D>(block, io, true);
                 exec::Disable(exec_base());
                 exec::ReplyMsg(exec_base(), io.cast());
                 (*block).current = null_mut();

@@ -203,7 +203,20 @@ fn query(io: Io) {
             next = next.add(1);
         }
     }
-    check!(commands == [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 22, 23, 24, 25, 26, 0x4000], "supported commands {commands:x?}");
+    check!(commands == [1, 2, 3, 4, 5, 6, 7, 8, 20, 21, 22, 23, 24, 25, 26, 27, 28, 0x4000], "supported commands {commands:x?}");
+}
+
+/// Test the named semaphore using the same Exec API as the native driver.
+fn bus_available() -> bool {
+    unsafe {
+        let base = exec_base();
+        exec::Forbid(base);
+        let semaphore = exec::FindSemaphore(base, c"NanoMig SD DMA v1".as_ptr().cast());
+        let available = !semaphore.is_null() && exec::AttemptSemaphore(base, semaphore) != 0;
+        if available { exec::ReleaseSemaphore(base, semaphore); }
+        exec::Permit(base);
+        available
+    }
 }
 
 fn exercise(port: *mut t::MsgPort, quiet: bool) {
@@ -236,6 +249,9 @@ fn exercise(port: *mut t::MsgPort, quiet: bool) {
     check!(device_opens(unit0) == 2 && unit_opens(unit0) == 1 && unit_opens(unit1) == 1,
            "open counts: device {}, units {} {}", device_opens(unit0), unit_opens(unit0), unit_opens(unit1));
     query(unit0);
+    check!(do_io(unit0, 27, null_mut(), 0, 0) == (0, 27), "queued SD semaphore claim");
+    check!(bus_available(), "native caller can obtain SD semaphore after callback");
+    check!(begin_quick(unit0, 28) && result(unit0) == (0, 28), "inline claim refused");
 
     // Quick I/O on an idle unit completes inside BeginIO.
     check!(begin_quick(unit0, SIZE) && result(unit0) == (0, 256), "quick size inline: {:?}", result(unit0));
@@ -418,6 +434,7 @@ fn close_while_running(port: *mut t::MsgPort) {
 fn queued_panic(port: *mut t::MsgPort) {
     let unit0 = open(ASYNC, 0, port).expect("open unit 0 to panic");
     let unit1 = open(ASYNC, 1, port).expect("open unit 1 beside a panic");
+    check!(do_io(unit0, 27, null_mut(), 0, 0) == (0, 27), "attach to shared SD semaphore");
     let (failing, behind) = (copy(unit0, port), copy(unit0, port));
     let mut bytes = [7u8; 4];
     check!(do_io(unit0, t::CMD_STOP as u16, null_mut(), 0, 0).0 == 0, "stop before panic");
@@ -426,6 +443,7 @@ fn queued_panic(port: *mut t::MsgPort) {
     check!(do_io(unit0, t::CMD_START as u16, null_mut(), 0, 0).0 == 0, "start into panic");
     let (failed, queued) = (wait(failing).0, wait(behind).0);
     check!(failed == ABORTED && queued == ABORTED, "queued panic: request error {failed}, behind it {queued}");
+    check!(bus_available(), "SD semaphore released after worker panic");
     broken_device(unit1, port, "queued panic");
     delete(failing);
     delete(behind);
@@ -517,7 +535,7 @@ fn main() {
     // SAFETY: no request uses the port any more.
     unsafe { exec::DeleteMsgPort(exec_base(), port) };
     match FAILURES.load(Relaxed) {
-        0 => println!("PASS device runtime: fallible open, retry, shared state, constructor panic, async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics"),
+        0 => println!("PASS device runtime: SD semaphore claim, inline refusal, panic release, fallible open, retry, shared state, constructor panic, async units, abort, flush, reset, quick I/O, query, payloads, open counts, exclusive, expunge, memory, close while running, panics"),
         failures => {
             println!("FAIL device runtime: {failures} checks");
             std::process::exit(20);

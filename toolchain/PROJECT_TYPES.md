@@ -68,6 +68,20 @@ reuse its state after initialization. A same-unit open during construction
 returns `IOERR_UNITBUSY`. The last close drops the state. A constructor panic
 uses the resident panic policy and prevents further opens until expunge.
 
+A command may take a final `&mut amiga::device::Request` instead of offset
+and buffer arguments. On Miggy1200, CD and SD devices share a single DMA
+register bank. Keep a `MiggySdBus` in unit state and call
+`request.with_sd_bus(&bus, || { ... })` for an operation that needs exclusive
+access. This uses the native driver's published semaphore. Inline handlers
+receive `MiggySdBusError::WrongContext` before a wait. The unit worker
+releases the semaphore when the callback returns or the resident catches a
+panic. A legacy driver without the shared lock causes `open()` to fail.
+
+`deviceprobe` checked worker acquisition, inline refusal, independent Exec
+reacquisition after normal return and panic, and free memory after expunge on
+FS-UAE Kickstarts 3.1 and 3.2 and on Miggy1200 (AmigaOS 3.2.3). This check
+covers ownership of the register bank. It does not issue a DMA transfer.
+
 ## Changing a published library
 
 Clients compile each function's LVO into their code: -30 for the first

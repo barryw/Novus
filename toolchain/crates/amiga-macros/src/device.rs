@@ -62,15 +62,25 @@ enum Parameter {
     Unit,
     Offset,
     Data { mutable: bool },
+    Request,
 }
 
-fn classify(index: usize, ty: &Type) -> Option<Parameter> {
+fn classify(index: usize, ty: &Type, unit: Option<&Type>) -> Option<Parameter> {
     match ty {
         Type::Reference(reference) => match &*reference.elem {
             Type::Slice(slice) if matches!(&*slice.elem, Type::Path(path) if path.path.is_ident("u8")) => {
                 Some(Parameter::Data { mutable: reference.mutability.is_some() })
             }
             Type::Slice(_) => None,
+            Type::Path(path) if reference.mutability.is_some()
+                && path.path.segments.last().is_some_and(|segment| segment.ident == "Request") => {
+                // A device may already use a state type named Request.
+                if index == 0 && unit.is_some_and(|ty| ty.to_token_stream().to_string() == path.to_token_stream().to_string()) {
+                    Some(Parameter::Unit)
+                } else {
+                    Some(Parameter::Request)
+                }
+            }
             _ if index == 0 => Some(Parameter::Unit),
             _ => None,
         },
@@ -158,12 +168,15 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
             let FnArg::Typed(argument) = input else {
                 return Err(syn::Error::new_spanned(input, "command cannot have a receiver"));
             };
-            let parameter = classify(index, &argument.ty)
+            let parameter = classify(index, &argument.ty, unit.as_ref())
                 .filter(|parameter| parameters.last().is_none_or(|last| last < parameter))
                 .ok_or_else(|| syn::Error::new_spanned(&argument.ty,
-                    "command parameters are (unit: &mut Unit, offset: u32, data: &[u8] or &mut [u8]), each optional, in that order"))?;
+                    "command parameters are (unit: &mut Unit, offset: u32, data: &[u8] or &mut [u8]), each optional in that order, or an optional unit followed by &mut Request"))?;
             if parameter == Parameter::Unit && unit.is_none() {
                 return Err(syn::Error::new_spanned(&argument.ty, "command takes unit state, but the device has no `unit = Type`"));
+            }
+            if parameter == Parameter::Request && parameters.iter().any(|p| *p != Parameter::Unit) {
+                return Err(syn::Error::new_spanned(&argument.ty, "use &mut Request without offset or data arguments"));
             }
             parameters.push(parameter);
         }
@@ -178,11 +191,13 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
         let arguments = parameters.iter().map(|parameter| match parameter {
             Parameter::Unit => quote!(__novus_unit),
             Parameter::Offset => quote!(__novus_offset),
+            Parameter::Request => quote!(__novus_request),
             Parameter::Data { .. } => quote!(__novus_data),
         });
         let offset = if parameters.contains(&Parameter::Offset) { quote!(__novus_offset) } else { quote!(_) };
         let call = quote!(#ident(#(#arguments),*));
         arms.push(match parameters.last() {
+            Some(Parameter::Request) => quote!(#number => ::amiga::device::Outcome::finish(#call, __novus_request),),
             Some(Parameter::Data { mutable: true }) => quote!(#number => __novus_request.read(|#offset, __novus_data| #call),),
             Some(Parameter::Data { mutable: false }) => quote!(#number => __novus_request.write(|#offset, __novus_data| #call),),
             _ if parameters.contains(&Parameter::Offset) => quote!(#number => __novus_request.offset(|__novus_offset| #call),),
@@ -344,6 +359,19 @@ mod tests {
         assert!(error(basic(), quote!(mod d {
             #[on_open] pub fn open(unit: u32) -> Option<()> { None }
         })).contains("unit = Type"));
+    }
+
+    #[test]
+    fn request_argument_is_distinct_from_unit_and_slice_arguments() {
+        let options = quote!(name = "example.device", version = 1, revision = 0, unit = Request);
+        let generated = expand_device(options, quote!(mod e {
+            pub struct Request;
+            #[command(9)] pub fn f(unit: &mut Request, req: &mut amiga::device::Request) -> i8 { 0 }
+        })).unwrap().to_string();
+        assert!(generated.contains("f (__novus_unit , __novus_request)"), "{generated}");
+        assert!(error(basic(), quote!(mod e {
+            #[command(9)] pub fn f(offset: u32, req: &mut amiga::device::Request) -> i8 { 0 }
+        })).contains("without offset or data"));
     }
 
     #[test]

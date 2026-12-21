@@ -152,11 +152,15 @@ pub mod device {
     /// Imports for defining a resident device, and `IOERR_*` results.
     pub mod prelude {
         pub use amiga_macros::amiga_device;
+        #[cfg(all(target_arch = "m68k", feature = "resident"))]
+        pub use super::Request;
         pub use super::{
             IOERR_ABORTED, IOERR_BADADDRESS, IOERR_BADLENGTH, IOERR_NOCMD, IOERR_OPENFAIL, IOERR_SELFTEST,
             IOERR_UNITBUSY,
         };
     }
+    #[cfg(all(target_arch = "m68k", feature = "resident"))]
+    pub use amiga_core::resident::{MiggySdBus, MiggySdBusError};
     /// Device or unit could not be opened.
     pub const IOERR_OPENFAIL: i8 = -1;
     /// Request was aborted.

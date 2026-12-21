@@ -11,6 +11,8 @@ mod store {
     use amiga::device::prelude::*;
     use core::sync::atomic::{AtomicBool, Ordering};
 
+    use amiga::device::{MiggySdBus, MiggySdBusError, Request};
+
     /// Set by command 25 to end a command 22.
     static RELEASED: AtomicBool = AtomicBool::new(false);
 
@@ -19,6 +21,7 @@ mod store {
     pub struct Store {
         bytes: [u8; 256],
         writes: u32,
+        bus: Option<MiggySdBus>,
     }
 
     // Unit 2 models removable hardware controlled by command 26.
@@ -28,13 +31,30 @@ mod store {
     pub fn open(number: u32) -> Option<Store> {
         if number == 3 { panic!("constructor panic"); }
         if number == 2 && !PRESENT.load(Ordering::Relaxed) { return None; }
-        Some(Store { bytes: [0; 256], writes: if number == 2 { number } else { 0 } })
+        Some(Store { bus: None, bytes: [0; 256], writes: if number == 2 { number } else { 0 } })
     }
 
     #[command(26, quick)]
     pub fn set_present(value: u32) -> i8 {
         PRESENT.store(value != 0, Ordering::Relaxed);
         0
+    }
+
+    #[command(27)]
+    pub fn claim(store: &mut Store, request: &mut Request) -> Result<u32, i8> {
+        if store.bus.is_none() {
+            store.bus = Some(MiggySdBus::open().map_err(|_| IOERR_OPENFAIL)?);
+        }
+        request.with_sd_bus(store.bus.as_ref().ok_or(IOERR_OPENFAIL)?, || 27)
+            .map_err(|_| IOERR_ABORTED)
+    }
+
+    #[command(28, quick)]
+    pub fn inline_claim(store: &Store, request: &mut Request) -> Result<u32, i8> {
+        match request.with_sd_bus(store.bus.as_ref().ok_or(IOERR_OPENFAIL)?, || ()) {
+            Err(MiggySdBusError::WrongContext) => Ok(28),
+            _ => Err(IOERR_SELFTEST),
+        }
     }
 
     fn range(offset: u32, length: usize) -> Result<core::ops::Range<usize>, i8> {
@@ -99,8 +119,10 @@ mod store {
 
     /// Command 23: panics on the unit task.
     #[command(23)]
-    pub fn fail() -> i8 {
-        panic!("device-async-smoke command 23")
+    pub fn fail(store: &Store, request: &mut Request) -> Result<(), i8> {
+        request.with_sd_bus(store.bus.as_ref().ok_or(IOERR_OPENFAIL)?, || {
+            panic!("device-async-smoke command 23 while holding SD semaphore")
+        }).map_err(|_| IOERR_SELFTEST)
     }
 
     /// Command 24: panics inside BeginIO, on the caller's task.

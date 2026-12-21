@@ -7,6 +7,8 @@ pub mod class;
 pub mod datatype;
 mod guard;
 mod opener;
+mod miggy_sd_bus;
+pub use miggy_sd_bus::{MiggySdBus, MiggySdBusError};
 mod units;
 #[doc(hidden)]
 pub use guard::{broken, catch};
