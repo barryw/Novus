@@ -264,6 +264,14 @@ impl Miggy1200RtgStatus {
         unsafe { (0x00b8_0110 as *mut u16).write_volatile(1) };
     }
 
+    /// Set one of the card's 256 hardware palette entries (packed 0xRRGGBB).
+    /// Indexed displays reflect the change immediately. OS palette tables stay intact.
+    pub fn set_palette_entry(&self, index: u8, rgb: u32) {
+        let address = (0x00b8_0400 as *mut u32).wrapping_add(usize::from(index));
+        // SAFETY: attach verified the card. Each u8 index selects one aligned register.
+        unsafe { address.write_volatile(rgb & 0x00ff_ffff) };
+    }
+
     /// Check RTGTest8 status across 120 frames and color its health bar.
     /// Returns `None` unless the indexed test mode is active. Register status
     /// alone cannot prove that the HDMI picture is visible.
@@ -277,8 +285,7 @@ impl Miggy1200RtgStatus {
         let mode = self.indexed_test_mode();
         let healthy = self.word() == 0x000b;
         if mode {
-            // SAFETY: the guarded indexed test mode maps palette entry 4 here.
-            unsafe { (0x00b8_0410 as *mut u32).write_volatile(if healthy { 0x0000_ff00 } else { 0x00ff_0000 }) };
+            self.set_palette_entry(4, if healthy { 0x0000_ff00 } else { 0x00ff_0000 });
         }
         // SAFETY: balances Forbid above.
         unsafe { exec::Permit(exec_base()) };
