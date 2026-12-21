@@ -320,15 +320,14 @@ impl Miggy1200RtgStatus {
                 let saved = word.read_volatile();
                 bytes.write_volatile(0x5a);
                 bytes.add(1).write_volatile(0xa5);
-                let first = word.read_volatile() == 0x5aa5;
-                bytes.write_volatile(0xc3);
-                bytes.add(1).write_volatile(0x3c);
-                let second = word.read_volatile() == 0xc33c;
-                word.write_volatile(saved);
-                if !first || !second {
-                    passed = false;
-                    break;
+                passed = word.read_volatile() == 0x5aa5;
+                if passed {
+                    bytes.write_volatile(0xc3);
+                    bytes.add(1).write_volatile(0x3c);
+                    passed = word.read_volatile() == 0xc33c;
                 }
+                word.write_volatile(saved);
+                if !passed { break; }
             }
             exec::Permit(exec);
             passed
