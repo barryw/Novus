@@ -1,0 +1,1 @@
+inet_addr: `cp` must point to a readable NUL-terminated address string for this synchronous call. The provider does not retain it.

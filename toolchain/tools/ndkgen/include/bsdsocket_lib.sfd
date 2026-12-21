@@ -1,0 +1,9 @@
+* Reviewed public socket vectors, including for NDKs without the TCP/IP supplement.
+* inet_addr: SANA+RoadshowTCP-IP/sfd/bsdsocket_lib.sfd; in_addr_t is 32 bits.
+==libname bsdsocket.library
+==basetype struct Library *
+==bias 180
+==version 3
+==public
+ULONG inet_addr(STRPTR cp) (a0)
+==end

@@ -1576,6 +1576,9 @@ pub fn generate(ndk: &Path, out: &Path, curated: &Path) -> Result<String, Box<dy
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "sfd"))
         .collect();
+    if !paths.iter().any(|path| path.ends_with("bsdsocket_lib.sfd")) {
+        paths.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("include/bsdsocket_lib.sfd"));
+    }
     paths.sort();
     let mut libraries = paths.iter().map(|path| parse_sfd(path)).collect::<Res<Vec<_>>>()?;
     for (module, name, version) in VERSIONS {
@@ -1828,6 +1831,20 @@ mod tests {
         index_header("intuition.h", "/* Window attributes */\n#define WA_Width (WA_Dummy+3)\n", &mut docs);
         let bindings = annotate_types("pub const WA_Width: u32 = 3;\n", &docs);
         assert!(bindings.contains("/// Window attributes"));
+    }
+
+    #[test]
+    fn reviewed_inet_addr_matches_socket_pragma() {
+        let Some(ndk) = std::env::var_os("AMIGA_NDK") else { return };
+        let pragmas = Path::new(&ndk).join("SANA+RoadshowTCP-IP/netinclude/pragmas/bsdsocket_pragmas.h");
+        if !pragmas.exists() { return; } // The extra TCP/IP headers are optional.
+        let bytes = fs::read(pragmas).unwrap();
+        let declarations = String::from_utf8_lossy(&bytes);
+        let library = parse_sfd(&Path::new(env!("CARGO_MANIFEST_DIR")).join("include/bsdsocket_lib.sfd")).unwrap();
+        let vector = library.functions.iter().find(|f| f.name == "inet_addr").unwrap();
+        let args: Vec<_> = vector.params.iter().flat_map(|p| &p.regs).map(String::as_str).collect();
+        let pragma = format!("amicall(SocketBase,0x{:03x},inet_addr({}))", vector.lvo, args.join(","));
+        assert!(declarations.contains(&pragma), "socket ABI mismatch: {pragma}");
     }
 
     #[test]

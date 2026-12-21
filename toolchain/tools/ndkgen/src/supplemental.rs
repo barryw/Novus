@@ -2,6 +2,7 @@
 // Keep source and uncertainty visible; never infer return codes from an older ABI.
 pub(crate) fn vector_doc(module: &str, name: &str) -> Option<&'static str> {
     Some(match (module, name) {
+        ("bsdsocket", "inet_addr") => "Parses a NUL-terminated numeric IPv4 address using the active socket provider. Returns its network-order address or INADDR_NONE (also the broadcast address). See the Roadshow TCP/IP supplement, bsdsocket_lib.sfd.",
         ("chooser", "ShowChooser") => "Displays the pop-up of a chooser created with `CHOOSER_Hidden` set. Pass its live object, owning window, and position. `gadgets/chooser.h` describes hidden chooser use; local NDK does not define the return value.",
         ("chooser", "HideChooser") => "Dismisses a pop-up previously displayed for a hidden chooser. Pass the same live object and window. See `CHOOSER_Hidden` in `gadgets/chooser.h`.",
 

@@ -121,11 +121,34 @@ pub struct SocketLibrary<'d> {
 impl<'d> SocketLibrary<'d> {
     /// Open `bsdsocket.library` version 3 or newer.
     pub fn open(dos: &'d Dos) -> Result<Self, SocketError> {
-        let library = Library::open(c"bsdsocket.library", 3).ok_or(SocketError::Unavailable)?;
+        Self::open_version(dos, 3)
+    }
+
+    /// Open the socket provider with a caller-specified minimum version.
+    /// This SDK requires at least version 3.
+    pub fn open_version(dos: &'d Dos, minimum: u32) -> Result<Self, SocketError> {
+        let library = Library::open(c"bsdsocket.library", minimum.max(3))
+            .ok_or(SocketError::Unavailable)?;
         Ok(Self { library, dos, _local: PhantomData })
     }
 
     fn base(&self) -> u32 { self.library.raw() as u32 }
+
+    /// Parse an IPv4 literal using this provider's native `inet_addr` rules.
+    ///
+    /// Legacy numeric spellings are provider-specific. Invalid input and the
+    /// broadcast address both return `None`, as specified by the BSD interface.
+    pub fn parse_ipv4_literal(&self, text: &str) -> Option<Ipv4Addr> {
+        let text = alloc::ffi::CString::new(text).ok()?;
+        let base = self.library.raw();
+        // SAFETY: this guard owns the socket base. Check that its vector exists;
+        // inet_addr only reads the NUL-terminated string during this call.
+        let address = unsafe {
+            if (*base).lib_NegSize < 180 { return None; }
+            amiga_sys::bsdsocket::inet_addr(base, text.as_ptr().cast_mut().cast())
+        };
+        (address != u32::MAX).then(|| Ipv4Addr::from(address))
+    }
 
     /// First IPv4 DNS server in the live `bsdsocket.library` resolver list.
     /// Older AmiTCP stacks have no DNS-list vectors; pass an explicit server there.

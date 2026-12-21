@@ -13,6 +13,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", ndk.join(directory).display());
     }
 
+    println!("cargo:rerun-if-changed=../../tools/ndkgen/include/bsdsocket_lib.sfd");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let curated = Path::new(&env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR")).join("src/curated");
     println!("cargo:rerun-if-changed={}", curated.display());
