@@ -107,6 +107,25 @@ load/eject parameter without requiring an `io_Data` buffer.
 
 See the [native storage check](crates/tests/storage-dma-smoke/README.md).
 
+### Direct SCSI commands
+
+Use `Request::scsi` inside an `HD_SCSICMD` handler. The callback receives
+the command descriptor and sense mode, the data phase, a bounded sense
+writer, and an optional DMA worker. `ScsiData::ToDevice` exposes initialized
+input bytes. For `ScsiData::FromDevice`, append a control reply with
+`output.write(bytes)`, initialize an exact prefix with `append_zeroed`, or
+pass the output to `read_sectors` for direct Miggy1200 DMA. Bytes past the
+returned prefix retain their original contents.
+
+Return `ScsiCompletion` with Exec error, SCSI status, and the consumed
+command and data lengths. The runtime bounds both counts and sets
+`scsi_SenseActual` from the bytes appended to the sense writer. It checks
+the request header, command record and buffer ranges before invoking the
+handler. As with other Exec commands, native callers must supply live
+storage for their advertised pointers throughout the request. Trackdisk
+drivers can use `Request::write_drive_geometry` for a checked NDK geometry
+reply.
+
 ## Changing a published library
 
 Clients compile each function's LVO into their code: -30 for the first

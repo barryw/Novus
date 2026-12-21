@@ -63,6 +63,9 @@ pub struct Request<'a> {
     worker: Option<DmaWorker<'a>>,
 }
 
+mod scsi;
+pub use scsi::{ScsiAutoSense, ScsiCommand, ScsiCompletion, ScsiData, ScsiOutput};
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -101,6 +104,34 @@ impl Outcome for Result<u32, i8> {
             }
             (Ok(_), None) => request.set_error(t::IOERR_BADLENGTH as i8),
             (Err(error), _) => request.set_error(error),
+        }
+    }
+}
+
+/// Values returned by a block driver's `TD_GETGEOMETRY` command.
+#[derive(Clone, Copy, Debug)]
+pub struct DriveGeometry {
+    /// Bytes in one logical sector.
+    pub sector_size: u32,
+    /// Number of logical sectors available to this unit.
+    pub total_sectors: u32,
+    /// Cylinder count reported to trackdisk clients.
+    pub cylinders: u32,
+    /// Heads per cylinder.
+    pub heads: u32,
+    /// Sectors per track.
+    pub track_sectors: u32,
+    /// SCSI device type, such as `DG_CDROM` (5).
+    pub device_type: u8,
+    /// Whether media can be removed.
+    pub removable: bool,
+}
+
+impl Default for DriveGeometry {
+    fn default() -> Self {
+        Self {
+            sector_size: 512, total_sectors: 0, cylinders: 0,
+            heads: 1, track_sectors: 1, device_type: 0, removable: false,
         }
     }
 }
@@ -150,6 +181,42 @@ impl Request<'_> {
         let io = self.standard().ok_or(t::IOERR_BADLENGTH as i8)?;
         // SAFETY: standard() checked the live IOStdReq header.
         Ok(unsafe { (*io).io_Length })
+    }
+
+    /// Write checked `TD_GETGEOMETRY` output and set `io_Actual` to 32.
+    pub fn write_drive_geometry(&mut self, geometry: DriveGeometry) -> Result<(), i8> {
+        let (_, data, length) = self.payload()?;
+        if length < size_of::<t::DriveGeometry>() { return Err(t::IOERR_BADLENGTH as i8); }
+        if self.command() != t::TD_GETGEOMETRY as u16 { return Err(t::IOERR_NOCMD as i8); }
+        let header = self.io as usize;
+        let header_len = usize::from(unsafe { (*self.io).io_Message.mn_Length }).max(size_of::<t::IOStdReq>());
+        let end = header.checked_add(header_len).ok_or(t::IOERR_BADADDRESS as i8)?;
+        if (data as usize) < end && header < data as usize + size_of::<t::DriveGeometry>() {
+            return Err(t::IOERR_BADADDRESS as i8);
+        }
+        if geometry.sector_size == 0 || geometry.heads == 0 || geometry.track_sectors == 0 {
+            return Err(t::IOERR_BADLENGTH as i8);
+        }
+        let cyl_sectors = geometry.heads.checked_mul(geometry.track_sectors)
+            .ok_or(t::IOERR_BADLENGTH as i8)?;
+        let raw = t::DriveGeometry {
+            dg_SectorSize: geometry.sector_size,
+            dg_TotalSectors: geometry.total_sectors,
+            dg_Cylinders: geometry.cylinders,
+            dg_CylSectors: cyl_sectors,
+            dg_Heads: geometry.heads,
+            dg_TrackSectors: geometry.track_sectors,
+            dg_BufMemType: t::MEMF_PUBLIC,
+            dg_DeviceType: geometry.device_type,
+            dg_Flags: if geometry.removable { t::DGF_REMOVABLE as u8 } else { 0 },
+            dg_Reserved: 0,
+        };
+        // SAFETY: payload checked a live output buffer of at least this size.
+        unsafe {
+            ptr::write_unaligned(data.cast::<t::DriveGeometry>(), raw);
+            (*self.io.cast::<t::IOStdReq>()).io_Actual = size_of::<t::DriveGeometry>() as u32;
+        }
+        Ok(())
     }
 
     /// Validated `io_Offset`, `io_Data`, and `io_Length`.

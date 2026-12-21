@@ -14,6 +14,7 @@ mod miggy_sd_dma;
 pub use miggy_sd_dma::{DmaWorker, MiggyCdMedia, MiggySdDma, MiggySdDmaError};
 pub use miggy_sd_bus::{MiggySdBus, MiggySdBusError};
 mod units;
+pub use units::{DriveGeometry, ScsiAutoSense, ScsiCommand, ScsiCompletion, ScsiData, ScsiOutput};
 #[doc(hidden)]
 pub use guard::{broken, catch};
 #[doc(hidden)]

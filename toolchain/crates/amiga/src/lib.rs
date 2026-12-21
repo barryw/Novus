@@ -160,7 +160,13 @@ pub mod device {
         };
     }
     #[cfg(all(target_arch = "m68k", feature = "resident"))]
-    pub use amiga_core::resident::{DmaWorker, MiggyCdMedia, MiggySdBus, MiggySdBusError, MiggySdDma, MiggySdDmaError};
+    pub use amiga_core::resident::{DriveGeometry, ScsiAutoSense, ScsiCommand, ScsiCompletion, ScsiData, ScsiOutput, DmaWorker, MiggyCdMedia, MiggySdBus, MiggySdBusError, MiggySdDma, MiggySdDmaError};
+    /// Trackdisk reports that the medium changed.
+    #[cfg(target_arch = "m68k")]
+    pub const TDERR_DISK_CHANGED: i8 = amiga_sys::types::TDERR_DiskChanged as i8;
+    /// Trackdisk reports a write-protected medium.
+    #[cfg(target_arch = "m68k")]
+    pub const TDERR_WRITE_PROTECTED: i8 = amiga_sys::types::TDERR_WriteProt as i8;
     /// Device or unit could not be opened.
     pub const IOERR_OPENFAIL: i8 = -1;
     /// Request was aborted.
