@@ -5,7 +5,7 @@ use super::FileOps;
 
 /// AmigaDOS implementation of [`FileOps`].
 ///
-/// Paths must not contain an embedded NUL. Writes use AmigaDOS file modes;
+/// Paths use Amiga Latin-1 and must not contain an embedded NUL. Writes use AmigaDOS file modes;
 /// `write_replace` truncates an existing file before writing new bytes.
 pub struct DosFiles<'a>(
     /// Open DOS library used for every operation.
@@ -13,7 +13,7 @@ pub struct DosFiles<'a>(
 );
 
 fn name(path: &str) -> Result<CString, FileError> {
-    CString::new(path).map_err(|_| FileError::Open)
+    crate::args::latin1_cstring(path).ok_or(FileError::Open)
 }
 
 impl FileOps for DosFiles<'_> {
