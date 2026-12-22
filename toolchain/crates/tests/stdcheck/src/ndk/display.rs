@@ -434,6 +434,14 @@ pub fn pixel_array_bounds() -> Check {
         ensure!(pixels.set_area_pattern(&PATTERN, 0));
         pixels.clear_area_pattern();
         ensure!(!pixels.set_draw_mode(3) && !pixels.move_to(width, y) && !pixels.draw_to(x, height));
+        let source = amiga::PlanarSource::new(17, 1, [amiga::PlanarPlane::One; 8]).unwrap();
+        ensure!(!pixels.blit_planar(&source, 16, 0, x, y, 2, 1, 12));
+        ensure!(!pixels.blit_planar(&source, 0, u16::MAX, x, y, 1, 1, 12));
+        ensure!(!pixels.blit_planar(&source, 0, 0, width - 1, y, 2, 1, 12));
+        ensure!(!pixels.blit_planar(&source, 0, 0, x, y, 0, 1, 12));
+        ensure!(!pixels.blit_planar(&source, 0, 0, x, y, 1, 1, 16));
+        // Minterm 10 preserves destination at the last valid source and screen pixel.
+        ensure!(pixels.blit_planar(&source, 16, 0, width - 1, height - 1, 1, 1, 10));
         ensure!(pixels.read_indexed_pixels(x, y, 2, 2, &mut bytes) == indexed);
         ensure!(pixels.read_rgb565_pixels(x, y, 2, 2, &mut words) != indexed);
         if indexed { ensure!(bytes == [1, 7, 3, 9]); } else { ensure!(words == [0xf800, 0x07e0, 0x001f, 0x1357]); }

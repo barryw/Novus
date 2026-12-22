@@ -1,0 +1,9 @@
+[package]
+name = "barry-planar-check"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Safe Rust port of Miggy1200 BarryPlanarCheck"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga = { path = "../../amiga", default-features = false, features = ["compact"] }

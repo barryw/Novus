@@ -35,6 +35,9 @@ pub use amiga_core::{MemoryBlock, MemoryClass, VolatileWords};
 pub use amiga_core::miggy_profile;
 
 #[doc(inline)]
+pub use amiga_core::display_planar::{PlanarPlane, PlanarSource};
+
+#[doc(inline)]
 pub use amiga_core::{Chip, chip};
 
 /// Pictures, sprites, and Copper lists checked at compile time, and a screen

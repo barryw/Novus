@@ -1029,6 +1029,49 @@ pub struct PrivatePixels<'a> {
 }
 
 impl PrivatePixels<'_> {
+    /// Blit eight borrowed source planes into this P96 screen using a 4-bit
+    /// Amiga minterm. `PlanarSource` keeps each plane live; this waits before
+    /// return so callers can immediately reuse its storage.
+    pub fn blit_planar(
+        &mut self,
+        source: &crate::display_planar::PlanarSource<'_>,
+        source_x: u16, source_y: u16,
+        x: u16, y: u16, width: u16, height: u16, term: u8,
+    ) -> bool {
+        if term > 15 || width == 0 || height == 0
+            || source_x.checked_add(width).is_none_or(|end| end > source.width)
+            || source_y.checked_add(height).is_none_or(|end| end > source.height)
+            || x.checked_add(width).is_none_or(|end| end > self.width)
+            || y.checked_add(height).is_none_or(|end| end > self.height)
+        {
+            return false;
+        }
+        let (Ok(source_x), Ok(source_y), Ok(x), Ok(y), Ok(width), Ok(height)) = (
+            i16::try_from(source_x), i16::try_from(source_y), i16::try_from(x),
+            i16::try_from(y), i16::try_from(width), i16::try_from(height),
+        ) else { return false; };
+        // SAFETY: source plane spans and alignment were checked by PlanarSource;
+        // screen stays borrowed; WaitBlit completes use of source before return.
+        unsafe {
+            let mut bitmap: t::BitMap = core::mem::zeroed();
+            graphics::InitBitMap(self.graphics, &mut bitmap, 8,
+                source.width as i16, source.height as i16);
+            if bitmap.BytesPerRow != source.row_bytes { return false; }
+            for (pointer, plane) in bitmap.Planes.iter_mut().zip(&source.planes) {
+                *pointer = match plane {
+                    crate::display_planar::PlanarPlane::Pixels(bytes) => bytes.as_ptr().cast_mut(),
+                    crate::display_planar::PlanarPlane::Zero => core::ptr::null_mut(),
+                    crate::display_planar::PlanarPlane::One => usize::MAX as *mut u8,
+                };
+            }
+            graphics::WaitBlit(self.graphics);
+            graphics::BltBitMapRastPort(self.graphics, &bitmap, source_x, source_y,
+                self.raw, x, y, width, height, term << 4);
+            graphics::WaitBlit(self.graphics);
+        }
+        true
+    }
+
     fn array_region(&self, x: u16, y: u16, width: u16, height: u16, count: usize, bytes: usize) -> Option<i16> {
         if width == 0 || height == 0 || usize::from(self.depth) != bytes * 8 {
             return None;
