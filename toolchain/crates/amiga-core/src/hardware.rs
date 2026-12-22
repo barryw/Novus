@@ -294,13 +294,20 @@ impl Miggy1200RtgStatus {
         unsafe { address.write_volatile(rgb & 0x00ff_ffff) };
     }
 
-    /// Check RTGTest8 status across 120 frames and color its health bar.
+    /// Check RTGTest8 status across 45 frames and color its health bar.
     /// Returns `None` unless the indexed test mode is active. Register status
     /// alone cannot prove that the HDMI picture is visible.
     pub fn test_indexed_scanout(&self, graphics: &crate::display::Graphics<'_>) -> Option<bool> {
-        if !self.indexed_test_mode() { return None; }
-        self.clear_missed_lines();
-        for _ in 0..120 { graphics.wait_frame(); }
+        // Check and clear in one task scheduling interval, just as for the palette write.
+        // SAFETY: Exec is present in this task. Both register accesses are nonblocking.
+        unsafe { exec::Forbid(exec_base()) };
+        let active = self.indexed_test_mode();
+        if active { self.clear_missed_lines(); }
+        // SAFETY: balances Forbid above, including when the mode was rejected.
+        unsafe { exec::Permit(exec_base()) };
+        if !active { return None; }
+        // The original loop measures about 0.9 seconds on the PAL test machine.
+        for _ in 0..45 { graphics.wait_frame(); }
         // Keep another task from switching modes between check and palette write.
         // SAFETY: Exec is present for a running AmigaOS task.
         unsafe { exec::Forbid(exec_base()) };
