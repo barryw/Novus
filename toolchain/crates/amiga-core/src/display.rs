@@ -108,6 +108,22 @@ pub struct MemorySnapshot {
     pub fast_free: u32,
 }
 
+/// Library metadata copied while Exec's resident list was stable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentDetails {
+    /// Version and other resident fields at capture time.
+    pub info: ResidentInfo,
+    /// Number of ID-string bytes copied into the caller's buffer.
+    pub id_len: usize,
+}
+
+/// Caller buffer cannot hold a resident's complete ID string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidentIdTooLong {
+    /// Minimum buffer length required at capture time.
+    pub needed: usize,
+}
+
 /// Copy of an Exec library or device list entry captured while task switching was inhibited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResidentInfo {
@@ -246,6 +262,54 @@ impl Exec {
                 open_count: entry.lib_OpenCnt,
                 flags: entry.lib_Flags,
             });
+            exec::Permit(self.base);
+            result
+        }
+    }
+
+    /// Copies a resident's version and Latin-1 ID string without leaving a
+    /// pointer into Exec's list. Returns an error if `id` cannot hold the full ID.
+    pub fn resident_details(
+        &self,
+        name: &CStr,
+        device: bool,
+        id: &mut [u8],
+    ) -> Result<Option<ResidentDetails>, ResidentIdTooLong> {
+        // SAFETY: Forbid keeps the list entry and ID pointer live through the copy.
+        unsafe {
+            exec::Forbid(self.base);
+            let list = if device {
+                &raw mut (*self.base).DeviceList
+            } else {
+                &raw mut (*self.base).LibList
+            };
+            let entry = exec::FindName(self.base, list, name.as_ptr().cast()).cast::<t::Library>();
+            let result = entry
+                .as_ref()
+                .map(|entry| {
+                    let bytes = if entry.lib_IdString.is_null() {
+                        &[][..]
+                    } else {
+                        CStr::from_ptr(entry.lib_IdString.cast()).to_bytes()
+                    };
+                    if bytes.len() > id.len() {
+                        return Err(ResidentIdTooLong {
+                            needed: bytes.len(),
+                        });
+                    }
+                    id[..bytes.len()].copy_from_slice(bytes);
+                    Ok(ResidentDetails {
+                        info: ResidentInfo {
+                            address: entry as *const t::Library as u32,
+                            version: entry.lib_Version,
+                            revision: entry.lib_Revision,
+                            open_count: entry.lib_OpenCnt,
+                            flags: entry.lib_Flags,
+                        },
+                        id_len: bytes.len(),
+                    })
+                })
+                .transpose();
             exec::Permit(self.base);
             result
         }
@@ -497,6 +561,70 @@ impl<'e> Intuition<'e> {
     /// Returns the borrowed Intuition library base for raw NDK calls.
     pub fn raw(&self) -> intuition::Base {
         self.base
+    }
+
+    /// Copies geometry and font details for a named window on a public screen.
+    /// No Intuition pointer escapes the screen lock or Intuition lock.
+    pub fn public_window_info(&self, screen_name: &CStr, title: &CStr) -> Option<PublicWindowInfo> {
+        // SAFETY: the public screen remains locked until the snapshot is complete.
+        let screen = unsafe { intuition::LockPubScreen(self.base, screen_name.as_ptr().cast()) };
+        if screen.is_null() {
+            return None;
+        }
+        let held = WorkbenchScreen {
+            base: self.base,
+            screen,
+            draw: core::ptr::null_mut(),
+        };
+        // SAFETY: LockIBase stabilizes Intuition’s window list and font pointers
+        // while we copy them. UnlockIBase runs before the public screen unlocks.
+        let result = unsafe {
+            let lock = intuition::LockIBase(self.base, 0);
+            let mut window = (*screen).FirstWindow;
+            let mut found = None;
+            while !window.is_null() {
+                let current = &*window;
+                if !current.Title.is_null() && current.Title.addr() != usize::MAX
+                    && CStr::from_ptr(current.Title.cast()).to_bytes() == title.to_bytes()
+                {
+                    let port = current.RPort.as_ref();
+                    if let Some(port) = port.filter(|port| !port.Font.is_null()) {
+                        let mut font = [0u8; 80];
+                        let name = (*port.Font).tf_Message.mn_Node.ln_Name;
+                        if !name.is_null() {
+                            let bytes = CStr::from_ptr(name.cast()).to_bytes();
+                            let length = bytes.len().min(font.len() - 1);
+                            font[..length].copy_from_slice(&bytes[..length]);
+                        }
+                        let width = current.Width as u16;
+                        let height = current.Height as u16;
+                        found = Some(PublicWindowInfo {
+                            left: current.LeftEdge,
+                            top: current.TopEdge,
+                            width,
+                            height,
+                            inner_width: width.saturating_sub(
+                                current.BorderLeft.max(0) as u16
+                                    + current.BorderRight.max(0) as u16,
+                            ),
+                            inner_height: height.saturating_sub(
+                                current.BorderTop.max(0) as u16
+                                    + current.BorderBottom.max(0) as u16,
+                            ),
+                            font_width: port.TxWidth as u16,
+                            font_height: port.TxHeight as u16,
+                            font,
+                        });
+                    }
+                    break;
+                }
+                window = current.NextWindow;
+            }
+            intuition::UnlockIBase(self.base, lock);
+            found
+        };
+        drop(held);
+        result
     }
 
     /// Captures the active Workbench screen without changing preferences.
@@ -787,6 +915,29 @@ pub struct WorkbenchIdentity {
     pub format: u32,
     /// Nonzero when the Picasso96 bitmap is on its board.
     pub onboard: u32,
+}
+
+/// Immutable copy of an existing public-screen window's measurements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicWindowInfo {
+    /// Window left edge in screen coordinates.
+    pub left: i16,
+    /// Window top edge in screen coordinates.
+    pub top: i16,
+    /// Full window width in pixels.
+    pub width: u16,
+    /// Full window height in pixels.
+    pub height: u16,
+    /// Width between the left and right borders.
+    pub inner_width: u16,
+    /// Height between the top and bottom borders.
+    pub inner_height: u16,
+    /// Text cell width in pixels.
+    pub font_width: u16,
+    /// Text cell height in pixels.
+    pub font_height: u16,
+    /// NUL-terminated Latin-1 font name, matching Intuition's text encoding.
+    pub font: [u8; 80],
 }
 
 /// Workbench display preferences captured while its public screen was locked.
