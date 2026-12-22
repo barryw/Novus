@@ -70,6 +70,7 @@ const CHECKS: &[(&str, fn() -> Check)] = &[
     ("display", display::check),
     ("dos", dos::check),
     ("exec", exec::check),
+    ("memory-block", exec::memory_block),
     ("exit", exit::check),
     ("expansion", expansion::check),
     ("gadtools", gadtools::check),

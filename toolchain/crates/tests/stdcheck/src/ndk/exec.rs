@@ -306,3 +306,24 @@ pub fn check() -> crate::Check {
     ensure!(nesting() == (forbids, disables));
     Ok(())
 }
+
+
+pub(super) fn memory_block() -> crate::Check {
+    use amiga::{MemoryBlock, MemoryClass};
+    for class in [MemoryClass::Chip, MemoryClass::Fast] {
+        ensure!(MemoryBlock::new(0, class).is_none());
+        ensure!(MemoryBlock::new(isize::MAX as usize + 1, class).is_none());
+        if let Some(mut odd) = MemoryBlock::new(7, class) {
+            ensure!(odd.volatile_words().is_none());
+        }
+        for _ in 0..3 {
+            let mut block = MemoryBlock::new(256, class).ok_or("unavailable memory class")?;
+            ensure!(block.iter().all(|byte| *byte == 0));
+            let mut words = block.volatile_words().ok_or("incomplete word view")?;
+            ensure!(words.len() == 64 && words.read(64).is_none() && !words.write(64, 1));
+            words.for_each_write(|i| 0xfeed0000 | i as u32);
+            ensure!(words.read(0) == Some(0xfeed0000) && words.read(63) == Some(0xfeed003f));
+        }
+    }
+    Ok(())
+}

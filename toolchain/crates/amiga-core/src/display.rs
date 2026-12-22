@@ -6,7 +6,7 @@
 
 use crate::{Library, hardware};
 use alloc::{boxed::Box, vec::Vec};
-use amiga_sys::{self as sys, exec, graphics, intuition, p96, types as t};
+use amiga_sys::{self as sys, exec, graphics, icon, intuition, p96, types as t};
 use amiga_sys::exit::{Reserved, Tracked};
 use core::ffi::CStr;
 use core::fmt;
@@ -18,6 +18,7 @@ const MIN_OS_VERSION: u32 = 37;
 /// Display resources; each owner lists one with the exit registry.
 pub(crate) enum Resource {
     Screen { base: intuition::Base, raw: *mut t::Screen },
+    PublicScreen { base: intuition::Base, raw: *mut t::Screen },
     Window { base: intuition::Base, raw: *mut t::Window },
     Sprite { base: graphics::Base, raw: *mut t::SimpleSprite },
     /// Sound channels; closing them stops their sounds first.
@@ -30,6 +31,7 @@ impl Drop for Resource {
         // library and screen open until this drop finishes.
         unsafe {
             match *self {
+                Self::PublicScreen { base, raw } => intuition::UnlockPubScreen(base, null(), raw),
                 Self::Window { base, raw } => {
                     sys::dos::forget_window(raw.cast());
                     intuition::CloseWindow(base, raw);
@@ -658,32 +660,117 @@ impl<'e> Intuition<'e> {
         }
     }
 
+    /// Locks a named public screen until this guard drops.
+    pub fn lock_public_screen(&self, name: &CStr) -> Option<PublicScreenLock<'_, 'e>> {
+        let node = Reserved::<Resource>::new()?;
+        // SAFETY: name is NUL-terminated and the lock stays held in the guard.
+        let raw = unsafe { intuition::LockPubScreen(self.base, name.as_ptr().cast()) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: tracking unlocks the screen before intuition.library closes.
+        let held = unsafe {
+            node.list(Resource::PublicScreen { base: self.base, raw }, self._library.parent())
+        };
+        Some(PublicScreenLock { _intuition: self, _held: held, raw })
+    }
+
     /// Open a quiet private screen for a known display ID. The screen closes on drop.
-    pub fn temporary_screen(&self, display_id: u32, width: u16, height: u16, depth: u8)
-        -> Result<TemporaryScreen<'_, 'e>, AmigaError>
-    {
+    pub fn temporary_screen(
+        &self,
+        display_id: u32,
+        width: u16,
+        height: u16,
+        depth: u8,
+    ) -> Result<TemporaryScreen<'_, 'e>, AmigaError> {
+        self.temporary_screen_inner(display_id, width, height, depth, None)
+    }
+
+    /// Open a private screen with initial 32-bit RGB colors, as `SA_Colors32`.
+    /// Colors are copied during the opening call; the caller may then release them.
+    pub fn temporary_screen_with_palette(
+        &self,
+        display_id: u32,
+        width: u16,
+        height: u16,
+        depth: u8,
+        colors: &[[u32; 3]],
+    ) -> Result<TemporaryScreen<'_, 'e>, AmigaError> {
+        self.temporary_screen_inner(display_id, width, height, depth, Some(colors))
+    }
+
+    fn temporary_screen_inner(
+        &self,
+        display_id: u32,
+        width: u16,
+        height: u16,
+        depth: u8,
+        colors: Option<&[[u32; 3]]>,
+    ) -> Result<TemporaryScreen<'_, 'e>, AmigaError> {
         if width == 0 || height == 0 || depth == 0 || display_id == t::INVALID_ID as u32 {
             return Err(AmigaError::ScreenOpenFailed);
         }
         // SAFETY: this library base stays open for the screen's lifetime.
         if unsafe { (*self.base).LibNode.lib_Version } < 39 {
-            return Err(AmigaError::LibraryUnavailable { name: "intuition.library", version: 39 });
+            return Err(AmigaError::LibraryUnavailable {
+                name: "intuition.library",
+                version: 39,
+            });
         }
         let node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
-        let tag = |id, value| t::TagItem { ti_Tag: id, ti_Data: value };
+        let tag = |id, value| t::TagItem {
+            ti_Tag: id,
+            ti_Data: value,
+        };
+        let mut palette = Vec::new();
+        if let Some(colors) = colors {
+            let register_count = (1usize << depth.min(8)).max(32);
+            if colors.len() > register_count || colors.len() > 256 {
+                return Err(AmigaError::ScreenOpenFailed);
+            }
+            if !colors.is_empty() {
+                palette.try_reserve_exact(colors.len() * 3 + 2).map_err(|_| AmigaError::NoMemory)?;
+                palette.push((colors.len() as u32) << 16);
+                for color in colors {
+                    palette.extend_from_slice(color);
+                }
+                palette.push(0);
+            }
+        }
         let mut error = 0u32;
         let tags = [
-            tag(t::SA_DisplayID, display_id), tag(t::SA_Width, u32::from(width)),
-            tag(t::SA_Height, u32::from(height)), tag(t::SA_Depth, u32::from(depth)),
-            tag(t::SA_Type, t::CUSTOMSCREEN), tag(t::SA_Quiet, 1),
-            tag(t::SA_ErrorCode, &raw mut error as u32), tag(t::TAG_DONE, 0),
+            tag(t::SA_DisplayID, display_id),
+            tag(t::SA_Width, u32::from(width)),
+            tag(t::SA_Height, u32::from(height)),
+            tag(t::SA_Depth, u32::from(depth)),
+            tag(t::SA_Type, t::CUSTOMSCREEN),
+            tag(t::SA_Quiet, 1),
+            tag(if palette.is_empty() { t::TAG_IGNORE } else { t::SA_Colors32 }, palette.as_ptr() as u32),
+            tag(t::SA_ErrorCode, &raw mut error as u32),
+            tag(t::TAG_DONE, 0),
         ];
         // SAFETY: tags are terminated; error points to writable storage valid
         // through the call. Tracking closes the screen before intuition.library.
         let raw = unsafe { sys::OpenScreenTagList(self.base, null(), tags.as_ptr()) };
-        if raw.is_null() { return Err(AmigaError::ScreenOpenCode(error)); }
-        let held = unsafe { node.list(Resource::Screen { base: self.base, raw }, self._library.parent()) };
-        Ok(TemporaryScreen { _intuition: self, _held: held, raw, display_id, depth })
+        if raw.is_null() {
+            return Err(AmigaError::ScreenOpenCode(error));
+        }
+        let held = unsafe {
+            node.list(
+                Resource::Screen {
+                    base: self.base,
+                    raw,
+                },
+                self._library.parent(),
+            )
+        };
+        Ok(TemporaryScreen {
+            _intuition: self,
+            _held: held,
+            raw,
+            display_id,
+            depth,
+        })
     }
 
     /// Captures Workbench screen mode and UI palette without changing preferences.
@@ -780,7 +867,80 @@ impl<'e> Intuition<'e> {
     /// Characters outside Latin-1 become `?`; embedded NUL returns
     /// [`AmigaError::InvalidText`] when the builder opens.
     pub fn window<'i>(&'i self, title: &str) -> WindowBuilder<'i, 'e> {
-        WindowBuilder { intuition: self, title: latin1_cstring(title), width: 320, height: 200, close_gadget: false, keyboard: false, mouse: false, screen_fallback: false }
+        WindowBuilder { intuition: self, title: latin1_cstring(title), width: 320, height: 200, left: None, top: None, simple_refresh: false, close_gadget: false, keyboard: false, mouse: false, screen_fallback: false }
+    }
+}
+
+/// Public screen lock released on drop, including compact-runtime exit.
+pub struct PublicScreenLock<'i, 'e> {
+    _intuition: &'i Intuition<'e>,
+    _held: Tracked<Resource>,
+    raw: *mut t::Screen,
+}
+
+fn palette_color_count(screen: *mut t::Screen) -> u16 {
+    // SAFETY: caller holds the screen open through this read.
+    let color_map = unsafe { (*screen).ViewPort.ColorMap };
+    if color_map.is_null() { 0 } else { unsafe { (*color_map).Count.min(256) } }
+}
+
+fn bitmap_depth(screen: *mut t::Screen, graphics: &Graphics<'_>) -> u32 {
+    if graphics._library.version_revision().0 < 39 { return 0; }
+    // SAFETY: the screen is locked or owned for this call.
+    let bitmap = unsafe { (*screen).RastPort.BitMap };
+    if bitmap.is_null() { return 0; }
+    // SAFETY: the bitmap and the V39 graphics library are live.
+    unsafe { graphics::GetBitMapAttr(graphics.base, bitmap, t::BMA_DEPTH) }
+}
+
+fn read_palette_rgb32(screen: *mut t::Screen, graphics: &Graphics<'_>, first: u16, colors: &mut [[u32; 3]]) -> bool {
+    if graphics._library.version_revision().0 < 39 { return false; }
+    let count = palette_color_count(screen);
+    if usize::from(first).checked_add(colors.len()).is_none_or(|end| end > usize::from(count)) {
+        return false;
+    }
+    if colors.is_empty() { return true; }
+    // SAFETY: caller holds the screen open and the checked slice covers all output words.
+    unsafe {
+        graphics::GetRGB32(graphics.base, (*screen).ViewPort.ColorMap,
+            u32::from(first), colors.len() as u32, colors.as_mut_ptr().cast());
+    }
+    true
+}
+
+impl PublicScreenLock<'_, '_> {
+    /// Borrowed screen pointer; keep this lock alive while using it.
+    pub fn as_ptr(&self) -> *mut t::Screen { self.raw }
+
+    /// Width and height of the screen held by this lock.
+    pub fn size(&self) -> (u16, u16) {
+        // SAFETY: the lock keeps the screen open.
+        let screen = unsafe { &*self.raw };
+        (screen.Width.max(0) as u16, screen.Height.max(0) as u16)
+    }
+
+    /// Actual bitmap depth, or zero when unavailable on this graphics.library version.
+    pub fn bitmap_depth(&self, graphics: &Graphics<'_>) -> u32 {
+        bitmap_depth(self.raw, graphics)
+    }
+
+    /// Number of palette registers on this locked screen, capped at 256.
+    pub fn palette_color_count(&self) -> u16 {
+        palette_color_count(self.raw)
+    }
+
+    /// Copy consecutive 32-bit RGB palette entries while the screen is locked.
+    pub fn read_palette_rgb32(&self, graphics: &Graphics<'_>, first: u16, colors: &mut [[u32; 3]]) -> bool {
+        read_palette_rgb32(self.raw, graphics, first, colors)
+    }
+
+    /// Layout an owned icon on this locked public screen.
+    pub fn layout_icon<'s>(
+        &'s self,
+        library: &icon::V44<'_>,
+        object: icon::DiskObject<'_>,
+    ) -> Result<ScreenIcon<'s>, IconLayoutError> {
+        ScreenIcon::new(library, object, self.raw, &self._held, self._intuition.base)
     }
 }
 
@@ -794,6 +954,38 @@ pub struct TemporaryScreen<'i, 'e> {
 }
 
 impl TemporaryScreen<'_, '_> {
+    /// Actual width and height of this owned screen.
+    pub fn size(&self) -> (u16, u16) {
+        // SAFETY: this owner holds the screen open.
+        let screen = unsafe { &*self.raw };
+        (screen.Width.max(0) as u16, screen.Height.max(0) as u16)
+    }
+
+    /// Actual bitmap depth, or zero when unavailable on this graphics.library version.
+    pub fn bitmap_depth(&self, graphics: &Graphics<'_>) -> u32 {
+        bitmap_depth(self.raw, graphics)
+    }
+
+    /// Bring this owned screen to the front.
+    pub fn to_front(&self) {
+        // SAFETY: this owner keeps the screen and intuition.library open.
+        unsafe { intuition::ScreenToFront(self._intuition.base, self.raw) };
+    }
+
+    /// Copy consecutive 32-bit RGB palette entries from this owned screen.
+    pub fn read_palette_rgb32(&self, graphics: &Graphics<'_>, first: u16, colors: &mut [[u32; 3]]) -> bool {
+        read_palette_rgb32(self.raw, graphics, first, colors)
+    }
+
+    /// Layout an owned icon on this private screen.
+    pub fn layout_icon<'s>(
+        &'s self,
+        library: &icon::V44<'_>,
+        object: icon::DiskObject<'_>,
+    ) -> Result<ScreenIcon<'s>, IconLayoutError> {
+        ScreenIcon::new(library, object, self.raw, &self._held, self._intuition.base)
+    }
+
     /// Borrow pixels of a private 8-bit CLUT or 16-bit RGB565 P96 screen.
     pub fn pixels<'a>(&'a mut self, graphics: &'a Graphics<'_>, p96: &'a Picasso96) -> Option<PrivatePixels<'a>> {
         if !matches!(self.depth, 8 | 16) { return None; }
@@ -990,6 +1182,12 @@ fn latin1_cstring(text: &str) -> Result<Box<[u8]>, AmigaError> {
     Ok(output.into_boxed_slice())
 }
 
+struct ScreenTarget<'s> {
+    raw: *mut t::Screen,
+    public: bool,
+    held: &'s Tracked<Resource>,
+}
+
 /// Configures an Intuition window before opening it.
 ///
 /// Defaults to a 320×200 window with input event classes disabled.
@@ -998,6 +1196,9 @@ pub struct WindowBuilder<'i, 'e> {
     title: Result<Box<[u8]>, AmigaError>,
     width: u16,
     height: u16,
+    left: Option<i16>,
+    top: Option<i16>,
+    simple_refresh: bool,
     close_gadget: bool,
     keyboard: bool,
     mouse: bool,
@@ -1005,10 +1206,35 @@ pub struct WindowBuilder<'i, 'e> {
 }
 
 impl<'i, 'e> WindowBuilder<'i, 'e> {
+    /// Opens on this private screen, keeping it alive for the window.
+    pub fn open_on_temporary_screen<'s>(self, screen: &'s TemporaryScreen<'_, '_>) -> Result<ScreenWindow<'s, 'i, 'e>, AmigaError> {
+        let target = ScreenTarget { raw: screen.raw, public: false, held: &screen._held };
+        self.open_with_target(Some(&target)).map(|window| ScreenWindow { window, _screen: target.held })
+    }
+
+    /// Opens on this locked public screen, keeping its lock until the window closes.
+    pub fn open_on_public_screen<'s>(self, screen: &'s PublicScreenLock<'_, '_>) -> Result<ScreenWindow<'s, 'i, 'e>, AmigaError> {
+        let target = ScreenTarget { raw: screen.raw, public: true, held: &screen._held };
+        self.open_with_target(Some(&target)).map(|window| ScreenWindow { window, _screen: target.held })
+    }
+
     /// Sets requested window width and height in pixels.
     pub fn size(mut self, width: u16, height: u16) -> Self {
         self.width = width;
         self.height = height;
+        self
+    }
+
+    /// Places the window at screen coordinates.
+    pub fn position(mut self, left: i16, top: i16) -> Self {
+        self.left = Some(left);
+        self.top = Some(top);
+        self
+    }
+
+    /// Uses Intuition's simple refresh window with no depth gadget or borderless inner area.
+    pub fn simple_refresh(mut self) -> Self {
+        self.simple_refresh = true;
         self
     }
 
@@ -1041,36 +1267,57 @@ impl<'i, 'e> WindowBuilder<'i, 'e> {
     /// Returns [`AmigaError::WindowOpenFailed`] if Intuition rejects both.
     /// The returned [`Window`] closes any private screen when dropped.
     pub fn open(self) -> Result<Window<'i, 'e>, AmigaError> {
+        self.open_with_target(None)
+    }
+
+    fn open_with_target(self, screen_target: Option<&ScreenTarget<'_>>) -> Result<Window<'i, 'e>, AmigaError> {
         let title = self.title?;
         let window_node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
-        let mut flags = t::WFLG_DRAGBAR
-            | t::WFLG_DEPTHGADGET
-            | t::WFLG_ACTIVATE
-            | t::WFLG_SMART_REFRESH
-            | t::WFLG_GIMMEZEROZERO;
+        let mut flags = if self.simple_refresh {
+            t::WFLG_DRAGBAR | t::WFLG_ACTIVATE | t::WFLG_SIMPLE_REFRESH
+        } else {
+            t::WFLG_DRAGBAR | t::WFLG_DEPTHGADGET | t::WFLG_ACTIVATE
+                | t::WFLG_SMART_REFRESH | t::WFLG_GIMMEZEROZERO
+        };
         if self.close_gadget {
             flags |= t::WFLG_CLOSEGADGET;
         }
 
-        let tag = |id: u32, data: u32| t::TagItem { ti_Tag: id, ti_Data: data };
+        let tag = |id: u32, data: u32| t::TagItem {
+            ti_Tag: id,
+            ti_Data: data,
+        };
         let mut tags = [
             tag(t::WA_Title, title.as_ptr() as u32),
+            tag(self.left.map_or(t::TAG_IGNORE, |_| t::WA_Left), self.left.unwrap_or_default() as u32),
+            tag(self.top.map_or(t::TAG_IGNORE, |_| t::WA_Top), self.top.unwrap_or_default() as u32),
             tag(t::WA_Width, self.width as u32),
             tag(t::WA_Height, self.height as u32),
             tag(t::WA_Flags, flags),
             // A non-zero IDCMP guarantees the window has a UserPort to wait on.
-            tag(t::WA_IDCMP, t::IDCMP_CLOSEWINDOW
-                | if self.keyboard { t::IDCMP_VANILLAKEY } else { 0 }
-                | if self.mouse { t::IDCMP_MOUSEBUTTONS } else { 0 }),
-            tag(t::WA_AutoAdjust, 1),
+            tag(
+                t::WA_IDCMP,
+                t::IDCMP_CLOSEWINDOW
+                    | if self.keyboard {
+                        t::IDCMP_VANILLAKEY
+                    } else {
+                        0
+                    }
+                    | if self.mouse { t::IDCMP_MOUSEBUTTONS } else { 0 },
+            ),
+            tag(t::WA_AutoAdjust, u32::from(!self.simple_refresh)),
             tag(t::TAG_DONE, 0),
             tag(t::TAG_DONE, 0),
         ];
 
+        if let Some(target) = screen_target {
+            tags[8] = tag(if target.public { t::WA_PubScreen } else { t::WA_CustomScreen }, target.raw as u32);
+        }
+
         // SAFETY: tags are terminated, and the title is stored in the Window.
         let mut raw = unsafe { sys::OpenWindowTagList(self.intuition.base, null(), tags.as_ptr()) };
         let mut held_screen = None;
-        if raw.is_null() && self.screen_fallback {
+        if raw.is_null() && self.screen_fallback && screen_target.is_none() {
             let screen_node = Reserved::<Resource>::new().ok_or(AmigaError::NoMemory)?;
             let screen_tags = [
                 tag(t::SA_DisplayID, t::HIRES_KEY),
@@ -1082,11 +1329,21 @@ impl<'i, 'e> WindowBuilder<'i, 'e> {
                 tag(t::TAG_DONE, 0),
             ];
             // SAFETY: tag array is terminated; title lives through the window.
-            let owned_screen = unsafe { sys::OpenScreenTagList(self.intuition.base, null(), screen_tags.as_ptr()) };
+            let owned_screen = unsafe {
+                sys::OpenScreenTagList(self.intuition.base, null(), screen_tags.as_ptr())
+            };
             if !owned_screen.is_null() {
                 // SAFETY: the screen cannot outlive intuition.library.
-                held_screen = Some(unsafe { screen_node.list(Resource::Screen { base: self.intuition.base, raw: owned_screen }, self.intuition._library.parent()) });
-                tags[6] = tag(t::WA_CustomScreen, owned_screen as u32);
+                held_screen = Some(unsafe {
+                    screen_node.list(
+                        Resource::Screen {
+                            base: self.intuition.base,
+                            raw: owned_screen,
+                        },
+                        self.intuition._library.parent(),
+                    )
+                });
+                tags[8] = tag(t::WA_CustomScreen, owned_screen as u32);
                 // SAFETY: private screen stays open through the window's lifetime.
                 raw = unsafe { sys::OpenWindowTagList(self.intuition.base, null(), tags.as_ptr()) };
             }
@@ -1094,10 +1351,29 @@ impl<'i, 'e> WindowBuilder<'i, 'e> {
         if raw.is_null() {
             return Err(AmigaError::WindowOpenFailed);
         }
-        let parent = held_screen.as_ref().map_or(self.intuition._library.parent(), Tracked::parent);
+        let parent = held_screen
+            .as_ref()
+            .map_or_else(
+                || screen_target.map_or(self.intuition._library.parent(), |target| target.held.parent()),
+                Tracked::parent,
+            );
         // SAFETY: the window closes before its screen or intuition.library.
-        let held_window = unsafe { window_node.list(Resource::Window { base: self.intuition.base, raw }, parent) };
-        Ok(Window { intuition: self.intuition, raw, _held_window: held_window, _held_screen: held_screen, _title: title })
+        let held_window = unsafe {
+            window_node.list(
+                Resource::Window {
+                    base: self.intuition.base,
+                    raw,
+                },
+                parent,
+            )
+        };
+        Ok(Window {
+            intuition: self.intuition,
+            raw,
+            _held_window: held_window,
+            _held_screen: held_screen,
+            _title: title,
+        })
     }
 }
 
@@ -1127,6 +1403,148 @@ pub struct Window<'i, 'e> {
     _held_screen: Option<Tracked<Resource>>,
     // Intuition keeps this pointer for as long as the window is open.
     _title: Box<[u8]>,
+}
+
+/// Window bound to a caller-owned screen; the screen cannot close first.
+pub struct ScreenWindow<'s, 'i, 'e> {
+    window: Window<'i, 'e>,
+    _screen: &'s Tracked<Resource>,
+}
+
+impl ScreenWindow<'_, '_, '_> {
+    /// Borrows this window's drawing surface without detaching it from its screen.
+    pub fn canvas<'w, 'g>(&'w mut self, graphics: &'g Graphics<'_>) -> Canvas<'w, 'g> {
+        self.window.canvas(graphics)
+    }
+}
+
+/// Failure to prepare an owned icon for a live screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IconLayoutError {
+    /// No tracking memory was available.
+    NoMemory,
+    /// icon.library V44 could not be held for this icon's lifetime.
+    LibraryUnavailable,
+    /// The icon did not belong to this library or its image kind could not be queried.
+    PaletteQueryFailed,
+    /// Intuition could not supply drawing pens for this screen.
+    DrawInfoUnavailable,
+    /// icon.library could not map this palette icon to the screen.
+    LayoutFailed,
+}
+
+struct ScreenIconResource {
+    icon_base: icon::Base,
+    object: *mut t::DiskObject,
+    intuition_base: intuition::Base,
+    screen: *mut t::Screen,
+    draw_info: *mut t::DrawInfo,
+}
+
+impl Drop for ScreenIconResource {
+    fn drop(&mut self) {
+        // SAFETY: this tracked state owns the icon, drawing info and a separate
+        // icon.library open; its parent keeps the target screen open.
+        unsafe {
+            intuition::FreeScreenDrawInfo(self.intuition_base, self.screen, self.draw_info);
+            icon::FreeDiskObject(self.icon_base, self.object);
+            exec::CloseLibrary(sys::exec_base(), self.icon_base.cast());
+        }
+    }
+}
+
+/// Icon mapped to one screen. It frees its pens before that screen closes,
+/// including when the owning Rust value is forgotten.
+pub struct ScreenIcon<'s> {
+    held: Tracked<ScreenIconResource>,
+    _screen: &'s Tracked<Resource>,
+}
+
+impl<'s> ScreenIcon<'s> {
+    fn new(
+        library: &icon::V44<'_>,
+        object: icon::DiskObject<'_>,
+        screen: *mut t::Screen,
+        parent: &'s Tracked<Resource>,
+        intuition_base: intuition::Base,
+    ) -> Result<Self, IconLayoutError> {
+        let mapped = object.is_palette_mapped(library).ok_or(IconLayoutError::PaletteQueryFailed)?;
+        let node = Reserved::<ScreenIconResource>::new().ok_or(IconLayoutError::NoMemory)?;
+        // SAFETY: the screen remains borrowed and icon.library V44 is open.
+        let icon_base = unsafe { exec::OpenLibrary(sys::exec_base(), c"icon.library".as_ptr().cast(), 44) };
+        if icon_base.is_null() {
+            return Err(IconLayoutError::LibraryUnavailable);
+        }
+        if icon_base.cast() != library.as_raw() {
+            // SAFETY: this open is still ours; do not transfer an icon across bases.
+            unsafe { exec::CloseLibrary(sys::exec_base(), icon_base) };
+            return Err(IconLayoutError::LibraryUnavailable);
+        }
+        // SAFETY: the screen remains open, and this reference is closed on
+        // every error path or transferred to the tracked resource below.
+        let draw_info = unsafe { intuition::GetScreenDrawInfo(intuition_base, screen) };
+        if draw_info.is_null() {
+            unsafe { exec::CloseLibrary(sys::exec_base(), icon_base) };
+            return Err(IconLayoutError::DrawInfoUnavailable);
+        }
+        if mapped && unsafe { icon::LayoutIconA(icon_base.cast(), object.as_raw().as_ptr(), screen, null::<t::TagItem>().cast_mut()) } == 0 {
+            // SAFETY: both resources remain live and owned on this path.
+            unsafe {
+                intuition::FreeScreenDrawInfo(intuition_base, screen, draw_info);
+                exec::CloseLibrary(sys::exec_base(), icon_base);
+            }
+            return Err(IconLayoutError::LayoutFailed);
+        }
+        // SAFETY: this method transfers the icon into an exit-tracked child
+        // of the screen. The separate library reference keeps its base open.
+        let raw_object = unsafe { object.into_raw() }.as_ptr();
+        let state = ScreenIconResource {
+            icon_base: icon_base.cast(), object: raw_object, intuition_base,
+            screen, draw_info,
+        };
+        let held = unsafe { node.list(state, parent.parent()) };
+        Ok(Self { held, _screen: parent })
+    }
+
+    /// Draws repeated icon images, then waits before returning borrowed data.
+    /// Returns false if the window belongs to a different screen.
+    pub fn draw_repeated(
+        &self,
+        graphics: &Graphics<'_>,
+        window: &mut ScreenWindow<'_, '_, '_>,
+        label: Option<&CStr>,
+        x: i16,
+        y: i16,
+        selected: bool,
+        frameless: bool,
+        count: u16,
+    ) -> bool {
+        // SAFETY: Window and this icon's parent keep their respective screens open.
+        let raw_window = unsafe { &*window.window.raw };
+        if raw_window.WScreen != self.held.screen || raw_window.RPort.is_null() {
+            return false;
+        }
+        let tags = [
+            t::TagItem { ti_Tag: t::ICONDRAWA_DrawInfo, ti_Data: self.held.draw_info as u32 },
+            t::TagItem { ti_Tag: t::ICONDRAWA_Frameless, ti_Data: u32::from(frameless) },
+            t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+        ];
+        let label = label.map_or(null(), CStr::as_ptr).cast();
+        for _ in 0..count {
+            // SAFETY: RastPort, icon and DrawInfo remain live through WaitBlit;
+            // label is NUL-terminated and tags contain only borrowed pointers.
+            unsafe {
+                icon::DrawIconStateA(
+                    self.held.icon_base, raw_window.RPort, self.held.object,
+                    label, i32::from(x), i32::from(y),
+                    if selected { t::IDS_SELECTED } else { t::IDS_NORMAL }, tags.as_ptr(),
+                );
+            }
+        }
+        graphics.wait_blit();
+        true
+    }
 }
 
 // Keep the borrowed Intuition handle alive until the tracked window closes.
@@ -1197,6 +1615,20 @@ impl Canvas<'_, '_> {
         unsafe { graphics::SetAPen(self.graphics, self.rastport, pen) };
     }
 
+    /// Select background pen for subsequent text and drawing operations.
+    pub fn set_background_pen(&mut self, pen: u8) {
+        // SAFETY: Canvas borrows the open window and graphics library.
+        unsafe { graphics::SetBPen(self.graphics, self.rastport, pen) };
+    }
+
+    /// Select a standard JAM1, JAM2, COMPLEMENT or inverse drawing mode.
+    pub fn set_draw_mode(&mut self, mode: u8) -> bool {
+        if !matches!(mode, 0 | 1 | 2 | 4 | 5 | 6) { return false; }
+        // SAFETY: accepted values are documented RastPort drawing modes.
+        unsafe { graphics::SetDrMd(self.graphics, self.rastport, mode) };
+        true
+    }
+
     /// Draws a line between two points in window interior coordinates.
     pub fn line(&mut self, x0: i16, y0: i16, x1: i16, y1: i16) {
         // SAFETY: Canvas borrows the open window and graphics library.
@@ -1227,6 +1659,21 @@ impl Canvas<'_, '_> {
         let bottom = (y as i32 + height as i32 - 1).min(i16::MAX as i32) as i16;
         // SAFETY: Canvas borrows the open window and graphics library.
         unsafe { graphics::RectFill(self.graphics, self.rastport, x, y, right, bottom) };
+    }
+
+    /// Repeat one layered copy, then wait once for all queued blits.
+    pub fn copy_rect_repeated(&mut self, source_x: i16, source_y: i16, dest_x: i16, dest_y: i16, width: i16, height: i16, count: u16) -> bool {
+        if width <= 0 || height <= 0 { return false; }
+        for _ in 0..count {
+            // SAFETY: Canvas holds this window's layered RastPort and graphics library.
+            unsafe {
+                graphics::ClipBlit(self.graphics, self.rastport, source_x, source_y,
+                    self.rastport, dest_x, dest_y, width, height, 0xc0);
+            }
+        }
+        // SAFETY: all borrowed window storage remains live until blits finish.
+        unsafe { graphics::WaitBlit(self.graphics) };
+        true
     }
 
     /// Draws a rectangle outline at `(x, y)` with the given size.

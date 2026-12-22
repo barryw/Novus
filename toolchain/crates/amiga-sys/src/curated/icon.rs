@@ -113,6 +113,39 @@ impl<'a> DiskObject<'a> {
         Self::new(icon, object)
     }
 
+    /// Read an icon without remapping it, so a later layout can use the
+    /// intended screen. The name omits `.info`; the result frees on drop.
+    pub fn read_unmapped(library: &'a V44<'_>, name: &core::ffi::CStr) -> Option<Self> {
+        library.process().ok()?;
+        let name = checked(Some(name)).ok()?;
+        let tags = [
+            t::TagItem { ti_Tag: t::ICONGETA_RemapIcon, ti_Data: 0 },
+            t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+        ];
+        // SAFETY: process and bounded NUL-terminated name are checked;
+        // icon.library reads the terminated tags during this call.
+        let object = core::ptr::NonNull::new(unsafe {
+            GetIconTagList(library.as_raw(), name, tags.as_ptr())
+        })?;
+        DiskObject::new(library, object)
+    }
+
+    /// Whether this icon requires `LayoutIconA` on its target screen.
+    pub fn is_palette_mapped(&self, icon: &V44<'_>) -> Option<bool> {
+        if self.held.icon != icon.as_raw() {
+            return None;
+        }
+        let mut mapped = 0i32;
+        let tags = [
+            t::TagItem { ti_Tag: t::ICONCTRLA_IsPaletteMapped,
+                ti_Data: (&raw mut mapped) as u32 },
+            t::TagItem { ti_Tag: t::TAG_DONE, ti_Data: 0 },
+        ];
+        // SAFETY: disk object and output word stay live through the call.
+        (unsafe { IconControlA(icon.as_raw(), self.object.as_ptr(), tags.as_ptr()) } == 1)
+            .then_some(mapped != 0)
+    }
+
     /// The icon, for raw vector calls and for the fields that have no
     /// method. Whoever writes a pointer into the icon through it must put
     /// the icon's own back before the guard is dropped.

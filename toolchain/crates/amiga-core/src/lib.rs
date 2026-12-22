@@ -32,6 +32,11 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(target_arch = "m68k")]
+mod memory_block;
+#[cfg(target_arch = "m68k")]
+pub use memory_block::{MemoryBlock, MemoryClass, VolatileWords};
+
 pub mod miggy_profile;
 pub mod screen_mode;
 pub use screen_mode::ScreenModePreference;

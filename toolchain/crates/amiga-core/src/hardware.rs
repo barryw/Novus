@@ -5,6 +5,28 @@
 
 use amiga_sys::{exec, exec_base, types as t};
 
+/// Run the fixed 65,536-iteration ADD/ROL/DBRA CPU stimulus used by
+/// Miggy1200's native compiler benchmark, returning the final D0 value.
+#[inline(always)]
+pub fn cpu_alu_probe() -> u32 {
+    let value: u32;
+    // SAFETY: the loop touches only caller-saved D0/D1 and condition codes.
+    unsafe {
+        core::arch::asm!(
+            "move.l #65535, %d1",
+            "moveq #1, %d0",
+            "2:",
+            "add.l #0x12345, %d0",
+            "rol.l #3, %d0",
+            "dbra %d1, 2b",
+            lateout("d0") value,
+            out("d1") _,
+            options(nostack),
+        );
+    }
+    value
+}
+
 /// DMA master and bitplane enable state from the custom chip's read-only
 /// `DMACONR` register: bit 1 is DMAEN, bit 0 is BPLEN.
 pub fn dma_control_bits() -> u8 {
