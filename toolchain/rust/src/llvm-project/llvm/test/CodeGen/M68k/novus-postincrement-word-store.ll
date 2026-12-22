@@ -5,8 +5,9 @@
 ; MOVE.W (An)+, with the updated address available to the next iteration.
 define void @volatile_words(ptr %dst, i16 %value, i32 %count) {
 ; CHECK-LABEL: volatile_words:
-; CHECK: move.w %d1, (%a0)+
-; CHECK-NEXT: subq.l #1, %d0
+; CHECK: move.w (10,%sp), [[VALUE:%d[0-7]]]
+; CHECK: move.w [[VALUE]], (%a0)+
+; CHECK-NEXT: subq.l #1, {{%d[0-7]}}
 entry:
   %empty = icmp eq i32 %count, 0
   br i1 %empty, label %exit, label %loop
