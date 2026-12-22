@@ -600,6 +600,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtg-test"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
+name = "rtg-test832"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
 name = "runtimecheck"
 version = "0.1.0"
 dependencies = [

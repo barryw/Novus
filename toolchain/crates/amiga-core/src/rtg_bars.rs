@@ -1,3 +1,13 @@
+const COLORS: [u16; 8] = [0xf800, 0x07e0, 0x001f, 0xffff, 0x0000, 0xffe0, 0x07ff, 0xf81f];
+
+pub(crate) fn rgb565_row(width: usize, mut write: impl FnMut(u16)) -> bool {
+    if width != 720 && width != 768 && width != 832 { return false; }
+    for color in COLORS {
+        for _ in 0..width / 8 { write(color); }
+    }
+    true
+}
+
 pub(crate) fn indexed_row(mut write: impl FnMut(u16)) {
     for index in 0..8u16 {
         for _ in 0..45 { write(index * 0x0101); }
@@ -39,6 +49,21 @@ pub(crate) fn register_palette(registers: [u16; 8]) -> [u32; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bars_match_pal_assembly() {
+        for (width, bar) in [(720, 90), (768, 96), (832, 104)] {
+            let mut row = [0; 832];
+            let mut count = 0;
+            assert!(rgb565_row(width, |color| { row[count] = color; count += 1; }));
+            assert_eq!(count, width);
+            for (index, color) in COLORS.into_iter().enumerate() {
+                assert!(row[index * bar..(index + 1) * bar].iter().all(|&pixel| pixel == color));
+            }
+        }
+        assert!(!rgb565_row(0, |_| panic!("invalid layout wrote a pixel")));
+        assert!(!rgb565_row(833, |_| panic!("invalid layout wrote a pixel")));
+    }
 
     #[test]
     fn indexed_bars_match_assembly() {

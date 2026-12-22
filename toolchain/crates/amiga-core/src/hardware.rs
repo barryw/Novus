@@ -286,6 +286,34 @@ impl Miggy1200RtgStatus {
         unsafe { (0x00b8_0110 as *mut u16).write_volatile(1) };
     }
 
+    /// Show eight RGB565 bars in PAL 720, 768, or 832 by 576 test mode.
+    /// Changes display output until the card or another program resets it.
+    pub fn show_pal_rgb565_bars(&self, width: u16) -> bool {
+        if width != 720 && width != 768 && width != 832 { return false; }
+        self.show_rgb565_bars(width, 576)
+    }
+
+    /// Show the standard 720x480 RGB565 bars from RTGTest.
+    /// Changes display output until the card or another program resets it.
+    pub fn show_standard_rgb565_bars(&self) -> bool {
+        self.show_rgb565_bars(720, 480)
+    }
+
+    fn show_rgb565_bars(&self, width: u16, height: u16) -> bool {
+        // SAFETY: attach checked the active card and ID, and all layouts fit
+        // inside its mapped VRAM. This handle keeps the aperture resident.
+        unsafe {
+            let mut frame = 0x0200_0000 as *mut u16;
+            for _ in 0..height {
+                crate::rtg_bars::rgb565_row(width as usize, |pixel| {
+                    frame.write_volatile(pixel);
+                    frame = frame.add(1);
+                });
+            }
+        }
+        self.activate_test_mode::<4>(width, height, width * 2)
+    }
+
     /// Set one of the card's 256 hardware palette entries (packed 0xRRGGBB).
     /// Indexed displays reflect the change immediately. OS palette tables stay intact.
     pub fn set_palette_entry(&self, index: u8, rgb: u32) {
@@ -339,7 +367,7 @@ impl Miggy1200RtgStatus {
                 }
             });
         }
-        self.activate_indexed_test_mode()
+        self.activate_test_mode::<35>(720, 480, 720)
     }
 
     /// Show alternating red and green indexed pixels for the byte-order diagnostic.
@@ -356,18 +384,18 @@ impl Miggy1200RtgStatus {
                 }
             });
         }
-        self.activate_indexed_test_mode()
+        self.activate_test_mode::<35>(720, 480, 720)
     }
 
-    fn activate_indexed_test_mode(&self) -> bool {
+    fn activate_test_mode<const FORMAT: u16>(&self, width: u16, height: u16, stride: u16) -> bool {
         // SAFETY: the card is held open. No waits occur while publishing the descriptor.
         unsafe {
             exec::Forbid(exec_base());
             (0x00b8_0100 as *mut u32).write_volatile(0x0200_0000);
-            (0x00b8_0104 as *mut u16).write_volatile(35);
-            (0x00b8_0108 as *mut u16).write_volatile(720);
-            (0x00b8_010a as *mut u16).write_volatile(480);
-            (0x00b8_010c as *mut u16).write_volatile(720);
+            (0x00b8_0104 as *mut u16).write_volatile(FORMAT);
+            (0x00b8_0108 as *mut u16).write_volatile(width);
+            (0x00b8_010a as *mut u16).write_volatile(height);
+            (0x00b8_010c as *mut u16).write_volatile(stride);
             // P96 can leave pixels blanked on the native desktop. Enable alone keeps them black.
             let display_control = (0x00b8_011c as *const u16).read_volatile() & 0x8000 != 0;
             let blank = 0x00b8_011a as *mut u16;
@@ -375,7 +403,7 @@ impl Miggy1200RtgStatus {
                 blank.write_volatile(0);
             }
             (0x00b8_0106 as *mut u16).write_volatile(1);
-            let active = self.indexed_test_mode() && (!display_control || blank.read_volatile() == 0);
+            let active = self.test_mode_matches::<FORMAT>(width, height, stride) && (!display_control || blank.read_volatile() == 0);
             exec::Permit(exec_base());
             active
         }
@@ -409,14 +437,18 @@ impl Miggy1200RtgStatus {
     }
 
     fn indexed_test_mode(&self) -> bool {
+        self.test_mode_matches::<35>(720, 480, 720)
+    }
+
+    fn test_mode_matches<const FORMAT: u16>(&self, width: u16, height: u16, stride: u16) -> bool {
         // SAFETY: `attach` verified the active card and its register ID.
         unsafe {
             (0x00b8_0100 as *const u32).read_volatile() == 0x0200_0000
-                && (0x00b8_0104 as *const u16).read_volatile() == 35
+                && (0x00b8_0104 as *const u16).read_volatile() == FORMAT
                 && (0x00b8_0106 as *const u16).read_volatile() == 1
-                && (0x00b8_0108 as *const u16).read_volatile() == 720
-                && (0x00b8_010a as *const u16).read_volatile() == 480
-                && (0x00b8_010c as *const u16).read_volatile() == 720
+                && (0x00b8_0108 as *const u16).read_volatile() == width
+                && (0x00b8_010a as *const u16).read_volatile() == height
+                && (0x00b8_010c as *const u16).read_volatile() == stride
         }
     }
 
