@@ -172,11 +172,18 @@ pub fn forward_instance(name: &CStr, section: u32) -> Option<i32> {
 
 /// Checks whether Exec has a named public message port.
 pub fn public_port_exists(name: &CStr) -> bool {
+    public_ports_present([name])[0]
+}
+
+/// Takes one snapshot of the named public Exec ports in input order.
+///
+/// Other tasks may change the port list after this call returns.
+pub fn public_ports_present<const N: usize>(names: [&CStr; N]) -> [bool; N] {
     let base = exec_base();
-    // SAFETY: Forbid keeps the port list stable until Permit.
+    // SAFETY: no lookup waits or yields. Only presence bits escape Forbid.
     unsafe {
         exec::Forbid(base);
-        let found = !exec::FindPort(base, name.as_ptr().cast()).is_null();
+        let found = names.map(|name| !exec::FindPort(base, name.as_ptr().cast()).is_null());
         exec::Permit(base);
         found
     }
