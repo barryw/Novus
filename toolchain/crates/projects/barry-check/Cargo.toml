@@ -1,0 +1,10 @@
+[package]
+name = "barry-check"
+version = "0.1.0"
+edition = "2024"
+description = "Safe Rust port of Miggy1200 BarryCheck pixel and text oracle"
+
+default-run = "barry-check"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga = { path = "../../amiga", default-features = false, features = ["compact"] }

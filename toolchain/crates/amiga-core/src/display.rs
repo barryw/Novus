@@ -1028,7 +1028,78 @@ pub struct PrivatePixels<'a> {
     _borrow: PhantomData<&'a mut ()>,
 }
 
-impl PrivatePixels<'_> {
+/// Validated text bytes and font extent for repeated draws on one private screen.
+pub struct PreparedText<'p, 's> {
+    pixels: &'p mut PrivatePixels<'s>,
+    bytes: &'p [u8],
+    count: u16,
+    extent: t::Rectangle,
+    margin: i32,
+}
+
+impl PreparedText<'_, '_> {
+    /// Draw at a checked baseline using the screen's current pens and mode.
+    pub fn draw_at(&mut self, x: u16, baseline: u16) -> bool {
+        let (Ok(x_word), Ok(y_word)) = (i16::try_from(x), i16::try_from(baseline)) else {
+            return false;
+        };
+        let bounds = &self.extent;
+        if i32::from(x) + i32::from(bounds.MinX) - self.margin < 0
+            || i32::from(baseline) + i32::from(bounds.MinY) < 0
+            || i32::from(x) + i32::from(bounds.MaxX) + self.margin >= i32::from(self.pixels.width)
+            || i32::from(baseline) + i32::from(bounds.MaxY) >= i32::from(self.pixels.height)
+        {
+            return false;
+        }
+        // SAFETY: bytes and screen remain borrowed; measured glyphs fit.
+        unsafe {
+            graphics::Move(self.pixels.graphics, self.pixels.raw, x_word, y_word);
+            graphics::Text(self.pixels.graphics, self.pixels.raw, self.bytes.as_ptr(), self.count);
+            graphics::WaitBlit(self.pixels.graphics);
+        }
+        true
+    }
+}
+
+impl<'s> PrivatePixels<'s> {
+    /// Test whether a P96 template draw has consumed its source when BltTemplate returns.
+    ///
+    /// Inverts every source byte immediately after the graphics call. A driver still
+    /// reading it may draw incorrect pixels. The exclusive allocation stays live
+    /// through WaitBlit. Use only with a disposable source and a private RTG screen.
+    pub fn probe_template_source_reuse(&mut self, source: &mut crate::MemoryBlock,
+        source_bit: u8, pitch: u16, x: u16, y: u16, width: u16, height: u16) -> bool {
+        let Some(span) = crate::display_template::required_bytes(source_bit, pitch, width, height)
+            else { return false; };
+        if span > source.len() || x.checked_add(width).is_none_or(|end| end > self.width)
+            || y.checked_add(height).is_none_or(|end| end > self.height)
+        { return false; }
+        let (Ok(x), Ok(y), Ok(width), Ok(height)) = (
+            i16::try_from(x), i16::try_from(y), i16::try_from(width), i16::try_from(height),
+        ) else { return false; };
+        let len = source.len();
+        let ptr = source.as_mut_ptr();
+        // SAFETY: the screen owns this bitmap. Require a board bitmap before
+        // passing the original Chip or Fast allocation to the P96 draw path.
+        unsafe {
+            let bitmap = (*self.raw).BitMap;
+            if bitmap.is_null() || p96::get_bitmap_attr(self.p96, bitmap, p96::P96BMA_ISONBOARD) == 0 {
+                return false;
+            }
+            graphics::WaitBlit(self.graphics);
+            graphics::BltTemplate(self.graphics, ptr, i16::from(source_bit), pitch as i16,
+                self.raw, x, y, width, height);
+            // Keep these observable byte writes between dispatch and completion.
+            // The driver can read any of the byte values, never freed storage.
+            for index in 0..len {
+                let byte = ptr.add(index);
+                byte.write_volatile(!byte.read_volatile());
+            }
+            graphics::WaitBlit(self.graphics);
+        }
+        true
+    }
+
     /// Blit eight borrowed source planes into this P96 screen using a 4-bit
     /// Amiga minterm. `PlanarSource` keeps each plane live; this waits before
     /// return so callers can immediately reuse its storage.
@@ -1070,6 +1141,62 @@ impl PrivatePixels<'_> {
             graphics::WaitBlit(self.graphics);
         }
         true
+    }
+
+    /// Validate Latin-1 text and hold the font and bytes for repeated draws.
+    /// Drawing state stays available through [`PreparedText::draw_at`].
+    pub fn prepare_text<'p>(&'p mut self, bytes: &'p [u8]) -> Option<PreparedText<'p, 's>> {
+        let count = i16::try_from(bytes.len()).ok().filter(|&count| count != 0)?;
+        // TextExtent uses signed 16-bit pixel arithmetic. Bound its worst
+        // possible advance before asking graphics.library to measure text.
+        let font = unsafe { (*self.raw).Font };
+        if font.is_null() {
+            return None;
+        }
+        let mut largest = t::TextExtent {
+            te_Width: 0,
+            te_Height: 0,
+            te_Extent: t::Rectangle { MinX: 0, MinY: 0, MaxX: 0, MaxY: 0 },
+        };
+        // SAFETY: this RastPort and its font belong to the borrowed screen.
+        unsafe { graphics::FontExtent(self.graphics, font, &mut largest) };
+        let cell = (i64::from(largest.te_Extent.MaxX) - i64::from(largest.te_Extent.MinX)).abs() + 1;
+        let advance = cell.max(i64::from(largest.te_Width).abs())
+            + i64::from(unsafe { (*self.raw).TxSpacing }).abs()
+            + i64::from(unsafe { (*font).tf_BoldSmear });
+        if bytes.len() as i64 * advance + cell + i64::from(unsafe { (*font).tf_YSize })
+            > i64::from(i16::MAX)
+        {
+            return None;
+        }
+        let mut extent = t::TextExtent {
+            te_Width: 0,
+            te_Height: 0,
+            te_Extent: t::Rectangle { MinX: 0, MinY: 0, MaxX: 0, MaxY: 0 },
+        };
+        // SAFETY: the screen owns this RastPort and bytes stays borrowed.
+        unsafe {
+            graphics::TextExtent(self.graphics, self.raw, bytes.as_ptr(), count, &mut extent);
+        }
+        let margin = if unsafe { (*self.graphics).LibNode.lib_Version } < 47
+            && (unsafe { (*font).tf_Flags } as u32 & t::FPF_PROPORTIONAL != 0
+                || !unsafe { (*font).tf_CharSpace }.is_null()
+                || !unsafe { (*font).tf_CharKern }.is_null())
+        { 1 } else { 0 };
+        Some(PreparedText { pixels: self, bytes, count: count as u16,
+            extent: extent.te_Extent, margin })
+    }
+
+    /// Read a CLUT8 pen index through graphics.library `ReadPixel`.
+    ///
+    /// Use this when comparing indexed pens. Picasso96 `read_pixel` returns
+    /// its own encoded value, which need not equal the pen index.
+    pub fn read_pen(&self, x: u16, y: u16) -> Option<u8> {
+        if self.depth != 8 || x >= self.width || y >= self.height { return None; }
+        let (x, y) = (i16::try_from(x).ok()?, i16::try_from(y).ok()?);
+        // SAFETY: the RastPort belongs to this live screen and coordinates fit.
+        unsafe { graphics::WaitBlit(self.graphics) };
+        u8::try_from(unsafe { graphics::ReadPixel(self.graphics, self.raw, x, y) }).ok()
     }
 
     fn array_region(&self, x: u16, y: u16, width: u16, height: u16, count: usize, bytes: usize) -> Option<i16> {

@@ -283,7 +283,7 @@ pub use amiga_core::fileops::DosFiles;
 pub use amiga_core::reaction::{Flow, Object, PublicScreen, Reaction, Sections, Step, tag};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 #[doc(inline)]
-pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, PrivatePixels, PublicScreenLock, ScreenIcon, ScreenWindow, IconLayoutError, PublicWindowInfo, ResidentDetails, ResidentIdTooLong, ResidentInfo, TaskInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchIdentity, WorkbenchPreferences};
+pub use amiga_core::display::{AmigaError, Canvas, Event, Exec, Graphics, Intuition, MemorySnapshot, P96Mode, P96ModeError, Picasso96, PreparedText, PrivatePixels, PublicScreenLock, ScreenIcon, ScreenWindow, IconLayoutError, PublicWindowInfo, ResidentDetails, ResidentIdTooLong, ResidentInfo, TaskInfo, TemporaryScreen, Window, WindowBuilder, WorkbenchIdentity, WorkbenchPreferences};
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "compact")))]
 pub use amiga_core::hardware::{Miggy1200NetworkSnapshot, Miggy1200NetworkTransport, Miggy1200RtgStatus, Miggy1200WheelCounter};
 

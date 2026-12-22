@@ -434,6 +434,21 @@ pub fn pixel_array_bounds() -> Check {
         ensure!(pixels.set_area_pattern(&PATTERN, 0));
         pixels.clear_area_pattern();
         ensure!(!pixels.set_draw_mode(3) && !pixels.move_to(width, y) && !pixels.draw_to(x, height));
+        for class in [amiga::MemoryClass::Chip, amiga::MemoryClass::Fast] {
+            let mut block = amiga::MemoryBlock::new(4, class).ok_or("template allocation")?;
+            block.copy_from_slice(&[0x55, 0xaa, 0xb6, 0x29]);
+            ensure!(!pixels.probe_template_source_reuse(&mut block, 16, 2, 0, 0, 1, 1));
+            ensure!(!pixels.probe_template_source_reuse(&mut block, 0, 4, 0, 0, 1, 2));
+            ensure!(!pixels.probe_template_source_reuse(&mut block, 0, 2, width, 0, 1, 1));
+            ensure!(block[..] == [0x55, 0xaa, 0xb6, 0x29]);
+            ensure!(pixels.probe_template_source_reuse(&mut block, 15, 2, 0, 0, 1, 1));
+            ensure!(block[..] == [0xaa, 0x55, 0x49, 0xd6]);
+        }
+        {
+            let mut text = pixels.prepare_text(b"Bounds").ok_or("could not measure text")?;
+            ensure!(!text.draw_at(u16::MAX, 16) && !text.draw_at(8, height + 30));
+            ensure!(text.draw_at(8, 20));
+        }
         let source = amiga::PlanarSource::new(17, 1, [amiga::PlanarPlane::One; 8]).unwrap();
         ensure!(!pixels.blit_planar(&source, 16, 0, x, y, 2, 1, 12));
         ensure!(!pixels.blit_planar(&source, 0, u16::MAX, x, y, 1, 1, 12));
