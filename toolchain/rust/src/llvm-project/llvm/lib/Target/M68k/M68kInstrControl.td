@@ -12,7 +12,7 @@
 ///
 ///  Machine:
 ///
-///       BRA   [x]     BSR  [~]     Bcc [~]     DBcc [ ]     FBcc [x]
+///       BRA   [x]     BSR  [~]     Bcc [~]     DBRA [x]    FBcc [x]
 ///       FDBcc [ ]     FNOP [ ]     FPn [ ]     FScc [ ]     FTST [x]
 ///       JMP   [~]     JSR  [x]     NOP [x]     RTD  [!]     RTR  [ ]
 ///       RTS   [x]     Scc  [~]     TST [ ]
@@ -97,8 +97,7 @@ class MxSccR<string CC>
     : MxInst<(outs MxDRD8:$dst), (ins), "s"#CC#"\t$dst",
              [(set i8:$dst, (MxSetCC !cast<PatLeaf>("MxCOND"#CC), CCR))]> {
   let Inst = (descend 0b0101, !cast<MxEncCondOp>("MxCC"#CC).Value, 0b11,
-              /*MODE without last bit*/0b00,
-              /*REGISTER prefixed with D/A bit*/(operand "$dst", 4));
+              /*MODE*/0b000, (operand "$dst", 3));
 }
 
 class MxSccM<string CC, MxOperand MEMOpd, ComplexPattern MEMPat, MxEncMemOp DST_ENC>
@@ -202,6 +201,18 @@ foreach cc = [ "cc", "ls", "lt", "eq", "mi", "ne", "ge",
                "cs", "pl", "gt", "hi", "vc", "le", "vs"] in {
 def : Pat<(MxBrCond bb:$target, !cast<PatLeaf>("MxCOND"#cc), CCR),
           (!cast<Instruction>("B"#cc#"8") MxBrTarget8:$target)>;
+}
+
+// DBRA decrements only the low word of Dn and branches while it is not -1.
+// The extension word holds a signed displacement relative to that word.
+let isBranch = 1, isTerminator = 1, Constraints = "$src = $reg" in
+def DBRA16 : MxInst<(outs MxDRD16:$reg),
+                    (ins MxDRD16:$src, MxBrTarget16:$target),
+                    "dbra\t$reg, $target", []> {
+  let Inst = (ascend
+    (descend 0b0101, MxCCf.Value, 0b1100, 0b1, (operand "$reg", 3)),
+    (operand "$target", 16, (encoder "encodePCRelImm<16>"))
+  );
 }
 
 //===----------------------------------------------------------------------===//
@@ -332,6 +343,7 @@ def CALLk : MxCall<MxPCI32, MxEncAddrMode_k<"dst">>;
 def CALLq : MxCall<MxPCD32, MxEncAddrMode_q<"dst">>;
 def CALLl : MxCall<MxPCIBD32, MxEncAddrMode_l<"dst">>;
 def CALLf : MxCall<MxARII32, MxEncAddrMode_f<"dst">>;
+let Defs = [D0] in
 def CALLp : MxCall<MxARID32, MxEncAddrMode_p<"dst">>;
 def CALLb : MxCall<MxAL32,  MxEncAddrMode_abs<"dst", true>>;
 def CALLj : MxCall<MxARI32, MxEncAddrMode_j<"dst">>;
@@ -347,6 +359,7 @@ multiclass CallPat<MxCall callOp, Predicate pred> {
 defm : CallPat<CALLq, IsPIC>;
 defm : CallPat<CALLb, IsNotPIC>;
 
+def : Pat<(MxCall MxCP_ARID:$dst), (CALLp MxARID32:$dst)>;
 def : Pat<(MxCall iPTR:$dst), (CALLj MxARI32:$dst)>;
 
 //===----------------------------------------------------------------------===//

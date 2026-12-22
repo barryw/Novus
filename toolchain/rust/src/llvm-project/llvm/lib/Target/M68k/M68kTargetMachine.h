@@ -47,6 +47,8 @@ public:
 
   const M68kSubtarget *getSubtargetImpl(const Function &F) const override;
 
+  TargetTransformInfo getTargetTransformInfo(const Function &F) const override;
+
   MachineFunctionInfo *
   createMachineFunctionInfo(BumpPtrAllocator &Allocator, const Function &F,
                             const TargetSubtargetInfo *STI) const override;

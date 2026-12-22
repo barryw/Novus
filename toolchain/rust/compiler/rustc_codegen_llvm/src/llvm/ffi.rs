@@ -186,6 +186,9 @@ pub(crate) enum CallConv {
     AvrNonBlockingInterrupt = 84,
     AvrInterrupt = 85,
     AmdgpuKernel = 91,
+    M68kAmigaServer = 128,
+    M68kAmigaRegFrame = 129,
+    M68kAmigaVector = 130,
 }
 
 /// Must match the layout of `LLVMLinkage`.

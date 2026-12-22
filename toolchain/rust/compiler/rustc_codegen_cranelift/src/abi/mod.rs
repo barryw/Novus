@@ -76,7 +76,7 @@ pub(crate) fn conv_to_call_conv(
             _ => default_call_conv,
         },
 
-        CanonAbi::Interrupt(_) | CanonAbi::Arm(_) | CanonAbi::Swift => {
+        CanonAbi::Interrupt(_) | CanonAbi::Arm(_) | CanonAbi::Swift | CanonAbi::M68kFastcall | CanonAbi::M68kAmigaServer | CanonAbi::M68kAmigaRegFrame | CanonAbi::M68kAmigaVector => {
             sess.dcx().fatal(format!("call conv {c:?} is not yet implemented"))
         }
         CanonAbi::GpuKernel => {

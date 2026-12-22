@@ -73,6 +73,10 @@ pub fn extern_abi_stability(abi: ExternAbi) -> Result<(), UnstableAbi> {
         | ExternAbi::Custom
         | ExternAbi::Stdcall { .. }
         | ExternAbi::Fastcall { .. }
+        | ExternAbi::M68kFastcall
+        | ExternAbi::M68kAmigaServer
+        | ExternAbi::M68kAmigaRegFrame
+        | ExternAbi::M68kAmigaVector
         | ExternAbi::Thiscall { .. }
         | ExternAbi::Aapcs { .. }
         | ExternAbi::Win64 { .. }

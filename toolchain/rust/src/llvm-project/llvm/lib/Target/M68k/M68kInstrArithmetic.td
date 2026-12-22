@@ -620,6 +620,26 @@ defm TST8  : MMxTst<MxType8d>;
 defm TST16 : MMxTst<MxType16d>;
 defm TST32 : MMxTst<MxType32d>;
 
+// 68020-68040 accept address-register direct TST.L. Keep incoming A-register
+// callback arguments in An while D0-D7 remain live at function entry.
+let Predicates = [HasTstAddressRegister], AddedComplexity = 11 in
+def TST32a : MxTst_R<MxType32a> {
+  let Inst = (descend 0b01001010,
+                      MxEncSize32.Value,
+                      /*MODE*/0b001, /*REGISTER*/(operand "$reg", 3));
+}
+
+// MC68060 removed TST An. CMPA immediate preserves the zero-test path
+// without borrowing a data register from a full register-frame callback.
+let Predicates = [AtLeastM68060], Defs = [CCR], AddedComplexity = 13 in
+def CMPA32a0 : MxInst<(outs), (ins MxType32a.ROp:$reg),
+    "cmpa.l\t#0, $reg",
+    [(set CCR, (MxCmp (i32 0), MxType32a.VT:$reg))]> {
+  let Inst = (ascend
+    (descend 0b1011, (operand "$reg", 3), 0b111,
+             /* immediate EA */ 0b111, 0b100),
+    0b00000000000000000000000000000000);
+}
 
 //===----------------------------------------------------------------------===//
 // EXT

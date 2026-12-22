@@ -137,6 +137,10 @@ impl<'tcx> Stable<'tcx> for CanonAbi {
             CanonAbi::RustTail => CallConvention::Tail,
             CanonAbi::Custom => CallConvention::Custom,
             CanonAbi::Swift => CallConvention::Swift,
+            CanonAbi::M68kFastcall => CallConvention::M68kFastcall,
+            CanonAbi::M68kAmigaServer => CallConvention::M68kAmigaServer,
+            CanonAbi::M68kAmigaRegFrame => CallConvention::M68kAmigaRegFrame,
+            CanonAbi::M68kAmigaVector => CallConvention::M68kAmigaVector,
             CanonAbi::Arm(arm_call) => match arm_call {
                 ArmCall::Aapcs => CallConvention::ArmAapcs,
                 ArmCall::CCmseNonSecureCall => CallConvention::CCmseNonSecureCall,

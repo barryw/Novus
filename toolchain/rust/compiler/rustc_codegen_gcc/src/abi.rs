@@ -351,6 +351,18 @@ pub fn conv_to_fn_attribute<'gcc>(sess: &Session, conv: CanonAbi) -> Option<FnAt
             // gcc/gccjit does not have anything for Swift's calling convention.
             sess.dcx().fatal("gcc/gccjit backend does not support Swift calling convention")
         }
+        CanonAbi::M68kFastcall => {
+            sess.dcx().fatal("gcc/gccjit backend does not support M68kFastcall calling convention")
+        }
+        CanonAbi::M68kAmigaServer => {
+            sess.dcx().fatal("gcc/gccjit backend does not support M68kAmigaServer calling convention")
+        }
+        CanonAbi::M68kAmigaRegFrame => {
+            sess.dcx().fatal("gcc/gccjit backend does not support M68kAmigaRegFrame calling convention")
+        }
+        CanonAbi::M68kAmigaVector => {
+            sess.dcx().fatal("gcc/gccjit backend does not support M68kAmigaVector calling convention")
+        }
         CanonAbi::Arm(arm_call) => match arm_call {
             ArmCall::CCmseNonSecureCall => FnAttribute::ArmCmseNonsecureCall,
             ArmCall::CCmseNonSecureEntry => FnAttribute::ArmCmseNonsecureEntry,

@@ -37,6 +37,15 @@ pub enum CanonAbi {
     /// and not tied to a specific target architecture.
     Swift,
 
+    /// Novus M68k register argument convention.
+    M68kFastcall,
+    /// Novus Amiga Exec interrupt-server convention.
+    M68kAmigaServer,
+    /// Novus fixed Amiga register-frame callback convention.
+    M68kAmigaRegFrame,
+    /// Novus call-only A6-relative Amiga library vector convention.
+    M68kAmigaVector,
+
     /// ABIs relevant to 32-bit Arm targets
     Arm(ArmCall),
     /// ABI relevant to GPUs: the entry point for a GPU kernel
@@ -67,6 +76,10 @@ impl CanonAbi {
             CanonAbi::C
             | CanonAbi::Custom
             | CanonAbi::Swift
+            | CanonAbi::M68kFastcall
+            | CanonAbi::M68kAmigaServer
+            | CanonAbi::M68kAmigaRegFrame
+            | CanonAbi::M68kAmigaVector
             | CanonAbi::Arm(_)
             | CanonAbi::GpuKernel
             | CanonAbi::Interrupt(_)
@@ -88,6 +101,10 @@ impl fmt::Display for CanonAbi {
             CanonAbi::RustTail => ExternAbi::RustTail,
             CanonAbi::Custom => ExternAbi::Custom,
             CanonAbi::Swift => ExternAbi::Swift,
+            CanonAbi::M68kFastcall => ExternAbi::M68kFastcall,
+            CanonAbi::M68kAmigaServer => ExternAbi::M68kAmigaServer,
+            CanonAbi::M68kAmigaRegFrame => ExternAbi::M68kAmigaRegFrame,
+            CanonAbi::M68kAmigaVector => ExternAbi::M68kAmigaVector,
             CanonAbi::Arm(arm_call) => match arm_call {
                 ArmCall::Aapcs => ExternAbi::Aapcs { unwind: false },
                 ArmCall::CCmseNonSecureCall => ExternAbi::CmseNonSecureCall,

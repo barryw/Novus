@@ -45,10 +45,7 @@ inline bool CC_M68k_Any_AssignToReg(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
 
   // Address registers have %a register priority
   static const MCPhysReg AddrRegList[] = {
-      M68k::A0,
-      M68k::A1,
-      M68k::D0,
-      M68k::D1,
+      M68k::A0, M68k::A1, M68k::A2, M68k::D0, M68k::D1,
   };
 
   const auto &ArgTypes = CCInfo.ArgTypeList;
@@ -70,6 +67,48 @@ inline bool CC_M68k_Any_AssignToReg(unsigned &ValNo, MVT &ValVT, MVT &LocVT,
   }
 
   return false;
+}
+
+/// Fixed register slots let SDK macros name sparse callback arguments without
+/// assembly glue or a calling convention for every P96 hook signature.
+inline bool CC_M68k_AmigaRegisterSlot(unsigned ValNo, unsigned Slot,
+                                     MVT ValVT, MVT LocVT,
+                                     CCValAssign::LocInfo LocInfo,
+                                     CCState &State) {
+  static const MCPhysReg Regs[] = {
+      M68k::D0, M68k::D1, M68k::D2, M68k::D3, M68k::D4,
+      M68k::D5, M68k::D6, M68k::D7, M68k::A0, M68k::A1,
+      M68k::A2, M68k::A3, M68k::A4, M68k::A5,
+  };
+  if (Slot >= sizeof(Regs) / sizeof(Regs[0]))
+    return false;
+  unsigned Reg = State.AllocateReg(Regs[Slot]);
+  if (!Reg)
+    return false;
+  State.addLoc(CCValAssign::getReg(ValNo, ValVT, Reg, LocVT, LocInfo));
+  return true;
+}
+
+inline bool CC_M68k_AmigaRegFrame(unsigned &ValNo, MVT &ValVT,
+                                 MVT &LocVT, CCValAssign::LocInfo &LocInfo,
+                                 ISD::ArgFlagsTy &ArgFlags, CCState &State) {
+  return CC_M68k_AmigaRegisterSlot(ValNo, ValNo, ValVT, LocVT, LocInfo,
+                                   State);
+}
+
+/// First slot is the library base in A6; remaining slots match regframe.
+inline bool CC_M68k_AmigaVector(unsigned &ValNo, MVT &ValVT,
+                               MVT &LocVT, CCValAssign::LocInfo &LocInfo,
+                               ISD::ArgFlagsTy &ArgFlags, CCState &State) {
+  if (ValNo == 0) {
+    unsigned Reg = State.AllocateReg(M68k::A6);
+    if (!Reg)
+      return false;
+    State.addLoc(CCValAssign::getReg(ValNo, ValVT, Reg, LocVT, LocInfo));
+    return true;
+  }
+  return CC_M68k_AmigaRegisterSlot(ValNo, ValNo - 1, ValVT, LocVT, LocInfo,
+                                   State);
 }
 
 /// f64 return value (C convention): high word in D0, low word in D1, the same

@@ -25,6 +25,7 @@
 #include "llvm/CodeGen/Passes.h" // For IDs of passes that are preserved.
 #include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
 
@@ -290,6 +291,16 @@ bool M68kExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
   }
   case M68k::RET: {
     if (MBB.getParent()->getFunction().getCallingConv() ==
+        CallingConv::M68k_AmigaServer) {
+      const Function &Fn = MBB.getParent()->getFunction();
+      if (Fn.arg_size() != 1 || !Fn.getFunctionType()->getParamType(0)->isPointerTy() ||
+          !Fn.getReturnType()->isIntegerTy(32) ||
+          MBBI->getOperand(0).getImm() != 0)
+        report_fatal_error("Amiga interrupt server must be fn(ptr) -> i32");
+      // Run after the epilogue: CCR.Z must reflect D0 at the RTS itself.
+      BuildMI(MBB, MBBI, DL, TII->get(M68k::TST32d)).addReg(M68k::D0);
+      BuildMI(MBB, MBBI, DL, TII->get(M68k::RTS));
+    } else if (MBB.getParent()->getFunction().getCallingConv() ==
         CallingConv::M68k_INTR) {
       BuildMI(MBB, MBBI, DL, TII->get(M68k::RTE));
     } else if (int64_t StackAdj = MBBI->getOperand(0).getImm(); StackAdj == 0) {

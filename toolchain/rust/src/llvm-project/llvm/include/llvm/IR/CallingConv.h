@@ -297,6 +297,15 @@ namespace CallingConv {
     /// stateless compartment.
     CHERIoT_LibraryCall = 127,
 
+    /// Amiga Exec interrupt server: data in A1, return D0 sets CCR.Z.
+    M68k_AmigaServer = 128,
+
+    /// Fixed D0-D7/A0-A5 register frame for Amiga callback ABIs.
+    M68k_AmigaRegFrame = 129,
+
+    /// Call an Amiga library vector with its base in A6 and sparse register slots.
+    M68k_AmigaVector = 130,
+
     /// The highest possible ID. Must be some 2^k - 1.
     MaxID = 1023
   };
@@ -324,6 +333,7 @@ constexpr bool isCallableCC(CallingConv::ID CC) {
   case CallingConv::AMDGPU_VS:
   case CallingConv::SPIR_KERNEL:
   case CallingConv::PTX_Kernel:
+  case CallingConv::M68k_AmigaServer:
     return false;
   default:
     return true;

@@ -557,6 +557,9 @@ def UseInlineFPU : Predicate<"Subtarget->useInlineFPU()">;
 def HasWideMulDiv
     : Predicate<"Subtarget->atLeastM68020() && !Subtarget->atLeastM68060()">,
       AssemblerPredicate<(all_of FeatureISA20, (not FeatureISA60))>;
+def HasTstAddressRegister
+    : Predicate<"Subtarget->atLeastM68020() && !Subtarget->atLeastM68060()">,
+      AssemblerPredicate<(all_of FeatureISA20, (not FeatureISA60))>;
 
 //===----------------------------------------------------------------------===//
 // Condition Codes
@@ -639,27 +642,19 @@ def Mximm8_neg1to8  : ImmLeaf<i8,  [{ return Imm >= -8 && Imm <= -1; }]>;
 def Mximm16_neg1to8 : ImmLeaf<i16, [{ return Imm >= -8 && Imm <= -1; }]>;
 def Mximm32_neg1to8 : ImmLeaf<i32, [{ return Imm >= -8 && Imm <= -1; }]>;
 
-// Helper fragments for loads.
-// It's always safe to treat a anyext i16 load as a i32 load if the i16 is
-// known to be 32-bit aligned or better. Ditto for i8 to i16.
+// MOVE must read exactly the load's memory width. Widening an extending load
+// reads adjacent bytes and selects the wrong half on big-endian M68k; for MMIO
+// it can also access a different register.
 def Mxloadi16 : PatFrag<(ops node:$ptr), (i16 (unindexedload node:$ptr)), [{
   LoadSDNode *LD = cast<LoadSDNode>(N);
-  ISD::LoadExtType ExtType = LD->getExtensionType();
-  if (ExtType == ISD::NON_EXTLOAD)
-    return true;
-  if (ExtType == ISD::EXTLOAD)
-    return LD->getAlign() >= 2 && !LD->isSimple();
-  return false;
+  return LD->getExtensionType() == ISD::NON_EXTLOAD &&
+         LD->getMemoryVT() == MVT::i16;
 }]>;
 
 def Mxloadi32 : PatFrag<(ops node:$ptr), (i32 (unindexedload node:$ptr)), [{
   LoadSDNode *LD = cast<LoadSDNode>(N);
-  ISD::LoadExtType ExtType = LD->getExtensionType();
-  if (ExtType == ISD::NON_EXTLOAD)
-    return true;
-  if (ExtType == ISD::EXTLOAD)
-    return LD->getAlign() >= 4 && !LD->isSimple();
-  return false;
+  return LD->getExtensionType() == ISD::NON_EXTLOAD &&
+         LD->getMemoryVT() == MVT::i32;
 }]>;
 
 def Mxstoreloadi8_safe : PatFrag<(ops node:$dst, node:$src),

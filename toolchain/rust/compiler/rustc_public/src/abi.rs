@@ -651,6 +651,10 @@ pub enum CallConvention {
     Custom,
 
     Swift,
+    M68kFastcall,
+    M68kAmigaServer,
+    M68kAmigaRegFrame,
+    M68kAmigaVector,
 
     // Target-specific calling conventions.
     ArmAapcs,

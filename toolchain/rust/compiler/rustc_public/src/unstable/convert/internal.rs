@@ -623,6 +623,10 @@ impl RustcInternal for Abi {
             Abi::RustTail => rustc_abi::ExternAbi::RustTail,
             Abi::Custom => rustc_abi::ExternAbi::Custom,
             Abi::Swift => rustc_abi::ExternAbi::Swift,
+            Abi::M68kFastcall => rustc_abi::ExternAbi::M68kFastcall,
+            Abi::M68kAmigaServer => rustc_abi::ExternAbi::M68kAmigaServer,
+            Abi::M68kAmigaRegFrame => rustc_abi::ExternAbi::M68kAmigaRegFrame,
+            Abi::M68kAmigaVector => rustc_abi::ExternAbi::M68kAmigaVector,
         }
     }
 }

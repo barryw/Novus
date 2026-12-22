@@ -80,6 +80,16 @@ pub enum ExternAbi {
     /// extremely constrained barely-C ABI for TrustZone
     CmseNonSecureEntry,
 
+    /* m68k */
+    /// Pointer arguments prefer A0, A1, A2; integer arguments prefer D0, D1.
+    M68kFastcall,
+    /// Amiga Exec interrupt server: is_Data in A1, return in D0 and CCR.Z.
+    M68kAmigaServer,
+    /// Fixed D0-D7/A0-A5 register frame for Amiga callbacks.
+    M68kAmigaRegFrame,
+    /// Call-only A6-relative Amiga library vector, with fixed register slots.
+    M68kAmigaVector,
+
     /* gpu */
     /// An entry-point function called by the GPU's host
     GpuKernel,
@@ -197,6 +207,10 @@ abi_impls! {
             GpuKernel =><= "gpu-kernel",
             LlvmIntrinsic =><= "llvm-intrinsic",
             Msp430Interrupt =><= "msp430-interrupt",
+            M68kFastcall =><= "m68k-fastcall",
+            M68kAmigaServer =><= "m68k-amiga-server",
+            M68kAmigaRegFrame =><= "m68k-amiga-regframe",
+            M68kAmigaVector =><= "m68k-amiga-vector",
             PtxKernel =><= "ptx-kernel",
             RiscvInterruptM =><= "riscv-interrupt-m",
             RiscvInterruptS =><= "riscv-interrupt-s",
@@ -352,6 +366,8 @@ impl ExternAbi {
                 // See https://godbolt.org/z/jq5TE5jK1.
                 false
             }
+            Self::M68kFastcall | Self::M68kAmigaServer | Self::M68kAmigaRegFrame
+            | Self::M68kAmigaVector => false,
             Self::Custom => {
                 // This ABI does not support calls at all (except via assembly).
                 false
@@ -402,6 +418,9 @@ impl ExternAbi {
             | ExternAbi::Cdecl { .. }
             | ExternAbi::Stdcall { .. }
             | ExternAbi::Fastcall { .. }
+            | ExternAbi::M68kFastcall
+            | ExternAbi::M68kAmigaRegFrame
+            | ExternAbi::M68kAmigaVector
             | ExternAbi::Thiscall { .. }
             | ExternAbi::Vectorcall { .. }
             | ExternAbi::SysV64 { .. }
@@ -418,6 +437,7 @@ impl ExternAbi {
             | ExternAbi::RiscvInterruptM
             | ExternAbi::RiscvInterruptS
             | ExternAbi::X86Interrupt => false,
+            ExternAbi::M68kAmigaServer => false,
         }
     }
 }

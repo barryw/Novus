@@ -1054,6 +1054,10 @@ impl<'tcx> Stable<'tcx> for rustc_abi::ExternAbi {
             ExternAbi::RiscvInterruptS => Abi::RiscvInterruptS,
             ExternAbi::Custom => Abi::Custom,
             ExternAbi::Swift => Abi::Swift,
+            ExternAbi::M68kFastcall => Abi::M68kFastcall,
+            ExternAbi::M68kAmigaServer => Abi::M68kAmigaServer,
+            ExternAbi::M68kAmigaRegFrame => Abi::M68kAmigaRegFrame,
+            ExternAbi::M68kAmigaVector => Abi::M68kAmigaVector,
         }
     }
 }

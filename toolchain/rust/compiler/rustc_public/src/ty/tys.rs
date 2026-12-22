@@ -876,6 +876,10 @@ pub enum Abi {
     RustInvalid,
     Custom,
     Swift,
+    M68kFastcall,
+    M68kAmigaServer,
+    M68kAmigaRegFrame,
+    M68kAmigaVector,
 }
 
 /// A binder represents a possibly generic type and its bound vars.

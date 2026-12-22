@@ -210,7 +210,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             CanonAbi::Custom
             // The interrupt ABIs should only be called by the CPU. They have complex
             // pre- and postconditions, and can use non-standard instructions like `iret` on x86.
-            | CanonAbi::Interrupt(_) => {
+            | CanonAbi::Interrupt(_)
+            | CanonAbi::M68kAmigaServer => {
                 let err = crate::diagnostics::AbiCannotBeCalled { span, abi };
                 self.tcx.dcx().emit_err(err);
             }
@@ -227,6 +228,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             | CanonAbi::RustPreserveNone
             | CanonAbi::RustTail
             | CanonAbi::Swift
+            | CanonAbi::M68kFastcall
+            | CanonAbi::M68kAmigaRegFrame
+            | CanonAbi::M68kAmigaVector
             | CanonAbi::Arm(_)
             | CanonAbi::X86(_) => {}
         }

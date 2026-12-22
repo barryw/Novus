@@ -17,6 +17,8 @@
 #include "M68kSubtarget.h"
 #include "M68kTargetObjectFile.h"
 #include "TargetInfo/M68kTargetInfo.h"
+#include "llvm/Analysis/TargetTransformInfo.h"
+#include "llvm/Analysis/TargetTransformInfoImpl.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
 #include "llvm/CodeGen/GlobalISel/Legalizer.h"
@@ -60,6 +62,20 @@ CodeModel::Model getEffectiveCodeModel(std::optional<CodeModel::Model> CM,
   }
   return CM.value();
 }
+
+class M68kTTIImpl final : public TargetTransformInfoImplCRTPBase<M68kTTIImpl> {
+  using BaseT = TargetTransformInfoImplCRTPBase<M68kTTIImpl>;
+public:
+  explicit M68kTTIImpl(const DataLayout &DL) : BaseT(DL) {}
+
+  bool isLSRCostLess(const TargetTransformInfo::LSRCost &A,
+                     const TargetTransformInfo::LSRCost &B) const override {
+    // On 68k an indexed memory operand costs more than (An)+ in a loop.
+    if (A.Insns != B.Insns)
+      return A.Insns < B.Insns;
+    return BaseT::isLSRCostLess(A, B);
+  }
+};
 } // end anonymous namespace
 
 M68kTargetMachine::M68kTargetMachine(const Target &T, const Triple &TT,
@@ -90,6 +106,11 @@ M68kTargetMachine::getSubtargetImpl(const Function &F) const {
   if (!I)
     I = std::make_unique<M68kSubtarget>(TargetTriple, CPU, FS, *this);
   return I.get();
+}
+
+TargetTransformInfo
+M68kTargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<M68kTTIImpl>(F.getDataLayout()));
 }
 
 MachineFunctionInfo *M68kTargetMachine::createMachineFunctionInfo(

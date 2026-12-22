@@ -22,6 +22,7 @@
 #include "MCTargetDesc/M68kMCAsmInfo.h"
 
 #include "llvm/ADT/Statistic.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -98,6 +99,8 @@ M68kTargetLowering::M68kTargetLowering(const M68kTargetMachine &TM,
   setTruncStoreAction(MVT::i32, MVT::i16, Expand);
   setTruncStoreAction(MVT::i32, MVT::i8, Expand);
   setTruncStoreAction(MVT::i16, MVT::i8, Expand);
+
+  setIndexedStoreAction(ISD::POST_INC, MVT::i16, Legal);
 
   setOperationAction({ISD::MUL, ISD::SDIV, ISD::UDIV}, MVT::i8, Promote);
   setOperationAction({ISD::MUL, ISD::SDIV, ISD::UDIV}, MVT::i16, Legal);
@@ -351,6 +354,22 @@ bool M68kTargetLowering::isLegalAddressingMode(const DataLayout &DL,
   return isInt<8>(AM.BaseOffs);
 }
 
+bool M68kTargetLowering::getPostIndexedAddressParts(
+    SDNode *N, SDNode *Op, SDValue &Base, SDValue &Offset,
+    ISD::MemIndexedMode &AM, SelectionDAG &DAG) const {
+  auto *Store = dyn_cast<StoreSDNode>(N);
+  if (!Store || Store->isTruncatingStore() ||
+      Store->getMemoryVT() != MVT::i16 || Op->getOpcode() != ISD::ADD)
+    return false;
+  auto *Increment = dyn_cast<ConstantSDNode>(Op->getOperand(1));
+  if (!Increment || Increment->getZExtValue() != 2)
+    return false;
+  Base = Op->getOperand(0);
+  Offset = DAG.getConstant(2, SDLoc(N), MVT::i32);
+  AM = ISD::POST_INC;
+  return true;
+}
+
 bool M68kTargetLowering::isCheapToSpeculateCtlz(Type *Ty) const {
   return Subtarget.atLeastM68020() &&
          (Ty->isIntegerTy(8) || Ty->isIntegerTy(16) || Ty->isIntegerTy(32));
@@ -431,35 +450,6 @@ MVT M68kTargetLowering::getScalarShiftAmountTy(const DataLayout &DL,
 
 #define GET_CALLING_CONV_IMPL
 #include "M68kGenCallingConv.inc"
-
-enum StructReturnType { NotStructReturn, RegStructReturn, StackStructReturn };
-
-static StructReturnType
-callIsStructReturn(const SmallVectorImpl<ISD::OutputArg> &Outs) {
-  if (Outs.empty())
-    return NotStructReturn;
-
-  const ISD::ArgFlagsTy &Flags = Outs[0].Flags;
-  if (!Flags.isSRet())
-    return NotStructReturn;
-  if (Flags.isInReg())
-    return RegStructReturn;
-  return StackStructReturn;
-}
-
-/// Determines whether a function uses struct return semantics.
-static StructReturnType
-argsAreStructReturn(const SmallVectorImpl<ISD::InputArg> &Ins) {
-  if (Ins.empty())
-    return NotStructReturn;
-
-  const ISD::ArgFlagsTy &Flags = Ins[0].Flags;
-  if (!Flags.isSRet())
-    return NotStructReturn;
-  if (Flags.isInReg())
-    return RegStructReturn;
-  return StackStructReturn;
-}
 
 /// Make a copy of an aggregate at address specified by "Src" to address
 /// "Dst" with size and alignment information specified by the specific
@@ -740,13 +730,49 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   bool IsVarArg = CLI.IsVarArg;
 
   MachineFunction &MF = DAG.getMachineFunction();
-  StructReturnType SR = callIsStructReturn(Outs);
+  bool HasStructReturn = !Outs.empty() && Outs[0].Flags.isSRet();
   bool IsSibcall = false;
   M68kMachineFunctionInfo *MFI = MF.getInfo<M68kMachineFunctionInfo>();
+  bool IsVectorCall = CallConv == CallingConv::M68k_AmigaVector;
+  bool IsRegFrameIndirect =
+      CallConv == CallingConv::M68k_AmigaRegFrame &&
+      !isa<GlobalAddressSDNode>(Callee) &&
+      !isa<ExternalSymbolSDNode>(Callee);
+  bool SavesA6 = IsVectorCall || IsRegFrameIndirect;
   // const M68kRegisterInfo *TRI = Subtarget.getRegisterInfo();
 
-  if (CallConv == CallingConv::M68k_INTR)
+  if (CallConv == CallingConv::M68k_INTR ||
+      CallConv == CallingConv::M68k_AmigaServer)
     report_fatal_error("M68k interrupts may not be called directly");
+  if (CallConv == CallingConv::M68k_AmigaRegFrame &&
+      (IsVarArg || Outs.size() != 14 || Ins.size() != 1 ||
+       llvm::any_of(Outs, [](const ISD::OutputArg &Arg) {
+         return Arg.VT != MVT::i32;
+       }) ||
+       Ins[0].VT != MVT::i32))
+    report_fatal_error("Amiga register frame call must be fn(u32 x 14) -> u32");
+  if (IsRegFrameIndirect && CLI.CB && CLI.CB->isMustTailCall())
+    report_fatal_error("indirect Amiga register frame call cannot be musttail");
+  if (IsVectorCall &&
+      (IsVarArg || Outs.size() != 15 || Ins.size() != 1 ||
+       llvm::any_of(Outs, [](const ISD::OutputArg &Arg) {
+         return Arg.VT != MVT::i32;
+       }) ||
+       Ins[0].VT != MVT::i32 ||
+       !isa<ConstantSDNode>(Callee) ||
+       (CLI.CB && CLI.CB->isMustTailCall())))
+    report_fatal_error("Amiga vector call needs a constant LVO and fn(u32 x 15) -> u32");
+  if (IsVectorCall) {
+    MF.getRegInfo().addLiveIn(M68k::A6);
+    int64_t Offset = cast<ConstantSDNode>(Callee)->getSExtValue();
+    if (Offset >= 0 || Offset < -32768 || Offset % 6 != 0)
+      report_fatal_error("Amiga vector LVO must be a negative six-byte offset");
+    Callee = DAG.getNode(ISD::ADD, DL, getPointerTy(DAG.getDataLayout()),
+                         DAG.getRegister(M68k::A6, MVT::i32),
+                         DAG.getConstant(Offset, DL, MVT::i32));
+  }
+  if (SavesA6)
+    IsTailCall = false;
 
   auto Attr = MF.getFunction().getFnAttribute("disable-tail-calls");
   if (Attr.getValueAsBool())
@@ -763,7 +789,7 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   } else if (IsTailCall) {
     // Check if it's really possible to do a tail call.
     IsTailCall = IsEligibleForTailCallOptimization(
-        Callee, CallConv, IsVarArg, SR != NotStructReturn,
+        Callee, CallConv, IsVarArg, HasStructReturn,
         MF.getFunction().hasStructRetAttr(), CLI.RetTy, Outs, OutVals, Ins,
         DAG);
 
@@ -790,6 +816,8 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 
   // Get a count of how many bytes are to be pushed on the stack.
   unsigned NumBytes = CCInfo.getAlignedCallFrameSize();
+  if (SavesA6)
+    NumBytes += IsRegFrameIndirect ? 8 : 4; // Saved A6, then target address.
   if (IsSibcall) {
     // This is a sibcall. The memory operands are available in caller's
     // own caller's stack.
@@ -831,6 +859,20 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   if (!IsSibcall)
     Chain = DAG.getCALLSEQ_START(Chain, NumBytesToPush,
                                  NumBytes - NumBytesToPush, DL);
+
+  if (SavesA6) {
+    SDValue OldA6 = DAG.getCopyFromReg(Chain, DL, M68k::A6, MVT::i32);
+    Chain = OldA6.getValue(1);
+    SDValue SP = DAG.getCopyFromReg(Chain, DL, M68k::SP, MVT::i32);
+    Chain = SP.getValue(1);
+    Chain = DAG.getStore(Chain, DL, OldA6, SP, MachinePointerInfo());
+    if (IsRegFrameIndirect) {
+      SDValue TargetSlot = DAG.getNode(
+          ISD::ADD, DL, MVT::i32, SP, DAG.getConstant(4, DL, MVT::i32));
+      Chain = DAG.getStore(Chain, DL, Callee, TargetSlot,
+                           MachinePointerInfo());
+    }
+  }
 
   SDValue RetFI;
   // Load return address for tail calls.
@@ -914,6 +956,15 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
     }
   }
 
+  // Every other outgoing value must be materialized before A6 stops being
+  // the caller's frame pointer.
+  if (IsVectorCall) {
+    assert(!RegsToPass.empty() && RegsToPass.front().first == M68k::A6);
+    auto Base = RegsToPass.front();
+    RegsToPass.erase(RegsToPass.begin());
+    RegsToPass.push_back(Base);
+  }
+
   // For tail calls lower the arguments to the 'real' stack slots.  Sibcalls
   // don't need this because the eligibility check rejects calls that require
   // shuffling arguments passed in memory.
@@ -978,9 +1029,32 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   // and flag operands which copy the outgoing args into registers.
   SDValue InGlue;
   for (unsigned i = 0, e = RegsToPass.size(); i != e; ++i) {
+    SDValue Arg = RegsToPass[i].second;
+    if (IsVectorCall && M68k::AR32RegClass.contains(RegsToPass[i].first)) {
+      // Full vector calls leave no data register for an address-argument reload.
+      SDValue Class = DAG.getTargetConstant(M68k::AR32RegClassID, DL, MVT::i32);
+      Arg = SDValue(DAG.getMachineNode(TargetOpcode::COPY_TO_REGCLASS, DL,
+                                       MVT::i32, Arg, Class), 0);
+    }
     Chain = DAG.getCopyToReg(Chain, DL, RegsToPass[i].first,
-                             RegsToPass[i].second, InGlue);
+                             Arg, InGlue);
     InGlue = Chain.getValue(1);
+  }
+  if (IsRegFrameIndirect) {
+    // All fourteen argument registers are occupied at the call site. Keep
+    // A6 as the frame pointer until every argument has been copied.
+    SDValue SP = DAG.getCopyFromReg(Chain, DL, M68k::SP, MVT::i32, InGlue);
+    Chain = SP.getValue(1);
+    InGlue = SP.getValue(2);
+    SDValue TargetSlot = DAG.getNode(
+        ISD::ADD, DL, MVT::i32, SP, DAG.getConstant(4, DL, MVT::i32));
+    SDValue Target = DAG.getLoad(MVT::i32, DL, Chain, TargetSlot,
+                                 MachinePointerInfo());
+    Chain = Target.getValue(1);
+    InGlue = SDValue();
+    Chain = DAG.getCopyToReg(Chain, DL, M68k::A6, Target, InGlue);
+    InGlue = Chain.getValue(1);
+    Callee = DAG.getRegister(M68k::A6, MVT::i32);
   }
 
   if (Callee->getOpcode() == ISD::GlobalAddress) {
@@ -1037,6 +1111,8 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   for (unsigned i = 0, e = RegsToPass.size(); i != e; ++i)
     Ops.push_back(DAG.getRegister(RegsToPass[i].first,
                                   RegsToPass[i].second.getValueType()));
+  if (IsRegFrameIndirect)
+    Ops.push_back(DAG.getRegister(M68k::A6, MVT::i32));
 
   // Add a register mask operand representing the call-preserved registers.
   const uint32_t *Mask = RegInfo->getCallPreservedMask(MF, CallConv);
@@ -1056,12 +1132,28 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   Chain = DAG.getNode(M68kISD::CALL, DL, {MVT::Other, MVT::Glue}, Ops);
   InGlue = Chain.getValue(1);
 
+  if (SavesA6) {
+    Chain = LowerCallResult(Chain, InGlue, CallConv, IsVarArg, Ins, DL, DAG,
+                            InVals);
+    InGlue = Chain.getValue(2);
+    SDValue SP = DAG.getCopyFromReg(Chain, DL, M68k::SP, MVT::i32, InGlue);
+    Chain = SP.getValue(1);
+    InGlue = SP.getValue(2);
+    SDValue OldA6 = DAG.getLoad(MVT::i32, DL, Chain, SP,
+                                MachinePointerInfo());
+    Chain = OldA6.getValue(1);
+    InGlue = SDValue();
+    Chain = DAG.getCopyToReg(Chain, DL, M68k::A6, OldA6, InGlue);
+    InGlue = Chain.getValue(1);
+  }
+
   // Create the CALLSEQ_END node.
   unsigned NumBytesForCalleeToPop;
   if (M68k::isCalleePop(CallConv, IsVarArg,
                         DAG.getTarget().Options.GuaranteedTailCallOpt)) {
     NumBytesForCalleeToPop = NumBytes; // Callee pops everything
-  } else if (!canGuaranteeTCO(CallConv) && SR == StackStructReturn) {
+  } else if (!canGuaranteeTCO(CallConv) && HasStructReturn &&
+             !ArgLocs.empty() && ArgLocs[0].isMemLoc()) {
     // If this is a call to a struct-return function, the callee
     // pops the hidden struct pointer, so we have to push it back.
     NumBytesForCalleeToPop = 4;
@@ -1084,6 +1176,8 @@ SDValue M68kTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 
   // Handle result values, copying them out of physregs into vregs that we
   // return.
+  if (SavesA6)
+    return Chain;
   return LowerCallResult(Chain, InGlue, CallConv, IsVarArg, Ins, DL, DAG,
                          InVals);
 }
@@ -1169,6 +1263,13 @@ SDValue M68kTargetLowering::LowerFormalArguments(
   SmallVector<Type *, 4> ArgTypes;
   for (const Argument &Arg : MF.getFunction().args())
     ArgTypes.emplace_back(Arg.getType());
+  if (CCID == CallingConv::M68k_AmigaRegFrame &&
+      (IsVarArg || ArgTypes.size() != 14 ||
+       !MF.getFunction().getReturnType()->isIntegerTy(32) ||
+       llvm::any_of(ArgTypes, [](Type *Ty) { return !Ty->isIntegerTy(32); })))
+    report_fatal_error("Amiga register frame must be fn(u32 x 14) -> u32");
+  if (CCID == CallingConv::M68k_AmigaVector)
+    report_fatal_error("Amiga library vector ABI is call-only");
   M68kCCState CCInfo(ArgTypes, CCID, IsVarArg, MF, ArgLocs, *DAG.getContext());
 
   CCInfo.AnalyzeFormalArguments(Ins, CC_M68k);
@@ -1284,8 +1385,10 @@ SDValue M68kTargetLowering::LowerFormalArguments(
     MMFI->setBytesToPopOnReturn(StackSize); // Callee pops everything.
   } else {
     MMFI->setBytesToPopOnReturn(0); // Callee pops nothing.
-    // If this is an sret function, the return should pop the hidden pointer.
-    if (!canGuaranteeTCO(CCID) && argsAreStructReturn(Ins) == StackStructReturn)
+    // FastCC may place sret in A0 without an inreg flag. Pop only when the
+    // assigned location really is a stack slot.
+    if (!canGuaranteeTCO(CCID) && !Ins.empty() && Ins[0].Flags.isSRet() &&
+        !ArgLocs.empty() && ArgLocs[0].isMemLoc())
       MMFI->setBytesToPopOnReturn(4);
   }
 
@@ -3512,6 +3615,10 @@ std::pair<unsigned, const TargetRegisterClass *>
 M68kTargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
                                                  StringRef Constraint,
                                                  MVT VT) const {
+  // Clang spells the condition-code clobber as "cc", while the M68k
+  // pseudo-register is named "ccr". Keep comparisons from crossing asm calls.
+  if (Constraint == "{cc}")
+    return {M68k::CCR, &M68k::CCRCRegClass};
   if (Constraint.size() == 1) {
     switch (Constraint[0]) {
     case 'r':

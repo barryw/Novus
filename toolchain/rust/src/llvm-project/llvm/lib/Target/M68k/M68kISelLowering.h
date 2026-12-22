@@ -61,6 +61,10 @@ public:
                              unsigned AddrSpace,
                              Instruction *I = nullptr) const override;
 
+  bool getPostIndexedAddressParts(SDNode *N, SDNode *Op, SDValue &Base,
+                                  SDValue &Offset, ISD::MemIndexedMode &AM,
+                                  SelectionDAG &DAG) const override;
+
   bool isCheapToSpeculateCtlz(Type *Ty) const override;
   bool isCheapToSpeculateCttz(Type *Ty) const override;
 

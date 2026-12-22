@@ -93,6 +93,22 @@ def CC_M68k_Fast : CallingConv<[
   CCDelegateTo<CC_M68k_Common>
 ]>;
 
+/// Exec calls interrupt servers with is_Data in A1. No stack parameters.
+def CC_M68k_AmigaServer : CallingConv<[
+  CCIfPtr<CCAssignToReg<[A1]>>
+]>;
+
+/// Fourteen fixed u32 slots: D0-D7, then A0-A5. Unused callback registers
+/// are represented by unused parameters and removed by the optimizer.
+def CC_M68k_AmigaRegFrame : CallingConv<[
+  CCIfType<[i32], CCCustom<"CC_M68k_AmigaRegFrame">>
+]>;
+
+/// Call-only library vector: base in A6, then D0-D7 and A0-A5.
+def CC_M68k_AmigaVector : CallingConv<[
+  CCIfType<[i32], CCCustom<"CC_M68k_AmigaVector">>
+]>;
+
 def CC_M68k_C : CallingConv<[
   /// Promote i1/i8/i16 arguments to i32.
   CCIfType<[i1, i8, i16], CCPromoteToType<i32>>,
@@ -111,6 +127,9 @@ def CC_M68k_C : CallingConv<[
 
 /// This is the root argument convention for the M68k backend.
 def CC_M68k : CallingConv<[
+  CCIfCC<"CallingConv::M68k_AmigaServer", CCDelegateTo<CC_M68k_AmigaServer>>,
+  CCIfCC<"CallingConv::M68k_AmigaRegFrame", CCDelegateTo<CC_M68k_AmigaRegFrame>>,
+  CCIfCC<"CallingConv::M68k_AmigaVector", CCDelegateTo<CC_M68k_AmigaVector>>,
   CCIfCC<"CallingConv::Fast", CCDelegateTo<CC_M68k_Fast>>,
   CCDelegateTo<CC_M68k_C>
 ]>;

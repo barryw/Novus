@@ -58,6 +58,7 @@ impl AbiMap {
             Arch::Avr => ArchKind::Avr,
             Arch::LoongArch32 | Arch::LoongArch64 => ArchKind::LoongArch,
             Arch::Msp430 => ArchKind::Msp430,
+            Arch::M68k => ArchKind::M68k,
             Arch::Nvptx64 => ArchKind::Nvptx,
             Arch::RiscV32 | Arch::RiscV64 => ArchKind::Riscv,
             Arch::SpirV => ArchKind::Spirv,
@@ -107,6 +108,14 @@ impl AbiMap {
             (ExternAbi::RustTail, _) => CanonAbi::RustTail,
 
             (ExternAbi::Swift, _) => CanonAbi::Swift,
+            (ExternAbi::M68kFastcall, ArchKind::M68k) => CanonAbi::M68kFastcall,
+            (ExternAbi::M68kFastcall, _) => return AbiMapping::Invalid,
+            (ExternAbi::M68kAmigaServer, ArchKind::M68k) => CanonAbi::M68kAmigaServer,
+            (ExternAbi::M68kAmigaServer, _) => return AbiMapping::Invalid,
+            (ExternAbi::M68kAmigaRegFrame, ArchKind::M68k) => CanonAbi::M68kAmigaRegFrame,
+            (ExternAbi::M68kAmigaRegFrame, _) => return AbiMapping::Invalid,
+            (ExternAbi::M68kAmigaVector, ArchKind::M68k) => CanonAbi::M68kAmigaVector,
+            (ExternAbi::M68kAmigaVector, _) => return AbiMapping::Invalid,
 
             (ExternAbi::System { .. }, ArchKind::X86)
                 if os == OsKind::Windows && !has_c_varargs =>
@@ -222,6 +231,7 @@ enum ArchKind {
     Avr,
     LoongArch,
     Msp430,
+    M68k,
     Nvptx,
     Riscv,
     X86,

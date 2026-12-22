@@ -1379,6 +1379,10 @@ pub fn fn_can_unwind(tcx: TyCtxt<'_>, fn_def_id: Option<DefId>, abi: ExternAbi) 
         | RiscvInterruptS
         | RustInvalid
         | Swift
+        | M68kFastcall
+        | M68kAmigaServer
+        | M68kAmigaRegFrame
+        | M68kAmigaVector
         | LlvmIntrinsic => false,
         Rust | RustCall | RustCold | RustPreserveNone | RustTail => {
             tcx.sess.panic_strategy().unwinds()

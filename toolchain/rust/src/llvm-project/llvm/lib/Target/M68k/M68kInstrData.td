@@ -150,6 +150,16 @@ class MxMove_MI<MxType TYPE, MxOpBundle DST, MxMoveEncoding ENC,
              [(store SRC.ImmPat:$src, DST.Pat:$dst)], ENC>;
 } // let mayStore = 1
 
+// MOVE.W (An)+ updates An as part of the store. Tie the updated pointer to
+// the address operand so register allocation preserves that side effect.
+let mayStore = 1, isCodeGenOnly = 1, Constraints = "$updated = $dst" in
+def MOV16od_POST : MxMove<"w", (outs AR32:$updated),
+                            (ins MxARIPI16:$dst, DR16:$src),
+    [(set AR32:$updated,
+          (post_store i16:$src, i32:$dst, (i32 2)))],
+    MxMoveEncoding<MxMoveSize16, MxMoveDstOpEnc_o,
+                   MxMoveSrcOpEnc_d>>;
+
 foreach REG = ["r", "a", "d"] in
 foreach AM = MxMoveDstAMs in {
   foreach TYPE = !if(!eq(REG, "d"), [MxType8, MxType16, MxType32], [MxType16, MxType32]) in
