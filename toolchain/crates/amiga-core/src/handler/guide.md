@@ -74,8 +74,8 @@ file handler on the partition.
 An imported Amiga GCC handler can use this ownership check from C. Build the
 support object with `python3 toolchain/build-handler-support.py novus-handler.elf`,
 then run `m68k-amigaos-objcopy -O amiga novus-handler.elf novus-handler.o`.
-Link the resulting object into the handler. Include
-`toolchain/include/novus/handler.h` and call
+Link the resulting object into the handler. Include the generated sibling
+header `novus-handler.h` and call
 `novus_handler_take_image(DOSBase, node, process)` after receiving startup
 and before allocating per-run resources or replying. The Rust code and its
 stack check support a 68000 caller without a Rust runtime initializer.

@@ -2,6 +2,7 @@
 """Build the relocatable handler startup support for Amiga GCC clients."""
 import argparse
 import os
+import shutil
 from pathlib import Path
 from runpy import run_path
 import subprocess
@@ -9,6 +10,9 @@ from tempfile import TemporaryDirectory
 
 
 def build(output: Path):
+    header = output.with_suffix(".h")
+    if header == output:
+        raise ValueError("Use distinct object and header filenames")
     root = Path(__file__).resolve().parent
     sdk = run_path(str(root / "build-executable-llvm.py"))
     rust, llvm, crates = (sdk[name] for name in ("RUST", "LLVM", "CRATES"))
@@ -43,6 +47,7 @@ def build(output: Path):
             raise ValueError("Handler support needs unavailable runtime symbols: " + undefined)
         subprocess.run([llvm / "llvm-objcopy", "--redefine-sym", f"{entry}=_{entry}", obj, output],
                        check=True)
+        shutil.copyfile(crates / "amiga-core/include/novus/handler.h", header)
 
 
 if __name__ == "__main__":
