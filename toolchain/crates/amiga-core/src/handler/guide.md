@@ -71,6 +71,16 @@ instead, and its next use fails with `ERROR_OBJECT_IN_USE` until the
 machine restarts: with no code in the node, DOS could start its standard
 file handler on the partition.
 
+An imported Amiga GCC handler can use this ownership check from C. Build the
+support object with `python3 toolchain/build-handler-support.py novus-handler.elf`,
+then run `m68k-amigaos-objcopy -O amiga novus-handler.elf novus-handler.o`.
+Link the resulting object into the handler. Include
+`toolchain/include/novus/handler.h` and call
+`novus_handler_take_image(DOSBase, node, process)` after receiving startup
+and before allocating per-run resources or replying. The Rust code and its
+stack check support a 68000 caller without a Rust runtime initializer.
+Normal Rust handlers perform this step during startup automatically.
+
 A loaded image runs one handler: its statics are that handler's. A second
 unit started from the same image, as partitions that share one
 `FileSystem.resource` entry are, fails to start with `ERROR_OBJECT_IN_USE`:

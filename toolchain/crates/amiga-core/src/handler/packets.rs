@@ -279,7 +279,7 @@ pub fn run<F: FileSystem>(volume: Option<&str>) -> Result<(), HandlerError> {
             return Err(HandlerError::Start(Error::NO_FREE_STORE));
         };
         held.packet = startup;
-        super::take_image(node, process);
+        super::take_image(base, node, process);
         let fs = match F::start(&startup_text((*node).dn_Startup.0 as u32)) {
             Ok(fs) => fs,
             Err(error) => {

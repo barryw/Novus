@@ -33,8 +33,14 @@ use core::ptr;
 /// handler", which could take this filesystem's partition for its own. The
 /// next start of the unit runs the image again, and the startup code
 /// refuses it.
+///
+/// # Safety
+/// Call from the handler process before acknowledging its startup packet.
+/// `node` must be that packet's device node, `process` the current DOS
+/// process, and `base` an open dos.library (V37 or newer).
 #[cfg(target_arch = "m68k")]
-unsafe fn take_image(node: *mut t::DeviceNode, process: *mut t::Process) {
+#[unsafe(export_name = "novus_handler_take_image")]
+pub unsafe extern "C" fn take_image(base: dos::Base, node: *mut t::DeviceNode, process: *mut t::Process) {
     let exec = exec_base();
     // SAFETY: the caller checked that `node` and `process` are live. Forbid
     // keeps the lists read below from changing and is how the resident list
@@ -46,7 +52,7 @@ unsafe fn take_image(node: *mut t::DeviceNode, process: *mut t::Process) {
         exec::Forbid(exec);
         let image = (*node).dn_SegList;
         (*node).dn_SegList = t::BPTR(0);
-        if !image.is_null() && started_from(process) == image && !held_elsewhere(image) {
+        if !image.is_null() && started_from(process) == image && !held_elsewhere(base, image) {
             (*process).pr_Flags |= t::PRF_FREESEGLIST as i32;
         }
         exec::Permit(exec);
@@ -68,7 +74,7 @@ unsafe fn started_from(process: *mut t::Process) -> t::BPTR {
 /// True when a `FileSystem.resource` entry, a device in the DOS list, or a
 /// resident segment holds `image`. Called under Forbid.
 #[cfg(target_arch = "m68k")]
-unsafe fn held_elsewhere(image: t::BPTR) -> bool {
+unsafe fn held_elsewhere(base: dos::Base, image: t::BPTR) -> bool {
     let exec = exec_base();
     // SAFETY: Forbid, held by the caller, keeps every list walked here from
     // changing. Only the DOS list's semaphore is skipped: a task that holds
@@ -85,8 +91,7 @@ unsafe fn held_elsewhere(image: t::BPTR) -> bool {
                 entry = (*entry).fse_Node.ln_Succ.cast();
             }
         }
-        let Some(dos) = Dos::startup() else { return true };
-        let info = baddr::<t::DosInfo>((*(*dos.raw().cast::<t::DosLibrary>()).dl_Root).rn_Info.0 as u32);
+        let info = baddr::<t::DosInfo>((*(*base.cast::<t::DosLibrary>()).dl_Root).rn_Info.0 as u32);
         let mut entry = baddr::<t::DosList>((*info).di_DevInfo.0 as u32);
         while !entry.is_null() {
             if (*entry).dol_Type == t::DLT_DEVICE as i32 && (*entry).dol_misc.dol_handler.dol_SegList == image {
@@ -168,7 +173,7 @@ pub fn serve(mut handle: impl FnMut(Request) -> (i32, i32)) -> Result<(), Handle
             dos::ReplyPkt(base, startup, 0, Error::NO_FREE_STORE.0);
             return Err(HandlerError::Start(Error::NO_FREE_STORE));
         };
-        take_image(node.cast(), process);
+        take_image(base, node.cast(), process);
         (*node).dol_Task = port;
         dos::ReplyPkt(base, startup, -1, 0);
         loop {

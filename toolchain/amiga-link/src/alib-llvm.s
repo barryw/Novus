@@ -67,6 +67,7 @@ strlen:
 ; exec saves on a task switch. A stack pointer outside tc_SPLower..tc_SPUpper
 ; is not the task's own stack (supervisor mode, or a stack exec was not told
 ; about) and is not checked.
+    .section .text.__amiga_stack_probe,"ax",@progbits
     .globl __amiga_stack_probe
     .globl __amiga_stack_probe_end
     .set STACK_MARGIN, 1024
