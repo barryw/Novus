@@ -238,6 +238,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "fastcallprobe"
+version = "0.1.0"
+dependencies = [
+ "amiga-sys",
+]
+
+[[package]]
 name = "first-app"
 version = "0.1.0"
 dependencies = [

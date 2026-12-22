@@ -2,6 +2,12 @@
 
 Source requirements: [`docs/novus-prd.md`](../docs/novus-prd.md). This is a working audit, not release certification. Started: 2026-11-26.
 
+The published compiler includes the Amiga library-vector, callback-register
+and interrupt-server calling conventions. FS-UAE 3.1/3.2 and Miggy1200 ran
+the [native ABI and RAM-backed device checks](crates/tests/fastcallprobe/README.md).
+These checks cover the 68020 ABI. Other CPU profiles still require their own
+hardware qualification.
+
 The Miggy1200 RTG capture uses an owned card handle, a checked 2 MiB VRAM
 aperture, and a staged DOS file. The A1200 RTGDump release matched all
 345,626 indexed bytes and 691,226 RGB565 bytes on Miggy1200. After warmup,
