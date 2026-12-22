@@ -80,7 +80,7 @@ mod worker;
 #[cfg(target_arch = "m68k")]
 pub use driver::{DriverLoadError, DriverName, is_device_resident};
 #[cfg(target_arch = "m68k")]
-pub use device::{DeviceRegistration, DeviceTask};
+pub use device::{DeviceRegistration, DeviceTask, HandlerStop, HandlerStopError};
 #[cfg(all(target_arch = "m68k", feature = "alloc"))]
 pub use file::{FileError, VolumeFlushError};
 #[cfg(target_arch = "m68k")]

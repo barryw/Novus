@@ -111,6 +111,14 @@ NUL-terminated strings. It quotes each argument for AmigaDOS Shell and rejects
 characters that could trigger expansion or line control. `None` also means
 invalid input or allocation failure; `Some(code)` is the command result.
 
+Use `Dos::stop_file_handler(device, expected_handler)` to stop a registered
+filesystem from a worker. Pass a device name without its trailing colon and
+a qualified handler path for an exact match. A bare filename accepts that
+filename in any directory. The call waits for the handler's reply. A busy
+handler may refuse with its DOS error. After `HandlerStop::Accepted(task)`,
+use `wait_volume_release(task, ticks)` if teardown must finish before continuing.
+An idle registration stays registered.
+
 `Dos::device_registration()` reads only the DOS device list. It compares the
 registered handler path before reporting `Running` or `Stopped`, so callers
 can avoid touching a different filesystem that owns the same name. `None`
