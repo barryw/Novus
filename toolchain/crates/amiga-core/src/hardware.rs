@@ -294,6 +294,93 @@ impl Miggy1200RtgStatus {
         unsafe { address.write_volatile(rgb & 0x00ff_ffff) };
     }
 
+    /// Show eight 90-pixel indexed bars in the board's diagnostic framebuffer.
+    /// Replaces its pixels and palette and leaves direct scanout active until RTGOff.
+    pub fn show_indexed_bars(&self, first_color: u32) -> bool {
+        self.draw_indexed_bars([first_color, 0x00ff00, 0x0000ff, 0xffffff,
+                                0, 0xffff00, 0x00ffff, 0xff00ff])
+    }
+
+    /// Display the original mode-valid, first-line and display flags in the first bar.
+    pub fn inspect_indexed_status(&self) -> Option<u8> {
+        let status = self.read();
+        self.show_indexed_bars(crate::rtg_bars::status_color(status)).then_some(status)
+    }
+
+    /// Display bits 0 through 7 of the original pixel format as green or red bars.
+    pub fn inspect_indexed_format(&self) -> bool {
+        // SAFETY: attach checked the card and keeps its register aperture mapped.
+        let format = unsafe { (0x00b8_0104 as *const u16).read_volatile() };
+        self.draw_indexed_bars(crate::rtg_bars::format_palette(format))
+    }
+
+    /// Display the eight original descriptor checks from RTGInspectRegs8.
+    pub fn inspect_indexed_registers(&self) -> bool {
+        let mut registers = [0; 8];
+        for (i, value) in registers[..7].iter_mut().enumerate() {
+            // SAFETY: these seven aligned words are the checked board's display descriptor.
+            *value = unsafe { (0x00b8_0100 as *const u16).add(i).read_volatile() };
+        }
+        registers[7] = self.word();
+        self.draw_indexed_bars(crate::rtg_bars::register_palette(registers))
+    }
+
+    fn draw_indexed_bars(&self, colors: [u32; 8]) -> bool {
+        for (index, color) in colors.into_iter().enumerate() {
+            self.set_palette_entry(index as u8, color);
+        }
+        let mut frame = 0x0200_0000 as *mut u16;
+        for _ in 0..480 {
+            crate::rtg_bars::indexed_row(|pair| {
+                // SAFETY: each of 480 rows has exactly 360 words in the mapped 2 MiB VRAM.
+                unsafe {
+                    frame.write_volatile(pair);
+                    frame = frame.add(1);
+                }
+            });
+        }
+        self.activate_indexed_test_mode()
+    }
+
+    /// Show alternating red and green indexed pixels for the byte-order diagnostic.
+    pub fn show_indexed_pixel_order(&self) -> bool {
+        self.set_palette_entry(1, 0xff0000);
+        self.set_palette_entry(2, 0x00ff00);
+        let mut frame = 0x0200_0000 as *mut u16;
+        for _ in 0..480 {
+            crate::rtg_bars::pixel_order_row(|pair| {
+                // SAFETY: 360 aligned words per row fit in the checked board's VRAM.
+                unsafe {
+                    frame.write_volatile(pair);
+                    frame = frame.add(1);
+                }
+            });
+        }
+        self.activate_indexed_test_mode()
+    }
+
+    fn activate_indexed_test_mode(&self) -> bool {
+        // SAFETY: the card is held open. No waits occur while publishing the descriptor.
+        unsafe {
+            exec::Forbid(exec_base());
+            (0x00b8_0100 as *mut u32).write_volatile(0x0200_0000);
+            (0x00b8_0104 as *mut u16).write_volatile(35);
+            (0x00b8_0108 as *mut u16).write_volatile(720);
+            (0x00b8_010a as *mut u16).write_volatile(480);
+            (0x00b8_010c as *mut u16).write_volatile(720);
+            // P96 can leave pixels blanked on the native desktop. Enable alone keeps them black.
+            let display_control = (0x00b8_011c as *const u16).read_volatile() & 0x8000 != 0;
+            let blank = 0x00b8_011a as *mut u16;
+            if display_control {
+                blank.write_volatile(0);
+            }
+            (0x00b8_0106 as *mut u16).write_volatile(1);
+            let active = self.indexed_test_mode() && (!display_control || blank.read_volatile() == 0);
+            exec::Permit(exec_base());
+            active
+        }
+    }
+
     /// Check RTGTest8 status across 45 frames and color its health bar.
     /// Returns `None` unless the indexed test mode is active. Register status
     /// alone cannot prove that the HDMI picture is visible.

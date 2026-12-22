@@ -1,0 +1,28 @@
+[package]
+name = "rtg-indexed-bars"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+
+[[bin]]
+name = "RTGTest8"
+path = "src/test8.rs"
+
+[[bin]]
+name = "RTGInspect8"
+path = "src/inspect8.rs"
+
+[[bin]]
+name = "RTGPixelOrder8"
+path = "src/pixel_order8.rs"
+
+[[bin]]
+name = "RTGInspectFormat8"
+path = "src/inspect_format8.rs"
+
+[[bin]]
+name = "RTGInspectRegs8"
+path = "src/inspect_regs8.rs"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga = { path = "../../amiga", default-features = false, features = ["compact"] }
