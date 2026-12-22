@@ -190,6 +190,88 @@ impl Dos {
         }
     }
 
+    /// Checks each component through its parent drawer, without following a
+    /// filesystem link. Returns an error if any component is missing.
+    pub fn path_has_link_no_follow(&self, name: &CStr) -> Result<bool, FileError> {
+        let path = name.to_bytes();
+        let colon = path.iter().position(|&b| b == b':').ok_or(FileError::Open)?;
+        if colon == 0 || path.len() >= 512 || colon + 1 == path.len() {
+            return Err(FileError::Open);
+        }
+        let mut parent = [0u8; 512];
+        let volume_end = colon + 1;
+        let mut length = volume_end;
+        parent[..length].copy_from_slice(&path[..length]);
+        for component in path[length..].split(|&b| b == b'/') {
+            if component.is_empty() || component.contains(&b':') {
+                return Err(FileError::Open);
+            }
+            let directory =
+                CStr::from_bytes_with_nul(&parent[..=length]).map_err(|_| FileError::Open)?;
+            let kind = self.direct_entry_type(directory, component)?;
+            if kind == t::ST_SOFTLINK as i32
+                || kind == t::ST_LINKDIR as i32
+                || kind == t::ST_LINKFILE as i32
+            {
+                return Ok(true);
+            }
+            if length != volume_end {
+                parent[length] = b'/';
+                length += 1;
+            }
+            parent[length..length + component.len()].copy_from_slice(component);
+            length += component.len();
+            parent[length] = 0;
+        }
+        Ok(false)
+    }
+
+    fn direct_entry_type(&self, parent: &CStr, child: &[u8]) -> Result<i32, FileError> {
+        let base = self.raw();
+        // SAFETY: the parent lock stays live during Examine/ExNext, and the
+        // FileInfoBlock is aligned and contains only plain C fields.
+        unsafe {
+            let lock = sys::Lock(base, parent.as_ptr().cast(), t::ACCESS_READ);
+            if lock.is_null() {
+                return Err(FileError::Open);
+            }
+            #[repr(C, align(4))]
+            struct AlignedFib(t::FileInfoBlock);
+            let mut storage = AlignedFib(core::mem::zeroed());
+            let fib = &mut storage.0;
+            let result = if sys::Examine(base, lock, fib) == 0 {
+                Err(FileError::Open)
+            } else {
+                loop {
+                    if sys::ExNext(base, lock, fib) == 0 {
+                        break Err(FileError::Open);
+                    }
+                    let name = &fib.fib_FileName;
+                    let Some(size) = name.iter().position(|&b| b == 0) else {
+                        break Err(FileError::Open);
+                    };
+                    if size == child.len()
+                        && child.iter().zip(name).all(|(&a, &b)| {
+                            a.to_ascii_lowercase() == (b as u8).to_ascii_lowercase()
+                        })
+                    {
+                        break Ok(fib.fib_DirEntryType);
+                    }
+                }
+            };
+            sys::UnLock(base, lock);
+            result
+        }
+    }
+
+    /// Sets AmigaDOS protection bits on a staged file.
+    pub fn set_protection(&self, name: &CStr, bits: u32) -> Result<(), FileError> {
+        // SAFETY: name is NUL-terminated and the DOS base remains open.
+        (unsafe { sys::SetProtection(self.raw(), name.as_ptr().cast(), bits as i32) } != 0)
+            .then_some(())
+            .ok_or(FileError::Write)
+    }
+
     /// Reads a file if present, distinguishing a missing file from an I/O failure.
     pub fn read_optional_file(&self, name: &CStr, max_bytes: usize) -> Result<Option<Vec<u8>>, FileError> {
         match self.read_file(name, max_bytes) {

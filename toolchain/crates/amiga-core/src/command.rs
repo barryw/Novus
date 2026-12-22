@@ -68,6 +68,37 @@ impl Dos {
         unsafe { sys::SystemTagList(self.base(), command.as_ptr().cast(), tags.as_ptr()) }
     }
 
+    /// Runs quoted arguments with inherited console streams and a chosen
+    /// child stack size. Returns `None` for invalid arguments or allocation
+    /// failure; a negative result is a DOS launch failure.
+    #[cfg(feature = "alloc")]
+    pub fn run_argv(&self, parts: &[&CStr], stack_size: u32) -> Option<i32> {
+        let command = crate::args::quote_shell_argv(parts)?;
+        let command = CStr::from_bytes_with_nul(&command).ok()?;
+        let base = self.base();
+        let tags = [
+            t::TagItem {
+                ti_Tag: t::SYS_Input,
+                ti_Data: unsafe { sys::Input(base) }.0 as u32,
+            },
+            t::TagItem {
+                ti_Tag: t::SYS_Output,
+                ti_Data: unsafe { sys::Output(base) }.0 as u32,
+            },
+            t::TagItem {
+                ti_Tag: t::NP_StackSize,
+                ti_Data: stack_size,
+            },
+            t::TagItem {
+                ti_Tag: t::TAG_DONE,
+                ti_Data: 0,
+            },
+        ];
+        // SAFETY: command and inherited streams remain live until this
+        // synchronous SystemTagList returns.
+        Some(unsafe { sys::SystemTagList(base, command.as_ptr().cast(), tags.as_ptr()) })
+    }
+
     /// Runs a Shell command with both streams connected to `NIL:`.
     ///
     /// Returns `None` if either stream cannot be opened. A nonzero result is

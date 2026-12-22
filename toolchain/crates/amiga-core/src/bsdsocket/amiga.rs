@@ -392,6 +392,16 @@ impl TcpStream<'_> {
         self.socket.wait(self.fd, self.deadline, writing)
     }
 
+    /// Start a fresh deadline for the next transfer. Use this for protocols
+    /// with an idle timeout rather than one deadline for the whole stream.
+    pub fn renew_deadline(&mut self, timeout_ticks: u32) -> Result<(), SocketError> {
+        if timeout_ticks == 0 || timeout_ticks >= 0x8000_0000 {
+            return Err(SocketError::Configure);
+        }
+        self.deadline = self.socket.ticks().wrapping_add(timeout_ticks);
+        Ok(())
+    }
+
     /// Send all bytes before connection deadline.
     pub fn write_all(&self, mut bytes: &[u8]) -> Result<(), SocketError> {
         while !bytes.is_empty() {
@@ -411,14 +421,42 @@ impl TcpStream<'_> {
             .then_some(()).ok_or(SocketError::Transfer)
     }
 
-    /// Receive exactly `bytes.len()` bytes before connection deadline.
+    /// Receive at most `bytes.len()` bytes before the current deadline.
+    /// Zero means EOF for a nonempty buffer.
+    pub fn read_some(&self, bytes: &mut [u8]) -> Result<usize, SocketError> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if cancelled() {
+                return Err(SocketError::Interrupted);
+            }
+            if self.deadline.wrapping_sub(self.socket.ticks()) as i32 <= 0 {
+                return Err(SocketError::Timeout);
+            }
+            // Some stacks can miss a readiness wakeup for data already queued.
+            let amount = unsafe { raw_recv(self.socket.base(), self.fd, bytes) };
+            if amount >= 0 {
+                return (amount as usize <= bytes.len())
+                    .then_some(amount as usize)
+                    .ok_or(SocketError::Transfer);
+            }
+            match unsafe { raw_errno(self.socket.base()) } {
+                EINTR => continue,
+                EAGAIN => self.wait(false)?,
+                _ => return Err(SocketError::Transfer),
+            }
+        }
+    }
+
+    /// Receive exactly `bytes.len()` bytes before the current deadline.
     pub fn read_exact(&self, mut bytes: &mut [u8]) -> Result<(), SocketError> {
         while !bytes.is_empty() {
-            self.wait(false)?;
-            let amount = unsafe { raw_recv(self.socket.base(), self.fd, bytes) };
-            if amount < 0 && matches!(unsafe { raw_errno(self.socket.base()) }, EINTR | EAGAIN) { continue; }
-            if amount <= 0 || amount as usize > bytes.len() { return Err(SocketError::Transfer); }
-            bytes = &mut bytes[amount as usize..];
+            let amount = self.read_some(bytes)?;
+            if amount == 0 {
+                return Err(SocketError::Transfer);
+            }
+            bytes = &mut bytes[amount..];
         }
         Ok(())
     }
