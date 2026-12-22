@@ -327,3 +327,26 @@ pub(super) fn memory_block() -> crate::Check {
     }
     Ok(())
 }
+
+/// Run on its own. The next process must be able to start a fresh counter window.
+pub(crate) fn profile_counter_exit() -> crate::Check {
+    use amiga::hardware::{Miggy1200ProfileCounters as Counters, ProfileError};
+    let exec = amiga::Exec::attach().map_err(|e| e.to_string())?;
+    let error = |e: ProfileError| format!("counter: {e:?}");
+    let mut first = Counters::attach(&exec).map_err(error)?;
+    let mut second = Counters::attach(&exec).map_err(error)?;
+    ensure!(matches!(second.finish(), Err(ProfileError::Status)));
+    first.begin().map_err(error)?;
+    ensure!(first.begin() == Err(ProfileError::Busy));
+    ensure!(second.begin() == Err(ProfileError::Busy));
+    let snapshot = first.finish().map_err(error)?;
+    second.begin().map_err(error)?;
+    drop(second);
+    first.begin().map_err(error)?;
+    let next = first.finish().map_err(error)?;
+    ensure!(next.epoch == snapshot.epoch && next.sequence == snapshot.sequence.wrapping_add(4));
+    first.begin().map_err(error)?;
+    std::mem::forget(first);
+    println!("exiting with active counter window");
+    Ok(())
+}

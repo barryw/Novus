@@ -38,6 +38,8 @@ mod memory_block;
 pub use memory_block::{MemoryBlock, MemoryClass, VolatileWords};
 
 pub mod miggy_profile;
+#[cfg(any(test, all(target_arch = "m68k", any(feature = "std", feature = "runtime"))))]
+mod profile_counters;
 pub mod screen_mode;
 pub use screen_mode::ScreenModePreference;
 

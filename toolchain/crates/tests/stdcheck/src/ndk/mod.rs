@@ -21,6 +21,7 @@ mod diskfont;
 pub mod display;
 mod dos;
 mod exec;
+pub(crate) use exec::profile_counter_exit;
 pub mod exit;
 mod expansion;
 mod gadtools;

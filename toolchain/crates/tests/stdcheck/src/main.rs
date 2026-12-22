@@ -4295,6 +4295,7 @@ fn main() {
             Some("fs") => ("fs", filesystem),
             Some("memory") => ("memory", memory),
             Some("ndk") => ("ndk", ndk_handles),
+            Some("miggy-profile-exit") => ("miggy-profile-exit", ndk::profile_counter_exit),
             // `ndk-only timer icon`: those libraries' checks alone, for a quick run on hardware.
             Some("ndk-only") => ("ndk-only", || ndk::run(&std::env::args().skip(3).collect::<Vec<_>>())),
             Some("env") => ("env", environment),

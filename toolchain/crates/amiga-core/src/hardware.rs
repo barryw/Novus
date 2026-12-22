@@ -500,3 +500,161 @@ mod tests {
         assert!(!native_monitor(0x5004_1000));
     }
 }
+
+/// Failure while using the optional Miggy1200 CPU and memory counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileError {
+    /// Active Miggy1200 card could not be held open.
+    Card,
+    /// FPGA does not advertise the supported 64-word counter contract.
+    Unavailable,
+    /// Another measurement is active or the counter block is resetting.
+    Busy,
+    /// Exec could not allocate tracking state.
+    NoMemory,
+    /// Marker completion did not arrive within the bounded poll count.
+    Timeout,
+    /// Counter block reported an error or omitted the expected marker bit.
+    Status,
+    /// Sequence or epoch changed during the snapshot.
+    Incoherent,
+}
+
+/// One stable 64-word counter snapshot, including the C wire-format CRC.
+pub struct ProfileSnapshot {
+    /// Counter contract version, `0x0101` or `0x0102`.
+    pub version: u16,
+    /// Counter epoch sampled across the complete read.
+    pub epoch: u32,
+    /// Counter sequence sampled across the complete read.
+    pub sequence: u32,
+    /// CRC32 over each word's big-endian bytes.
+    pub crc32: u32,
+    /// All 64 counter words.
+    pub words: [u32; crate::profile_counters::WORDS],
+}
+
+/// Owned access to the optional FPGA CPU and memory counters.
+pub struct Miggy1200ProfileCounters {
+    // Tracked child must drop before the card, including at program exit.
+    session: amiga_sys::exit::Tracked<CounterSession>,
+    _card: Miggy1200RtgStatus,
+}
+
+struct CounterSession {
+    version: u16,
+    // Expected (sequence, epoch) after our BEGIN is acknowledged.
+    active: Option<(u32, u32)>,
+}
+
+impl CounterSession {
+    fn read(&self, index: usize) -> u16 {
+        // SAFETY: the parent card maps these aligned 16-bit profiler registers.
+        unsafe { ((0x00b8_0300 + index * 2) as *const u16).read_volatile() }
+    }
+
+    fn write(&self, index: usize, value: u16) {
+        // SAFETY: only the marker and snapshot index registers are written.
+        unsafe { ((0x00b8_0300 + index * 2) as *mut u16).write_volatile(value) };
+    }
+
+    fn pair(&self, high: usize) -> u32 {
+        (u32::from(self.read(high)) << 16) | u32::from(self.read(high + 1))
+    }
+
+    fn stamp(&self) -> (u32, u32) { (self.pair(8), self.pair(10)) }
+
+    fn ready(&self) -> Result<u16, ProfileError> {
+        for _ in 0..100_000 {
+            let status = self.read(3);
+            if status & crate::profile_counters::BUSY == 0 { return Ok(status); }
+        }
+        Err(ProfileError::Timeout)
+    }
+
+    fn stop(&mut self) -> Result<(u32, u32), ProfileError> {
+        let expected = self.active.ok_or(ProfileError::Status)?;
+        let status = self.ready()?;
+        if !crate::profile_counters::marker_ready(1, status)
+            || status & crate::profile_counters::VALID != 0 || self.stamp() != expected
+        {
+            self.active = None;
+            return Err(ProfileError::Incoherent);
+        }
+        self.write(4, 2);
+        self.active = None;
+        let status = self.ready()?;
+        let stopped = (expected.0.wrapping_add(1), expected.1);
+        if !crate::profile_counters::coherent(stopped, self.stamp(), status) {
+            return Err(ProfileError::Incoherent);
+        }
+        Ok(stopped)
+    }
+}
+
+impl Drop for CounterSession {
+    fn drop(&mut self) {
+        if self.active.is_some() {
+            if let Ok(exec) = amiga_sys::Exec::open(0) {
+                let _guard = exec.Forbid();
+                let _ = self.stop();
+            }
+        }
+    }
+}
+
+impl Miggy1200ProfileCounters {
+    /// Check the active card, profiler ID, supported schema and register count.
+    pub fn attach(exec: &crate::display::Exec) -> Result<Self, ProfileError> {
+        let card = Miggy1200RtgStatus::attach(exec).ok_or(ProfileError::Card)?;
+        let mut session = CounterSession { version: 0, active: None };
+        session.version = crate::profile_counters::version(session.read(0), session.read(1), session.read(2))
+            .ok_or(ProfileError::Unavailable)?;
+        // SAFETY: the card lives in the same owner and drops after its child.
+        let session = unsafe { amiga_sys::exit::Tracked::with_parent(session, card._card.parent()) }
+            .map_err(|_| ProfileError::NoMemory)?;
+        Ok(Self { session, _card: card })
+    }
+
+    /// Begin a measurement only if the FPGA has no active window.
+    pub fn begin(&mut self) -> Result<(), ProfileError> {
+        let exec = amiga_sys::Exec::open(0).map_err(|_| ProfileError::Status)?;
+        let _guard = exec.Forbid();
+        let s = &mut *self.session;
+        if s.active.is_some() || !crate::profile_counters::can_begin(s.read(3)) {
+            return Err(ProfileError::Busy);
+        }
+        let (sequence, epoch) = s.stamp();
+        let expected = (sequence.wrapping_add(1), epoch);
+        s.active = Some(expected);
+        s.write(4, 1);
+        let status = s.ready()?;
+        if !crate::profile_counters::marker_ready(1, status)
+            || status & crate::profile_counters::VALID != 0 || s.stamp() != expected
+        {
+            return Err(ProfileError::Incoherent);
+        }
+        Ok(())
+    }
+
+    /// Stop our window and copy its stable counters before another task can select an index.
+    pub fn finish(&mut self) -> Result<ProfileSnapshot, ProfileError> {
+        let exec = amiga_sys::Exec::open(0).map_err(|_| ProfileError::Status)?;
+        let s = &mut *self.session;
+        let mut words = [0; crate::profile_counters::WORDS];
+        let (sequence, epoch) = {
+            let _guard = exec.Forbid();
+            let stamp = s.stop()?;
+            for (index, word) in words.iter_mut().enumerate() {
+                s.write(5, index as u16);
+                *word = s.pair(6);
+            }
+            if !crate::profile_counters::coherent(stamp, s.stamp(), s.read(3)) {
+                return Err(ProfileError::Incoherent);
+            }
+            stamp
+        };
+        Ok(ProfileSnapshot { version: s.version, epoch, sequence,
+            crc32: crate::profile_counters::crc32(&words), words })
+    }
+}
