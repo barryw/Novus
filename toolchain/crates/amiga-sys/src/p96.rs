@@ -140,3 +140,63 @@ pub unsafe fn rect_fill(base: Base, rastport: *mut t::RastPort, min_x: u16, min_
         );
     }
 }
+
+/// Picasso96 pixel-array descriptor from `libraries/Picasso96.h`.
+#[repr(C)]
+pub struct RenderInfo {
+    /// First byte of the caller-owned pixel array.
+    pub memory: *mut core::ffi::c_void,
+    /// Byte distance between rows; Picasso96 defines this as a signed WORD.
+    pub bytes_per_row: i16,
+    /// Reserved by Picasso96.
+    pub pad: i16,
+    /// One of the `RGBFB_*` pixel formats.
+    pub rgb_format: u32,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<RenderInfo>() == 12);
+    assert!(core::mem::offset_of!(RenderInfo, rgb_format) == 8);
+};
+
+/// Copy pixels into a P96 RastPort through library vector -102.
+///
+/// # Safety
+/// `base` must be an open Picasso96API.library version 2 or later. `render`
+/// must describe readable memory spanning the requested source rectangle;
+/// `rastport` must belong to a live P96 bitmap spanning the destination.
+/// Source storage must stay live until P96 finishes the transfer.
+#[inline(always)]
+pub unsafe fn write_pixel_array(
+    base: Base, render: *const RenderInfo, src_x: u16, src_y: u16,
+    rastport: *mut t::RastPort, dest_x: u16, dest_y: u16, width: u16, height: u16,
+) {
+    let mut registers = [0; 14];
+    registers[..6].copy_from_slice(&[u32::from(src_x), u32::from(src_y),
+        u32::from(dest_x), u32::from(dest_y), u32::from(width), u32::from(height)]);
+    registers[8] = render as u32;
+    registers[9] = rastport as u32;
+    // SAFETY: the caller supplies a live vector and buffers matching its FD contract.
+    unsafe { crate::vector::call::<-102>(base, registers) };
+}
+
+/// Copy pixels out of a P96 RastPort through library vector -108.
+///
+/// # Safety
+/// `base` must be an open Picasso96API.library version 2 or later. `render`
+/// must describe writable memory spanning the destination rectangle;
+/// `rastport` must belong to a live P96 bitmap spanning the source. Storage
+/// must stay live until P96 finishes the transfer.
+#[inline(always)]
+pub unsafe fn read_pixel_array(
+    base: Base, render: *mut RenderInfo, dest_x: u16, dest_y: u16,
+    rastport: *mut t::RastPort, src_x: u16, src_y: u16, width: u16, height: u16,
+) {
+    let mut registers = [0; 14];
+    registers[..6].copy_from_slice(&[u32::from(dest_x), u32::from(dest_y),
+        u32::from(src_x), u32::from(src_y), u32::from(width), u32::from(height)]);
+    registers[8] = render as u32;
+    registers[9] = rastport as u32;
+    // SAFETY: the caller supplies a live vector and buffers matching its FD contract.
+    unsafe { crate::vector::call::<-108>(base, registers) };
+}

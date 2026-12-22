@@ -995,10 +995,11 @@ impl TemporaryScreen<'_, '_> {
         let height = u16::try_from(screen.Height).ok()?;
         if width == 0 || height == 0 || screen.RastPort.BitMap.is_null() { return None; }
         // SAFETY: bitmap belongs to the live screen and graphics.library is open.
-        if unsafe { graphics::GetBitMapAttr(graphics.base, screen.RastPort.BitMap, t::BMA_DEPTH) }
-            != u32::from(self.depth) { return None; }
+        if self.bitmap_depth(graphics) != u32::from(self.depth) { return None; }
         // SAFETY: viewport belongs to the live screen and graphics.library is open.
         if unsafe { graphics::GetVPModeID(graphics.base, &screen.ViewPort) } as u32 != self.display_id { return None; }
+        // SAFETY: the owned library base remains open during inspection and drawing.
+        if unsafe { (*p96.p96.raw()).lib_NegSize } < 126 { return None; }
         // SAFETY: display ID came from a live screen and P96 library stays open.
         if unsafe { p96::get_mode_id_attr(p96.p96.raw(), self.display_id, p96::P96IDA_ISP96) } == 0 { return None; }
         let format = unsafe { p96::get_mode_id_attr(p96.p96.raw(), self.display_id, p96::P96IDA_RGBFORMAT) };
@@ -1028,9 +1029,193 @@ pub struct PrivatePixels<'a> {
 }
 
 impl PrivatePixels<'_> {
+    fn array_region(&self, x: u16, y: u16, width: u16, height: u16, count: usize, bytes: usize) -> Option<i16> {
+        if width == 0 || height == 0 || usize::from(self.depth) != bytes * 8 {
+            return None;
+        }
+        if x.checked_add(width)? > self.width || y.checked_add(height)? > self.height {
+            return None;
+        }
+        if usize::from(width).checked_mul(usize::from(height))? != count {
+            return None;
+        }
+        i16::try_from(usize::from(width).checked_mul(bytes)?).ok()
+    }
+
+    fn write_array<T>(&mut self, x: u16, y: u16, width: u16, height: u16, pixels: &[T]) -> bool {
+        let Some(pitch) = self.array_region(x, y, width, height, pixels.len(), core::mem::size_of::<T>()) else {
+            return false;
+        };
+        let render = p96::RenderInfo {
+            memory: pixels.as_ptr().cast_mut().cast::<core::ffi::c_void>(),
+            bytes_per_row: pitch,
+            pad: 0,
+            rgb_format: if self.depth == 8 { p96::RGBFB_CLUT } else { p96::RGBFB_R5G6B5 },
+        };
+        // SAFETY: array_region checks complete source and destination extents.
+        // WaitBlit keeps caller storage borrowed until P96 finishes reading it.
+        unsafe {
+            graphics::WaitBlit(self.graphics);
+            p96::write_pixel_array(self.p96, &render, 0, 0, self.raw, x, y, width, height);
+            graphics::WaitBlit(self.graphics);
+        }
+        true
+    }
+
+    fn read_array<T>(&mut self, x: u16, y: u16, width: u16, height: u16, pixels: &mut [T]) -> bool {
+        let Some(pitch) = self.array_region(x, y, width, height, pixels.len(), core::mem::size_of::<T>()) else {
+            return false;
+        };
+        let mut render = p96::RenderInfo {
+            memory: pixels.as_mut_ptr().cast::<core::ffi::c_void>(),
+            bytes_per_row: pitch,
+            pad: 0,
+            rgb_format: if self.depth == 8 { p96::RGBFB_CLUT } else { p96::RGBFB_R5G6B5 },
+        };
+        // SAFETY: array_region checks complete source and destination extents.
+        // WaitBlit completes prior draws and this transfer before pixels return.
+        unsafe {
+            graphics::WaitBlit(self.graphics);
+            p96::read_pixel_array(self.p96, &mut render, 0, 0, self.raw, x, y, width, height);
+            graphics::WaitBlit(self.graphics);
+        }
+        true
+    }
+
+    /// Upload tightly packed CLUT8 pixels into a rectangle on an 8-bit P96 screen.
+    pub fn write_indexed_pixels(&mut self, x: u16, y: u16, width: u16, height: u16, pixels: &[u8]) -> bool {
+        self.write_array(x, y, width, height, pixels)
+    }
+
+    /// Read tightly packed CLUT8 pixels from a rectangle on an 8-bit P96 screen.
+    pub fn read_indexed_pixels(&mut self, x: u16, y: u16, width: u16, height: u16, pixels: &mut [u8]) -> bool {
+        self.read_array(x, y, width, height, pixels)
+    }
+
+    /// Upload tightly packed native-endian RGB565 pixels to a 16-bit P96 screen.
+    pub fn write_rgb565_pixels(&mut self, x: u16, y: u16, width: u16, height: u16, pixels: &[u16]) -> bool {
+        self.write_array(x, y, width, height, pixels)
+    }
+
+    /// Read tightly packed native-endian RGB565 pixels from a 16-bit P96 screen.
+    pub fn read_rgb565_pixels(&mut self, x: u16, y: u16, width: u16, height: u16, pixels: &mut [u16]) -> bool {
+        self.read_array(x, y, width, height, pixels)
+    }
+
+    /// Set foreground and background pens for graphics.library drawing.
+    pub fn set_pens(&mut self, foreground: u8, background: u8) {
+        // SAFETY: the RastPort belongs to the borrowed screen.
+        unsafe {
+            graphics::SetAPen(self.graphics, self.raw, foreground);
+            graphics::SetBPen(self.graphics, self.raw, background);
+        }
+    }
+
+    /// Select a standard graphics.library drawing mode and optional inverse video.
+    pub fn set_draw_mode(&mut self, mode: u8) -> bool {
+        if !matches!(mode, 0 | 1 | 2 | 4 | 5 | 6) {
+            return false;
+        }
+        // SAFETY: mode is one documented JAM1/JAM2/COMPLEMENT combination.
+        unsafe { graphics::SetDrMd(self.graphics, self.raw, mode) };
+        true
+    }
+
+    /// Set the RastPort write mask for subsequent graphics.library drawing.
+    pub fn set_write_mask(&mut self, mask: u8) {
+        // SAFETY: the RastPort belongs to the borrowed screen.
+        unsafe { (*self.raw).Mask = mask };
+    }
+
+    /// Set an area pattern stored in chip RAM; `size` selects `2^size` rows.
+    pub fn set_area_pattern<const N: usize>(&mut self, pattern: &'static crate::Chip<[u16; N]>, size: u8) -> bool {
+        if usize::from(size) >= usize::BITS as usize || (1usize << size) > N || size > i8::MAX as u8 {
+            return false;
+        }
+        // SAFETY: Chip storage is static and the screen's RastPort stays live.
+        unsafe {
+            (*self.raw).AreaPtrn = pattern.as_ptr().cast::<u16>();
+            (*self.raw).AreaPtSz = size as i8;
+        }
+        true
+    }
+
+    /// Disable the RastPort's area pattern.
+    pub fn clear_area_pattern(&mut self) {
+        // SAFETY: the RastPort belongs to the borrowed screen.
+        unsafe {
+            (*self.raw).AreaPtrn = core::ptr::null_mut();
+            (*self.raw).AreaPtSz = 0;
+        }
+    }
+
+    /// Set the 16-bit line pattern with graphics.library's first-dot phase.
+    pub fn set_line_pattern(&mut self, pattern: u16) {
+        // SAFETY: these are the NDK SetDrPt macro's three RastPort updates.
+        unsafe {
+            (*self.raw).LinePtrn = pattern;
+            (*self.raw).Flags |= t::FRST_DOT as u16;
+            (*self.raw).linpatcnt = 15;
+        }
+    }
+
+    /// Fill a rectangle with the RastPort's current graphics.library drawing state.
+    pub fn fill_graphics_rect(&mut self, x: u16, y: u16, width: u16, height: u16) -> bool {
+        if width == 0 || height == 0 { return false; }
+        let Some(right) = x.checked_add(width).and_then(|end| end.checked_sub(1)) else {
+            return false;
+        };
+        let Some(bottom) = y.checked_add(height).and_then(|end| end.checked_sub(1)) else {
+            return false;
+        };
+        if right >= self.width || bottom >= self.height {
+            return false;
+        }
+        let (Ok(x), Ok(y), Ok(right), Ok(bottom)) = (
+            i16::try_from(x), i16::try_from(y), i16::try_from(right), i16::try_from(bottom),
+        ) else {
+            return false;
+        };
+        // SAFETY: inclusive rectangle is inside the borrowed screen.
+        unsafe { graphics::RectFill(self.graphics, self.raw, x, y, right, bottom) };
+        true
+    }
+
+    /// Move the RastPort cursor inside the screen without drawing.
+    pub fn move_to(&mut self, x: u16, y: u16) -> bool {
+        if x >= self.width || y >= self.height {
+            return false;
+        }
+        let (Ok(x), Ok(y)) = (i16::try_from(x), i16::try_from(y)) else {
+            return false;
+        };
+        // SAFETY: the RastPort belongs to the borrowed screen.
+        unsafe { graphics::Move(self.graphics, self.raw, x, y) };
+        true
+    }
+
+    /// Draw from the current cursor to one screen coordinate.
+    pub fn draw_to(&mut self, x: u16, y: u16) -> bool {
+        if x >= self.width || y >= self.height {
+            return false;
+        }
+        let (Ok(x), Ok(y)) = (i16::try_from(x), i16::try_from(y)) else {
+            return false;
+        };
+        // SAFETY: the RastPort belongs to the borrowed screen.
+        unsafe { graphics::Draw(self.graphics, self.raw, x, y) };
+        true
+    }
+
+    /// Finish pending graphics operations before measuring or reading pixels.
+    pub fn wait_blit(&self) {
+        // SAFETY: graphics.library remains open through this borrowed screen.
+        unsafe { graphics::WaitBlit(self.graphics) };
+    }
+
     /// Set one CLUT color with full 32-bit graphics.library channels.
     pub fn set_rgb32(&mut self, index: u16, red: u32, green: u32, blue: u32) -> bool {
-        if self.depth != 8 || index >= 256 { return false; }
+        if index >= 256 { return false; }
         // SAFETY: viewport belongs to the borrowed screen throughout this call.
         let color_map = unsafe { (*self.viewport).ColorMap };
         if color_map.is_null() || index >= unsafe { (*color_map).Count } { return false; }
@@ -1064,6 +1249,7 @@ impl PrivatePixels<'_> {
 
     /// Fill rectangle from `(x, y)` with width and height in pixels.
     pub fn fill_rect(&mut self, x: u16, y: u16, width: u16, height: u16, color: u32) -> bool {
+        if width == 0 || height == 0 { return false; }
         let Some(right) = x.checked_add(width).and_then(|end| end.checked_sub(1)) else { return false; };
         let Some(bottom) = y.checked_add(height).and_then(|end| end.checked_sub(1)) else { return false; };
         if right >= self.width || bottom >= self.height || (self.depth == 8 && color > 255) { return false; }

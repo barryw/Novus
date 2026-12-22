@@ -1,0 +1,8 @@
+[package]
+name = "barry-geometry-check"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga = { path = "../../amiga", default-features = false, features = ["compact"] }

@@ -392,3 +392,52 @@ pub fn hold(mode: &str) {
         }
     }
 }
+
+/// Exercise both P96 transfer formats and ensure rejected operations preserve pixels.
+pub fn pixel_array_bounds() -> Check {
+    use amiga::{Exec, Graphics, Intuition, Picasso96};
+    amiga::chip! { static PATTERN: [u16; 1] = [0xffff]; }
+    let exec = Exec::attach().map_err(|e| e.to_string())?;
+    let graphics = Graphics::open(&exec).map_err(|e| e.to_string())?;
+    let intuition = Intuition::open(&exec).map_err(|e| e.to_string())?;
+    let p96 = Picasso96::open().map_err(|e| e.to_string())?;
+    for (depth, format) in [(8, Picasso96::RGB_FORMAT_CLUT), (16, Picasso96::RGB_FORMAT_R5G6B5)] {
+        let mut selected = None;
+        p96.visit_modes(|m| {
+            if !m.dimensions_complete || m.rgb_format != format || m.max_depth != u16::from(depth)
+                || !(100..=800).contains(&m.width) || !(100..=600).contains(&m.height) {
+                return true;
+            }
+            let (width, height) = (m.width as u16, m.height as u16);
+            match intuition.temporary_screen(m.id, width, height, depth) {
+                // A monitor may advertise modes that are currently unavailable.
+                Err(amiga::AmigaError::ScreenOpenCode(code)) if code == t::OSERR_NOTAVAILABLE as u32 => true,
+                result => { selected = Some((m.id, width, height, result)); false }
+            }
+        }).map_err(|e| format!("mode inventory: {e:?}"))?;
+        let (id, width, height, result) = selected.ok_or_else(|| format!("no available P96 depth {depth}"))?;
+        let mut screen = result.map_err(|e| e.to_string())?;
+        let mut pixels = screen.pixels(&graphics, &p96).ok_or("could not borrow P96 pixels")?;
+        let (x, y) = (width - 2, height - 2);
+        let (mut bytes, mut words) = ([0x5a; 4], [0x37ab; 4]);
+        let indexed = depth == 8;
+        ensure!(pixels.write_indexed_pixels(x, y, 2, 2, &[1, 7, 3, 9]) == indexed);
+        ensure!(pixels.write_rgb565_pixels(x, y, 2, 2, &[0xf800, 0x07e0, 0x001f, 0x1357]) != indexed);
+        ensure!(!pixels.write_indexed_pixels(x, y, 2, 2, &bytes[..3]));
+        ensure!(!pixels.write_rgb565_pixels(x, y, 2, 2, &words[..3]));
+        ensure!(!pixels.read_indexed_pixels(x, height - 1, 2, 2, &mut bytes));
+        ensure!(!pixels.read_rgb565_pixels(u16::MAX, y, 2, 2, &mut words));
+        ensure!(bytes == [0x5a; 4] && words == [0x37ab; 4]);
+        ensure!(!pixels.fill_graphics_rect(x, y, 0, 1));
+        ensure!(!pixels.fill_rect(x, y, 1, 0, 0));
+        ensure!(!pixels.set_area_pattern(&PATTERN, 1));
+        ensure!(pixels.set_area_pattern(&PATTERN, 0));
+        pixels.clear_area_pattern();
+        ensure!(!pixels.set_draw_mode(3) && !pixels.move_to(width, y) && !pixels.draw_to(x, height));
+        ensure!(pixels.read_indexed_pixels(x, y, 2, 2, &mut bytes) == indexed);
+        ensure!(pixels.read_rgb565_pixels(x, y, 2, 2, &mut words) != indexed);
+        if indexed { ensure!(bytes == [1, 7, 3, 9]); } else { ensure!(words == [0xf800, 0x07e0, 0x001f, 0x1357]); }
+        println!("pixel-array depth={depth} mode={id:08x} {width}x{height} PASS");
+    }
+    Ok(())
+}
