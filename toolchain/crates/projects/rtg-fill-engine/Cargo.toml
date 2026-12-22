@@ -1,0 +1,16 @@
+[package]
+name = "rtg-fill-engine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+
+[[bin]]
+name = "rtg-fill-test"
+path = "src/rgb565.rs"
+
+[[bin]]
+name = "rtg-fill-test8"
+path = "src/indexed.rs"
+
+[target.'cfg(target_os = "amigaos")'.dependencies]
+amiga = { path = "../../amiga", default-features = false, features = ["compact"] }

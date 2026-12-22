@@ -126,6 +126,8 @@ pub mod display;
 pub mod hardware;
 #[cfg(any(test, all(target_arch = "m68k", any(feature = "std", feature = "runtime"))))]
 mod rtg_bars;
+#[cfg(any(test, all(target_arch = "m68k", any(feature = "std", feature = "runtime"))))]
+mod rtg_fill;
 #[cfg(any(test, all(target_arch = "m68k", feature = "alloc", any(feature = "std", feature = "runtime"))))]
 mod rtg_dump;
 #[cfg(all(target_arch = "m68k", any(feature = "std", feature = "runtime")))]

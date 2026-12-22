@@ -174,6 +174,19 @@ pub struct Miggy1200RtgStatus {
     _card: crate::Library,
 }
 
+/// Failure from a direct Miggy1200 framebuffer fill diagnostic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtgFillError {
+    /// Card access failed.
+    Card,
+    /// Another fill is already running.
+    Busy,
+    /// Hardware did not finish within the bounded poll count.
+    Timeout,
+    /// Pixel or display descriptor readback did not match.
+    Mismatch,
+}
+
 /// Failure while writing an RTG1 capture to an open DOS file.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +419,74 @@ impl Miggy1200RtgStatus {
             let active = self.test_mode_matches::<FORMAT>(width, height, stride) && (!display_control || blank.read_volatile() == 0);
             exec::Permit(exec_base());
             active
+        }
+    }
+
+    /// Fill and verify eight RGB565 bars through the FPGA blitter.
+    /// An already busy engine is left alone. Failed fills do not enable test output.
+    pub fn test_rgb565_fill(&self) -> Result<(), RtgFillError> {
+        self.test_fill(false)
+    }
+
+    /// Fill and verify eight indexed bars through the FPGA blitter.
+    /// An already busy engine is left alone. Failed fills do not enable test output.
+    pub fn test_indexed_fill(&self) -> Result<(), RtgFillError> {
+        self.test_fill(true)
+    }
+
+    fn test_fill(&self, indexed: bool) -> Result<(), RtgFillError> {
+        let spec = crate::rtg_fill::FillSpec::new(indexed);
+        // SAFETY: attach checked the card ID. Every fill and readback address
+        // is within the 2 MiB VRAM aperture, as checked by the layout oracle.
+        let exec = amiga_sys::Exec::open(0).map_err(|_| RtgFillError::Card)?;
+        unsafe {
+            let blit = 0x00b8_0120 as *mut u16;
+            let frame = 0x0200_0000 as *mut u16;
+            for (index, color) in spec.colors.into_iter().enumerate() {
+                let start = frame.add(index * spec.bar_words());
+                let probes = [start, start.add(spec.last_first_row()), start.add(spec.last_bar())];
+                {
+                    // Another task must not change a partially written DMA descriptor.
+                    let _guard = exec.Forbid();
+                    if blit.add(6).read_volatile() & 1 != 0 {
+                        return Err(RtgFillError::Busy);
+                    }
+                    if index == 0 { self.restore_native_output(); }
+                    for probe in probes { probe.write_volatile(0xdead); }
+                    blit.cast::<u32>().write_volatile(start as u32);
+                    blit.add(2).write_volatile(spec.words_per_row as u16);
+                    blit.add(3).write_volatile(60);
+                    blit.add(4).write_volatile(spec.words_per_row as u16);
+                    blit.add(5).write_volatile(color);
+                    blit.add(6).write_volatile(1);
+                }
+                let mut complete = false;
+                for _ in 0..1_000_000 {
+                    if blit.add(6).read_volatile() & 1 == 0 {
+                        complete = true;
+                        break;
+                    }
+                }
+                if !complete { return Err(RtgFillError::Timeout); }
+                if probes.into_iter().any(|probe| probe.read_volatile() != color) {
+                    return Err(RtgFillError::Mismatch);
+                }
+            }
+        }
+        let _guard = exec.Forbid();
+        let active = if indexed {
+            let colors = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00,
+                          0x00ffff, 0xff00ff, 0xffffff, 0x808080];
+            for (index, rgb) in colors.into_iter().enumerate() {
+                self.set_palette_entry(1 + index as u8, rgb);
+            }
+            self.activate_test_mode::<35>(720, 480, 720)
+        } else {
+            self.activate_test_mode::<4>(720, 480, 1440)
+        };
+        if active { Ok(()) } else {
+            self.restore_native_output();
+            Err(RtgFillError::Mismatch)
         }
     }
 
