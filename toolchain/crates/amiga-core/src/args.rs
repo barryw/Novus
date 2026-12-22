@@ -14,7 +14,7 @@
 
 extern crate alloc;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{ffi::CString, string::String, vec::Vec};
 use core::{ffi::CStr, fmt};
 
 /// Quotes complete argv for `SystemTagList`, refusing Shell expansion and line controls.
@@ -41,6 +41,18 @@ pub(crate) fn quote_shell_argv(parts: &[&CStr]) -> Option<Vec<u8>> {
     }
     command.push(0);
     Some(command)
+}
+
+/// Encodes text as a NUL-terminated AmigaOS Latin-1 string for DOS calls.
+/// Returns `None` on embedded NUL, an unrepresentable character, or allocation failure.
+/// This preserves the original bytes of names decoded by [`parse_command_line`].
+pub fn latin1_cstring(text: &str) -> Option<CString> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(text.len().checked_add(1)?).ok()?;
+    for c in text.chars() {
+        bytes.push(u8::try_from(c).ok()?);
+    }
+    CString::new(bytes).ok()
 }
 
 /// Splits AmigaDOS Shell arguments, including quoted names and `*` escapes.
@@ -635,6 +647,15 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_names_round_trip_without_substitution() {
+        let args = parse_command_line(b"\"RAM:caf\xe9 prix.c\"");
+        assert_eq!(latin1_cstring(&args[0]).unwrap().as_bytes(), b"RAM:caf\xe9 prix.c");
+        assert!(latin1_cstring("price \u{20ac}").is_none());
+        assert!(latin1_cstring("a\0b").is_none());
+        assert_eq!(latin1_cstring("").unwrap().as_bytes(), b"");
+    }
 
     #[test]
     fn amiga_quoting_and_latin1() {
