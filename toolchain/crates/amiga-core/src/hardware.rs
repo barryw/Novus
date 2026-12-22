@@ -823,8 +823,43 @@ impl Miggy1200ProfileCounters {
         Ok(Self { session, _card: card })
     }
 
+    /// Clear a previous result or idle error before an externally triggered
+    /// measurement. Return the hardware schema for the observer handshake.
+    /// An active measurement, including one owned by another task, is preserved.
+    pub fn prepare(&mut self) -> Result<u16, ProfileError> {
+        let exec = amiga_sys::Exec::open(0).map_err(|_| ProfileError::Status)?;
+        let _guard = exec.Forbid();
+        let session = &mut *self.session;
+        if session.active.is_some() || !crate::profile_counters::can_clear(session.read(3)) {
+            return Err(ProfileError::Busy);
+        }
+        session.write(4, 0);
+        let status = session.ready()?;
+        if status & (crate::profile_counters::VALID | crate::profile_counters::ERROR |
+                     crate::profile_counters::BEGUN | crate::profile_counters::RESET) != 0 {
+            return Err(ProfileError::Status);
+        }
+        Ok(session.version)
+    }
+
     /// Begin a measurement only if the FPGA has no active window.
     pub fn begin(&mut self) -> Result<(), ProfileError> {
+        self.begin_with(|| ())
+    }
+
+    /// Sample the low E-clock word immediately before START. The caller can
+    /// use wrapping subtraction with the sample returned by `finish_timed`.
+    pub fn begin_timed(&mut self, timer: &amiga_sys::timer::Device<'_>) -> Result<u32, ProfileError> {
+        self.begin_with(|| Self::clock_low(timer))
+    }
+
+    fn clock_low(timer: &amiga_sys::timer::Device<'_>) -> u32 {
+        let mut clock = amiga_sys::types::EClockVal { ev_hi: 0, ev_lo: 0 };
+        timer.ReadEClock(&mut clock);
+        clock.ev_lo
+    }
+
+    fn begin_with<T>(&mut self, sample: impl FnOnce() -> T) -> Result<T, ProfileError> {
         let exec = amiga_sys::Exec::open(0).map_err(|_| ProfileError::Status)?;
         let _guard = exec.Forbid();
         let s = &mut *self.session;
@@ -834,6 +869,7 @@ impl Miggy1200ProfileCounters {
         let (sequence, epoch) = s.stamp();
         let expected = (sequence.wrapping_add(1), epoch);
         s.active = Some(expected);
+        let time = sample();
         s.write(4, 1);
         let status = s.ready()?;
         if !crate::profile_counters::marker_ready(1, status)
@@ -841,16 +877,29 @@ impl Miggy1200ProfileCounters {
         {
             return Err(ProfileError::Incoherent);
         }
-        Ok(())
+        Ok(time)
     }
 
     /// Stop our window and copy its stable counters before another task can select an index.
     pub fn finish(&mut self) -> Result<ProfileSnapshot, ProfileError> {
+        self.finish_with(|| ()).map(|(_, record)| record)
+    }
+
+    /// Sample the low E-clock word and stop the counters on the same task slice.
+    /// Snapshot formatting and CRC calculation stay outside the timed window.
+    pub fn finish_timed(&mut self, timer: &amiga_sys::timer::Device<'_>)
+        -> Result<(u32, ProfileSnapshot), ProfileError>
+    {
+        self.finish_with(|| Self::clock_low(timer))
+    }
+
+    fn finish_with<T>(&mut self, sample: impl FnOnce() -> T) -> Result<(T, ProfileSnapshot), ProfileError> {
         let exec = amiga_sys::Exec::open(0).map_err(|_| ProfileError::Status)?;
         let s = &mut *self.session;
         let mut words = [0; crate::profile_counters::WORDS];
-        let (sequence, epoch) = {
+        let (time, (sequence, epoch)) = {
             let _guard = exec.Forbid();
+            let time = sample();
             let stamp = s.stop()?;
             for (index, word) in words.iter_mut().enumerate() {
                 s.write(5, index as u16);
@@ -859,9 +908,9 @@ impl Miggy1200ProfileCounters {
             if !crate::profile_counters::coherent(stamp, s.stamp(), s.read(3)) {
                 return Err(ProfileError::Incoherent);
             }
-            stamp
+            (time, stamp)
         };
-        Ok(ProfileSnapshot { version: s.version, epoch, sequence,
-            crc32: crate::profile_counters::crc32(&words), words })
+        Ok((time, ProfileSnapshot { version: s.version, epoch, sequence,
+            crc32: crate::profile_counters::crc32(&words), words }))
     }
 }

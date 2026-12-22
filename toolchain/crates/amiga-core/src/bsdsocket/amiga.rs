@@ -276,7 +276,17 @@ impl<'d> SocketLibrary<'d> {
         if port == 0 || timeout_ticks == 0 || timeout_ticks >= 0x8000_0000 {
             return Err(SocketError::Connect);
         }
-        let address = self.resolve(host)?;
+        let address = Ipv4Addr::from(self.resolve(host)?);
+        self.connect_ipv4(address, port, reserved, timeout_ticks)
+    }
+
+    /// Connect directly to a parsed IPv4 address, without a resolver lookup.
+    pub fn connect_ipv4(&self, address: Ipv4Addr, port: u16, reserved: bool,
+        timeout_ticks: u32) -> Result<TcpStream<'_>, SocketError> {
+        if port == 0 || timeout_ticks == 0 || timeout_ticks >= 0x8000_0000 {
+            return Err(SocketError::Connect);
+        }
+        let address = address.octets();
         let deadline = self.ticks().wrapping_add(timeout_ticks);
         let node = Reserved::<HeldSocket>::new().ok_or(SocketError::Open)?;
         let fd = unsafe { raw_socket(self.base(), SOCK_STREAM) };

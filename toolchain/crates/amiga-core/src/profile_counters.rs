@@ -16,8 +16,12 @@ pub(crate) fn marker_ready(marker: u16, status: u16) -> bool {
     status & (BUSY | ERROR | RESET) == 0 && status & expected != 0
 }
 
+pub(crate) fn can_clear(status: u16) -> bool {
+    status & (BUSY | RESET) == 0 && (status & BEGUN == 0 || status & VALID != 0)
+}
+
 pub(crate) fn can_begin(status: u16) -> bool {
-    status & (BUSY | ERROR | RESET) == 0 && (status & BEGUN == 0 || status & VALID != 0)
+    can_clear(status) && status & ERROR == 0
 }
 
 pub(crate) fn coherent(before: (u32, u32), after: (u32, u32), status: u16) -> bool {
@@ -52,6 +56,8 @@ mod tests {
         assert!(marker_ready(2, VALID));
         assert!(!marker_ready(2, VALID | BUSY));
         assert!(!marker_ready(2, VALID | RESET));
+        assert!(can_clear(ERROR | VALID) && !can_clear(ERROR | BEGUN));
+        assert!(!can_clear(BUSY | VALID) && !can_clear(RESET));
         assert!(can_begin(0) && can_begin(BEGUN | VALID));
         for status in [BEGUN, BUSY, RESET, ERROR] { assert!(!can_begin(status)); }
         assert!(!coherent((1, 2), (1, 2), BEGUN));
