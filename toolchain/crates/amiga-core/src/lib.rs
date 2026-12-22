@@ -32,6 +32,9 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod screen_mode;
+pub use screen_mode::ScreenModePreference;
+
 #[cfg(feature = "alloc")]
 pub mod args;
 #[cfg(feature = "alloc")]

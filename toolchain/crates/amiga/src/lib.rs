@@ -60,6 +60,8 @@ pub mod game {
     pub use amiga_macros::{copper, include_ilbm, sprite};
 }
 
+pub use amiga_core::ScreenModePreference;
+
 /// Shell arguments and icon tool types read into a struct.
 ///
 /// `ReadArgs` and `ToolTypes` are each a derive and a trait: importing one
