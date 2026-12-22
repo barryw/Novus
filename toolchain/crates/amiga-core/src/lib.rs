@@ -32,6 +32,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod miggy_profile;
 pub mod screen_mode;
 pub use screen_mode::ScreenModePreference;
 

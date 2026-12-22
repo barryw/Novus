@@ -558,6 +558,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtg-profile"
+version = "0.1.0"
+dependencies = [
+ "amiga",
+]
+
+[[package]]
 name = "runtimecheck"
 version = "0.1.0"
 dependencies = [

@@ -23,6 +23,10 @@ pub mod exit;
 #[cfg(target_arch = "m68k")]
 pub mod p96;
 
+/// Raw A6-relative calls to Amiga library vectors.
+#[cfg(target_arch = "m68k")]
+pub mod vector;
+
 mod ffp;
 mod support;
 

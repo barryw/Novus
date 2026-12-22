@@ -28,6 +28,9 @@ pub use amiga_core::mem;
 pub use amiga_core::hardware;
 
 #[doc(inline)]
+pub use amiga_core::miggy_profile;
+
+#[doc(inline)]
 pub use amiga_core::{Chip, chip};
 
 /// Pictures, sprites, and Copper lists checked at compile time, and a screen

@@ -56,6 +56,16 @@ impl Library {
         unsafe { ((*self.base).lib_Version, (*self.base).lib_Revision) }
     }
 
+    /// Whether this open library contains a complete six-byte vector at `lvo`.
+    pub fn has_vector(&self, lvo: i32) -> bool {
+        let Some(distance) = lvo.checked_neg() else { return false; };
+        if distance < 6 || distance > i16::MAX as i32 || distance % 6 != 0 {
+            return false;
+        }
+        // SAFETY: the library remains open for this handle's lifetime.
+        distance <= unsafe { (*self.base).lib_NegSize } as i32
+    }
+
     /// What is made from this library is given back before it is closed.
     pub(crate) fn parent(&self) -> Parent<'_> {
         self.held.as_ref().map_or(Parent::NONE, Tracked::parent)
