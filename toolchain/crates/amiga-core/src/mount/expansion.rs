@@ -76,7 +76,11 @@ impl fmt::Display for MountError {
     }
 }
 
-/// Removes a temporary DOS device name after formatting. DOS retains node memory.
+/// Unlinks a temporary DOS device name after formatting.
+///
+/// The device-list write lock permits outstanding `GetDeviceProc` handles.
+/// Unlinking establishes neither exclusive ownership nor a point at which
+/// callers can free the node or its startup data.
 pub fn remove_dos_node(dos: &Dos, name: &CStr) -> Result<(), MountError> {
     let base = dos.raw();
     // SAFETY: RemDosEntry requires the DOS devices list write lock.

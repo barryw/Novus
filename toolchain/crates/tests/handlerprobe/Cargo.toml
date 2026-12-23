@@ -1,6 +1,7 @@
 [package]
 name = "handlerprobe"
 version = "0.1.0"
+default-run = "handlerprobe"
 edition = "2024"
 
 [dependencies]
