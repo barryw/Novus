@@ -182,6 +182,48 @@ pub unsafe fn write_pixel_array(
     unsafe { crate::vector::call::<-102>(base, registers) };
 }
 
+/// Three borrowed source channels as specified by Picasso96API.
+#[repr(C)]
+pub struct TrueColorInfo {
+    /// Byte distance between adjacent pixels.
+    pub pixel_distance: u32,
+    /// Byte distance between rows.
+    pub bytes_per_row: u32,
+    /// First red byte in the caller-owned source.
+    pub red_data: *const u8,
+    /// First green byte in the caller-owned source.
+    pub green_data: *const u8,
+    /// First blue byte in the caller-owned source.
+    pub blue_data: *const u8,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<TrueColorInfo>() == 20);
+    assert!(core::mem::offset_of!(TrueColorInfo, red_data) == 8);
+};
+
+/// Write RGB channels to a Picasso96 RastPort using vector -132.
+///
+/// # Safety
+/// The vector must exist, the destination must span the requested rectangle,
+/// and all three channel buffers must cover it and remain live until completion.
+pub unsafe fn write_true_color_data(
+    base: Base, channels: &TrueColorInfo, src_x: u16, src_y: u16,
+    rastport: *mut t::RastPort, dest_x: u16, dest_y: u16, width: u16, height: u16,
+) {
+    let mut registers = [0u32; 14];
+    registers[0] = u32::from(src_x);
+    registers[1] = u32::from(src_y);
+    registers[2] = u32::from(dest_x);
+    registers[3] = u32::from(dest_y);
+    registers[4] = u32::from(width);
+    registers[5] = u32::from(height);
+    registers[8] = channels as *const TrueColorInfo as u32;
+    registers[9] = rastport as u32;
+    // SAFETY: register assignment matches Picasso96API_lib.fd.
+    unsafe { crate::vector::call::<-132>(base, registers); }
+}
+
 /// Copy pixels out of a P96 RastPort through library vector -108.
 ///
 /// # Safety
