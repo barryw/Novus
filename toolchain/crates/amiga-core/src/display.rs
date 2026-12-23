@@ -13,6 +13,9 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::ptr::null;
 
+mod bitmap;
+pub use bitmap::{LockedRows, PackedFormat, PrivateBitmap};
+
 const MIN_OS_VERSION: u32 = 37;
 
 /// Display resources; each owner lists one with the exit registry.
@@ -20,6 +23,8 @@ pub(crate) enum Resource {
     Screen { base: intuition::Base, raw: *mut t::Screen },
     PublicScreen { base: intuition::Base, raw: *mut t::Screen },
     Window { base: intuition::Base, raw: *mut t::Window },
+    P96Bitmap { base: p96::Base, raw: *mut t::BitMap },
+    P96Lock { base: p96::Base, raw: *mut t::BitMap, key: i32 },
     Sprite { base: graphics::Base, raw: *mut t::SimpleSprite },
     /// Sound channels; closing them stops their sounds first.
     Audio(*mut crate::audio::Inner),
@@ -37,6 +42,8 @@ impl Drop for Resource {
                     intuition::CloseWindow(base, raw);
                 }
                 Self::Screen { base, raw } => { intuition::CloseScreen(base, raw); }
+                Self::P96Bitmap { base, raw } => p96::free_bitmap(base, raw),
+                Self::P96Lock { base, raw, key } => p96::unlock_bitmap(base, raw, key),
                 Self::Sprite { base, raw } => {
                     crate::game::release_sprite(base, raw);
                     drop(Box::from_raw(raw));

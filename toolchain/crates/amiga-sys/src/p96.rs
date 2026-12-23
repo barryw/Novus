@@ -5,6 +5,8 @@ use crate::types as t;
 
 /// Library name passed to Exec OpenLibrary.
 pub const NAME: &core::ffi::CStr = c"Picasso96API.library";
+/// Private system-memory bitmap, never placed on the graphics card.
+pub const BMF_USERPRIVATE: u32 = 0x8000;
 /// Picasso96 library base.
 pub type Base = *mut t::Library;
 /// `p96GetModeIDAttr`: pixel format attribute.
@@ -199,4 +201,49 @@ pub unsafe fn read_pixel_array(
     registers[9] = rastport as u32;
     // SAFETY: the caller supplies a live vector and buffers matching its FD contract.
     unsafe { crate::vector::call::<-108>(base, registers) };
+}
+
+/// Allocate a bitmap with the supplied P96 flags and format (vector -30).
+///
+/// # Safety
+/// The base must be open at V2; dimensions, depth and format must be compatible.
+/// Release a non-null result with `free_bitmap` on the same base.
+pub unsafe fn alloc_bitmap(base: Base, width: u16, height: u16, depth: u16, flags: u32, format: u32) -> *mut t::BitMap {
+    let mut regs = [0; 14];
+    regs[..4].copy_from_slice(&[width.into(), height.into(), depth.into(), flags]);
+    regs[7] = format; // d7; a0 is the null friend bitmap.
+    unsafe { crate::vector::call::<-30>(base, regs) as *mut t::BitMap }
+}
+
+/// Free an owned, unlocked P96 bitmap (vector -36).
+///
+/// # Safety
+/// The bitmap must belong to this open base, with all drawing complete.
+pub unsafe fn free_bitmap(base: Base, bitmap: *mut t::BitMap) {
+    let mut regs = [0; 14];
+    regs[8] = bitmap as u32;
+    unsafe { crate::vector::call::<-36>(base, regs); }
+}
+
+/// Lock bitmap storage and fill its render descriptor (vector -48).
+///
+/// # Safety
+/// Both base and bitmap must be live. Unlock every nonzero result.
+pub unsafe fn lock_bitmap(base: Base, bitmap: *mut t::BitMap, render: &mut RenderInfo) -> i32 {
+    let mut regs = [0; 14];
+    regs[0] = core::mem::size_of::<RenderInfo>() as u32;
+    regs[8] = bitmap as u32;
+    regs[9] = render as *mut RenderInfo as u32;
+    unsafe { crate::vector::call::<-48>(base, regs) as i32 }
+}
+
+/// Release a P96 bitmap lock (vector -54).
+///
+/// # Safety
+/// Use the same base, bitmap and nonzero key as the successful lock.
+pub unsafe fn unlock_bitmap(base: Base, bitmap: *mut t::BitMap, key: i32) {
+    let mut regs = [0; 14];
+    regs[0] = key as u32;
+    regs[8] = bitmap as u32;
+    unsafe { crate::vector::call::<-54>(base, regs); }
 }

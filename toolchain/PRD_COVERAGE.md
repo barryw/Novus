@@ -46,6 +46,15 @@ Median 128-fill times were 35.31/41.02 ms Rust versus 30.18/40.14 ms C at
 8/16 bits. The A1200 `docs/rtg-fill-check-rust-port.md` has raw runs;
 long-duration resources and alternate Picasso96 boards remain unqualified.
 
+`Picasso96::private_bitmap` owns off-board packed-pixel storage and scopes row
+access to a lock. The SDK explicitly initializes visible bytes before exposing
+them. In FS-UAE, P96 3.7.0 returned nonzero pixels from a private bitmap even
+when C requested `BMF_CLEAR`. On Miggy1200, the safe Rust `TransferABI` client
+matched the C reference across all 6,144 sample pixels and its progress output.
+After 32 allocation, transfer, lock and release cycles, Exec reported the same
+23,161,608 bytes free. This covers system-memory bitmaps. See the A1200
+`amiga/rtg/rust-transfer-abi/README.md` for bounds tests and reproduction.
+
 ## Source and build baseline
 
 - Novus source lives under `toolchain/`. Rust and LLVM sources are local forks; provenance and patch status are in [`UPSTREAM.md`](UPSTREAM.md).
