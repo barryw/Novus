@@ -152,6 +152,8 @@ pub fn amiga_library(args: TokenStream, input: TokenStream) -> TokenStream {
 /// an `i8` error, `Result<(), i8>`, or `Result<u32, i8>` whose `Ok` sets
 /// `io_Actual`. Payload handlers need an `IOStdReq`.
 ///
+/// Device name defaults to the Cargo package name plus `.device`, version to 1, and revision to 0.
+///
 /// Each unit has an Exec task that runs its queued commands in order and
 /// replies. `quick` commands run at once inside `BeginIO` when the unit is idle
 /// and the caller set `IOF_QUICK`, and are queued otherwise. A quick handler

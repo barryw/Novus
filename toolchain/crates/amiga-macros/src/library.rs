@@ -134,16 +134,15 @@ fn argument_type(value: &Type) -> syn::Result<String> {
         "export ABI supports i8, u8, i16, u16, i32, u32, or *mut u8 arguments"))
 }
 
-pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
-    let mut module: ItemMod = syn::parse2(input)?;
+pub(crate) fn resident_definition(args: TokenStream, suffix: &str, module: &Ident) -> syn::Result<Definition> {
     let mut arguments = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(args)?;
     let has_field = |arguments: &Punctuated<Meta, Token![,]>, field: &str| arguments.iter().any(|option| match option {
         Meta::NameValue(value) => value.path.is_ident(field),
         _ => false,
     });
     if !has_field(&arguments, "name") {
-        let stem = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| module.ident.to_string());
-        let name = LitStr::new(&format!("{stem}.library"), module.ident.span());
+        let stem = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| module.to_string());
+        let name = LitStr::new(&format!("{stem}{suffix}"), module.span());
         arguments.push(syn::parse_quote!(name = #name));
     }
     if !has_field(&arguments, "version") {
@@ -152,7 +151,12 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
     if !has_field(&arguments, "revision") {
         arguments.push(syn::parse_quote!(revision = 0));
     }
-    let definition = parse_definition(arguments.into_token_stream(), ".library")?;
+    parse_definition(arguments.into_token_stream(), suffix)
+}
+
+pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
+    let mut module: ItemMod = syn::parse2(input)?;
+    let definition = resident_definition(args, ".library", &module.ident)?;
     let mut opener: Option<Type> = None;
     for option in &definition.options {
         match option {

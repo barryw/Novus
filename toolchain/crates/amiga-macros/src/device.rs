@@ -1,4 +1,4 @@
-use crate::library::{check_plain, parse_definition};
+use crate::library::{check_plain, resident_definition};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
 use syn::punctuated::Punctuated;
@@ -98,7 +98,8 @@ fn classify(index: usize, ty: &Type, unit: Option<&Type>) -> Option<Parameter> {
 }
 
 pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Result<TokenStream> {
-    let definition = parse_definition(args, ".device")?;
+    let mut module: ItemMod = syn::parse2(input)?;
+    let definition = resident_definition(args, ".device", &module.ident)?;
     let mut unit: Option<Type> = None;
     let mut units = None;
     let mut exclusive = false;
@@ -139,7 +140,6 @@ pub(crate) fn expand_device(args: TokenStream, input: TokenStream) -> syn::Resul
     }
     let (units, device_type, stack) = (units.unwrap_or(1), device_type.unwrap_or(if trackdisk_changes { 5 } else { 0 }), stack.unwrap_or(4096));
 
-    let mut module: ItemMod = syn::parse2(input)?;
     let module_span = module.ident.span();
     let (_, items) = module.content.as_mut()
         .ok_or_else(|| syn::Error::new(module_span, "device module must be inline"))?;
@@ -425,6 +425,16 @@ mod tests {
         assert!(error(basic(), quote!(mod e {
             #[command(9)] pub fn f(offset: u32, req: &mut amiga::device::Request) -> i8 { 0 }
         })).contains("without offset or data"));
+    }
+
+    #[test]
+    fn device_defaults_use_cargo_name_and_version_one_zero() {
+        let tokens = expand_device(quote!(), quote!(mod disk {
+            #[command(9)] pub fn motor() -> i8 { 0 }
+        })).unwrap().to_string();
+        let manifest = format!("NOVUS_DEVICE_V2\0{}.device\0{}\0{}\0", env!("CARGO_PKG_NAME"), 1, 0);
+        let literal = syn::LitByteStr::new(manifest.as_bytes(), proc_macro2::Span::call_site());
+        assert!(tokens.contains(&quote!(#literal).to_string()), "{tokens}");
     }
 
     #[test]
